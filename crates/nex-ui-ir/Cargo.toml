@@ -1,0 +1,12 @@
+[package]
+name = "nex-ui-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Canvas renderer-independent UI IR, stable-key virtualized lists, Flex/RTL layout, DisplayList, and SemanticsTree"
+
+[dependencies]
+serde = { workspace = true }
+
+[lints]
+workspace = true

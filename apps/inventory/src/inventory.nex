@@ -1,0 +1,11 @@
+// NEXARY reference app: offline inventory valuation & restock calculation
+capability fs;
+
+fn line_total(qty: i64, unit_cents: i64) -> i64 {
+    return qty * unit_cents;
+}
+
+let stock_a = line_total(15, 2500);
+let stock_b = line_total(8, 4999);
+print("NEXARY Inventory Valuation (cents)");
+print(stock_a + stock_b);

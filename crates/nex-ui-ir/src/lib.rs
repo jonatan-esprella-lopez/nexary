@@ -1,0 +1,760 @@
+#![forbid(unsafe_code)]
+
+//! `nex-ui-ir`: UI declarativa independiente del renderer (`arquitectura/04_canvas.md`).
+//! - Árbol declarativo con claves estables (`NodeKey`) y reconciliación.
+//! - Virtualización de listas (`VirtualList`) sin materializar 100k widgets.
+//! - Layout Flex/RTL en unidades lógicas con escalado de fuente y DPI.
+//! - `DisplayList` tipada + hit-testing.
+//! - `SemanticsTree` accesible (roles, nombres, foco teclado, acciones).
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextDirection {
+    Ltr,
+    Rtl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Color {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+
+    pub const fn to_u32_rgb(self) -> u32 {
+        ((self.r as u32) << 16) | ((self.g as u32) << 8) | (self.b as u32)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Theme {
+    pub bg: Color,
+    pub surface: Color,
+    pub primary: Color,
+    pub text: Color,
+    pub muted_text: Color,
+    pub focus_ring: Color,
+    pub border: Color,
+    pub high_contrast: bool,
+    pub font_scale: f32,
+    pub direction: TextDirection,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            bg: Color::rgb(18, 22, 30),
+            surface: Color::rgb(30, 36, 48),
+            primary: Color::rgb(64, 156, 255),
+            text: Color::rgb(240, 244, 250),
+            muted_text: Color::rgb(160, 174, 192),
+            focus_ring: Color::rgb(255, 214, 70),
+            border: Color::rgb(68, 78, 96),
+            high_contrast: false,
+            font_scale: 1.0,
+            direction: TextDirection::Ltr,
+        }
+    }
+}
+
+impl Theme {
+    pub fn high_contrast() -> Self {
+        Self {
+            bg: Color::rgb(0, 0, 0),
+            surface: Color::rgb(16, 16, 16),
+            primary: Color::rgb(255, 255, 0),
+            text: Color::rgb(255, 255, 255),
+            muted_text: Color::rgb(220, 220, 220),
+            focus_ring: Color::rgb(0, 255, 255),
+            border: Color::rgb(255, 255, 255),
+            high_contrast: true,
+            font_scale: 1.15,
+            direction: TextDirection::Ltr,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VirtualRow {
+    pub key: String,
+    pub primary_text: String,
+    pub secondary_text: String,
+    pub action_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiNode {
+    pub key: String,
+    pub kind: UiNodeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum UiNodeKind {
+    Column {
+        gap: f32,
+        padding: f32,
+        children: Vec<UiNode>,
+    },
+    Row {
+        gap: f32,
+        children: Vec<UiNode>,
+    },
+    Heading {
+        text: String,
+    },
+    Text {
+        text: String,
+        muted: bool,
+    },
+    Button {
+        label: String,
+        action_id: String,
+        enabled: bool,
+    },
+    TextInput {
+        label: String,
+        value: String,
+        placeholder: String,
+        input_id: String,
+    },
+    /// Virtualized list: only rows inside `[visible_start..visible_end)` are materialized!
+    VirtualList {
+        label: String,
+        total_items: usize,
+        row_height: f32,
+        scroll_offset: f32,
+        viewport_height: f32,
+        visible_start: usize,
+        visible_rows: Vec<VirtualRow>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DrawCmd {
+    FillRect {
+        rect: Rect,
+        color: Color,
+    },
+    StrokeRect {
+        rect: Rect,
+        color: Color,
+        thickness: f32,
+    },
+    DrawText {
+        x: f32,
+        y: f32,
+        text: String,
+        color: Color,
+        scale: f32,
+    },
+    PushClip {
+        rect: Rect,
+    },
+    PopClip,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HitRegion {
+    pub key: String,
+    pub rect: Rect,
+    pub action_id: Option<String>,
+    pub input_id: Option<String>,
+    pub focusable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SemanticRole {
+    Window,
+    Heading,
+    Text,
+    Button,
+    TextInput,
+    List,
+    ListItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SemanticNode {
+    pub key: String,
+    pub role: SemanticRole,
+    pub name: String,
+    pub value: Option<String>,
+    pub focusable: bool,
+    pub focused: bool,
+    pub enabled: bool,
+    pub bounds: Rect,
+    pub action_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SemanticsTree {
+    pub nodes: Vec<SemanticNode>,
+}
+
+impl SemanticsTree {
+    pub fn focusable_keys(&self) -> Vec<String> {
+        self.nodes
+            .iter()
+            .filter(|n| n.focusable && n.enabled)
+            .map(|n| n.key.clone())
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DisplayList {
+    pub width: f32,
+    pub height: f32,
+    pub commands: Vec<DrawCmd>,
+    pub hit_regions: Vec<HitRegion>,
+    pub semantics: SemanticsTree,
+    pub materialized_nodes: usize,
+}
+
+impl DisplayList {
+    pub fn hit_test(&self, x: f32, y: f32) -> Option<&HitRegion> {
+        self.hit_regions
+            .iter()
+            .rev()
+            .find(|r| r.rect.contains(x, y))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReconcileStats {
+    pub reused: usize,
+    pub mounted: usize,
+    pub unmounted: usize,
+}
+
+/// Computes stable-key reconciliation stats between previous and current UI key sets.
+pub fn reconcile_keys(prev: &HashSet<String>, next: &HashSet<String>) -> ReconcileStats {
+    let reused = next.intersection(prev).count();
+    let mounted = next.difference(prev).count();
+    let unmounted = prev.difference(next).count();
+    ReconcileStats {
+        reused,
+        mounted,
+        unmounted,
+    }
+}
+
+/// Helper to compute the visible slice range `[start, end)` for a virtualized list.
+pub fn virtual_window(
+    total_items: usize,
+    row_height: f32,
+    scroll_offset: f32,
+    viewport_height: f32,
+    overscan: usize,
+) -> (usize, usize) {
+    if total_items == 0 || row_height <= 0.0 || viewport_height <= 0.0 {
+        return (0, 0);
+    }
+    let first = (scroll_offset.max(0.0) / row_height).floor() as usize;
+    let visible_count = (viewport_height / row_height).ceil() as usize + 1;
+    let start = first.saturating_sub(overscan).min(total_items);
+    let end = (first + visible_count + overscan).min(total_items);
+    (start, end)
+}
+
+/// Compiles a declarative `UiNode` tree into a `DisplayList` + `SemanticsTree`.
+pub fn build_scene(
+    root: &UiNode,
+    width: f32,
+    height: f32,
+    theme: &Theme,
+    focused_key: Option<&str>,
+) -> DisplayList {
+    let mut dl = DisplayList {
+        width,
+        height,
+        commands: Vec::with_capacity(64),
+        hit_regions: Vec::with_capacity(32),
+        semantics: SemanticsTree::default(),
+        materialized_nodes: 0,
+    };
+
+    dl.commands.push(DrawCmd::FillRect {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        },
+        color: theme.bg,
+    });
+
+    dl.semantics.nodes.push(SemanticNode {
+        key: "window".to_string(),
+        role: SemanticRole::Window,
+        name: "NEXARY Application".to_string(),
+        value: None,
+        focusable: false,
+        focused: false,
+        enabled: true,
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        },
+        action_id: None,
+    });
+
+    let avail = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: height,
+    };
+    layout_node(root, avail, theme, focused_key, &mut dl);
+    dl
+}
+
+fn layout_node(
+    node: &UiNode,
+    avail: Rect,
+    theme: &Theme,
+    focused_key: Option<&str>,
+    dl: &mut DisplayList,
+) -> f32 {
+    dl.materialized_nodes += 1;
+    let scale = theme.font_scale.clamp(0.75, 2.5);
+    let is_focused = focused_key == Some(node.key.as_str());
+
+    match &node.kind {
+        UiNodeKind::Column {
+            gap,
+            padding,
+            children,
+        } => {
+            let mut y = avail.y + *padding;
+            let inner_w = (avail.w - 2.0 * *padding).max(0.0);
+            for (idx, child) in children.iter().enumerate() {
+                if idx > 0 {
+                    y += *gap;
+                }
+                let child_avail = Rect {
+                    x: avail.x + *padding,
+                    y,
+                    w: inner_w,
+                    h: (avail.y + avail.h - y).max(0.0),
+                };
+                y += layout_node(child, child_avail, theme, focused_key, dl);
+            }
+            (y + *padding) - avail.y
+        }
+        UiNodeKind::Row { gap, children } => {
+            if children.is_empty() {
+                return 0.0;
+            }
+            let n = children.len() as f32;
+            let item_w = ((avail.w - *gap * (n - 1.0)) / n).max(40.0);
+            let mut max_h = 0.0f32;
+            for (idx, child) in children.iter().enumerate() {
+                let visual_idx = match theme.direction {
+                    TextDirection::Ltr => idx,
+                    TextDirection::Rtl => children.len() - 1 - idx,
+                };
+                let cx = avail.x + (visual_idx as f32) * (item_w + *gap);
+                let child_avail = Rect {
+                    x: cx,
+                    y: avail.y,
+                    w: item_w,
+                    h: avail.h,
+                };
+                let ch = layout_node(child, child_avail, theme, focused_key, dl);
+                if ch > max_h {
+                    max_h = ch;
+                }
+            }
+            max_h
+        }
+        UiNodeKind::Heading { text } => {
+            let h = 28.0 * scale;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x,
+                y: rect.y + 4.0,
+                text: text.clone(),
+                color: theme.text,
+                scale: 2.0 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Heading,
+                name: text.clone(),
+                value: None,
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Text { text, muted } => {
+            let h = 20.0 * scale;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x,
+                y: rect.y + 4.0,
+                text: text.clone(),
+                color: if *muted { theme.muted_text } else { theme.text },
+                scale: 1.0 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Text,
+                name: text.clone(),
+                value: None,
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Button {
+            label,
+            action_id,
+            enabled,
+        } => {
+            // WCAG minimum touch target height >= 36px logical
+            let h = (38.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let bg = if *enabled {
+                theme.primary
+            } else {
+                theme.surface
+            };
+            let text_col = if theme.high_contrast && *enabled {
+                Color::rgb(0, 0, 0)
+            } else {
+                theme.text
+            };
+            dl.commands.push(DrawCmd::FillRect { rect, color: bg });
+            if is_focused {
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect,
+                    color: theme.focus_ring,
+                    thickness: 3.0,
+                });
+            } else {
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+            }
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 12.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: label.clone(),
+                color: text_col,
+                scale: 1.0 * scale,
+            });
+            if *enabled {
+                dl.hit_regions.push(HitRegion {
+                    key: node.key.clone(),
+                    rect,
+                    action_id: Some(action_id.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+            }
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Button,
+                name: label.clone(),
+                value: None,
+                focusable: *enabled,
+                focused: is_focused,
+                enabled: *enabled,
+                bounds: rect,
+                action_id: Some(action_id.clone()),
+            });
+            h
+        }
+        UiNodeKind::TextInput {
+            label,
+            value,
+            placeholder,
+            input_id,
+        } => {
+            let h = (40.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.5 } else { 1.0 },
+            });
+            let shown = if value.is_empty() {
+                placeholder.clone()
+            } else {
+                format!("{value}_")
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: shown,
+                color: if value.is_empty() {
+                    theme.muted_text
+                } else {
+                    theme.text
+                },
+                scale: 1.0 * scale,
+            });
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: None,
+                input_id: Some(input_id.clone()),
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::TextInput,
+                name: label.clone(),
+                value: Some(value.clone()),
+                focusable: true,
+                focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::VirtualList {
+            label,
+            total_items,
+            row_height,
+            scroll_offset,
+            viewport_height,
+            visible_start,
+            visible_rows,
+        } => {
+            let vp_h = viewport_height.min(avail.h.max(*row_height));
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: vp_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: format!("{label} ({total_items} items)"),
+                value: Some(format!("offset={scroll_offset:.0}")),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+
+            dl.commands.push(DrawCmd::PushClip { rect });
+            for (idx, row) in visible_rows.iter().enumerate() {
+                dl.materialized_nodes += 1;
+                let absolute_idx = *visible_start + idx;
+                let ry = rect.y + (absolute_idx as f32) * *row_height - *scroll_offset;
+                if ry + *row_height < rect.y || ry > rect.y + rect.h {
+                    continue;
+                }
+                let row_rect = Rect {
+                    x: rect.x + 2.0,
+                    y: ry,
+                    w: (rect.w - 4.0).max(0.0),
+                    h: (*row_height - 2.0).max(16.0),
+                };
+                let row_bg = if absolute_idx % 2 == 0 {
+                    theme.surface
+                } else {
+                    theme.bg
+                };
+                let row_focused = focused_key == Some(row.key.as_str());
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: row_bg,
+                });
+                if row_focused {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: theme.focus_ring,
+                        thickness: 2.0,
+                    });
+                }
+                dl.commands.push(DrawCmd::DrawText {
+                    x: row_rect.x + 8.0,
+                    y: row_rect.y + 6.0,
+                    text: row.primary_text.clone(),
+                    color: theme.text,
+                    scale: 1.0 * scale,
+                });
+                if !row.secondary_text.is_empty() {
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: row_rect.x + row_rect.w * 0.55,
+                        y: row_rect.y + 6.0,
+                        text: row.secondary_text.clone(),
+                        color: theme.muted_text,
+                        scale: 1.0 * scale,
+                    });
+                }
+                if let Some(act) = &row.action_id {
+                    dl.hit_regions.push(HitRegion {
+                        key: row.key.clone(),
+                        rect: row_rect,
+                        action_id: Some(act.clone()),
+                        input_id: None,
+                        focusable: true,
+                    });
+                }
+                dl.semantics.nodes.push(SemanticNode {
+                    key: row.key.clone(),
+                    role: SemanticRole::ListItem,
+                    name: row.primary_text.clone(),
+                    value: Some(row.secondary_text.clone()),
+                    focusable: row.action_id.is_some(),
+                    focused: row_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: row.action_id.clone(),
+                });
+            }
+            dl.commands.push(DrawCmd::PopClip);
+            vp_h
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_list_100k_only_materializes_visible_window() {
+        let total = 100_000usize;
+        let (start, end) = virtual_window(total, 28.0, 5600.0, 420.0, 2);
+        assert!(end - start <= 25);
+        let rows: Vec<VirtualRow> = (start..end)
+            .map(|i| VirtualRow {
+                key: format!("row-{i}"),
+                primary_text: format!("Item #{i}"),
+                secondary_text: "OK".to_string(),
+                action_id: Some(format!("select:{i}")),
+            })
+            .collect();
+        let tree = UiNode {
+            key: "root".to_string(),
+            kind: UiNodeKind::VirtualList {
+                label: "Items".to_string(),
+                total_items: total,
+                row_height: 28.0,
+                scroll_offset: 5600.0,
+                viewport_height: 420.0,
+                visible_start: start,
+                visible_rows: rows,
+            },
+        };
+        let dl = build_scene(&tree, 800.0, 600.0, &Theme::default(), None);
+        assert!(dl.materialized_nodes < 30);
+    }
+
+    #[test]
+    fn rtl_row_reverses_visual_x_order() {
+        let row = UiNode {
+            key: "r".to_string(),
+            kind: UiNodeKind::Row {
+                gap: 10.0,
+                children: vec![
+                    UiNode {
+                        key: "first".to_string(),
+                        kind: UiNodeKind::Button {
+                            label: "A".to_string(),
+                            action_id: "a".to_string(),
+                            enabled: true,
+                        },
+                    },
+                    UiNode {
+                        key: "second".to_string(),
+                        kind: UiNodeKind::Button {
+                            label: "B".to_string(),
+                            action_id: "b".to_string(),
+                            enabled: true,
+                        },
+                    },
+                ],
+            },
+        };
+        let mut theme = Theme::default();
+        theme.direction = TextDirection::Rtl;
+        let dl = build_scene(&row, 400.0, 100.0, &theme, None);
+        let first = dl.hit_regions.iter().find(|r| r.key == "first").expect("a");
+        let second = dl
+            .hit_regions
+            .iter()
+            .find(|r| r.key == "second")
+            .expect("b");
+        assert!(first.rect.x > second.rect.x);
+    }
+}

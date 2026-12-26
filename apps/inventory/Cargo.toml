@@ -1,0 +1,16 @@
+[package]
+name = "nexary-app-inventory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY reference offline-first Inventory app with SQLite, Shield capabilities, and Canvas UI (NX-013, NX-021)"
+
+[dependencies]
+nex-core = { workspace = true }
+nex-shield = { workspace = true }
+nex-ui-ir = { workspace = true }
+nex-ui = { workspace = true }
+nex-platform = { workspace = true }
+
+[lints]
+workspace = true

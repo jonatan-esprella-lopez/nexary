@@ -1,0 +1,16 @@
+[package]
+name = "nexary-app-counter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY reference desktop app: Counter + 100k Virtualized List + Accessibility (NX-010, NX-011)"
+
+[dependencies]
+nex-core = { workspace = true }
+nex-shield = { workspace = true }
+nex-ui-ir = { workspace = true }
+nex-ui = { workspace = true }
+nex-platform = { workspace = true }
+
+[lints]
+workspace = true

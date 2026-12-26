@@ -1,0 +1,10 @@
+// NEXARY reference app: counter logic (checked i64, pure function + io)
+fn step_counter(current: i64, delta: i64) -> i64 {
+    return current + delta;
+}
+
+let initial = 0;
+let after_inc = step_counter(initial, 1);
+let after_ten = step_counter(after_inc, 41);
+print("NEXARY Counter App");
+print(after_ten);
