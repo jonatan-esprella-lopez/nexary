@@ -1,0 +1,13 @@
+[package]
+name = "nex-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Shield WebAssembly plugin sandbox with SHA-256 verification, deny-by-default imports, fuel and memory quotas (NX-025, E08)"
+
+[dependencies]
+nex-shield = { workspace = true }
+wasmi = { workspace = true }
+
+[lints]
+workspace = true
