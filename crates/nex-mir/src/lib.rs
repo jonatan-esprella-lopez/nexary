@@ -1,12 +1,15 @@
 #![forbid(unsafe_code)]
 
 //! `nex-mir`: Lowering de HIR a MIR (CFG de bloques básicos), validación de ownership/moves/mutabilidad
-//! (`NX400`), constant folding seguro e intérprete de referencia para pruebas diferenciales.
+//! (`NX400`), optimizador algebraico acotado por fuel (`opt`) e intérprete de referencia.
+
+pub mod opt;
 
 use nex_sema::{
     FnId, HirExpr, HirExprKind, HirFn, HirProgram, HirStmt, HirStmtKind, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
+pub use opt::{optimize_hir, OptStats};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +21,7 @@ pub struct MirProgram {
     pub functions: Vec<MirFunction>,
     pub main_cfg: MirCfg,
     pub hir: HirProgram,
+    pub opt_stats: OptStats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,17 +81,15 @@ impl Value {
 }
 
 /// Lowers HIR -> MIR CFG, runs ownership/move/mutability checks (`NX400`),
-/// and performs safe constant folding on pure expressions.
+/// and performs fuel-bounded, trap-preserving optimization.
 pub fn lower_and_check(hir: &HirProgram) -> Result<MirProgram, Diagnostic> {
+    lower_and_check_with_fuel(hir, 256)
+}
+
+/// Lowers HIR -> MIR CFG with configurable optimization fuel (0 disables rewrites for differential testing).
+pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirProgram, Diagnostic> {
     let mut optimized_hir = hir.clone();
-    for f in &mut optimized_hir.functions {
-        for s in &mut f.body {
-            fold_stmt(s);
-        }
-    }
-    for s in &mut optimized_hir.main_stmts {
-        fold_stmt(s);
-    }
+    let opt_stats = optimize_hir(&mut optimized_hir, fuel);
 
     let mut functions = Vec::with_capacity(optimized_hir.functions.len());
     for f in &optimized_hir.functions {
@@ -104,6 +106,7 @@ pub fn lower_and_check(hir: &HirProgram) -> Result<MirProgram, Diagnostic> {
         functions,
         main_cfg,
         hir: optimized_hir,
+        opt_stats,
     })
 }
 
@@ -325,114 +328,6 @@ impl<'a> MoveState<'a> {
 enum UseMode {
     MoveOrCopy,
     BorrowRead,
-}
-
-/// Pure, overflow-safe constant folding (preserves exact overflow/div-by-zero traps).
-fn fold_stmt(stmt: &mut HirStmt) {
-    match &mut stmt.kind {
-        HirStmtKind::Let { expr, .. }
-        | HirStmtKind::Assign { expr, .. }
-        | HirStmtKind::Print(expr)
-        | HirStmtKind::Expr(expr) => fold_expr(expr),
-        HirStmtKind::If {
-            cond,
-            then_stmts,
-            else_stmts,
-        } => {
-            fold_expr(cond);
-            for s in then_stmts {
-                fold_stmt(s);
-            }
-            for s in else_stmts {
-                fold_stmt(s);
-            }
-        }
-        HirStmtKind::While { cond, body } => {
-            fold_expr(cond);
-            for s in body {
-                fold_stmt(s);
-            }
-        }
-        HirStmtKind::Return(Some(e)) => fold_expr(e),
-        HirStmtKind::Return(None) => {}
-    }
-}
-
-fn fold_expr(expr: &mut HirExpr) {
-    match &mut expr.kind {
-        HirExprKind::Unary { op, operand } => {
-            fold_expr(operand);
-            match (op, &operand.kind) {
-                (UnaryOp::Neg, HirExprKind::IntLit(v)) => {
-                    if let Some(neg) = v.checked_neg() {
-                        expr.kind = HirExprKind::IntLit(neg);
-                    }
-                }
-                (UnaryOp::Not, HirExprKind::BoolLit(b)) => {
-                    expr.kind = HirExprKind::BoolLit(!b);
-                }
-                _ => {}
-            }
-        }
-        HirExprKind::Binary { op, left, right } => {
-            fold_expr(left);
-            fold_expr(right);
-            match (&left.kind, &right.kind) {
-                (HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => match op {
-                    BinaryOp::Add => {
-                        if let Some(v) = a.checked_add(*b) {
-                            expr.kind = HirExprKind::IntLit(v);
-                        }
-                    }
-                    BinaryOp::Sub => {
-                        if let Some(v) = a.checked_sub(*b) {
-                            expr.kind = HirExprKind::IntLit(v);
-                        }
-                    }
-                    BinaryOp::Mul => {
-                        if let Some(v) = a.checked_mul(*b) {
-                            expr.kind = HirExprKind::IntLit(v);
-                        }
-                    }
-                    BinaryOp::Div => {
-                        if *b != 0 {
-                            if let Some(v) = a.checked_div(*b) {
-                                expr.kind = HirExprKind::IntLit(v);
-                            }
-                        }
-                    }
-                    BinaryOp::Rem => {
-                        if *b != 0 {
-                            if let Some(v) = a.checked_rem(*b) {
-                                expr.kind = HirExprKind::IntLit(v);
-                            }
-                        }
-                    }
-                    BinaryOp::Eq => expr.kind = HirExprKind::BoolLit(a == b),
-                    BinaryOp::Ne => expr.kind = HirExprKind::BoolLit(a != b),
-                    BinaryOp::Lt => expr.kind = HirExprKind::BoolLit(a < b),
-                    BinaryOp::Le => expr.kind = HirExprKind::BoolLit(a <= b),
-                    BinaryOp::Gt => expr.kind = HirExprKind::BoolLit(a > b),
-                    BinaryOp::Ge => expr.kind = HirExprKind::BoolLit(a >= b),
-                    _ => {}
-                },
-                (HirExprKind::BoolLit(a), HirExprKind::BoolLit(b)) => match op {
-                    BinaryOp::Eq => expr.kind = HirExprKind::BoolLit(a == b),
-                    BinaryOp::Ne => expr.kind = HirExprKind::BoolLit(a != b),
-                    BinaryOp::And => expr.kind = HirExprKind::BoolLit(*a && *b),
-                    BinaryOp::Or => expr.kind = HirExprKind::BoolLit(*a || *b),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        HirExprKind::Call { args, .. } => {
-            for a in args {
-                fold_expr(a);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Reference interpreter for differential testing against generated Rust binaries.
@@ -703,5 +598,40 @@ print(-7 / 3);
             let err = evaluate(&mir).expect_err("must trap");
             assert_eq!(err.code, "NX300");
         }
+    }
+
+    #[test]
+    fn optimizer_preserves_traps_and_differential_semantics() {
+        let src = r#"
+let x = 21;
+let y = ((x + 0) * 1 - 0) / 1;
+let z = y * 0;
+let f = !!true && (false || true);
+if false {
+    print("dead");
+} else {
+    print(y);
+    print(z);
+    print(f);
+}
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let unopt = lower_and_check_with_fuel(&hir, 0).expect("unopt");
+        let opt = lower_and_check_with_fuel(&hir, 256).expect("opt");
+        assert!(opt.opt_stats.rewrites_applied >= 5);
+        assert_eq!(opt.opt_stats.dead_branches_eliminated, 1);
+        assert_eq!(
+            evaluate(&unopt).expect("unopt eval"),
+            evaluate(&opt).expect("opt eval")
+        );
+
+        // Crucial safety invariant: 0 * (1 / 0) MUST NOT optimize away the division-by-zero trap!
+        let trap_src = "print(0 * (1 / 0));";
+        let trap_hir = analyze(&parse(trap_src).expect("parse")).expect("sema");
+        let trap_opt = lower_and_check_with_fuel(&trap_hir, 256).expect("mir");
+        assert_eq!(
+            evaluate(&trap_opt).expect_err("trap preserved").code,
+            "NX300"
+        );
     }
 }
