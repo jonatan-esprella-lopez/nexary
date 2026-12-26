@@ -1,0 +1,13 @@
+[package]
+name = "nex-sema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Forge semantic analysis: HIR, SymbolId, TypeId, EffectSet, capability & target validation"
+
+[dependencies]
+nex-syntax = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

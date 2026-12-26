@@ -1,0 +1,479 @@
+#![forbid(unsafe_code)]
+
+use crate::ast::*;
+use crate::diagnostic::{Diagnostic, Span};
+use crate::lexer::{lex_with_limits, LexLimits, Token, TokenKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseLimits {
+    pub lex: LexLimits,
+    pub max_depth: usize,
+    pub max_chain: usize,
+}
+
+impl Default for ParseLimits {
+    fn default() -> Self {
+        Self {
+            lex: LexLimits::default(),
+            max_depth: 48,
+            max_chain: 48,
+        }
+    }
+}
+
+pub fn parse(source: &str) -> Result<Program, Diagnostic> {
+    parse_with_limits(source, ParseLimits::default())
+}
+
+pub fn parse_with_limits(source: &str, limits: ParseLimits) -> Result<Program, Diagnostic> {
+    let tokens = lex_with_limits(source, limits.lex)?;
+    let mut parser = Parser {
+        tokens,
+        idx: 0,
+        limits,
+    };
+    parser.parse_program()
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    idx: usize,
+    limits: ParseLimits,
+}
+
+impl Parser {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.idx]
+    }
+
+    fn peek_next(&self) -> Option<&Token> {
+        self.tokens.get(self.idx + 1)
+    }
+
+    fn bump(&mut self) -> Token {
+        let tok = self.tokens[self.idx].clone();
+        if self.idx + 1 < self.tokens.len() {
+            self.idx += 1;
+        }
+        tok
+    }
+
+    fn expect(&mut self, expected: TokenKind, label: &str) -> Result<Token, Diagnostic> {
+        let tok = self.peek().clone();
+        if tok.kind == expected {
+            Ok(self.bump())
+        } else {
+            Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("se esperaba {label} en offset {}", tok.span.start),
+            ))
+        }
+    }
+
+    fn expect_ident(&mut self, label: &str) -> Result<(String, Span), Diagnostic> {
+        let tok = self.peek().clone();
+        match tok.kind {
+            TokenKind::Ident(name) => {
+                self.bump();
+                Ok((name, tok.span))
+            }
+            // Compatibility note with starter: allow `fn` as var name ONLY after `let`?
+            // No: RFC-001 reserves `fn` as a keyword, while starter didn't have `fn` in KEY.
+            _ => Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("se esperaba {label} en offset {}", tok.span.start),
+            )),
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<Program, Diagnostic> {
+        let mut capabilities = Vec::new();
+        let mut functions = Vec::new();
+        let mut statements = Vec::new();
+
+        while self.peek().kind != TokenKind::Eof {
+            match self.peek().kind {
+                TokenKind::Capability => capabilities.push(self.parse_capability()?),
+                TokenKind::Fn => functions.push(self.parse_fn(0)?),
+                _ => statements.push(self.parse_stmt(0)?),
+            }
+        }
+
+        Ok(Program {
+            capabilities,
+            functions,
+            statements,
+        })
+    }
+
+    fn parse_capability(&mut self) -> Result<CapabilityDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, name_span) = self.expect_ident("nombre de capacidad")?;
+        let semi = self.expect(TokenKind::Semi, "';'")?;
+        Ok(CapabilityDecl {
+            name,
+            span: kw.span.merge(name_span).merge(semi.span),
+        })
+    }
+
+    fn parse_fn(&mut self, depth: usize) -> Result<FnDecl, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima alcanzada",
+            ));
+        }
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de función")?;
+        self.expect(TokenKind::LParen, "'('")?;
+        let mut params = Vec::new();
+        if self.peek().kind != TokenKind::RParen {
+            loop {
+                let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
+                self.expect(TokenKind::Colon, "':'")?;
+                let (tname, tspan) = self.expect_ident("tipo de parámetro")?;
+                params.push(Param {
+                    name: pname,
+                    ty: TypeRef {
+                        name: tname,
+                        span: tspan,
+                    },
+                    span: pspan.merge(tspan),
+                });
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen, "')'")?;
+
+        let return_type = if self.peek().kind == TokenKind::Arrow {
+            self.bump();
+            let (tname, tspan) = self.expect_ident("tipo de retorno")?;
+            Some(TypeRef {
+                name: tname,
+                span: tspan,
+            })
+        } else {
+            None
+        };
+
+        let mut effects = Vec::new();
+        if self.peek().kind == TokenKind::Effects {
+            self.bump();
+            self.expect(TokenKind::LParen, "'('")?;
+            if self.peek().kind != TokenKind::RParen {
+                loop {
+                    let (eff, _) = self.expect_ident("nombre de efecto")?;
+                    effects.push(eff);
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(TokenKind::RParen, "')'")?;
+        }
+
+        let body = self.parse_block(depth + 1)?;
+        let span = kw.span.merge(body.span);
+        Ok(FnDecl {
+            name,
+            params,
+            return_type,
+            effects,
+            body,
+            span,
+        })
+    }
+
+    fn parse_block(&mut self, depth: usize) -> Result<Block, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima de bloques",
+            ));
+        }
+        let open = self.expect(TokenKind::LBrace, "'{'")?;
+        let mut statements = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            statements.push(self.parse_stmt(depth + 1)?);
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Block {
+            statements,
+            span: open.span.merge(close.span),
+        })
+    }
+
+    fn parse_stmt(&mut self, depth: usize) -> Result<Stmt, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima alcanzada",
+            ));
+        }
+
+        match self.peek().kind.clone() {
+            TokenKind::Let => {
+                let start = self.bump().span;
+                let mutable = if self.peek().kind == TokenKind::Mut {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
+                let (name, _) = self.expect_ident("identificador")?;
+                let ty = if self.peek().kind == TokenKind::Colon {
+                    self.bump();
+                    let (tname, tspan) = self.expect_ident("tipo")?;
+                    Some(TypeRef {
+                        name: tname,
+                        span: tspan,
+                    })
+                } else {
+                    None
+                };
+                self.expect(TokenKind::Assign, "'='")?;
+                let expr = self.parse_expr(0, depth + 1)?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Let {
+                        mutable,
+                        name,
+                        ty,
+                        expr,
+                    },
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::Print => {
+                let start = self.bump().span;
+                self.expect(TokenKind::LParen, "'('")?;
+                let expr = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::RParen, "')'")?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Print(expr),
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::If => {
+                let start = self.bump().span;
+                let cond = self.parse_expr(0, depth + 1)?;
+                let then_block = self.parse_block(depth + 1)?;
+                let mut end = then_block.span;
+                let else_block = if self.peek().kind == TokenKind::Else {
+                    self.bump();
+                    let eb = self.parse_block(depth + 1)?;
+                    end = eb.span;
+                    Some(eb)
+                } else {
+                    None
+                };
+                Ok(Stmt {
+                    kind: StmtKind::If {
+                        cond,
+                        then_block,
+                        else_block,
+                    },
+                    span: start.merge(end),
+                })
+            }
+            TokenKind::While => {
+                let start = self.bump().span;
+                let cond = self.parse_expr(0, depth + 1)?;
+                let body = self.parse_block(depth + 1)?;
+                let span = start.merge(body.span);
+                Ok(Stmt {
+                    kind: StmtKind::While { cond, body },
+                    span,
+                })
+            }
+            TokenKind::Return => {
+                let start = self.bump().span;
+                let expr = if self.peek().kind == TokenKind::Semi {
+                    None
+                } else {
+                    Some(self.parse_expr(0, depth + 1)?)
+                };
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Return(expr),
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::Ident(name)
+                if self
+                    .peek_next()
+                    .is_some_and(|t| t.kind == TokenKind::Assign) =>
+            {
+                let start = self.bump().span;
+                self.bump(); // '='
+                let expr = self.parse_expr(0, depth + 1)?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Assign { name, expr },
+                    span: start.merge(semi.span),
+                })
+            }
+            _ => {
+                let expr = self.parse_expr(0, depth + 1)?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                let span = expr.span.merge(semi.span);
+                Ok(Stmt {
+                    kind: StmtKind::Expr(expr),
+                    span,
+                })
+            }
+        }
+    }
+
+    fn parse_expr(&mut self, min_prec: u8, depth: usize) -> Result<Expr, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima de expresión",
+            ));
+        }
+
+        let tok = self.bump();
+        let mut lhs = match tok.kind {
+            TokenKind::Int(raw) => Expr {
+                kind: ExprKind::IntLit(raw),
+                span: tok.span,
+            },
+            TokenKind::True => Expr {
+                kind: ExprKind::BoolLit(true),
+                span: tok.span,
+            },
+            TokenKind::False => Expr {
+                kind: ExprKind::BoolLit(false),
+                span: tok.span,
+            },
+            TokenKind::String(s) => Expr {
+                kind: ExprKind::StringLit(s),
+                span: tok.span,
+            },
+            TokenKind::Ident(name) => {
+                if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let mut args = Vec::new();
+                    if self.peek().kind != TokenKind::RParen {
+                        loop {
+                            args.push(self.parse_expr(0, depth + 1)?);
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    Expr {
+                        kind: ExprKind::Call { callee: name, args },
+                        span: tok.span.merge(close.span),
+                    }
+                } else {
+                    Expr {
+                        kind: ExprKind::Ident(name),
+                        span: tok.span,
+                    }
+                }
+            }
+            TokenKind::LParen => {
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: inner.kind,
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::Minus => {
+                let operand = self.parse_expr(60, depth + 1)?;
+                let span = tok.span.merge(operand.span);
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            TokenKind::Bang => {
+                let operand = self.parse_expr(60, depth + 1)?;
+                let span = tok.span.merge(operand.span);
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::Not,
+                        operand: Box::new(operand),
+                    },
+                    span,
+                }
+            }
+            _ => {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    tok.span,
+                    format!("expresión inválida en offset {}", tok.span.start),
+                ));
+            }
+        };
+
+        let mut chain = 0usize;
+        while let Some((op, prec)) = binary_op_prec(&self.peek().kind) {
+            if prec < min_prec {
+                break;
+            }
+            chain += 1;
+            if chain > self.limits.max_chain {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "expresión demasiado larga",
+                ));
+            }
+            self.bump();
+            let rhs = self.parse_expr(prec + 1, depth + 1)?;
+            let span = lhs.span.merge(rhs.span);
+            lhs = Expr {
+                kind: ExprKind::Binary {
+                    op,
+                    left: Box::new(lhs),
+                    right: Box::new(rhs),
+                },
+                span,
+            };
+        }
+
+        Ok(lhs)
+    }
+}
+
+fn binary_op_prec(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
+    match kind {
+        TokenKind::OrOr => Some((BinaryOp::Or, 10)),
+        TokenKind::AndAnd => Some((BinaryOp::And, 20)),
+        TokenKind::EqEq => Some((BinaryOp::Eq, 30)),
+        TokenKind::NotEq => Some((BinaryOp::Ne, 30)),
+        TokenKind::Lt => Some((BinaryOp::Lt, 35)),
+        TokenKind::LtEq => Some((BinaryOp::Le, 35)),
+        TokenKind::Gt => Some((BinaryOp::Gt, 35)),
+        TokenKind::GtEq => Some((BinaryOp::Ge, 35)),
+        TokenKind::Plus => Some((BinaryOp::Add, 40)),
+        TokenKind::Minus => Some((BinaryOp::Sub, 40)),
+        TokenKind::Star => Some((BinaryOp::Mul, 50)),
+        TokenKind::Slash => Some((BinaryOp::Div, 50)),
+        TokenKind::Percent => Some((BinaryOp::Rem, 50)),
+        _ => None,
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "nex-mir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Forge MIR CFG, ownership/move checker (NX400), safe constant folding, and reference evaluator"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

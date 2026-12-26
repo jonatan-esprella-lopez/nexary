@@ -1,0 +1,16 @@
+#![forbid(unsafe_code)]
+
+//! `nex-syntax`: Lexer UTF-8 con spans/límites, parser Pratt, AST y formateador de NEXARY.
+//! Cumple NX-003, NX-004 y RFC-001 (límites anti-DoS, diagnósticos estructurados NX100/NX200).
+
+pub mod ast;
+pub mod diagnostic;
+pub mod fmt;
+pub mod lexer;
+pub mod parser;
+
+pub use ast::*;
+pub use diagnostic::{Diagnostic, Severity, Span};
+pub use fmt::format_program;
+pub use lexer::{lex, LexLimits, Token, TokenKind};
+pub use parser::{parse, parse_with_limits, ParseLimits};
