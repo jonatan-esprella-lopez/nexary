@@ -806,6 +806,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nex-ffi"
+version = "0.1.0"
+dependencies = [
+ "nex-core",
+]
+
+[[package]]
 name = "nex-lsp"
 version = "0.1.0"
 dependencies = [

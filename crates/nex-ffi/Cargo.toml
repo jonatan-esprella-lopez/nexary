@@ -1,0 +1,23 @@
+[package]
+name = "nex-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY audited C ABI v1 FFI boundary crate (NX-017, isolated TCB)"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+nex-core = { workspace = true }
+
+# Isolated FFI boundary crate: unsafe allowed ONLY inside audited blocks with SAFETY comments
+# and strict unsafe_op_in_unsafe_fn enforcement (estandares/01_seguridad.md).
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"

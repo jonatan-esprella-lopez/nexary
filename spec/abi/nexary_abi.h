@@ -52,13 +52,17 @@ typedef struct NexHandle {
     uint32_t generation;
 } NexHandle;
 
-/* Query runtime ABI version */
+/* Query and validate runtime ABI version */
 NexAbiVersion nex_abi_version(void);
+NexStatus nex_abi_check_compatible(NexAbiVersion caller);
 
-/* Free buffers allocated by NEXARY runtime (idempotent on null ptr) */
+/* Allocate/free owned buffers across FFI (idempotent on null ptr) */
+NexStatus nex_buffer_alloc_copy(NexByteSlice input, NexOwnedBuffer *out_buf);
 void nex_buffer_free(NexOwnedBuffer buf);
 
-/* Close an opaque handle (safe against double-close; returns NEX_STATUS_INVALID_ARG on second close) */
+/* Create, inspect, and close opaque generational handles (safe against double-close) */
+NexStatus nex_handle_create(NexByteSlice input, NexHandle *out_handle);
+NexStatus nex_handle_read_len(NexHandle handle, size_t *out_len);
 NexStatus nex_handle_close(NexHandle handle);
 
 #ifdef __cplusplus
