@@ -779,6 +779,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nex-lsp"
+version = "0.1.0"
+dependencies = [
+ "nex-mir",
+ "nex-sema",
+ "nex-syntax",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nex-mir"
 version = "0.1.0"
 dependencies = [

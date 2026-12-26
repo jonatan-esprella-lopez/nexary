@@ -12,6 +12,7 @@ members = [
     "crates/nex-platform",
     "crates/nex-bench",
     "crates/nex-cli",
+    "crates/nex-lsp",
     "apps/counter",
     "apps/inventory",
 ]

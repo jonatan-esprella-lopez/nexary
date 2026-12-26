@@ -1,0 +1,20 @@
+[package]
+name = "nex-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Language Server Protocol (LSP) server: live diagnostics, hover, completion, definition, formatting (NX-023)"
+
+[[bin]]
+name = "nexary-lsp"
+path = "src/main.rs"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
