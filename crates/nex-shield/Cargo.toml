@@ -1,0 +1,15 @@
+[package]
+name = "nex-shield"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Shield capability manifest validator, deny-by-default broker, grants, SBOM and provenance"
+
+[dependencies]
+nex-sema = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

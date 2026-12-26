@@ -1,0 +1,14 @@
+[package]
+name = "nex-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Platform traits, lifecycle state machine, and Windows/Linux desktop adapters"
+
+[dependencies]
+nex-core = { workspace = true }
+nex-shield = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true
