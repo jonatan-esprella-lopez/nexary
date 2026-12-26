@@ -18,9 +18,12 @@
 | NX-014 | P1 | Security | Completado | `crates/nex-shield/src/lib.rs` (manifest v1, deny-by-default, `FileGrant`/`NetworkGrant` revocables, anti path-traversal) |
 | NX-015 | P1 | Platform | Contrato listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/README.md` (requiere dispositivo Android + NDK para build físico) |
 | NX-016 | P1 | UI | Completado (base) | `SemanticsTree`, navegación teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste en `nex-ui-ir`/`nex-ui` |
-| NX-017 | P1 | FFI | Completado | `spec/abi/nexary_abi.h` + `crates/nex-core/src/abi.rs` (ABI C v1 versionada, `HandleTable` contra double-close/UAF) |
+| NX-017 | P1 | FFI | Completado | `spec/abi/nexary_abi.h`, `crates/nex-core/src/abi.rs` y `crates/nex-ffi` (`cdylib` auditado con `catch_unwind`, `SAFETY:` y tests de frontera) |
 | NX-018 | P1 | Security | Completado | `nexary package` genera CycloneDX 1.5 SBOM + SLSA v1 provenance + SHA-256 en `dist/` |
 | NX-019/020 | P1 | Platform | Contrato listo | `platforms/apple/README.md` (requiere host macOS/Xcode físico para firma y pruebas Apple) |
 | NX-021 | P1 | SDK | Completado (desktop) | `apps/inventory` (SQLite offline + búsqueda paginada + UI virtualizada + manifest Shield) |
-| NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, validación moves/mutabilidad `NX400`, constant folding seguro) |
+| NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, validación moves/mutabilidad `NX400`, vistas puras `FR-03`) |
+| NX-023 | P2 | Tooling | Completado | `crates/nex-lsp` (`nexary-lsp`: JSON-RPC 2.0 stdio, diagnósticos en vivo, hover, completion, go-to-definition, formatting) |
+| NX-025 | P2 | Security | Completado | `crates/nex-sandbox` (`wasmi 2.0`: SHA-256, allowlist de imports, fuel metering, `ResourceLimiter`, pruebas E08) |
+| NX-028 | P2 | Research | Completado (base E06) | `crates/nex-mir/src/opt.rs` (optimizador algebraico acotado por fuel y preservación de traps con pruebas diferenciales) |
 | NX-029 | P2 | Research | Spike listo | `HyperionCodec` en `crates/nex-bench/src/lib.rs` (checksum SHA-256 + protección contra bombas de descompresión, B10) |
