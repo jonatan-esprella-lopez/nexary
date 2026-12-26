@@ -1,0 +1,1042 @@
+#![forbid(unsafe_code)]
+
+//! `nexary` CLI (`docs/03_herramientas_producto.md`, NX-007).
+//! Exit codes: 0 = ok, 1 = user/validation error, 2 = internal error.
+
+use nex_bench::{run_suite, samples_to_csv};
+use nex_codegen_rust::emit_rust;
+use nex_mir::{evaluate, lower_and_check, MirProgram};
+use nex_platform::TargetOs;
+use nex_sema::{analyze_with_policy, CompilePolicy};
+use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
+use nex_syntax::{format_program, parse, Diagnostic};
+use serde::Serialize;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+#[derive(Debug, Serialize)]
+struct JsonResult<T: Serialize> {
+    ok: bool,
+    command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<T>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+
+    let json_mode = args.iter().any(|a| a == "--json");
+    let cmd = args[0].as_str();
+    let rest = &args[1..];
+
+    let code = match cmd {
+        "new" => cmd_new(rest, json_mode),
+        "check" => cmd_check(rest, json_mode),
+        "build" => cmd_build(rest, json_mode),
+        "run" => cmd_run(rest, json_mode),
+        "test" => cmd_test(rest, json_mode),
+        "fmt" => cmd_fmt(rest, json_mode),
+        "doctor" => cmd_doctor(json_mode),
+        "bench" => cmd_bench(rest, json_mode),
+        "audit" => cmd_audit(rest, json_mode),
+        "verify" => cmd_verify(rest, json_mode),
+        "package" => cmd_package(rest, json_mode),
+        _ => {
+            emit_err(
+                cmd,
+                json_mode,
+                vec![],
+                format!("subcomando desconocido: '{cmd}'"),
+            );
+            1
+        }
+    };
+
+    ExitCode::from(code)
+}
+
+fn print_help() {
+    println!(
+        "nexary 0.1.0 — NEXARY Platform CLI\n\
+         \n\
+         USO:\n\
+           nexary new <dir> [--template counter|inventory] [--json]\n\
+           nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build <file.nex> [-o out.rs] [--compile] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary run <file.nex> [--eval|--native] [--manifest manifest.json]\n\
+           nexary test [conformance_dir] [--json]\n\
+           nexary fmt <file.nex> [--check]\n\
+           nexary doctor [--json]\n\
+           nexary bench [--output samples.csv] [--reps 30] [--json]\n\
+           nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
+           nexary verify [--conformance dir] [--json]\n\
+           nexary package <app_dir> [--out dist] [--target windows] [--json]\n"
+    );
+}
+
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].as_str())
+}
+
+fn first_positional(args: &[String]) -> Option<&str> {
+    let mut skip_next = false;
+    for a in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(
+            a.as_str(),
+            "--template"
+                | "--manifest"
+                | "--target"
+                | "-o"
+                | "--output"
+                | "--reps"
+                | "--workspace"
+                | "--conformance"
+                | "--out"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            return Some(a.as_str());
+        }
+    }
+    None
+}
+
+fn emit_ok<T: Serialize>(cmd: &str, json_mode: bool, data: T, human: &str) {
+    if json_mode {
+        let payload = JsonResult {
+            ok: true,
+            command: cmd.to_string(),
+            data: Some(data),
+            diagnostics: Vec::new(),
+            error: None,
+        };
+        if let Ok(s) = serde_json::to_string_pretty(&payload) {
+            println!("{s}");
+        }
+    } else if !human.is_empty() {
+        println!("{human}");
+    }
+}
+
+fn emit_err(cmd: &str, json_mode: bool, diags: Vec<Diagnostic>, msg: String) {
+    if json_mode {
+        let payload: JsonResult<()> = JsonResult {
+            ok: false,
+            command: cmd.to_string(),
+            data: None,
+            diagnostics: diags,
+            error: Some(msg),
+        };
+        if let Ok(s) = serde_json::to_string_pretty(&payload) {
+            println!("{s}");
+        }
+    } else {
+        for d in &diags {
+            eprintln!("{d}");
+        }
+        if diags.is_empty() {
+            eprintln!("error: {msg}");
+        }
+    }
+}
+
+fn load_policy(args: &[String]) -> Result<CompilePolicy, String> {
+    let target = flag_value(args, "--target").map(|s| s.to_string());
+    if let Some(mpath) = flag_value(args, "--manifest") {
+        let raw = fs::read_to_string(mpath).map_err(|e| format!("no se pudo leer {mpath}: {e}"))?;
+        let manifest = AppManifest::parse_json(&raw).map_err(|e| e.to_string())?;
+        Ok(manifest.to_compile_policy(target))
+    } else {
+        Ok(CompilePolicy {
+            target,
+            ..Default::default()
+        })
+    }
+}
+
+fn compile_file(
+    path: &Path,
+    policy: &CompilePolicy,
+) -> Result<MirProgram, (Vec<Diagnostic>, String)> {
+    let src = fs::read_to_string(path)
+        .map_err(|e| (vec![], format!("no se pudo leer '{}': {e}", path.display())))?;
+    let ast = parse(&src).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    Ok(mir)
+}
+
+fn cmd_new(args: &[String], json_mode: bool) -> u8 {
+    let Some(dir) = first_positional(args) else {
+        emit_err(
+            "new",
+            json_mode,
+            vec![],
+            "especifica directorio de destino".to_string(),
+        );
+        return 1;
+    };
+    let template = flag_value(args, "--template").unwrap_or("counter");
+    let root = PathBuf::from(dir);
+    if let Err(e) = fs::create_dir_all(root.join("src")) {
+        emit_err("new", json_mode, vec![], e.to_string());
+        return 2;
+    }
+
+    let (nex_src, manifest_json) = match template {
+        "inventory" => (
+            "// NEXARY inventory template\nfn total_cents(qty: i64, unit_cents: i64) -> i64 {\n    return qty * unit_cents;\n}\nlet total = total_cents(12, 450);\nprint(\"Inventory total cents:\");\nprint(total);\n",
+            r#"{
+  "schema_version": 1,
+  "application": {"id": "org.example.nexary.inventory", "version": "0.1.0"},
+  "targets": ["windows", "linux"],
+  "capabilities": {
+    "filesystem": {"scope": "app_data"},
+    "network": {"allowed_hosts": ["api.example.com"], "https_only": true},
+    "camera": false,
+    "microphone": false,
+    "location": false
+  },
+  "plugins": {"default_policy": "deny", "allow": []},
+  "resources": {"cache_budget_bytes": 16777216}
+}
+"#,
+        ),
+        _ => (
+            "// NEXARY counter template\nlet initial = 40;\nlet count = initial + 2;\nprint(\"Nexary\");\nprint(count);\nprint(true);\n",
+            r#"{
+  "schema_version": 1,
+  "application": {"id": "org.example.nexary.counter", "version": "0.1.0"},
+  "targets": ["windows", "linux"],
+  "capabilities": {
+    "camera": false,
+    "microphone": false,
+    "location": false
+  },
+  "plugins": {"default_policy": "deny", "allow": []},
+  "resources": {"cache_budget_bytes": 8388608}
+}
+"#,
+        ),
+    };
+
+    if let Err(e) = fs::write(root.join("src/main.nex"), nex_src) {
+        emit_err("new", json_mode, vec![], e.to_string());
+        return 2;
+    }
+    if let Err(e) = fs::write(root.join("manifest.json"), manifest_json) {
+        emit_err("new", json_mode, vec![], e.to_string());
+        return 2;
+    }
+
+    #[derive(Serialize)]
+    struct NewOut {
+        directory: String,
+        template: String,
+    }
+    emit_ok(
+        "new",
+        json_mode,
+        NewOut {
+            directory: root.display().to_string(),
+            template: template.to_string(),
+        },
+        &format!("Proyecto NEXARY ({template}) creado en {}", root.display()),
+    );
+    0
+}
+
+fn cmd_check(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "check",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("check", json_mode, vec![], e);
+            return 1;
+        }
+    };
+    match compile_file(Path::new(file), &policy) {
+        Ok(mir) => {
+            #[derive(Serialize)]
+            struct CheckOut {
+                file: String,
+                functions: usize,
+                symbols: usize,
+                effects: Vec<String>,
+            }
+            let effects: Vec<String> = mir
+                .hir
+                .inferred_effects
+                .effects
+                .iter()
+                .map(|e| e.as_str().to_string())
+                .collect();
+            emit_ok(
+                "check",
+                json_mode,
+                CheckOut {
+                    file: file.to_string(),
+                    functions: mir.functions.len(),
+                    symbols: mir.hir.symbols.len(),
+                    effects: effects.clone(),
+                },
+                &format!("OK: {file} (effects: [{}])", effects.join(", ")),
+            );
+            0
+        }
+        Err((diags, msg)) => {
+            emit_err("check", json_mode, diags, msg);
+            1
+        }
+    }
+}
+
+fn cmd_build(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "build",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("build", json_mode, vec![], e);
+            return 1;
+        }
+    };
+    let mir = match compile_file(Path::new(file), &policy) {
+        Ok(m) => m,
+        Err((diags, msg)) => {
+            emit_err("build", json_mode, diags, msg);
+            return 1;
+        }
+    };
+
+    let rust_code = emit_rust(&mir);
+    let rust_sha256 = sha256_hex(rust_code.as_bytes());
+    let out_rs = flag_value(args, "-o")
+        .or_else(|| flag_value(args, "--output"))
+        .map(PathBuf::from);
+    let do_compile = args.iter().any(|a| a == "--compile");
+
+    let written_rs = if let Some(ref p) = out_rs {
+        if let Err(e) = fs::write(p, &rust_code) {
+            emit_err("build", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        Some(p.clone())
+    } else if do_compile {
+        let p = Path::new(file).with_extension("generated.rs");
+        if let Err(e) = fs::write(&p, &rust_code) {
+            emit_err("build", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        Some(p)
+    } else {
+        None
+    };
+
+    let mut binary_path = None;
+    if do_compile {
+        if let Some(ref rs_path) = written_rs {
+            let bin = rs_path.with_extension(if cfg!(windows) { "exe" } else { "out" });
+            let status = Command::new("rustc")
+                .args(["--edition=2021", "-C", "opt-level=2"])
+                .arg(rs_path)
+                .arg("-o")
+                .arg(&bin)
+                .status();
+            match status {
+                Ok(s) if s.success() => binary_path = Some(bin.display().to_string()),
+                Ok(s) => {
+                    emit_err(
+                        "build",
+                        json_mode,
+                        vec![],
+                        format!("rustc falló con estado {s}"),
+                    );
+                    return 2;
+                }
+                Err(e) => {
+                    emit_err(
+                        "build",
+                        json_mode,
+                        vec![],
+                        format!("no se pudo ejecutar rustc: {e}"),
+                    );
+                    return 2;
+                }
+            }
+        }
+    }
+
+    #[derive(Serialize)]
+    struct BuildOut {
+        source: String,
+        rust_output: Option<String>,
+        binary_output: Option<String>,
+        rust_sha256: String,
+    }
+    let human = if written_rs.is_none() && !json_mode {
+        rust_code
+    } else {
+        format!(
+            "Built {file} -> rs={:?}, bin={:?} (sha256={})",
+            written_rs.as_ref().map(|p| p.display().to_string()),
+            binary_path,
+            &rust_sha256[..16]
+        )
+    };
+    emit_ok(
+        "build",
+        json_mode,
+        BuildOut {
+            source: file.to_string(),
+            rust_output: written_rs.map(|p| p.display().to_string()),
+            binary_output: binary_path,
+            rust_sha256,
+        },
+        &human,
+    );
+    0
+}
+
+fn cmd_run(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "run",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("run", json_mode, vec![], e);
+            return 1;
+        }
+    };
+    let mir = match compile_file(Path::new(file), &policy) {
+        Ok(m) => m,
+        Err((diags, msg)) => {
+            emit_err("run", json_mode, diags, msg);
+            return 1;
+        }
+    };
+
+    let native_mode = args.iter().any(|a| a == "--native");
+    if native_mode {
+        let rust_code = emit_rust(&mir);
+        let tmp_dir = env::temp_dir().join("nexary_run");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let rs_file = tmp_dir.join("prog.rs");
+        let bin_file = tmp_dir.join(if cfg!(windows) { "prog.exe" } else { "prog" });
+        if let Err(e) = fs::write(&rs_file, &rust_code) {
+            emit_err("run", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        let compile = Command::new("rustc")
+            .args(["--edition=2021"])
+            .arg(&rs_file)
+            .arg("-o")
+            .arg(&bin_file)
+            .output();
+        match compile {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                emit_err(
+                    "run",
+                    json_mode,
+                    vec![],
+                    String::from_utf8_lossy(&o.stderr).to_string(),
+                );
+                return 2;
+            }
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e.to_string());
+                return 2;
+            }
+        }
+        match Command::new(&bin_file).output() {
+            Ok(o) if o.status.success() => {
+                let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+                let lines: Vec<String> = stdout.lines().map(|s| s.to_string()).collect();
+                emit_ok("run", json_mode, lines, stdout.trim_end());
+                0
+            }
+            Ok(o) => {
+                emit_err(
+                    "run",
+                    json_mode,
+                    vec![],
+                    format!(
+                        "fallo en ejecución nativa: {}",
+                        String::from_utf8_lossy(&o.stderr)
+                    ),
+                );
+                1
+            }
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e.to_string());
+                2
+            }
+        }
+    } else {
+        match evaluate(&mir) {
+            Ok(lines) => {
+                let human = lines.join("\n");
+                emit_ok("run", json_mode, lines, &human);
+                0
+            }
+            Err(d) => {
+                emit_err("run", json_mode, vec![d.clone()], d.to_string());
+                1
+            }
+        }
+    }
+}
+
+fn cmd_fmt(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "fmt",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let check_only = args.iter().any(|a| a == "--check");
+    let src = match fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_err("fmt", json_mode, vec![], e.to_string());
+            return 1;
+        }
+    };
+    let ast = match parse(&src) {
+        Ok(a) => a,
+        Err(d) => {
+            emit_err("fmt", json_mode, vec![d.clone()], d.to_string());
+            return 1;
+        }
+    };
+    let formatted = format_program(&ast);
+    if check_only {
+        if src == formatted {
+            emit_ok("fmt", json_mode, true, &format!("OK: {file} formateado"));
+            0
+        } else {
+            emit_err(
+                "fmt",
+                json_mode,
+                vec![],
+                format!("{file} requiere formateo"),
+            );
+            1
+        }
+    } else {
+        if let Err(e) = fs::write(file, &formatted) {
+            emit_err("fmt", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        emit_ok("fmt", json_mode, file, &format!("Formateado: {file}"));
+        0
+    }
+}
+
+fn probe_cmd(bin: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(bin).args(args).output().ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        None
+    }
+}
+
+fn cmd_doctor(json_mode: bool) -> u8 {
+    #[derive(Serialize)]
+    struct DoctorReport {
+        host_os: TargetOs,
+        rustc: Option<String>,
+        cargo: Option<String>,
+        python: Option<String>,
+        git: Option<String>,
+        installed_rust_targets: Vec<String>,
+        license_policy: String,
+        auto_install: bool,
+    }
+
+    let targets = probe_cmd("rustup", &["target", "list", "--installed"])
+        .map(|s| s.lines().map(|l| l.trim().to_string()).collect())
+        .unwrap_or_default();
+
+    let report = DoctorReport {
+        host_os: TargetOs::current_host(),
+        rustc: probe_cmd("rustc", &["--version"]),
+        cargo: probe_cmd("cargo", &["--version"]),
+        python: probe_cmd("python", &["--version"]),
+        git: probe_cmd("git", &["--version"]),
+        installed_rust_targets: targets,
+        license_policy: "MIT OR Apache-2.0 (deny GPL in core)".to_string(),
+        auto_install: false,
+    };
+
+    let human = format!(
+        "NEXARY Doctor (host={:?}, auto_install=false)\n  rustc: {:?}\n  cargo: {:?}\n  python: {:?}\n  git: {:?}\n  targets: {:?}\n  policy: {}",
+        report.host_os,
+        report.rustc,
+        report.cargo,
+        report.python,
+        report.git,
+        report.installed_rust_targets,
+        report.license_policy
+    );
+    emit_ok("doctor", json_mode, report, &human);
+    0
+}
+
+fn cmd_bench(args: &[String], json_mode: bool) -> u8 {
+    let reps: usize = flag_value(args, "--reps")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let output_path = flag_value(args, "--output").or_else(|| flag_value(args, "-o"));
+    let target = format!("{}-{}", env::consts::ARCH, env::consts::OS);
+    let commit = probe_cmd("git", &["rev-parse", "--short", "HEAD"])
+        .unwrap_or_else(|| "local-dev".to_string());
+    let device = format!("{}-host", env::consts::OS);
+
+    let samples = run_suite(&commit, &target, &device, reps);
+    let csv = samples_to_csv(&samples);
+
+    if let Some(p) = output_path {
+        if let Err(e) = fs::write(p, &csv) {
+            emit_err("bench", json_mode, vec![], e.to_string());
+            return 2;
+        }
+    }
+
+    #[derive(Serialize)]
+    struct BenchSummary {
+        samples_count: usize,
+        reps: usize,
+        output_file: Option<String>,
+    }
+    let summary = BenchSummary {
+        samples_count: samples.len(),
+        reps,
+        output_file: output_path.map(|s| s.to_string()),
+    };
+    let human = match output_path {
+        Some(p) => format!(
+            "Benchmark completado: {} muestras guardadas en {p}",
+            samples.len()
+        ),
+        None => csv,
+    };
+    emit_ok("bench", json_mode, summary, &human);
+    0
+}
+
+fn cmd_audit(args: &[String], json_mode: bool) -> u8 {
+    let ws = PathBuf::from(flag_value(args, "--workspace").unwrap_or("."));
+    let mut findings: Vec<String> = Vec::new();
+
+    if !ws.join("Cargo.lock").exists() {
+        findings.push("falta Cargo.lock para builds reproducibles (--locked)".to_string());
+    }
+    if !ws.join("SECURITY.md").exists() {
+        findings.push("falta SECURITY.md".to_string());
+    }
+    if !ws.join("deny.toml").exists() {
+        findings.push("falta deny.toml (política de licencias/supply-chain)".to_string());
+    }
+
+    if let Some(mpath) = flag_value(args, "--manifest") {
+        match fs::read_to_string(mpath) {
+            Ok(raw) => {
+                if let Err(e) = AppManifest::parse_json(&raw) {
+                    findings.push(format!("manifest inválido ({mpath}): {e}"));
+                }
+            }
+            Err(e) => findings.push(format!("no se pudo leer {mpath}: {e}")),
+        }
+    }
+
+    #[derive(Serialize)]
+    struct AuditOut {
+        workspace: String,
+        passed: bool,
+        findings: Vec<String>,
+    }
+
+    let passed = findings.is_empty();
+    let out = AuditOut {
+        workspace: ws.display().to_string(),
+        passed,
+        findings: findings.clone(),
+    };
+    if passed {
+        emit_ok(
+            "audit",
+            json_mode,
+            out,
+            "AUDIT OK: sin hallazgos bloqueantes",
+        );
+        0
+    } else {
+        let joined = findings.join("; ");
+        emit_err(
+            "audit",
+            json_mode,
+            vec![],
+            format!("AUDIT FAILED: {joined}"),
+        );
+        1
+    }
+}
+
+fn run_conformance_suite(dir: &Path, differential: bool) -> Result<(usize, usize), String> {
+    let pos_dir = dir.join("positive");
+    let neg_dir = dir.join("negative");
+    let mut pos_passed = 0usize;
+    let mut neg_passed = 0usize;
+
+    if pos_dir.exists() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(&pos_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "nex"))
+            .collect();
+        entries.sort();
+
+        let tmp = env::temp_dir().join("nexary_verify_diff");
+        let _ = fs::create_dir_all(&tmp);
+
+        for nex_path in entries {
+            let mir = compile_file(&nex_path, &CompilePolicy::default())
+                .map_err(|(_, msg)| format!("{}: {msg}", nex_path.display()))?;
+            let eval_out =
+                evaluate(&mir).map_err(|d| format!("{}: fallo eval {d}", nex_path.display()))?;
+
+            let expected_path = nex_path.with_extension("expected.txt");
+            if expected_path.exists() {
+                let expected: Vec<String> = fs::read_to_string(&expected_path)
+                    .map_err(|e| e.to_string())?
+                    .lines()
+                    .map(|l| l.to_string())
+                    .collect();
+                if eval_out != expected {
+                    return Err(format!(
+                        "{}: salida eval {:?} != esperada {:?}",
+                        nex_path.display(),
+                        eval_out,
+                        expected
+                    ));
+                }
+            }
+
+            if differential {
+                let rs_code = emit_rust(&mir);
+                let rs_path = tmp.join("case.rs");
+                let bin_path = tmp.join(if cfg!(windows) { "case.exe" } else { "case" });
+                fs::write(&rs_path, &rs_code).map_err(|e| e.to_string())?;
+                let c = Command::new("rustc")
+                    .args(["--edition=2021"])
+                    .arg(&rs_path)
+                    .arg("-o")
+                    .arg(&bin_path)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !c.status.success() {
+                    return Err(format!(
+                        "rustc falló en {}: {}",
+                        nex_path.display(),
+                        String::from_utf8_lossy(&c.stderr)
+                    ));
+                }
+                let run = Command::new(&bin_path)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !run.status.success() {
+                    return Err(format!("binario nativo falló en {}", nex_path.display()));
+                }
+                let native_out: Vec<String> = String::from_utf8_lossy(&run.stdout)
+                    .lines()
+                    .map(|l| l.to_string())
+                    .collect();
+                if native_out != eval_out {
+                    return Err(format!(
+                        "desajuste diferencial en {}: eval={eval_out:?} vs rust={native_out:?}",
+                        nex_path.display()
+                    ));
+                }
+            }
+            pos_passed += 1;
+        }
+    }
+
+    if neg_dir.exists() {
+        let mut entries: Vec<PathBuf> = fs::read_dir(&neg_dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "nex"))
+            .collect();
+        entries.sort();
+
+        for nex_path in entries {
+            let expected_code = fs::read_to_string(nex_path.with_extension("code.txt"))
+                .map_err(|e| format!("falta .code.txt para {}: {e}", nex_path.display()))?
+                .trim()
+                .to_string();
+
+            let actual_code = match compile_file(&nex_path, &CompilePolicy::default()) {
+                Ok(mir) => match evaluate(&mir) {
+                    Ok(_) => {
+                        return Err(format!(
+                            "caso negativo {} pasó inesperadamente (se esperaba {expected_code})",
+                            nex_path.display()
+                        ));
+                    }
+                    Err(d) => d.code,
+                },
+                Err((diags, _)) => diags
+                    .first()
+                    .map(|d| d.code.clone())
+                    .unwrap_or_else(|| "UNKNOWN".to_string()),
+            };
+
+            if actual_code != expected_code {
+                return Err(format!(
+                    "{}: código {actual_code} != esperado {expected_code}",
+                    nex_path.display()
+                ));
+            }
+            neg_passed += 1;
+        }
+    }
+
+    Ok((pos_passed, neg_passed))
+}
+
+fn cmd_test(args: &[String], json_mode: bool) -> u8 {
+    let dir = PathBuf::from(first_positional(args).unwrap_or("conformance"));
+    match run_conformance_suite(&dir, false) {
+        Ok((pos, neg)) => {
+            #[derive(Serialize)]
+            struct TestOut {
+                positive_passed: usize,
+                negative_passed: usize,
+            }
+            emit_ok(
+                "test",
+                json_mode,
+                TestOut {
+                    positive_passed: pos,
+                    negative_passed: neg,
+                },
+                &format!("Conformance OK: {pos} positivos, {neg} negativos"),
+            );
+            0
+        }
+        Err(e) => {
+            emit_err("test", json_mode, vec![], e);
+            1
+        }
+    }
+}
+
+fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
+    let dir = PathBuf::from(flag_value(args, "--conformance").unwrap_or("conformance"));
+    match run_conformance_suite(&dir, true) {
+        Ok((pos, neg)) => {
+            #[derive(Serialize)]
+            struct VerifyOut {
+                differential_positive_passed: usize,
+                negative_passed: usize,
+                rustc_verified: bool,
+            }
+            emit_ok(
+                "verify",
+                json_mode,
+                VerifyOut {
+                    differential_positive_passed: pos,
+                    negative_passed: neg,
+                    rustc_verified: true,
+                },
+                &format!("VERIFY OK: {pos} positivos (diferencial MIR==rustc), {neg} negativos"),
+            );
+            0
+        }
+        Err(e) => {
+            emit_err("verify", json_mode, vec![], e);
+            1
+        }
+    }
+}
+
+fn cmd_package(args: &[String], json_mode: bool) -> u8 {
+    let Some(app_dir) = first_positional(args) else {
+        emit_err(
+            "package",
+            json_mode,
+            vec![],
+            "especifica directorio de app".to_string(),
+        );
+        return 1;
+    };
+    let app_path = PathBuf::from(app_dir);
+    let out_dir = PathBuf::from(flag_value(args, "--out").unwrap_or("dist"));
+    let target = flag_value(args, "--target").unwrap_or("windows");
+
+    let manifest_raw = match fs::read_to_string(app_path.join("manifest.json")) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_err(
+                "package",
+                json_mode,
+                vec![],
+                format!("falta manifest.json: {e}"),
+            );
+            return 1;
+        }
+    };
+    let manifest = match AppManifest::parse_json(&manifest_raw) {
+        Ok(m) => m,
+        Err(e) => {
+            emit_err("package", json_mode, vec![], e.to_string());
+            return 1;
+        }
+    };
+
+    // Find a .nex file inside app_dir/src
+    let nex_file = fs::read_dir(app_path.join("src")).ok().and_then(|rd| {
+        rd.filter_map(|e| e.ok().map(|x| x.path()))
+            .find(|p| p.extension().is_some_and(|e| e == "nex"))
+    });
+
+    let Some(nex_path) = nex_file else {
+        emit_err(
+            "package",
+            json_mode,
+            vec![],
+            "no se encontró archivo .nex en src/".to_string(),
+        );
+        return 1;
+    };
+
+    let policy = manifest.to_compile_policy(Some(target.to_string()));
+    let mir = match compile_file(&nex_path, &policy) {
+        Ok(m) => m,
+        Err((diags, msg)) => {
+            emit_err("package", json_mode, diags, msg);
+            return 1;
+        }
+    };
+    let rust_code = emit_rust(&mir);
+    let artifact_sha = sha256_hex(rust_code.as_bytes());
+
+    if let Err(e) = fs::create_dir_all(&out_dir) {
+        emit_err("package", json_mode, vec![], e.to_string());
+        return 2;
+    }
+
+    let artifact_name = format!(
+        "{}-{}.rs",
+        manifest.application.id, manifest.application.version
+    );
+    let artifact_path = out_dir.join(&artifact_name);
+    if let Err(e) = fs::write(&artifact_path, &rust_code) {
+        emit_err("package", json_mode, vec![], e.to_string());
+        return 2;
+    }
+
+    let lock_sha = fs::read("Cargo.lock").ok().map(|b| sha256_hex(&b));
+    let sbom = build_sbom(
+        &manifest,
+        target,
+        vec![SbomComponent {
+            name: manifest.application.id.clone(),
+            version: manifest.application.version.clone(),
+            license: "MIT OR Apache-2.0".to_string(),
+            sha256: artifact_sha.clone(),
+        }],
+    );
+    let provenance = ProvenanceAttestation {
+        predicate_type: "https://slsa.dev/provenance/v1".to_string(),
+        subject_name: artifact_name.clone(),
+        subject_sha256: artifact_sha.clone(),
+        builder_id: "nexary-cli-0.1.0-local".to_string(),
+        rustc_version: probe_cmd("rustc", &["--version"]).unwrap_or_else(|| "unknown".to_string()),
+        target: target.to_string(),
+        lockfile_sha256: lock_sha,
+        reproducible_flags: vec!["--edition=2021".to_string(), "--locked".to_string()],
+    };
+
+    let sbom_path = out_dir.join(format!("{}.sbom.cdx.json", manifest.application.id));
+    let prov_path = out_dir.join(format!("{}.provenance.json", manifest.application.id));
+    let _ = fs::write(
+        &sbom_path,
+        serde_json::to_string_pretty(&sbom).unwrap_or_default(),
+    );
+    let _ = fs::write(
+        &prov_path,
+        serde_json::to_string_pretty(&provenance).unwrap_or_default(),
+    );
+
+    #[derive(Serialize)]
+    struct PackageOut {
+        artifact: String,
+        sha256: String,
+        sbom: String,
+        provenance: String,
+    }
+    emit_ok(
+        "package",
+        json_mode,
+        PackageOut {
+            artifact: artifact_path.display().to_string(),
+            sha256: artifact_sha,
+            sbom: sbom_path.display().to_string(),
+            provenance: prov_path.display().to_string(),
+        },
+        &format!(
+            "Empaquetado OK: {} + SBOM + Provenance en {}",
+            artifact_name,
+            out_dir.display()
+        ),
+    );
+    0
+}

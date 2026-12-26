@@ -1,0 +1,21 @@
+// Positive 02: Functions, control flow, loops, unicode escapes
+fn fib(n: i64) -> i64 {
+    let mut a = 0;
+    let mut b = 1;
+    let mut i = 0;
+    while i < n {
+        let next = a + b;
+        a = b;
+        b = next;
+        i = i + 1;
+    }
+    return a;
+}
+
+print(fib(10));
+print("\u00f1");
+if fib(5) == 5 {
+    print("ok");
+} else {
+    print("fail");
+}

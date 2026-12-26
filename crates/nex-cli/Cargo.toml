@@ -1,0 +1,24 @@
+[package]
+name = "nex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY CLI (new, check, build, run, test, fmt, doctor, bench, audit, verify, package)"
+
+[[bin]]
+name = "nexary"
+path = "src/main.rs"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+nex-codegen-rust = { workspace = true }
+nex-shield = { workspace = true }
+nex-platform = { workspace = true }
+nex-bench = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+// Positive 01: Starter counter compatibility & checked arithmetic
+let initial = 40;
+let count = initial + 2;
+print("Nexary");
+print(count);
+print(true);
+print(-7 / 3);
+print(7 / -3);

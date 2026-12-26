@@ -1,0 +1,7 @@
+// Positive 03: String equality & valid move without reuse
+let greeting = "hola";
+if greeting == "hola" {
+    print("match");
+}
+let moved = greeting;
+print(moved);

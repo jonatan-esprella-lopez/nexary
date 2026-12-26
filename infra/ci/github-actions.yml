@@ -1,0 +1,57 @@
+# NEXARY CI Pipeline (estandares/02_controles.md, 03_supply_chain.md)
+name: NEXARY CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    name: Build, Clippy, Fmt, Conformance & Differential Verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Format check
+        working-directory: nexary
+        run: cargo fmt --all -- --check
+
+      - name: Clippy deny warnings
+        working-directory: nexary
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Workspace unit & integration tests
+        working-directory: nexary
+        run: cargo test --workspace --locked
+
+      - name: Conformance + Differential verification (MIR vs rustc)
+        working-directory: nexary
+        run: cargo run --locked -p nex-cli -- verify --json
+
+      - name: Security & supply-chain audit
+        working-directory: nexary
+        run: cargo run --locked -p nex-cli -- audit --manifest apps/inventory/manifest.json --json
+
+      - name: Headless reference apps verification
+        working-directory: nexary
+        run: |
+          cargo run --locked -p nexary-app-counter -- --headless-test
+          cargo run --locked -p nexary-app-inventory -- --headless-test
+
+      - name: Python starter oracle tests
+        working-directory: starter
+        run: python -m unittest discover -s tests -v
