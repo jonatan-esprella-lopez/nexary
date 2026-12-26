@@ -1,0 +1,26 @@
+# Estado del Backlog NEXARY (trazabilidad contra `../plan/02_backlog.csv`)
+
+| ID | Prioridad | Área | Estado | Implementación / Evidencia |
+|---|---|---|---|---|
+| NX-001 | P0 | RFC | Completado | `spec/language/RFC-001-core-semantics.md` |
+| NX-002 | P0 | Infra | Completado | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `SECURITY.md`, `infra/ci/github-actions.yml` |
+| NX-003 | P0 | Compiler | Completado | `crates/nex-syntax/src/lexer.rs` (`NX100`, spans, límites tamaño/tokens, UTF-8 estricto) |
+| NX-004 | P0 | Compiler | Completado | `crates/nex-syntax/src/parser.rs` (Pratt parser, precedencia, profundidad, `NX200`, `fmt.rs`) |
+| NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId`, `EffectSet`, `NX300`/`NX500`/`NX600`) |
+| NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked i64, diferencial `MIR == rustc`) |
+| NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` (`new/check/build/run/test/fmt/doctor/bench/audit/verify/package`, JSON, exit 0/1/2) |
+| NX-008 | P0 | QA | Completado (base) | `crates/nex-syntax/tests/syntax_tests.rs` (corpus adversarial sin panics ni OOM) |
+| NX-009 | P0 | UI | Completado | `spec/ui/ADR-002-ui-toolkit-spike.md` (evaluación Slint vs Xilem/Masonry vs Canvas IR) |
+| NX-010 | P0 | UI | Completado | `crates/nex-ui-ir/src/lib.rs`, `apps/counter` (UI IR, estado unidireccional, `VirtualList` 100k con claves estables) |
+| NX-011 | P0 | Platform | Completado (Windows) | `crates/nex-ui/src/desktop.rs` (`winit`+`softbuffer` sin WebView), `crates/nex-platform/src/lib.rs`, `platforms/{windows,linux}/README.md` |
+| NX-012 | P0 | Bench | Completado (NEXARY baseline) | `crates/nex-bench/src/lib.rs`, `dist/benchmarks_n30.csv` validado por `../benchmarks/analyze.py` |
+| NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (SQLite transaccional/migraciones) y `src/http.rs` (TLS negativo, offline, cancelación) |
+| NX-014 | P1 | Security | Completado | `crates/nex-shield/src/lib.rs` (manifest v1, deny-by-default, `FileGrant`/`NetworkGrant` revocables, anti path-traversal) |
+| NX-015 | P1 | Platform | Contrato listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/README.md` (requiere dispositivo Android + NDK para build físico) |
+| NX-016 | P1 | UI | Completado (base) | `SemanticsTree`, navegación teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste en `nex-ui-ir`/`nex-ui` |
+| NX-017 | P1 | FFI | Completado | `spec/abi/nexary_abi.h` + `crates/nex-core/src/abi.rs` (ABI C v1 versionada, `HandleTable` contra double-close/UAF) |
+| NX-018 | P1 | Security | Completado | `nexary package` genera CycloneDX 1.5 SBOM + SLSA v1 provenance + SHA-256 en `dist/` |
+| NX-019/020 | P1 | Platform | Contrato listo | `platforms/apple/README.md` (requiere host macOS/Xcode físico para firma y pruebas Apple) |
+| NX-021 | P1 | SDK | Completado (desktop) | `apps/inventory` (SQLite offline + búsqueda paginada + UI virtualizada + manifest Shield) |
+| NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, validación moves/mutabilidad `NX400`, constant folding seguro) |
+| NX-029 | P2 | Research | Spike listo | `HyperionCodec` en `crates/nex-bench/src/lib.rs` (checksum SHA-256 + protección contra bombas de descompresión, B10) |

@@ -1,0 +1,28 @@
+# NEXARY Monorepo (v0.1.0)
+
+Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de ingeniería (`../docs/`, `../arquitectura/`, `../estandares/`, `../plan/`).
+
+## Estructura del monorepo
+- `crates/nex-syntax`: Lexer UTF-8 con spans/límites + parser Pratt + AST + diagnósticos `NX100`/`NX200` (`#![forbid(unsafe_code)]`).
+- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `EffectSet`), validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
+- `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), constant folding seguro e intérprete de referencia para pruebas diferenciales.
+- `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked y source maps.
+- `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables, generación de SBOM y provenance SHA-256.
+- `crates/nex-core`: Contratos núcleo, arquitectura unidireccional `Action`/`Update`, almacenamiento SQLite transaccional parametrizado, validación TLS/HTTP y contrato ABI C v1.
+- `crates/nex-ui-ir`: UI IR independiente del renderer, grafo de estado/acciones, lista virtualizada por claves estables, layout Flex/RTL, `DisplayList` tipada y árbol de accesibilidad (`SemanticsTree`).
+- `crates/nex-ui`: Adaptadores de UI Canvas (backend headless determinista para CI/accesibilidad/benchmarks + backend nativo de escritorio con `winit` + `softbuffer` sin WebView).
+- `crates/nex-platform`: Traits de plataforma (`Clock`, `FileService`, `Keychain`, `Clipboard`, `Window`, `Camera`, `Notification`), ciclo de vida y adaptador de escritorio Windows/Linux.
+- `crates/nex-bench`: Benchmark lab reproducible (`B01`, `B02`, `B04`, `B09`, `B10` + spike codec Hyperion vs raw/RLE) compatible con `../benchmarks/analyze.py`.
+- `crates/nex-cli`: Herramienta `nexary` (`new`, `check`, `build`, `run`, `test`, `fmt`, `doctor`, `bench`, `audit`, `verify`, `package`) con salida JSON y códigos `0`/`1`/`2`.
+- `apps/counter` y `apps/inventory`: Aplicaciones de referencia multiplataforma con manifiesto de capacidades y ejecutable de escritorio.
+- `spec/`, `conformance/`, `platforms/`, `infra/`: Especificaciones RFC, ADRs, ABI C, pruebas de conformidad y CI.
+
+## Inicio rápido
+```powershell
+cargo test --workspace
+cargo run -p nex-cli -- doctor --json
+cargo run -p nex-cli -- check ../starter/examples/counter.nex --json
+cargo run -p nex-cli -- run ../starter/examples/counter.nex --eval
+cargo run -p nex-cli -- verify --json
+cargo run -p nex-cli -- bench --output benchmarks_out.csv
+```

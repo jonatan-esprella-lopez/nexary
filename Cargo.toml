@@ -1,0 +1,56 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nex-syntax",
+    "crates/nex-sema",
+    "crates/nex-mir",
+    "crates/nex-codegen-rust",
+    "crates/nex-shield",
+    "crates/nex-core",
+    "crates/nex-ui-ir",
+    "crates/nex-ui",
+    "crates/nex-platform",
+    "crates/nex-bench",
+    "crates/nex-cli",
+    "apps/counter",
+    "apps/inventory",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+winit = "0.30"
+softbuffer = "0.4"
+
+nex-syntax = { path = "crates/nex-syntax" }
+nex-sema = { path = "crates/nex-sema" }
+nex-mir = { path = "crates/nex-mir" }
+nex-codegen-rust = { path = "crates/nex-codegen-rust" }
+nex-shield = { path = "crates/nex-shield" }
+nex-core = { path = "crates/nex-core" }
+nex-ui-ir = { path = "crates/nex-ui-ir" }
+nex-ui = { path = "crates/nex-ui" }
+nex-platform = { path = "crates/nex-platform" }
+nex-bench = { path = "crates/nex-bench" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

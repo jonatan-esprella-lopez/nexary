@@ -1,0 +1,23 @@
+# Consistent cross-platform line endings for reproducible builds & cargo fmt
+* text=auto eol=lf
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.nex text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.h text eol=lf
+*.c text eol=lf
+*.py text eol=lf
+*.csv text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+
+*.wasm binary
+*.png binary
+*.jpg binary
+*.ico binary

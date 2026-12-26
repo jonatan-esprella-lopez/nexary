@@ -1,0 +1,75 @@
+# ==============================================================================
+# NEXARY Monorepo .gitignore
+# ==============================================================================
+
+# --- Rust / Cargo build outputs ---
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+*.dSYM/
+
+# --- Generated release artifacts, packages, SBOM outputs & local dist ---
+/dist/
+**/dist/
+*.generated.rs
+*.exe
+*.dll
+*.so
+*.dylib
+*.aab
+*.apk
+*.ipa
+*.dmg
+*.msix
+*.AppImage
+
+# --- Local databases, caches & benchmark raw outputs ---
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+benchmarks_out.csv
+**/benchmarks_*.csv
+*.profraw
+*.profdata
+perf.data*
+flamegraph*.svg
+
+# --- External upstream reference clones (tools/repos.py) ---
+/upstream/
+**/upstream/
+
+# --- Secrets, keys, certificates & local environment (NEVER commit) ---
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+credentials/
+
+# --- Editors & IDEs ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.iml
+
+# --- OS metadata ---
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# --- Temporary files & logs ---
+*.log
+*.tmp
+*.bak
+/tmp/
