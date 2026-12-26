@@ -17,6 +17,7 @@ nex-codegen-rust = { workspace = true }
 nex-shield = { workspace = true }
 nex-platform = { workspace = true }
 nex-bench = { workspace = true }
+nex-ui-ir = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -448,6 +448,25 @@ pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
     Ok(rt.output)
 }
 
+/// Evaluates a pure String expression (used when lowering declarative `view` blocks to UI IR).
+pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
+    let mut rt = Runtime {
+        hir: &mir.hir,
+        output: Vec::new(),
+        steps: 0,
+        max_steps: 10_000,
+    };
+    let mut env = HashMap::new();
+    match rt.eval_expr(expr, &mut env)? {
+        Value::String(s) => Ok(s),
+        _ => Err(Diagnostic::error(
+            "NX300",
+            expr.span,
+            "expresión de vista no produjo String",
+        )),
+    }
+}
+
 struct Runtime<'a> {
     hir: &'a HirProgram,
     output: Vec<String>,

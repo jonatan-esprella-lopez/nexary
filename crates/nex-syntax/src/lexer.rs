@@ -32,6 +32,7 @@ pub enum TokenKind {
     False,
     Capability,
     Effects,
+    View,
 
     // Literals & identifiers
     Int(String),
@@ -159,6 +160,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "false" => TokenKind::False,
                     "capability" => TokenKind::Capability,
                     "effects" => TokenKind::Effects,
+                    "view" => TokenKind::View,
                     ident => TokenKind::Ident(ident.to_string()),
                 }
             }

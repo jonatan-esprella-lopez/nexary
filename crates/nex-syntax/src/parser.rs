@@ -91,12 +91,14 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut capabilities = Vec::new();
         let mut functions = Vec::new();
+        let mut views = Vec::new();
         let mut statements = Vec::new();
 
         while self.peek().kind != TokenKind::Eof {
             match self.peek().kind {
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
+                TokenKind::View => views.push(self.parse_view(0)?),
                 _ => statements.push(self.parse_stmt(0)?),
             }
         }
@@ -104,7 +106,74 @@ impl Parser {
         Ok(Program {
             capabilities,
             functions,
+            views,
             statements,
+        })
+    }
+
+    fn parse_view(&mut self, depth: usize) -> Result<ViewDecl, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima alcanzada",
+            ));
+        }
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de vista")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut items = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            let (elem, elem_span) =
+                self.expect_ident("elemento de vista (heading/text/button/input)")?;
+            self.expect(TokenKind::LParen, "'('")?;
+            let kind = match elem.as_str() {
+                "heading" => {
+                    let e = self.parse_expr(0, depth + 1)?;
+                    ViewItemKind::Heading(e)
+                }
+                "text" => {
+                    let e = self.parse_expr(0, depth + 1)?;
+                    ViewItemKind::Text(e)
+                }
+                "button" => {
+                    let label = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::Comma, "','")?;
+                    let action_id = self.parse_expr(0, depth + 1)?;
+                    ViewItemKind::Button { label, action_id }
+                }
+                "input" => {
+                    let label = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::Comma, "','")?;
+                    let placeholder = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::Comma, "','")?;
+                    let input_id = self.parse_expr(0, depth + 1)?;
+                    ViewItemKind::Input {
+                        label,
+                        placeholder,
+                        input_id,
+                    }
+                }
+                other => {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        elem_span,
+                        format!("elemento de vista desconocido: '{other}'"),
+                    ));
+                }
+            };
+            self.expect(TokenKind::RParen, "')'")?;
+            let semi = self.expect(TokenKind::Semi, "';'")?;
+            items.push(ViewItem {
+                kind,
+                span: elem_span.merge(semi.span),
+            });
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(ViewDecl {
+            name,
+            items,
+            span: kw.span.merge(close.span),
         })
     }
 

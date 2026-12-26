@@ -5,11 +5,12 @@
 
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::emit_rust;
-use nex_mir::{evaluate, lower_and_check, MirProgram};
+use nex_mir::{eval_pure_string, evaluate, lower_and_check, MirProgram};
 use nex_platform::TargetOs;
-use nex_sema::{analyze_with_policy, CompilePolicy};
+use nex_sema::{analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
 use nex_syntax::{format_program, parse, Diagnostic};
+use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use serde::Serialize;
 use std::env;
 use std::fs;
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
         "audit" => cmd_audit(rest, json_mode),
         "verify" => cmd_verify(rest, json_mode),
         "package" => cmd_package(rest, json_mode),
+        "ui-ir" => cmd_ui_ir(rest, json_mode),
         _ => {
             emit_err(
                 cmd,
@@ -80,7 +82,8 @@ fn print_help() {
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
            nexary verify [--conformance dir] [--json]\n\
-           nexary package <app_dir> [--out dist] [--target windows] [--json]\n"
+           nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
+           nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n"
     );
 }
 
@@ -1038,5 +1041,170 @@ fn cmd_package(args: &[String], json_mode: bool) -> u8 {
             out_dir.display()
         ),
     );
+    0
+}
+
+fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "ui-ir",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("ui-ir", json_mode, vec![], e);
+            return 1;
+        }
+    };
+    let mir = match compile_file(Path::new(file), &policy) {
+        Ok(m) => m,
+        Err((diags, msg)) => {
+            emit_err("ui-ir", json_mode, diags, msg);
+            return 1;
+        }
+    };
+
+    if mir.hir.views.is_empty() {
+        emit_err(
+            "ui-ir",
+            json_mode,
+            vec![],
+            "el archivo no declara ningún bloque 'view'".to_string(),
+        );
+        return 1;
+    }
+
+    #[derive(Serialize)]
+    struct LoweredView {
+        name: String,
+        ui_tree: UiNode,
+        draw_commands: usize,
+        semantic_nodes: usize,
+        focusable_keys: Vec<String>,
+    }
+
+    let mut lowered = Vec::new();
+    for view in &mir.hir.views {
+        let mut children = Vec::new();
+        for (idx, item) in view.items.iter().enumerate() {
+            let key = format!("{}_{idx}", view.name);
+            let node = match item {
+                HirViewItem::Heading(e) => {
+                    let text = match eval_pure_string(&mir, e) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::Heading { text },
+                    }
+                }
+                HirViewItem::Text(e) => {
+                    let text = match eval_pure_string(&mir, e) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::Text { text, muted: false },
+                    }
+                }
+                HirViewItem::Button { label, action_id } => {
+                    let l = match eval_pure_string(&mir, label) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    let a = match eval_pure_string(&mir, action_id) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::Button {
+                            label: l,
+                            action_id: a,
+                            enabled: true,
+                        },
+                    }
+                }
+                HirViewItem::Input {
+                    label,
+                    placeholder,
+                    input_id,
+                } => {
+                    let l = match eval_pure_string(&mir, label) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    let p = match eval_pure_string(&mir, placeholder) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    let id = match eval_pure_string(&mir, input_id) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                            return 1;
+                        }
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::TextInput {
+                            label: l,
+                            value: String::new(),
+                            placeholder: p,
+                            input_id: id,
+                        },
+                    }
+                }
+            };
+            children.push(node);
+        }
+        let tree = UiNode {
+            key: view.name.clone(),
+            kind: UiNodeKind::Column {
+                gap: 8.0,
+                padding: 16.0,
+                children,
+            },
+        };
+        let dl = build_scene(&tree, 800.0, 600.0, &Theme::default(), None);
+        lowered.push(LoweredView {
+            name: view.name.clone(),
+            ui_tree: tree,
+            draw_commands: dl.commands.len(),
+            semantic_nodes: dl.semantics.nodes.len(),
+            focusable_keys: dl.semantics.focusable_keys(),
+        });
+    }
+
+    let summary = format!(
+        "UI IR OK: {} vista(s) compiladas desde {file}",
+        lowered.len()
+    );
+    emit_ok("ui-ir", json_mode, lowered, &summary);
     0
 }

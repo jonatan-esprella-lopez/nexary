@@ -18,13 +18,64 @@ pub fn format_program(prog: &Program) -> String {
         }
         format_fn(func, &mut out);
     }
-    if !prog.functions.is_empty() && !prog.statements.is_empty() {
+    if !prog.functions.is_empty() && (!prog.views.is_empty() || !prog.statements.is_empty()) {
+        out.push('\n');
+    }
+    for (i, view) in prog.views.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        format_view(view, &mut out);
+    }
+    if !prog.views.is_empty() && !prog.statements.is_empty() {
         out.push('\n');
     }
     for stmt in &prog.statements {
         format_stmt(stmt, 0, &mut out);
     }
     out
+}
+
+fn format_view(view: &ViewDecl, out: &mut String) {
+    out.push_str("view ");
+    out.push_str(&view.name);
+    out.push_str(" {\n");
+    for item in &view.items {
+        out.push_str("    ");
+        match &item.kind {
+            ViewItemKind::Heading(e) => {
+                out.push_str("heading(");
+                format_expr(e, out);
+                out.push_str(");\n");
+            }
+            ViewItemKind::Text(e) => {
+                out.push_str("text(");
+                format_expr(e, out);
+                out.push_str(");\n");
+            }
+            ViewItemKind::Button { label, action_id } => {
+                out.push_str("button(");
+                format_expr(label, out);
+                out.push_str(", ");
+                format_expr(action_id, out);
+                out.push_str(");\n");
+            }
+            ViewItemKind::Input {
+                label,
+                placeholder,
+                input_id,
+            } => {
+                out.push_str("input(");
+                format_expr(label, out);
+                out.push_str(", ");
+                format_expr(placeholder, out);
+                out.push_str(", ");
+                format_expr(input_id, out);
+                out.push_str(");\n");
+            }
+        }
+    }
+    out.push_str("}\n");
 }
 
 fn format_fn(func: &FnDecl, out: &mut String) {

@@ -7,7 +7,36 @@ use serde::{Deserialize, Serialize};
 pub struct Program {
     pub capabilities: Vec<CapabilityDecl>,
     pub functions: Vec<FnDecl>,
+    pub views: Vec<ViewDecl>,
     pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewDecl {
+    pub name: String,
+    pub items: Vec<ViewItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewItem {
+    pub kind: ViewItemKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewItemKind {
+    Heading(Expr),
+    Text(Expr),
+    Button {
+        label: Expr,
+        action_id: Expr,
+    },
+    Input {
+        label: Expr,
+        placeholder: Expr,
+        input_id: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

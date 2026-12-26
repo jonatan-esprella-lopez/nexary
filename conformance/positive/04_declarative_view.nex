@@ -1,0 +1,13 @@
+// Positive 04: Declarative pure UI view lowered to nex-ui-ir
+fn app_title() -> String {
+    return "NEXARY Studio";
+}
+
+view MainView {
+    heading(app_title());
+    text("Render puro y determinista sin I/O");
+    button("Incrementar", "inc");
+    input("Busqueda", "Escribe aqui...", "search");
+}
+
+print(app_title());

@@ -5,6 +5,7 @@
 
 use nex_syntax::{
     BinaryOp, Block, Diagnostic, Expr, ExprKind, FnDecl, Program, Span, Stmt, StmtKind, UnaryOp,
+    ViewDecl, ViewItemKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -129,15 +130,38 @@ pub struct CompilePolicy {
 impl Default for CompilePolicy {
     fn default() -> Self {
         let mut allowed_capabilities = BTreeSet::new();
-        // Console I/O (`print`) is allowed by default in standalone scripts;
+        // Console I/O (`print`) and declarative UI (`view`) are allowed by default in standalone scripts;
         // sensitive capabilities (fs, net, camera, microphone, location) are deny-by-default.
         allowed_capabilities.insert(Effect::Io);
+        allowed_capabilities.insert(Effect::Ui);
         Self {
             allowed_capabilities,
             target: None,
             allowed_targets: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirView {
+    pub name: String,
+    pub items: Vec<HirViewItem>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HirViewItem {
+    Heading(HirExpr),
+    Text(HirExpr),
+    Button {
+        label: HirExpr,
+        action_id: HirExpr,
+    },
+    Input {
+        label: HirExpr,
+        placeholder: HirExpr,
+        input_id: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +179,7 @@ pub struct HirProgram {
     pub inferred_effects: EffectSet,
     pub symbols: Vec<SymbolInfo>,
     pub functions: Vec<HirFn>,
+    pub views: Vec<HirView>,
     pub main_stmts: Vec<HirStmt>,
 }
 
@@ -353,6 +378,12 @@ pub fn analyze_with_policy(
         hir_functions.push(ctx.analyze_fn(f)?);
     }
 
+    // 4b. Analyze declarative UI views (FR-03: render must be pure, no I/O/net/fs effects!)
+    let mut hir_views = Vec::with_capacity(program.views.len());
+    for v in &program.views {
+        hir_views.push(ctx.analyze_view(v)?);
+    }
+
     // 5. Analyze top-level statements
     let mut main_stmts = Vec::with_capacity(program.statements.len());
     for stmt in &program.statements {
@@ -378,6 +409,7 @@ pub fn analyze_with_policy(
         inferred_effects: ctx.inferred_effects,
         symbols: ctx.symbols,
         functions: hir_functions,
+        views: hir_views,
         main_stmts,
     })
 }
@@ -498,6 +530,102 @@ impl<'a> SemaCtx<'a> {
             body,
             span: f.span,
         })
+    }
+
+    fn analyze_view(&mut self, v: &ViewDecl) -> Result<HirView, Diagnostic> {
+        self.inferred_effects.insert(Effect::Ui);
+        let mut items = Vec::with_capacity(v.items.len());
+        for item in &v.items {
+            let hir_item = match &item.kind {
+                ViewItemKind::Heading(e) => {
+                    let he = self.analyze_pure_view_string(e)?;
+                    HirViewItem::Heading(he)
+                }
+                ViewItemKind::Text(e) => {
+                    let he = self.analyze_pure_view_string(e)?;
+                    HirViewItem::Text(he)
+                }
+                ViewItemKind::Button { label, action_id } => {
+                    let hl = self.analyze_pure_view_string(label)?;
+                    let ha = self.analyze_pure_view_string(action_id)?;
+                    HirViewItem::Button {
+                        label: hl,
+                        action_id: ha,
+                    }
+                }
+                ViewItemKind::Input {
+                    label,
+                    placeholder,
+                    input_id,
+                } => {
+                    let hl = self.analyze_pure_view_string(label)?;
+                    let hp = self.analyze_pure_view_string(placeholder)?;
+                    let hi = self.analyze_pure_view_string(input_id)?;
+                    HirViewItem::Input {
+                        label: hl,
+                        placeholder: hp,
+                        input_id: hi,
+                    }
+                }
+            };
+            items.push(hir_item);
+        }
+        Ok(HirView {
+            name: v.name.clone(),
+            items,
+            span: v.span,
+        })
+    }
+
+    fn analyze_pure_view_string(&mut self, expr: &Expr) -> Result<HirExpr, Diagnostic> {
+        let he = self.analyze_expr(expr)?;
+        // FR-03: render expressions must not call any function with impure side effects!
+        if let Some(impure) = self.find_impure_effect(&he) {
+            return Err(Diagnostic::error(
+                "NX500",
+                expr.span,
+                format!(
+                    "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                    impure.as_str()
+                ),
+            ));
+        }
+        if he.ty != TypeId::String {
+            return Err(Diagnostic::error(
+                "NX300",
+                expr.span,
+                format!(
+                    "los argumentos de vista requieren String, se encontró '{}'",
+                    he.ty.display_name()
+                ),
+            ));
+        }
+        Ok(he)
+    }
+
+    fn find_impure_effect(&self, expr: &HirExpr) -> Option<Effect> {
+        match &expr.kind {
+            HirExprKind::Unary { operand, .. } => self.find_impure_effect(operand),
+            HirExprKind::Binary { left, right, .. } => self
+                .find_impure_effect(left)
+                .or_else(|| self.find_impure_effect(right)),
+            HirExprKind::Call { callee, args } => {
+                for sig in self.fn_sigs.values() {
+                    if sig.id == *callee {
+                        if let Some(&eff) = sig.effects.effects.iter().find(|&&e| e != Effect::Ui) {
+                            return Some(eff);
+                        }
+                    }
+                }
+                for a in args {
+                    if let Some(eff) = self.find_impure_effect(a) {
+                        return Some(eff);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn analyze_block(

@@ -1,0 +1,9 @@
+// Negative 07: Impure I/O effect called inside declarative view (violates FR-03)
+fn impure_label() -> String effects(io) {
+    print("side effect in render");
+    return "bad";
+}
+
+view BrokenView {
+    heading(impure_label());
+}
