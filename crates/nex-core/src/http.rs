@@ -194,6 +194,21 @@ fn map_ureq_error(err: ureq::Error) -> CoreError {
         ureq::Error::Tls(msg) => CoreError::TlsRejected(msg.to_string()),
         ureq::Error::Rustls(e) => CoreError::TlsRejected(e.to_string()),
         ureq::Error::BadUri(m) => CoreError::InvalidInput(m),
+        ureq::Error::Io(io_err) => {
+            let msg = io_err.to_string();
+            let lower = msg.to_ascii_lowercase();
+            if io_err.kind() == std::io::ErrorKind::InvalidData
+                || lower.contains("tls")
+                || lower.contains("certificate")
+                || lower.contains("handshake")
+                || lower.contains("invalidcontenttype")
+                || lower.contains("corrupt message")
+            {
+                CoreError::TlsRejected(msg)
+            } else {
+                CoreError::Network(msg)
+            }
+        }
         other => CoreError::Network(other.to_string()),
     }
 }
@@ -336,5 +351,132 @@ mod tests {
             live.execute(&grant, &valid_url),
             Err(CoreError::PermissionDenied(_))
         ));
+    }
+
+    #[test]
+    fn live_https_client_enforces_real_tls_handshake_and_byte_limit_over_loopback() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        // 1. Real rustls handshake failure against a non-TLS / MITM loopback listener
+        let tls_listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let tls_port = tls_listener.local_addr().expect("addr").port();
+        let tls_srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = tls_listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+            }
+        });
+
+        let m_https = AppManifest::parse_json(
+            r#"{
+              "schema_version": 1,
+              "application": {"id": "org.example.loopback.tls", "version": "0.1.0"},
+              "targets": ["windows"],
+              "capabilities": {
+                "network": {"allowed_hosts": ["127.0.0.1"], "https_only": true}
+              },
+              "plugins": {"default_policy": "deny", "allow": []},
+              "resources": {"cache_budget_bytes": 1048576}
+            }"#,
+        )
+        .expect("manifest");
+        let grant_https = CapabilityBroker::new(m_https)
+            .expect("broker")
+            .grant_network()
+            .expect("grant");
+
+        let live = LiveHttpsClient::new();
+        let tls_res = live.execute(
+            &grant_https,
+            &HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("https://127.0.0.1:{tls_port}/health"),
+                body: Vec::new(),
+                timeout: Duration::from_secs(3),
+                max_response_bytes: 1024,
+                cancel: CancelToken::default(),
+            },
+        );
+        let _ = tls_srv.join();
+        assert!(
+            matches!(tls_res, Err(CoreError::TlsRejected(_))),
+            "expected real rustls TlsRejected on invalid peer handshake, got: {tls_res:?}"
+        );
+
+        // 2. Real TCP response size limit enforcement (max_response_bytes)
+        let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind http loopback");
+        let http_port = http_listener.local_addr().expect("addr").port();
+        let payload = "X".repeat(1024);
+        let payload_srv = payload.clone();
+        let http_srv = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = http_listener.accept() {
+                    let mut req_buf = [0u8; 512];
+                    let _ = stream.read(&mut req_buf);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload_srv.len(),
+                        payload_srv
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let m_local = AppManifest::parse_json(
+            r#"{
+              "schema_version": 1,
+              "application": {"id": "org.example.loopback.http", "version": "0.1.0"},
+              "targets": ["windows"],
+              "capabilities": {
+                "network": {"allowed_hosts": ["127.0.0.1"], "https_only": false}
+              },
+              "plugins": {"default_policy": "deny", "allow": []},
+              "resources": {"cache_budget_bytes": 1048576}
+            }"#,
+        )
+        .expect("manifest");
+        let grant_local = CapabilityBroker::new(m_local)
+            .expect("broker")
+            .grant_network()
+            .expect("grant");
+
+        // Too small cap -> rejected
+        let capped = live.execute(
+            &grant_local,
+            &HttpRequest {
+                method: HttpMethod::Get,
+                url: format!("http://127.0.0.1:{http_port}/big"),
+                body: Vec::new(),
+                timeout: Duration::from_secs(3),
+                max_response_bytes: 64,
+                cancel: CancelToken::default(),
+            },
+        );
+        assert!(
+            matches!(capped, Err(CoreError::Network(_))),
+            "expected Network limit error, got: {capped:?}"
+        );
+
+        // Adequate cap -> succeeds with exact payload
+        let ok = live
+            .execute(
+                &grant_local,
+                &HttpRequest {
+                    method: HttpMethod::Get,
+                    url: format!("http://127.0.0.1:{http_port}/big"),
+                    body: Vec::new(),
+                    timeout: Duration::from_secs(3),
+                    max_response_bytes: 2048,
+                    cancel: CancelToken::default(),
+                },
+            )
+            .expect("expected 200 OK within byte limit");
+        let _ = http_srv.join();
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body, payload.as_bytes());
     }
 }
