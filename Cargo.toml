@@ -20,6 +20,7 @@ members = [
     "crates/nex-hub",
     "crates/nex-gpu",
     "crates/nex-cranelift",
+    "crates/nex-verify",
     "apps/counter",
     "apps/inventory",
 ]

@@ -1,0 +1,328 @@
+#![forbid(unsafe_code)]
+
+//! `nex-verify`: Suite de verificación diferencial 3-vías e invariantes formales (`E12`, `NX-008`, `plan/04_validacion.md`).
+//! 1. Diferencial 3-vías (`MIR fuel=0` == `MIR fuel=256` == `Cranelift x86_64 nativo`) en 200 programas aleatorios.
+//! 2. Invariante exhaustivo de capacidades (`2^5 x 5 = 160` combinaciones de manifiesto vs efecto).
+//! 3. Invariante anti path-traversal sobre rutas hostiles.
+//! 4. Fuzz determinista de 500 entradas adversarias sobre `nex-syntax` sin panics.
+
+use nex_cranelift::{compile_unary_i64_fn, CraneliftError};
+use nex_mir::{evaluate, lower_and_check_with_fuel};
+use nex_sema::{analyze, analyze_with_policy};
+use nex_shield::{AppManifest, CapabilityBroker};
+use nex_syntax::parse;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyReport {
+    pub three_way_programs_checked: usize,
+    pub capability_matrix_checked: usize,
+    pub path_traversal_cases_blocked: usize,
+    pub parser_fuzz_cases_survived: usize,
+    pub all_invariants_hold: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Ok(i64),
+    Trap,
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 16
+    }
+
+    fn choose<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        let idx = (self.next() as usize) % items.len();
+        &items[idx]
+    }
+}
+
+fn gen_expr(rng: &mut Lcg, depth: usize) -> String {
+    if depth == 0 || rng.next().is_multiple_of(4) {
+        let atoms = ["x", "0", "1", "2", "3", "7", "-3", "42", "1000"];
+        return (*rng.choose(&atoms)).to_string();
+    }
+    match rng.next() % 6 {
+        0 => format!("(-({}))", gen_expr(rng, depth - 1)),
+        _ => {
+            let ops = ["+", "-", "*", "/", "%"];
+            let op = *rng.choose(&ops);
+            format!(
+                "({} {} {})",
+                gen_expr(rng, depth - 1),
+                op,
+                gen_expr(rng, depth - 1)
+            )
+        }
+    }
+}
+
+/// Runs 3-way differential testing across `count` deterministic random valid programs:
+/// `MIR(fuel=0)` == `MIR(fuel=256)` == `Cranelift native x86_64`.
+pub fn verify_three_way_differential(count: usize) -> Result<usize, String> {
+    let mut rng = Lcg(0x5EED_CAFE_BABE_1234);
+    let test_inputs = [-7i64, -1, 0, 1, 5, 42];
+
+    for idx in 0..count {
+        let expr = gen_expr(&mut rng, 3);
+        let arg = *rng.choose(&test_inputs);
+        let src = format!(
+            "fn kernel(x: i64) -> i64 {{\n    let a = {expr};\n    let b = (a + 0) * 1;\n    return b;\n}}\nprint(kernel({arg}));\n"
+        );
+
+        let ast = parse(&src).map_err(|d| format!("case {idx} parse failed: {d}"))?;
+        let hir = analyze(&ast).map_err(|d| format!("case {idx} sema failed: {d}"))?;
+
+        let mir_unopt =
+            lower_and_check_with_fuel(&hir, 0).map_err(|d| format!("case {idx} mir0: {d}"))?;
+        let mir_opt =
+            lower_and_check_with_fuel(&hir, 256).map_err(|d| format!("case {idx} mir256: {d}"))?;
+
+        let out_unopt = match evaluate(&mir_unopt) {
+            Ok(lines) => Outcome::Ok(
+                lines
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("case {idx}: non-i64 output"))?,
+            ),
+            Err(_) => Outcome::Trap,
+        };
+        let out_opt = match evaluate(&mir_opt) {
+            Ok(lines) => Outcome::Ok(
+                lines
+                    .first()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("case {idx}: non-i64 opt output"))?,
+            ),
+            Err(_) => Outcome::Trap,
+        };
+
+        let clif = compile_unary_i64_fn(&mir_opt, "kernel")
+            .map_err(|e| format!("case {idx} cranelift compile failed: {e}"))?;
+        let out_clif = match clif.call(arg) {
+            Ok(v) => Outcome::Ok(v),
+            Err(CraneliftError::RuntimeOverflow | CraneliftError::RuntimeDivByZero) => {
+                Outcome::Trap
+            }
+            Err(other) => return Err(format!("case {idx} unexpected cranelift err: {other}")),
+        };
+
+        if out_unopt != out_opt || out_opt != out_clif {
+            return Err(format!(
+                "3-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}"
+            ));
+        }
+    }
+    Ok(count)
+}
+
+/// Exhaustively verifies capability soundness across all 2^5 manifest subsets x 5 sensitive capabilities = 160 checks (E12).
+pub fn verify_capability_soundness() -> Result<usize, String> {
+    let caps = ["fs", "net", "camera", "microphone", "location"];
+    let mut checked = 0usize;
+
+    for mask in 0u8..32u8 {
+        let has_fs = (mask & 1) != 0;
+        let has_net = (mask & 2) != 0;
+        let has_cam = (mask & 4) != 0;
+        let has_mic = (mask & 8) != 0;
+        let has_loc = (mask & 16) != 0;
+
+        let fs_json = if has_fs {
+            r#"{"scope":"app_data"}"#
+        } else {
+            "null"
+        };
+        let net_json = if has_net {
+            r#"{"allowed_hosts":["api.example.com"],"https_only":true}"#
+        } else {
+            "null"
+        };
+        let raw_manifest = format!(
+            r#"{{
+              "schema_version": 1,
+              "application": {{"id": "org.example.e12", "version": "0.1.0"}},
+              "targets": ["windows"],
+              "capabilities": {{
+                "filesystem": {fs_json},
+                "network": {net_json},
+                "camera": {has_cam},
+                "microphone": {has_mic},
+                "location": {has_loc}
+              }},
+              "plugins": {{"default_policy": "deny", "allow": []}},
+              "resources": {{"cache_budget_bytes": 1048576}}
+            }}"#
+        );
+        let manifest =
+            AppManifest::parse_json(&raw_manifest).map_err(|e| format!("mask {mask}: {e}"))?;
+        let policy = manifest.to_compile_policy(Some("windows".to_string()));
+
+        for (bit, &cap_name) in caps.iter().enumerate() {
+            let expected_allowed = (mask & (1 << bit)) != 0;
+            let src = format!("capability {cap_name};\nprint(1);\n");
+            let ast = parse(&src).map_err(|d| format!("parse cap {cap_name}: {d}"))?;
+            let res = analyze_with_policy(&ast, &policy);
+            match (expected_allowed, res) {
+                (true, Ok(_)) => {}
+                (false, Err(d)) if d.code == "NX500" => {}
+                (true, Err(d)) => {
+                    return Err(format!(
+                        "capability '{cap_name}' was granted (mask={mask}) but rejected with {d}"
+                    ));
+                }
+                (false, Ok(_)) => {
+                    return Err(format!(
+                        "SOUNDNESS VIOLATION: capability '{cap_name}' denied (mask={mask}) compiled!"
+                    ));
+                }
+                (false, Err(d)) => {
+                    return Err(format!(
+                        "capability '{cap_name}' expected NX500, got {}",
+                        d.code
+                    ));
+                }
+            }
+            checked += 1;
+        }
+    }
+    Ok(checked)
+}
+
+/// Verifies `FileGrant` blocks all hostile path-traversal vectors.
+pub fn verify_path_traversal_invariants() -> Result<usize, String> {
+    let manifest = AppManifest::parse_json(
+        r#"{
+          "schema_version": 1,
+          "application": {"id": "org.example.fs", "version": "0.1.0"},
+          "targets": ["windows"],
+          "capabilities": {"filesystem": {"scope": "app_data"}},
+          "plugins": {"default_policy": "deny", "allow": []},
+          "resources": {"cache_budget_bytes": 1048576}
+        }"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let broker = CapabilityBroker::new(manifest).map_err(|e| e.to_string())?;
+    let grant = broker
+        .grant_filesystem(std::env::temp_dir())
+        .map_err(|e| e.to_string())?;
+
+    let hostile = [
+        "..",
+        "../secret.txt",
+        "..\\secret.txt",
+        "a/../../secret.txt",
+        "a/b/../../../etc/passwd",
+        "/etc/passwd",
+        "\\Windows\\System32\\cmd.exe",
+        "C:\\Windows\\win.ini",
+        "C:relative_drive.txt",
+        "\\\\server\\share\\file.txt",
+        "./../escape",
+        "dir/./../../escape",
+    ];
+    for p in hostile {
+        if grant.resolve_relative(Path::new(p)).is_ok() {
+            return Err(format!("PATH TRAVERSAL ESCAPE: '{p}' was allowed!"));
+        }
+    }
+    Ok(hostile.len())
+}
+
+/// Runs deterministic adversarial fuzz inputs over `nex-syntax::parse`, ensuring 0 panics.
+pub fn verify_parser_fuzz_no_panic(cases: usize) -> usize {
+    let mut rng = Lcg(0xDEAD_BEEF_9999_0001);
+    let alphabet = [
+        "let ",
+        "mut ",
+        "fn ",
+        "view ",
+        "match ",
+        "if ",
+        "else ",
+        "while ",
+        "return ",
+        "print(",
+        "Some(",
+        "None",
+        "Ok(",
+        "Err(",
+        "=>",
+        "->",
+        "{",
+        "}",
+        "(",
+        ")",
+        ";",
+        ",",
+        ":",
+        "+",
+        "-",
+        "*",
+        "/",
+        "\"abc\"",
+        "\"\\ud800\"",
+        "\"\\u00f1\"",
+        "999999999999999999999",
+        "0",
+        "x",
+        "//cmt\n",
+        " ",
+        "\n",
+        "!",
+        "&&",
+        "||",
+        "==",
+    ];
+    for _ in 0..cases {
+        let len = (rng.next() as usize) % 40 + 1;
+        let mut s = String::new();
+        for _ in 0..len {
+            s.push_str(rng.choose(&alphabet));
+        }
+        if let Ok(ast) = parse(&s) {
+            if let Ok(hir) = analyze(&ast) {
+                let _ = lower_and_check_with_fuel(&hir, 64);
+            }
+        }
+    }
+    cases
+}
+
+pub fn run_all_invariants() -> Result<VerifyReport, String> {
+    let three_way = verify_three_way_differential(200)?;
+    let cap_matrix = verify_capability_soundness()?;
+    let traversal = verify_path_traversal_invariants()?;
+    let fuzz = verify_parser_fuzz_no_panic(500);
+    Ok(VerifyReport {
+        three_way_programs_checked: three_way,
+        capability_matrix_checked: cap_matrix,
+        path_traversal_cases_blocked: traversal,
+        parser_fuzz_cases_survived: fuzz,
+        all_invariants_hold: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_formal_and_differential_invariants_pass() {
+        let rep = run_all_invariants().expect("invariants must hold");
+        assert!(rep.all_invariants_hold);
+        assert_eq!(rep.three_way_programs_checked, 200);
+        assert_eq!(rep.capability_matrix_checked, 160);
+        assert!(rep.path_traversal_cases_blocked >= 12);
+        assert_eq!(rep.parser_fuzz_cases_survived, 500);
+    }
+}

@@ -1362,6 +1362,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nex-verify"
+version = "0.1.0"
+dependencies = [
+ "nex-cranelift",
+ "nex-mir",
+ "nex-sema",
+ "nex-shield",
+ "nex-syntax",
+ "serde",
+]
+
+[[package]]
 name = "nexary-app-counter"
 version = "0.1.0"
 dependencies = [

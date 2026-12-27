@@ -1,0 +1,17 @@
+[package]
+name = "nex-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Verify: 3-way differential fuzzer (MIR unopt == MIR opt == Cranelift), exhaustive capability soundness (E12), and parser fuzz invariants"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+nex-cranelift = { workspace = true }
+nex-shield = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true
