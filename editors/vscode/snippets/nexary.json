@@ -59,5 +59,32 @@
       "}"
     ],
     "description": "Contenedor horizontal Flexbox dentro de view"
+  },
+  "NEXARY Contract Function": {
+    "prefix": "fncontract",
+    "body": [
+      "fn ${1:safe_op}(${2:x}: i64) -> i64",
+      "    requires(${2:x} >= 0)",
+      "    ensures(result >= 0)",
+      "{",
+      "    return ${2:x};",
+      "}"
+    ],
+    "description": "Función con contratos formales requires y ensures"
+  },
+  "NEXARY Trait & Impl": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:Describable} {",
+      "    fn ${2:describe}(self) -> String;",
+      "}",
+      "",
+      "impl ${1:Describable} for ${3:MyType} {",
+      "    fn ${2:describe}(self) -> String {",
+      "        return \"${3:MyType}\";",
+      "    }",
+      "}"
+    ],
+    "description": "Trait estático con implementación para un tipo"
   }
 }

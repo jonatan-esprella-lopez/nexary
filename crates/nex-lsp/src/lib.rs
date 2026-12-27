@@ -262,10 +262,29 @@ impl LspServer {
             ("let", 14, "Declaración inmutable"),
             ("mut", 14, "Modificador mutable"),
             ("fn", 14, "Declaración de función"),
-            ("struct", 14, "Declaración de estructura tipada"),
+            (
+                "struct",
+                14,
+                "Declaración de estructura tipada (soporta genéricos <T>)",
+            ),
             ("enum", 14, "Tipo suma algebraico con match exhaustivo"),
-            ("impl", 14, "Bloque de métodos estáticos para struct o enum"),
+            ("trait", 14, "Interfaz estática con despacho cero-overhead"),
+            (
+                "impl",
+                14,
+                "Bloque de métodos estáticos impl [Trait for] Type",
+            ),
             ("self", 14, "Receptor actual dentro de método impl"),
+            (
+                "requires",
+                14,
+                "Precondición pura verificada en contrato de función",
+            ),
+            (
+                "ensures",
+                14,
+                "Postcondición pura sobre result verificada al retornar",
+            ),
             ("import", 14, "Importación segura de módulo .nex"),
             (
                 "app",
@@ -362,6 +381,34 @@ impl LspServer {
                 "append",
                 3,
                 "Devuelve una nueva List<i64> o List<String> con el elemento añadido",
+            ),
+            (
+                "sort",
+                3,
+                "Devuelve copia ordenada determinista de List<i64> o List<String>",
+            ),
+            (
+                "reverse",
+                3,
+                "Devuelve copia invertida de List<i64> o List<String>",
+            ),
+            ("starts_with", 3, "Comprueba prefijo en String -> bool"),
+            ("ends_with", 3, "Comprueba sufijo en String -> bool"),
+            ("parse_i64", 3, "Parsea String a Result<i64, String>"),
+            (
+                "list_map",
+                3,
+                "Transforma una lista aplicando closure |x| expr",
+            ),
+            (
+                "list_filter",
+                3,
+                "Filtra una lista aplicando predicado |x| bool",
+            ),
+            (
+                "list_fold",
+                3,
+                "Reduce una lista con acumulador (lista, init, |acc, x| expr)",
             ),
             (
                 "db_put",
@@ -543,6 +590,29 @@ impl LspServer {
                 "children": children
             }));
         }
+        for tr in &ast.traits {
+            let r = span_to_lsp_range(tr.span);
+            let children: Vec<Value> = tr
+                .methods
+                .iter()
+                .map(|m| {
+                    let mr = span_to_lsp_range(m.span);
+                    json!({
+                        "name": m.name,
+                        "kind": 6,
+                        "range": mr,
+                        "selectionRange": mr
+                    })
+                })
+                .collect();
+            symbols.push(json!({
+                "name": tr.name,
+                "kind": 11,
+                "range": r,
+                "selectionRange": r,
+                "children": children
+            }));
+        }
         for imp in &ast.impls {
             let r = span_to_lsp_range(imp.span);
             let children: Vec<Value> = imp
@@ -558,8 +628,12 @@ impl LspServer {
                     })
                 })
                 .collect();
+            let title = match &imp.trait_name {
+                Some(tr) => format!("impl {tr} for {}", imp.target_type),
+                None => format!("impl {}", imp.target_type),
+            };
             symbols.push(json!({
-                "name": format!("impl {}", imp.target_type),
+                "name": title,
                 "kind": 5,
                 "range": r,
                 "selectionRange": r,
@@ -732,7 +806,18 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "input" => Some("```nex\ninput(label, placeholder, input_id);\n```\nCampo de texto con soporte IME UTF-8 y foco por teclado."),
         "input_value" => Some("```nex\nfn input_value(input_id: String) -> String [pure in app]\n```\nLee el texto actual del campo `input` identificado por `input_id` dentro de un bloque `app`."),
         "clear_input" => Some("```nex\nfn clear_input(input_id: String) [handler-only]\n```\nLimpia el contenido del campo `input` tras procesarlo en un manejador `on`."),
-        "impl" => Some("```nex\nimpl TypeName { fn method(self, ...) -> Ret { ... } }\n```\nDefine métodos con despacho estático cero-overhead para `struct` o `enum`."),
+        "impl" => Some("```nex\nimpl [Trait for] TypeName { fn method(self, ...) -> Ret { ... } }\n```\nDefine métodos con despacho estático cero-overhead para `struct` o `enum`."),
+        "trait" => Some("```nex\ntrait Name { fn method(self, ...) -> Ret; }\n```\nDefine una interfaz estática comprobada en compilación para cotas genéricas `<T: Name>`."),
+        "requires" => Some("```nex\nrequires(condición_booleana_pura)\n```\nPrecondición de contrato verificada en MIR, Rust AOT y WebAssembly (`NX300`)."),
+        "ensures" => Some("```nex\nensures(condición_sobre_result)\n```\nPostcondición de contrato verificada antes de cada retorno en MIR, Rust AOT y WebAssembly."),
+        "list_map" => Some("```nex\nfn list_map(xs: List<T>, |x| expr) -> List<U> [pure]\n```\nAplica un closure a cada elemento sin mutar la lista original."),
+        "list_filter" => Some("```nex\nfn list_filter(xs: List<T>, |x| pred) -> List<T> [pure]\n```\nConserva solo los elementos que satisfacen el predicado booleano."),
+        "list_fold" => Some("```nex\nfn list_fold(xs: List<T>, init: A, |acc, x| expr) -> A [pure]\n```\nReduce una lista de izquierda a derecha de forma determinista."),
+        "sort" => Some("```nex\nfn sort(xs: List<T>) -> List<T> [pure]\n```\nDevuelve una copia ordenada ascendentemente."),
+        "reverse" => Some("```nex\nfn reverse(xs: List<T>) -> List<T> [pure]\n```\nDevuelve una copia con los elementos invertidos."),
+        "starts_with" => Some("```nex\nfn starts_with(s: String, prefix: String) -> bool [pure]\n```\nComprueba si `s` comienza con `prefix`."),
+        "ends_with" => Some("```nex\nfn ends_with(s: String, suffix: String) -> bool [pure]\n```\nComprueba si `s` termina con `suffix`."),
+        "parse_i64" => Some("```nex\nfn parse_i64(s: String) -> Result<i64, String> [pure]\n```\nParsea un entero decimal de 64 bits con error tipado (compatible con `?`)."),
         _ => None,
     }
 }
