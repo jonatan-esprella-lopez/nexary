@@ -1,0 +1,27 @@
+[package]
+name = "nex-cranelift"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Forge Cranelift direct native machine-code backend spike (NX-027, E11)"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+cranelift-codegen = { workspace = true }
+cranelift-frontend = { workspace = true }
+cranelift-module = { workspace = true }
+cranelift-jit = { workspace = true }
+cranelift-native = { workspace = true }
+serde = { workspace = true }
+
+# Isolated JIT execution boundary: unsafe strictly limited to documented function-pointer cast.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"

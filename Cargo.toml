@@ -19,6 +19,7 @@ members = [
     "crates/nex-query",
     "crates/nex-hub",
     "crates/nex-gpu",
+    "crates/nex-cranelift",
     "apps/counter",
     "apps/inventory",
 ]
@@ -38,6 +39,11 @@ softbuffer = "0.4"
 wasmi = "2.0"
 wgpu = "24"
 pollster = "0.4"
+cranelift-codegen = "0.116"
+cranelift-frontend = "0.116"
+cranelift-module = "0.116"
+cranelift-jit = "0.116"
+cranelift-native = "0.116"
 
 nex-syntax = { path = "crates/nex-syntax" }
 nex-sema = { path = "crates/nex-sema" }
