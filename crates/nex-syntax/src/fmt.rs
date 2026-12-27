@@ -162,6 +162,28 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             }
             out.push('\n');
         }
+        ViewItemKind::For { var, iter, items } => {
+            out.push_str(&pad);
+            out.push_str("for ");
+            out.push_str(var);
+            out.push_str(" in ");
+            format_expr(iter, out);
+            out.push_str(" {\n");
+            for sub in items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        ViewItemKind::Row(items) => {
+            out.push_str(&pad);
+            out.push_str("row {\n");
+            for sub in items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
     }
 }
 

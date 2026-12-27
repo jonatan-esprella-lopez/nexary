@@ -239,8 +239,9 @@ pub fn emit_rust_app(mir: &MirProgram) -> Result<String, String> {
 
     out.push_str("    fn view(&self) -> UiNode {\n");
     out.push_str("        let mut children = Vec::new();\n");
+    out.push_str("        let mut __nex_key_seq: usize = 0;\n");
     let mut counter = 0usize;
-    emit_app_view_items(&app.view_items, 2, &mut counter, &ctx, &mut out);
+    emit_app_view_items(&app.view_items, "children", 2, &mut counter, &ctx, &mut out);
     out.push_str("        UiNode::column(\"root\", children)\n");
     out.push_str("    }\n\n");
 
@@ -283,6 +284,7 @@ pub fn emit_rust_app(mir: &MirProgram) -> Result<String, String> {
 
 fn emit_app_view_items(
     items: &[HirViewItem],
+    target_vec: &str,
     indent: usize,
     counter: &mut usize,
     ctx: &EmitCtx,
@@ -296,20 +298,23 @@ fn emit_app_view_items(
             HirViewItem::Heading(e) => {
                 let rendered = emit_display_string(e, ctx);
                 out.push_str(&format!(
-                    "{pad}children.push(UiNode::heading(\"h_{idx}\", {rendered}));\n"
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::heading(format!(\"h_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
                 ));
             }
             HirViewItem::Text(e) => {
                 let rendered = emit_display_string(e, ctx);
                 out.push_str(&format!(
-                    "{pad}children.push(UiNode::text(\"t_{idx}\", {rendered}));\n"
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::text(format!(\"t_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
                 ));
             }
             HirViewItem::Button { label, action_id } => {
                 let lbl = emit_display_string(label, ctx);
                 let act = emit_display_string(action_id, ctx);
                 out.push_str(&format!(
-                    "{pad}children.push(UiNode::button(\"btn_{idx}\", {lbl}, {act}));\n"
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::button(format!(\"btn_{idx}_{{__nex_key_seq}}\"), {lbl}, {act}));\n"
                 ));
             }
             HirViewItem::Input {
@@ -323,7 +328,7 @@ fn emit_app_view_items(
                 out.push_str(&format!(
                     "{pad}let inp_id_{idx} = {id};\n\
                      {pad}let inp_val_{idx} = self.inputs.get(&inp_id_{idx}).cloned().unwrap_or_default();\n\
-                     {pad}children.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
+                     {pad}{target_vec}.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
                 ));
             }
             HirViewItem::If {
@@ -333,14 +338,42 @@ fn emit_app_view_items(
             } => {
                 let c = emit_expr(cond, false, ctx);
                 out.push_str(&format!("{pad}if {c} {{\n"));
-                emit_app_view_items(then_items, indent + 1, counter, ctx, out);
+                emit_app_view_items(then_items, target_vec, indent + 1, counter, ctx, out);
                 out.push_str(&format!("{pad}}}"));
                 if !else_items.is_empty() {
                     out.push_str(" else {\n");
-                    emit_app_view_items(else_items, indent + 1, counter, ctx, out);
+                    emit_app_view_items(else_items, target_vec, indent + 1, counter, ctx, out);
                     out.push_str(&format!("{pad}}}"));
                 }
                 out.push('\n');
+            }
+            HirViewItem::For {
+                var,
+                var_ty,
+                iter,
+                items,
+            } => {
+                let it = emit_expr(iter, true, ctx);
+                if *var_ty == TypeId::String {
+                    out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
+                    out.push_str(&format!(
+                        "{pad}    let v{}: String = v{}_ref.clone();\n",
+                        var.0, var.0
+                    ));
+                } else {
+                    out.push_str(&format!("{pad}for &v{} in ({it}).iter() {{\n", var.0));
+                }
+                emit_app_view_items(items, target_vec, indent + 1, counter, ctx, out);
+                out.push_str(&format!("{pad}}}\n"));
+            }
+            HirViewItem::Row(items) => {
+                let row_vec = format!("row_children_{idx}");
+                out.push_str(&format!("{pad}let mut {row_vec} = Vec::new();\n"));
+                emit_app_view_items(items, &row_vec, indent, counter, ctx, out);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::row(format!(\"row_{idx}_{{__nex_key_seq}}\"), {row_vec}));\n"
+                ));
             }
         }
     }

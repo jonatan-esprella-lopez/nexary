@@ -112,6 +112,76 @@ pub struct UiNode {
     pub kind: UiNodeKind,
 }
 
+impl UiNode {
+    pub fn column(key: impl Into<String>, children: Vec<UiNode>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Column {
+                gap: 10.0,
+                padding: 16.0,
+                children,
+            },
+        }
+    }
+
+    pub fn row(key: impl Into<String>, children: Vec<UiNode>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Row { gap: 8.0, children },
+        }
+    }
+
+    pub fn heading(key: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Heading { text: text.into() },
+        }
+    }
+
+    pub fn text(key: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Text {
+                text: text.into(),
+                muted: false,
+            },
+        }
+    }
+
+    pub fn button(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        action_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Button {
+                label: label.into(),
+                action_id: action_id.into(),
+                enabled: true,
+            },
+        }
+    }
+
+    pub fn text_input(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        let k = key.into();
+        Self {
+            key: k.clone(),
+            kind: UiNodeKind::TextInput {
+                label: label.into(),
+                value: value.into(),
+                placeholder: placeholder.into(),
+                input_id: k,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum UiNodeKind {
     Column {

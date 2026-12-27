@@ -1,0 +1,24 @@
+// Declarative dynamic list + horizontal Flexbox `row` layout in 100% .nex
+app ReleaseChecklist {
+    state step_index: i64 = 1;
+    state items: List<String> = ["1. Forge Compiler", "2. Canvas GPU + AccessKit", "3. Shield SBOM/SLSA"];
+
+    on "next" {
+        step_index = min(step_index + 1, len(items));
+    }
+
+    on "prev" {
+        step_index = max(step_index - 1, 1);
+    }
+
+    view {
+        heading("NEXARY Release Checklist (" + to_string(step_index) + "/" + to_string(len(items)) + ")");
+        for entry in items {
+            text("[OK] " + entry);
+        }
+        row {
+            button("Anterior", "prev");
+            button("Siguiente", "next");
+        }
+    }
+}

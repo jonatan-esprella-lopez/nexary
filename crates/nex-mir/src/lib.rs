@@ -759,6 +759,31 @@ fn eval_view_items_into(
                     eval_view_items_into(rt, else_items, env, out)?;
                 }
             }
+            HirViewItem::For {
+                var, iter, items, ..
+            } => {
+                let elems: Vec<Value> = match rt.eval_expr(iter, env)? {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            iter.span,
+                            "iterable de vista inválido",
+                        ));
+                    }
+                };
+                for elem in elems {
+                    rt.tick(iter.span)?;
+                    env.insert(*var, elem);
+                    eval_view_items_into(rt, items, env, out)?;
+                }
+            }
+            HirViewItem::Row(items) => {
+                let mut row_children = Vec::new();
+                eval_view_items_into(rt, items, env, &mut row_children)?;
+                out.push(RenderedViewItem::Row(row_children));
+            }
         }
     }
     Ok(())
@@ -793,6 +818,7 @@ pub enum RenderedViewItem {
         placeholder: String,
         input_id: String,
     },
+    Row(Vec<RenderedViewItem>),
 }
 
 /// Live reactive runtime executing a `.nex` `app` block's `state`, `on` handlers, and pure `view`.

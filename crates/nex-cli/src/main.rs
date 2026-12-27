@@ -1407,6 +1407,41 @@ fn cmd_package(args: &[String], json_mode: bool) -> u8 {
     0
 }
 
+fn rendered_to_ui_node(
+    prefix: &str,
+    idx: usize,
+    item: RenderedViewItem,
+    inputs: &HashMap<String, String>,
+) -> UiNode {
+    let key = format!("{prefix}_{idx}");
+    match item {
+        RenderedViewItem::Heading(text) => UiNode::heading(key, text),
+        RenderedViewItem::Text(text) => UiNode::text(key, text),
+        RenderedViewItem::Button { label, action_id } => UiNode::button(key, label, action_id),
+        RenderedViewItem::Input {
+            label,
+            placeholder,
+            input_id,
+        } => UiNode {
+            key,
+            kind: UiNodeKind::TextInput {
+                label,
+                value: inputs.get(&input_id).cloned().unwrap_or_default(),
+                placeholder,
+                input_id,
+            },
+        },
+        RenderedViewItem::Row(items) => {
+            let children = items
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs))
+                .collect();
+            UiNode::row(key, children)
+        }
+    }
+}
+
 fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
     let Some(file) = first_positional(args) else {
         emit_err(
@@ -1460,42 +1495,12 @@ fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
                 return 1;
             }
         };
-        let mut children = Vec::with_capacity(rendered.len());
-        for (idx, item) in rendered.into_iter().enumerate() {
-            let key = format!("{}_{idx}", view.name);
-            let node = match item {
-                RenderedViewItem::Heading(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Heading { text },
-                },
-                RenderedViewItem::Text(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Text { text, muted: false },
-                },
-                RenderedViewItem::Button { label, action_id } => UiNode {
-                    key,
-                    kind: UiNodeKind::Button {
-                        label,
-                        action_id,
-                        enabled: true,
-                    },
-                },
-                RenderedViewItem::Input {
-                    label,
-                    placeholder,
-                    input_id,
-                } => UiNode {
-                    key,
-                    kind: UiNodeKind::TextInput {
-                        label,
-                        value: String::new(),
-                        placeholder,
-                        input_id,
-                    },
-                },
-            };
-            children.push(node);
-        }
+        let empty_inputs = HashMap::new();
+        let children: Vec<UiNode> = rendered
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| rendered_to_ui_node(&view.name, idx, item, &empty_inputs))
+            .collect();
         let tree = UiNode {
             key: view.name.clone(),
             kind: UiNodeKind::Column {
@@ -1655,40 +1660,9 @@ impl CanvasApp for NexPreviewApp {
         let mut children = Vec::new();
         if let Some(rt) = &self.runtime {
             if let Ok(items) = rt.render_view() {
+                let app_name = rt.app_name();
                 for (idx, item) in items.into_iter().enumerate() {
-                    let key = format!("{}_{idx}", rt.app_name());
-                    let node = match item {
-                        RenderedViewItem::Heading(text) => UiNode {
-                            key,
-                            kind: UiNodeKind::Heading { text },
-                        },
-                        RenderedViewItem::Text(text) => UiNode {
-                            key,
-                            kind: UiNodeKind::Text { text, muted: false },
-                        },
-                        RenderedViewItem::Button { label, action_id } => UiNode {
-                            key,
-                            kind: UiNodeKind::Button {
-                                label,
-                                action_id,
-                                enabled: true,
-                            },
-                        },
-                        RenderedViewItem::Input {
-                            label,
-                            placeholder,
-                            input_id,
-                        } => UiNode {
-                            key,
-                            kind: UiNodeKind::TextInput {
-                                label,
-                                value: self.inputs.get(&input_id).cloned().unwrap_or_default(),
-                                placeholder,
-                                input_id,
-                            },
-                        },
-                    };
-                    children.push(node);
+                    children.push(rendered_to_ui_node(app_name, idx, item, &self.inputs));
                 }
             }
         } else {
@@ -1826,42 +1800,12 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 return 1;
             }
         };
-        let mut base_children = Vec::with_capacity(rendered.len());
-        for (idx, item) in rendered.into_iter().enumerate() {
-            let key = format!("{}_{idx}", first_view.name);
-            let node = match item {
-                RenderedViewItem::Heading(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Heading { text },
-                },
-                RenderedViewItem::Text(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Text { text, muted: false },
-                },
-                RenderedViewItem::Button { label, action_id } => UiNode {
-                    key,
-                    kind: UiNodeKind::Button {
-                        label,
-                        action_id,
-                        enabled: true,
-                    },
-                },
-                RenderedViewItem::Input {
-                    label,
-                    placeholder,
-                    input_id,
-                } => UiNode {
-                    key,
-                    kind: UiNodeKind::TextInput {
-                        label,
-                        value: String::new(),
-                        placeholder,
-                        input_id,
-                    },
-                },
-            };
-            base_children.push(node);
-        }
+        let empty_inputs = HashMap::new();
+        let base_children: Vec<UiNode> = rendered
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| rendered_to_ui_node(&first_view.name, idx, item, &empty_inputs))
+            .collect();
         (
             first_view.name.clone(),
             NexPreviewApp {

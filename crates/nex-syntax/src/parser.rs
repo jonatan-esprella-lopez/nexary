@@ -405,8 +405,36 @@ impl Parser {
                 span: kw.span.merge(end_span),
             });
         }
+        if self.peek().kind == TokenKind::For {
+            let kw = self.bump();
+            let (var, _) = self.expect_ident("variable de iteración en 'for' de vista")?;
+            self.expect(TokenKind::In, "'in'")?;
+            let iter = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                items.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::For { var, iter, items },
+                span: kw.span.merge(close.span),
+            });
+        }
         let (elem, elem_span) =
-            self.expect_ident("elemento de vista (heading/text/button/input/if)")?;
+            self.expect_ident("elemento de vista (heading/text/button/input/row/if/for)")?;
+        if elem == "row" {
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                items.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::Row(items),
+                span: elem_span.merge(close.span),
+            });
+        }
         self.expect(TokenKind::LParen, "'('")?;
         let kind = match elem.as_str() {
             "heading" => {

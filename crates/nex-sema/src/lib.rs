@@ -210,6 +210,13 @@ pub enum HirViewItem {
         then_items: Vec<HirViewItem>,
         else_items: Vec<HirViewItem>,
     },
+    For {
+        var: SymbolId,
+        var_ty: TypeId,
+        iter: HirExpr,
+        items: Vec<HirViewItem>,
+    },
+    Row(Vec<HirViewItem>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1041,6 +1048,44 @@ impl<'a> SemaCtx<'a> {
                         else_items: he,
                     }
                 }
+                ViewItemKind::For { var, iter, items } => {
+                    let hi = self.analyze_expr(iter)?;
+                    if let Some(impure) = self.find_impure_effect(&hi) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            iter.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    let var_ty = match hi.ty {
+                        TypeId::ListI64 => TypeId::I64,
+                        TypeId::ListString => TypeId::String,
+                        other => {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                iter.span,
+                                format!(
+                                    "'for ... in' en vista requiere List<i64> o List<String> (recibido '{}')",
+                                    other.display_name()
+                                ),
+                            ));
+                        }
+                    };
+                    self.push_scope();
+                    let sid = self.define_symbol(var.clone(), var_ty, false, item.span)?;
+                    let res = self.analyze_view_items(items);
+                    self.pop_scope();
+                    HirViewItem::For {
+                        var: sid,
+                        var_ty,
+                        iter: hi,
+                        items: res?,
+                    }
+                }
+                ViewItemKind::Row(items) => HirViewItem::Row(self.analyze_view_items(items)?),
             };
             out.push(hir_item);
         }

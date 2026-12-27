@@ -112,6 +112,12 @@ pub enum ViewItemKind {
         then_items: Vec<ViewItem>,
         else_items: Vec<ViewItem>,
     },
+    For {
+        var: String,
+        iter: Expr,
+        items: Vec<ViewItem>,
+    },
+    Row(Vec<ViewItem>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
