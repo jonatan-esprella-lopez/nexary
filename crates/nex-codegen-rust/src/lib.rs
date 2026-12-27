@@ -224,6 +224,9 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
                     | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
                     | BuiltinOp::ChanRecv
+                    | BuiltinOp::ChanTryRecv
+                    | BuiltinOp::ChanLen
+                    | BuiltinOp::ChanIsClosed
                     | BuiltinOp::ChanClose
             ) || args.iter().any(expr_uses_channel)
         }
@@ -264,6 +267,128 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
         HirExprKind::ListFold {
             list, init, body, ..
         } => expr_uses_channel(list) || expr_uses_channel(init) || expr_uses_channel(body),
+        _ => false,
+    }
+}
+
+fn program_uses_cancel_token(mir: &MirProgram) -> bool {
+    mir.hir.symbols.iter().any(|s| s.ty == TypeId::CancelToken)
+        || stmts_use_cancel_token(&mir.hir.main_stmts)
+        || mir
+            .hir
+            .functions
+            .iter()
+            .any(|f| stmts_use_cancel_token(&f.body))
+        || mir
+            .hir
+            .apps
+            .iter()
+            .any(|a| a.handlers.iter().any(|h| stmts_use_cancel_token(&h.body)))
+        || mir
+            .hir
+            .tests
+            .iter()
+            .any(|t| stmts_use_cancel_token(&t.body))
+}
+
+fn stmts_use_cancel_token(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::Let { ty, expr, .. } => {
+            *ty == TypeId::CancelToken || expr_uses_cancel_token(expr)
+        }
+        HirStmtKind::Assign { expr, .. }
+        | HirStmtKind::FieldAssign { expr, .. }
+        | HirStmtKind::Print(expr)
+        | HirStmtKind::Assert(expr)
+        | HirStmtKind::Expr(expr) => expr_uses_cancel_token(expr),
+        HirStmtKind::AssertEq { left, right } => {
+            expr_uses_cancel_token(left) || expr_uses_cancel_token(right)
+        }
+        HirStmtKind::IndexAssign { index, expr, .. } => {
+            expr_uses_cancel_token(index) || expr_uses_cancel_token(expr)
+        }
+        HirStmtKind::If {
+            cond,
+            then_stmts,
+            else_stmts,
+        } => {
+            expr_uses_cancel_token(cond)
+                || stmts_use_cancel_token(then_stmts)
+                || stmts_use_cancel_token(else_stmts)
+        }
+        HirStmtKind::While { cond, body } => {
+            expr_uses_cancel_token(cond) || stmts_use_cancel_token(body)
+        }
+        HirStmtKind::For { iter, body, .. } => {
+            expr_uses_cancel_token(iter) || stmts_use_cancel_token(body)
+        }
+        HirStmtKind::Match { scrutinee, arms } => {
+            expr_uses_cancel_token(scrutinee)
+                || arms.iter().any(|a| stmts_use_cancel_token(&a.body))
+        }
+        HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_cancel_token(body),
+        HirStmtKind::Return(Some(e)) => expr_uses_cancel_token(e),
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => false,
+    })
+}
+
+fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
+    if expr.ty == TypeId::CancelToken {
+        return true;
+    }
+    match &expr.kind {
+        HirExprKind::Builtin { op, args } => {
+            matches!(
+                op,
+                BuiltinOp::CancelTokenNew
+                    | BuiltinOp::CancelChild
+                    | BuiltinOp::Cancel
+                    | BuiltinOp::IsCancelled
+            ) || args.iter().any(expr_uses_cancel_token)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => expr_uses_cancel_token(operand),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => expr_uses_cancel_token(left) || expr_uses_cancel_token(right),
+        HirExprKind::Call { args, .. } | HirExprKind::ListLit(args) => {
+            args.iter().any(expr_uses_cancel_token)
+        }
+        HirExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_uses_cancel_token(k) || expr_uses_cancel_token(v)),
+        HirExprKind::StructInit { fields, .. } => {
+            fields.iter().any(|(_, e)| expr_uses_cancel_token(e))
+        }
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => expr_uses_cancel_token(p),
+        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+            expr_uses_cancel_token(list) || expr_uses_cancel_token(body)
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => {
+            expr_uses_cancel_token(list)
+                || expr_uses_cancel_token(init)
+                || expr_uses_cancel_token(body)
+        }
         _ => false,
     }
 }
@@ -571,12 +696,77 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
              \x20       }\n\
              \x20       val\n\
              \x20   }\n\
+             \x20   fn try_recv(&self) -> Option<T> {\n\
+             \x20       let (lock, not_full, _) = &*self.inner;\n\
+             \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       let val = state.0.pop_front();\n\
+             \x20       if val.is_some() {\n\
+             \x20           not_full.notify_one();\n\
+             \x20       }\n\
+             \x20       val\n\
+             \x20   }\n\
+             \x20   fn len(&self) -> i64 {\n\
+             \x20       let (lock, _, _) = &*self.inner;\n\
+             \x20       let state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       state.0.len() as i64\n\
+             \x20   }\n\
+             \x20   fn is_closed(&self) -> bool {\n\
+             \x20       let (lock, _, _) = &*self.inner;\n\
+             \x20       let state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       state.1\n\
+             \x20   }\n\
              \x20   fn close(&self) {\n\
              \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
              \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
              \x20       state.1 = true;\n\
              \x20       not_full.notify_all();\n\
              \x20       not_empty.notify_all();\n\
+             \x20   }\n\
+             }\n\n",
+        );
+    }
+    if program_uses_cancel_token(mir) {
+        out.push_str(
+            "#[derive(Clone)]\n\
+             struct NexCancelToken {\n\
+             \x20   flag: std::sync::Arc<std::sync::atomic::AtomicBool>,\n\
+             \x20   parent: Option<Box<NexCancelToken>>,\n\
+             }\n\
+             impl std::fmt::Debug for NexCancelToken {\n\
+             \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+             \x20       write!(f, \"CancelToken\")\n\
+             \x20   }\n\
+             }\n\
+             impl std::fmt::Display for NexCancelToken {\n\
+             \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+             \x20       write!(f, \"CancelToken\")\n\
+             \x20   }\n\
+             }\n\
+             impl PartialEq for NexCancelToken {\n\
+             \x20   fn eq(&self, other: &Self) -> bool {\n\
+             \x20       std::sync::Arc::ptr_eq(&self.flag, &other.flag)\n\
+             \x20   }\n\
+             }\n\
+             impl Eq for NexCancelToken {}\n\
+             impl NexCancelToken {\n\
+             \x20   fn new() -> Self {\n\
+             \x20       Self {\n\
+             \x20           flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),\n\
+             \x20           parent: None,\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   fn child(&self) -> Self {\n\
+             \x20       Self {\n\
+             \x20           flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),\n\
+             \x20           parent: Some(Box::new(self.clone())),\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   fn cancel(&self) {\n\
+             \x20       self.flag.store(true, std::sync::atomic::Ordering::SeqCst);\n\
+             \x20   }\n\
+             \x20   fn is_cancelled(&self) -> bool {\n\
+             \x20       self.flag.load(std::sync::atomic::Ordering::SeqCst)\n\
+             \x20           || self.parent.as_deref().is_some_and(|p| p.is_cancelled())\n\
              \x20   }\n\
              }\n\n",
         );
@@ -666,6 +856,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::ChannelString
+                        | TypeId::CancelToken
                         | TypeId::Struct(_) => "{val:?}",
                         _ => "{val}",
                     };
@@ -1055,6 +1246,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::Bytes
         | TypeId::ChannelI64
         | TypeId::ChannelString
+        | TypeId::CancelToken
         | TypeId::Struct(_) => {
             let e = emit_expr(expr, true, ctx);
             format!("format!(\"{{:?}}\", {e})")
@@ -1428,6 +1620,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::ChannelString
+                        | TypeId::CancelToken
                         | TypeId::Struct(_)
                         | TypeId::Enum(_)
                 )
@@ -1648,6 +1841,31 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             BuiltinOp::ChanClose => {
                 let ch = emit_expr(&args[0], true, ctx);
                 format!("({ch}).close()")
+            }
+            BuiltinOp::ChanTryRecv => {
+                let ch = emit_expr(&args[0], true, ctx);
+                format!("({ch}).try_recv()")
+            }
+            BuiltinOp::ChanLen => {
+                let ch = emit_expr(&args[0], true, ctx);
+                format!("({ch}).len()")
+            }
+            BuiltinOp::ChanIsClosed => {
+                let ch = emit_expr(&args[0], true, ctx);
+                format!("({ch}).is_closed()")
+            }
+            BuiltinOp::CancelTokenNew => "NexCancelToken::new()".to_string(),
+            BuiltinOp::CancelChild => {
+                let tok = emit_expr(&args[0], true, ctx);
+                format!("({tok}).child()")
+            }
+            BuiltinOp::Cancel => {
+                let tok = emit_expr(&args[0], true, ctx);
+                format!("({tok}).cancel()")
+            }
+            BuiltinOp::IsCancelled => {
+                let tok = emit_expr(&args[0], true, ctx);
+                format!("({tok}).is_cancelled()")
             }
             BuiltinOp::BytesNew => "Vec::<u8>::new()".to_string(),
             BuiltinOp::BytesFromStr => {

@@ -81,6 +81,7 @@ pub enum Value {
     Bytes(Vec<u8>),
     ChannelI64(usize),
     ChannelString(usize),
+    CancelToken(usize),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -122,6 +123,7 @@ impl Value {
             Value::Bytes(bs) => format!("{bs:?}"),
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
             Value::ChannelString(_) => "Channel<String>".to_string(),
+            Value::CancelToken(_) => "CancelToken".to_string(),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -529,7 +531,14 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
                     | BuiltinOp::ChanRecv
+                    | BuiltinOp::ChanTryRecv
+                    | BuiltinOp::ChanLen
+                    | BuiltinOp::ChanIsClosed
                     | BuiltinOp::ChanClose
+                    | BuiltinOp::CancelTokenNew
+                    | BuiltinOp::CancelChild
+                    | BuiltinOp::Cancel
+                    | BuiltinOp::IsCancelled
                     | BuiltinOp::BytesNew
                     | BuiltinOp::BytesFromStr
                     | BuiltinOp::BytesToStr
@@ -834,6 +843,7 @@ pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> C
         net: &net,
         inputs: &mut inputs,
         channels: Vec::new(),
+        cancel_tokens: Vec::new(),
         pending_return: None,
     };
 
@@ -908,6 +918,7 @@ pub fn evaluate_with_host(
         net,
         inputs: &mut inputs,
         channels: Vec::new(),
+        cancel_tokens: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -942,6 +953,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             net: &net,
             inputs: &mut inputs,
             channels: Vec::new(),
+            cancel_tokens: Vec::new(),
             pending_return: None,
         };
         let mut env = HashMap::new();
@@ -982,6 +994,7 @@ pub fn eval_pure_view(
         net: &net,
         inputs: &mut inputs,
         channels: Vec::new(),
+        cancel_tokens: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -1121,6 +1134,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         net: &net,
         inputs: &mut inputs,
         channels: Vec::new(),
+        cancel_tokens: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -1203,6 +1217,7 @@ impl AppRuntime {
                 net: net.as_ref(),
                 inputs: &mut inputs,
                 channels: Vec::new(),
+                cancel_tokens: Vec::new(),
                 pending_return: None,
             };
             for st in &app.states {
@@ -1270,6 +1285,7 @@ impl AppRuntime {
                 net: self.net.as_ref(),
                 inputs: &mut self.inputs,
                 channels: Vec::new(),
+                cancel_tokens: Vec::new(),
                 pending_return: None,
             };
             for st in &new_app.states {
@@ -1304,6 +1320,7 @@ impl AppRuntime {
             net: self.net.as_ref(),
             inputs: &mut self.inputs,
             channels: Vec::new(),
+            cancel_tokens: Vec::new(),
             pending_return: None,
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
@@ -1326,6 +1343,7 @@ impl AppRuntime {
             net: &dummy_net,
             inputs: &mut view_inputs,
             channels: Vec::new(),
+            cancel_tokens: Vec::new(),
             pending_return: None,
         };
         let mut env_snapshot = self.env.clone();
@@ -1342,6 +1360,12 @@ struct ChannelState {
     closed: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CancelTokenState {
+    cancelled: bool,
+    parent: Option<usize>,
+}
+
 struct Runtime<'a> {
     hir: &'a HirProgram,
     output: Vec<String>,
@@ -1351,6 +1375,7 @@ struct Runtime<'a> {
     net: &'a dyn NetClient,
     inputs: &'a mut HashMap<String, String>,
     channels: Vec<ChannelState>,
+    cancel_tokens: Vec<CancelTokenState>,
     pending_return: Option<Value>,
 }
 
@@ -2674,6 +2699,157 @@ impl<'a> Runtime<'a> {
                         "deadlock detectado: chan_recv sobre canal abierto y vacío",
                     ))
                 }
+            }
+            BuiltinOp::ChanTryRecv => {
+                let (id, is_str) = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) => (id, false),
+                    Value::ChannelString(id) => (id, true),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_try_recv espera Channel<i64> o Channel<String>",
+                        ));
+                    }
+                };
+                let Some(ch) = self.channels.get_mut(id) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de canal inválido",
+                    ));
+                };
+                if let Some(v) = ch.queue.pop_front() {
+                    match (is_str, v) {
+                        (false, Value::I64(n)) => Ok(Value::OptionI64(Some(n))),
+                        (true, Value::String(s)) => Ok(Value::OptionString(Some(s))),
+                        _ => Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "tipo interno inesperado en canal",
+                        )),
+                    }
+                } else if is_str {
+                    Ok(Value::OptionString(None))
+                } else {
+                    Ok(Value::OptionI64(None))
+                }
+            }
+            BuiltinOp::ChanLen => {
+                let id = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) | Value::ChannelString(id) => id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_len espera Channel<i64> o Channel<String>",
+                        ));
+                    }
+                };
+                let Some(ch) = self.channels.get(id) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de canal inválido",
+                    ));
+                };
+                Ok(Value::I64(ch.queue.len() as i64))
+            }
+            BuiltinOp::ChanIsClosed => {
+                let id = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) | Value::ChannelString(id) => id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_is_closed espera Channel<i64> o Channel<String>",
+                        ));
+                    }
+                };
+                let Some(ch) = self.channels.get(id) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de canal inválido",
+                    ));
+                };
+                Ok(Value::Bool(ch.closed))
+            }
+            BuiltinOp::CancelTokenNew => {
+                let id = self.cancel_tokens.len();
+                self.cancel_tokens.push(CancelTokenState {
+                    cancelled: false,
+                    parent: None,
+                });
+                Ok(Value::CancelToken(id))
+            }
+            BuiltinOp::CancelChild => {
+                let Value::CancelToken(parent_id) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "cancel_child espera CancelToken",
+                    ));
+                };
+                if parent_id >= self.cancel_tokens.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de CancelToken inválido",
+                    ));
+                }
+                let id = self.cancel_tokens.len();
+                self.cancel_tokens.push(CancelTokenState {
+                    cancelled: false,
+                    parent: Some(parent_id),
+                });
+                Ok(Value::CancelToken(id))
+            }
+            BuiltinOp::Cancel => {
+                let Value::CancelToken(id) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "cancel espera CancelToken",
+                    ));
+                };
+                let Some(tok) = self.cancel_tokens.get_mut(id) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de CancelToken inválido",
+                    ));
+                };
+                tok.cancelled = true;
+                Ok(Value::Unit)
+            }
+            BuiltinOp::IsCancelled => {
+                let Value::CancelToken(mut id) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_cancelled espera CancelToken",
+                    ));
+                };
+                let mut depth = 0usize;
+                while depth < 64 {
+                    let Some(tok) = self.cancel_tokens.get(id) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "identificador de CancelToken inválido",
+                        ));
+                    };
+                    if tok.cancelled {
+                        return Ok(Value::Bool(true));
+                    }
+                    let Some(parent) = tok.parent else {
+                        return Ok(Value::Bool(false));
+                    };
+                    id = parent;
+                    depth += 1;
+                }
+                Ok(Value::Bool(false))
             }
             BuiltinOp::ChanClose => {
                 let id = match self.eval_expr(&args[0], env)? {

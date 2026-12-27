@@ -1,0 +1,40 @@
+// Conformidad positiva: CancelToken jerárquico en scope/spawn + chan_try_recv/chan_len/chan_is_closed
+let root: CancelToken = cancel_token();
+let child = cancel_child(root);
+let grand = cancel_child(child);
+let sibling = cancel_child(root);
+
+print(is_cancelled(root));
+print(is_cancelled(child));
+print(is_cancelled(grand));
+print(is_cancelled(sibling));
+
+cancel(child);
+print(is_cancelled(root));
+print(is_cancelled(child));
+print(is_cancelled(grand));
+print(is_cancelled(sibling));
+
+let ch: Channel<String> = channel_str(4);
+print(chan_try_recv(ch));
+print(chan_len(ch));
+print(chan_is_closed(ch));
+
+scope {
+    spawn {
+        if !is_cancelled(sibling) {
+            chan_send(ch, "worker-ok");
+        }
+        cancel(root);
+    }
+}
+
+print(is_cancelled(root));
+print(is_cancelled(sibling));
+print(chan_len(ch));
+print(chan_try_recv(ch));
+print(chan_try_recv(ch));
+print(chan_len(ch));
+chan_close(ch);
+print(chan_is_closed(ch));
+print(chan_try_recv(ch));

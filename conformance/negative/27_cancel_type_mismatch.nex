@@ -1,0 +1,3 @@
+// EXPECT: NX300
+// Conformidad negativa: cancel requiere CancelToken, no i64
+cancel(42);

@@ -55,6 +55,7 @@ pub enum TypeId {
     Bytes,
     ChannelI64,
     ChannelString,
+    CancelToken,
     Struct(StructId),
     Enum(EnumId),
     Unit,
@@ -93,6 +94,7 @@ impl TypeId {
             TypeId::Bytes => "Vec<u8>".to_string(),
             TypeId::ChannelI64 => "NexChannel<i64>".to_string(),
             TypeId::ChannelString => "NexChannel<String>".to_string(),
+            TypeId::CancelToken => "NexCancelToken".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
             TypeId::Unit => "()".to_string(),
@@ -118,6 +120,7 @@ impl TypeId {
             TypeId::Bytes => "Bytes",
             TypeId::ChannelI64 => "Channel<i64>",
             TypeId::ChannelString => "Channel<String>",
+            TypeId::CancelToken => "CancelToken",
             TypeId::Struct(_) => "struct",
             TypeId::Enum(_) => "enum",
             TypeId::Unit => "()",
@@ -467,7 +470,14 @@ pub enum BuiltinOp {
     ChannelStrNew,
     ChanSend,
     ChanRecv,
+    ChanTryRecv,
+    ChanLen,
+    ChanIsClosed,
     ChanClose,
+    CancelTokenNew,
+    CancelChild,
+    Cancel,
+    IsCancelled,
     BytesNew,
     BytesFromStr,
     BytesToStr,
@@ -1214,6 +1224,7 @@ impl<'a> SemaCtx<'a> {
             ("bool" | "Bool", []) => Ok(TypeId::Bool),
             ("String", []) => Ok(TypeId::String),
             ("Bytes", []) => Ok(TypeId::Bytes),
+            ("CancelToken", []) => Ok(TypeId::CancelToken),
             ("Unit", []) => Ok(TypeId::Unit),
             ("Option", [inner]) => match self.resolve_type_ref(inner)? {
                 TypeId::I64 => Ok(TypeId::OptionI64),
@@ -2301,7 +2312,14 @@ impl<'a> SemaCtx<'a> {
                         | BuiltinOp::ChannelStrNew
                         | BuiltinOp::ChanSend
                         | BuiltinOp::ChanRecv
+                        | BuiltinOp::ChanTryRecv
+                        | BuiltinOp::ChanLen
+                        | BuiltinOp::ChanIsClosed
                         | BuiltinOp::ChanClose
+                        | BuiltinOp::CancelTokenNew
+                        | BuiltinOp::CancelChild
+                        | BuiltinOp::Cancel
+                        | BuiltinOp::IsCancelled
                         | BuiltinOp::ClearInput
                 ) {
                     return Some(Effect::Io);
@@ -4873,19 +4891,19 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool,
                 ))
             }
-            "chan_recv" => {
+            "chan_recv" | "chan_try_recv" => {
                 if self.in_app_view {
                     return Err(Diagnostic::error(
                         "NX500",
                         span,
-                        "chan_recv no está permitido dentro de 'view' pura (FR-03)",
+                        format!("{callee} no está permitido dentro de 'view' pura (FR-03)"),
                     ));
                 }
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_recv espera 1 argumento Channel<i64> o Channel<String>",
+                        format!("{callee} espera 1 argumento Channel<i64> o Channel<String>"),
                     ));
                 }
                 let ch = self.analyze_expr(&args[0])?;
@@ -4896,16 +4914,193 @@ impl<'a> SemaCtx<'a> {
                         return Err(Diagnostic::error(
                             "NX300",
                             args[0].span,
-                            "chan_recv requiere Channel<i64> o Channel<String>",
+                            format!("{callee} requiere Channel<i64> o Channel<String>"),
                         ));
                     }
                 };
+                let op = if callee == "chan_try_recv" {
+                    BuiltinOp::ChanTryRecv
+                } else {
+                    BuiltinOp::ChanRecv
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![ch] }, out_ty))
+            }
+            "chan_len" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_len no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_len espera 1 argumento Channel<i64> o Channel<String>",
+                    ));
+                }
+                let ch = self.analyze_expr(&args[0])?;
+                if !matches!(ch.ty, TypeId::ChannelI64 | TypeId::ChannelString) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "chan_len requiere Channel<i64> o Channel<String>",
+                    ));
+                }
                 Ok((
                     HirExprKind::Builtin {
-                        op: BuiltinOp::ChanRecv,
+                        op: BuiltinOp::ChanLen,
                         args: vec![ch],
                     },
-                    out_ty,
+                    TypeId::I64,
+                ))
+            }
+            "chan_is_closed" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_is_closed no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_is_closed espera 1 argumento Channel<i64> o Channel<String>",
+                    ));
+                }
+                let ch = self.analyze_expr(&args[0])?;
+                if !matches!(ch.ty, TypeId::ChannelI64 | TypeId::ChannelString) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "chan_is_closed requiere Channel<i64> o Channel<String>",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChanIsClosed,
+                        args: vec![ch],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "cancel_token" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "cancel_token no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "cancel_token no espera argumentos",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::CancelTokenNew,
+                        args: Vec::new(),
+                    },
+                    TypeId::CancelToken,
+                ))
+            }
+            "cancel_child" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "cancel_child no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "cancel_child espera 1 argumento CancelToken",
+                    ));
+                }
+                let tok = self.analyze_expr(&args[0])?;
+                if tok.ty != TypeId::CancelToken {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "cancel_child requiere CancelToken",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::CancelChild,
+                        args: vec![tok],
+                    },
+                    TypeId::CancelToken,
+                ))
+            }
+            "cancel" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "cancel no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "cancel espera 1 argumento CancelToken",
+                    ));
+                }
+                let tok = self.analyze_expr(&args[0])?;
+                if tok.ty != TypeId::CancelToken {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "cancel requiere CancelToken",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Cancel,
+                        args: vec![tok],
+                    },
+                    TypeId::Unit,
+                ))
+            }
+            "is_cancelled" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "is_cancelled no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_cancelled espera 1 argumento CancelToken",
+                    ));
+                }
+                let tok = self.analyze_expr(&args[0])?;
+                if tok.ty != TypeId::CancelToken {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "is_cancelled requiere CancelToken",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::IsCancelled,
+                        args: vec![tok],
+                    },
+                    TypeId::Bool,
                 ))
             }
             "chan_close" => {
