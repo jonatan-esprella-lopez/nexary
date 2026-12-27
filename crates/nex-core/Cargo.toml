@@ -8,6 +8,7 @@ description = "NEXARY Core: unidirectional Action/Update model, typed SQLite sto
 [dependencies]
 nex-shield = { workspace = true }
 rusqlite = { workspace = true }
+ureq = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

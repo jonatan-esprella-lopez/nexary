@@ -128,6 +128,76 @@ impl HttpTransport for PolicyHttpClient {
     }
 }
 
+/// Real pure-Rust HTTPS/TLS 1.3 transport (`ureq` + `rustls`, RFC 8446, NX-013).
+/// Enforces Shield `NetworkGrant` (HTTPS-only + host allowlist + revocation),
+/// disables automatic cross-host redirects (`max_redirects = 0`), enforces global timeouts,
+/// cooperative cancellation, and strict `max_response_bytes` response caps.
+#[derive(Debug, Default, Clone)]
+pub struct LiveHttpsClient;
+
+impl LiveHttpsClient {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl HttpTransport for LiveHttpsClient {
+    fn execute(&self, grant: &NetworkGrant, req: &HttpRequest) -> Result<HttpResponse, CoreError> {
+        if req.cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+        grant
+            .validate_url(&req.url)
+            .map_err(|e| CoreError::PermissionDenied(e.to_string()))?;
+        if req.timeout.is_zero() {
+            return Err(CoreError::Timeout);
+        }
+
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(req.timeout))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .build();
+        let agent: ureq::Agent = config.into();
+
+        let call_res = match req.method {
+            HttpMethod::Get => agent.get(&req.url).call(),
+            HttpMethod::Delete => agent.delete(&req.url).call(),
+            HttpMethod::Post => agent.post(&req.url).send(&req.body[..]),
+            HttpMethod::Put => agent.put(&req.url).send(&req.body[..]),
+        };
+
+        if req.cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+
+        let mut resp = call_res.map_err(map_ureq_error)?;
+        let status = resp.status().as_u16();
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(req.max_response_bytes as u64)
+            .read_to_vec()
+            .map_err(map_ureq_error)?;
+
+        if req.cancel.is_cancelled() {
+            return Err(CoreError::Cancelled);
+        }
+
+        Ok(HttpResponse { status, body })
+    }
+}
+
+fn map_ureq_error(err: ureq::Error) -> CoreError {
+    match err {
+        ureq::Error::Timeout(_) => CoreError::Timeout,
+        ureq::Error::Tls(msg) => CoreError::TlsRejected(msg.to_string()),
+        ureq::Error::Rustls(e) => CoreError::TlsRejected(e.to_string()),
+        ureq::Error::BadUri(m) => CoreError::InvalidInput(m),
+        other => CoreError::Network(other.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +262,79 @@ mod tests {
             client.execute(&grant, &cancelled_req),
             Err(CoreError::Cancelled)
         );
+    }
+
+    #[test]
+    fn live_https_client_blocks_policy_violations_before_network_io() {
+        let m = AppManifest::parse_json(
+            r#"{
+              "schema_version": 1,
+              "application": {"id": "org.example.livenet", "version": "0.1.0"},
+              "targets": ["windows"],
+              "capabilities": {
+                "network": {"allowed_hosts": ["api.example.com"], "https_only": true}
+              },
+              "plugins": {"default_policy": "deny", "allow": []},
+              "resources": {"cache_budget_bytes": 1048576}
+            }"#,
+        )
+        .expect("manifest");
+        let broker = CapabilityBroker::new(m).expect("broker");
+        let grant = broker.grant_network().expect("grant");
+        let live = LiveHttpsClient::new();
+
+        // 1. Plain HTTP blocked before opening any socket
+        let http_req = HttpRequest {
+            method: HttpMethod::Get,
+            url: "http://api.example.com/v1".to_string(),
+            body: Vec::new(),
+            timeout: Duration::from_secs(2),
+            max_response_bytes: 1024,
+            cancel: CancelToken::default(),
+        };
+        assert!(matches!(
+            live.execute(&grant, &http_req),
+            Err(CoreError::PermissionDenied(_))
+        ));
+
+        // 2. Unlisted host blocked before opening any socket
+        let unlisted_req = HttpRequest {
+            url: "https://evil.example.net/exfil".to_string(),
+            ..http_req.clone()
+        };
+        assert!(matches!(
+            live.execute(&grant, &unlisted_req),
+            Err(CoreError::PermissionDenied(_))
+        ));
+
+        // 3. Cancelled token rejected immediately
+        let cancelled = HttpRequest {
+            url: "https://api.example.com/v1".to_string(),
+            cancel: CancelToken::default(),
+            ..http_req.clone()
+        };
+        cancelled.cancel.cancel();
+        assert_eq!(live.execute(&grant, &cancelled), Err(CoreError::Cancelled));
+
+        // 4. Zero timeout rejected immediately
+        let zero_to = HttpRequest {
+            url: "https://api.example.com/v1".to_string(),
+            timeout: Duration::ZERO,
+            cancel: CancelToken::default(),
+            ..http_req.clone()
+        };
+        assert_eq!(live.execute(&grant, &zero_to), Err(CoreError::Timeout));
+
+        // 5. Revoked NetworkGrant rejected immediately
+        grant.revoke();
+        let valid_url = HttpRequest {
+            url: "https://api.example.com/v1".to_string(),
+            cancel: CancelToken::default(),
+            ..http_req
+        };
+        assert!(matches!(
+            live.execute(&grant, &valid_url),
+            Err(CoreError::PermissionDenied(_))
+        ));
     }
 }
