@@ -19,7 +19,7 @@ use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
 use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
@@ -534,38 +534,10 @@ impl Interval {
         }
     }
 
-    fn checked_add(self, other: Self) -> Option<Self> {
-        let res = Self {
-            lo: self.lo.checked_add(other.lo)?,
-            hi: self.hi.checked_add(other.hi)?,
-        };
-        res.fits_i64().then_some(res)
-    }
-
-    fn checked_sub(self, other: Self) -> Option<Self> {
-        let res = Self {
-            lo: self.lo.checked_sub(other.hi)?,
-            hi: self.hi.checked_sub(other.lo)?,
-        };
-        res.fits_i64().then_some(res)
-    }
-
     fn checked_neg(self) -> Option<Self> {
         let res = Self {
             lo: self.hi.checked_neg()?,
             hi: self.lo.checked_neg()?,
-        };
-        res.fits_i64().then_some(res)
-    }
-
-    fn checked_mul(self, other: Self) -> Option<Self> {
-        let p1 = self.lo.checked_mul(other.lo)?;
-        let p2 = self.lo.checked_mul(other.hi)?;
-        let p3 = self.hi.checked_mul(other.lo)?;
-        let p4 = self.hi.checked_mul(other.hi)?;
-        let res = Self {
-            lo: p1.min(p2).min(p3).min(p4),
-            hi: p1.max(p2).max(p3).max(p4),
         };
         res.fits_i64().then_some(res)
     }
@@ -586,22 +558,359 @@ impl Interval {
     }
 }
 
-fn eval_interval_expr(expr: &HirExpr, env: &HashMap<SymbolId, Interval>) -> Option<Interval> {
+/// Exact affine linear expression over function parameters: `constant + sum(coeff_i * sym_i)` in `i128`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinearExpr {
+    constant: i128,
+    coeffs: BTreeMap<SymbolId, i128>,
+}
+
+impl LinearExpr {
+    fn from_const(v: i128) -> Self {
+        Self {
+            constant: v,
+            coeffs: BTreeMap::new(),
+        }
+    }
+
+    fn from_var(sid: SymbolId) -> Self {
+        let mut coeffs = BTreeMap::new();
+        coeffs.insert(sid, 1);
+        Self {
+            constant: 0,
+            coeffs,
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        self.constant == 0 && self.coeffs.is_empty()
+    }
+
+    fn as_const(&self) -> Option<i128> {
+        self.coeffs.is_empty().then_some(self.constant)
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        let constant = self.constant.checked_add(other.constant)?;
+        let mut coeffs = self.coeffs.clone();
+        for (&sid, &c) in &other.coeffs {
+            let next = coeffs.get(&sid).copied().unwrap_or(0).checked_add(c)?;
+            if next == 0 {
+                coeffs.remove(&sid);
+            } else {
+                coeffs.insert(sid, next);
+            }
+        }
+        Some(Self { constant, coeffs })
+    }
+
+    fn neg(&self) -> Option<Self> {
+        let constant = self.constant.checked_neg()?;
+        let mut coeffs = BTreeMap::new();
+        for (&sid, &c) in &self.coeffs {
+            coeffs.insert(sid, c.checked_neg()?);
+        }
+        Some(Self { constant, coeffs })
+    }
+
+    fn sub(&self, other: &Self) -> Option<Self> {
+        self.add(&other.neg()?)
+    }
+
+    fn scale(&self, factor: i128) -> Option<Self> {
+        if factor == 0 {
+            return Some(Self::from_const(0));
+        }
+        let constant = self.constant.checked_mul(factor)?;
+        let mut coeffs = BTreeMap::new();
+        for (&sid, &c) in &self.coeffs {
+            coeffs.insert(sid, c.checked_mul(factor)?);
+        }
+        Some(Self { constant, coeffs })
+    }
+
+    /// Computes a sound `i128` interval for this affine expression combining unary intervals
+    /// and relational difference bounds (`x - y <= k`).
+    fn bound_in(&self, state: &RelState) -> Option<Interval> {
+        let mut lo = self.constant;
+        let mut hi = self.constant;
+        for (&sid, &c) in &self.coeffs {
+            let iv = *state.intervals.get(&sid)?;
+            let t1 = c.checked_mul(iv.lo)?;
+            let t2 = c.checked_mul(iv.hi)?;
+            lo = lo.checked_add(t1.min(t2))?;
+            hi = hi.checked_add(t1.max(t2))?;
+        }
+        let mut base = Interval { lo, hi };
+
+        // Relational difference-bound tightening for `constant + k*x - k*y` (k > 0)
+        if self.coeffs.len() == 2 {
+            let mut it = self.coeffs.iter();
+            if let (Some((&s1, &c1)), Some((&s2, &c2))) = (it.next(), it.next()) {
+                if let Some(neg_c2) = c2.checked_neg() {
+                    if c1 == neg_c2 {
+                        let (pos, neg, k) = if c1 > 0 { (s1, s2, c1) } else { (s2, s1, c2) };
+                        if let Some(&u) = state.diff_upper.get(&(pos, neg)) {
+                            if let Some(hi_rel) =
+                                k.checked_mul(u).and_then(|v| v.checked_add(self.constant))
+                            {
+                                base.hi = base.hi.min(hi_rel);
+                            }
+                        }
+                        if let Some(&u_rev) = state.diff_upper.get(&(neg, pos)) {
+                            if let Some(lo_rel) = u_rev
+                                .checked_neg()
+                                .and_then(|v| k.checked_mul(v))
+                                .and_then(|v| v.checked_add(self.constant))
+                            {
+                                base.lo = base.lo.max(lo_rel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(base)
+    }
+}
+
+/// Sound relational abstract state:
+/// - `intervals`: closed `i128` bounds for every variable
+/// - `linear`: exact affine expressions in terms of immutable parameters
+/// - `diff_upper`: Difference-Bound Matrix entries `(x, y) -> k` encoding `x - y <= k`
+#[derive(Debug, Clone)]
+struct RelState {
+    intervals: HashMap<SymbolId, Interval>,
+    linear: HashMap<SymbolId, LinearExpr>,
+    diff_upper: BTreeMap<(SymbolId, SymbolId), i128>,
+    feasible: bool,
+}
+
+impl RelState {
+    fn from_params(params: &[(SymbolId, TypeId)]) -> Self {
+        let mut intervals = HashMap::new();
+        let mut linear = HashMap::new();
+        for &(sid, _) in params {
+            intervals.insert(sid, Interval::full_i64());
+            linear.insert(sid, LinearExpr::from_var(sid));
+        }
+        Self {
+            intervals,
+            linear,
+            diff_upper: BTreeMap::new(),
+            feasible: true,
+        }
+    }
+
+    fn is_feasible(&self) -> bool {
+        self.feasible && !self.intervals.values().any(|iv| iv.is_empty())
+    }
+
+    fn intersect_interval(&mut self, sid: SymbolId, bound: Interval) {
+        if let Some(cur) = self.intervals.get(&sid).copied() {
+            let next = cur.intersect(bound);
+            if next.is_empty() {
+                self.feasible = false;
+            }
+            self.intervals.insert(sid, next);
+        }
+    }
+
+    fn add_diff_upper(&mut self, x: SymbolId, y: SymbolId, k: i128) {
+        if x == y {
+            if k < 0 {
+                self.feasible = false;
+            }
+            return;
+        }
+        let prev = self.diff_upper.get(&(x, y)).copied();
+        if prev.is_some_and(|p| p <= k) {
+            return;
+        }
+        self.diff_upper.insert((x, y), k);
+        self.propagate_diff_bounds();
+    }
+
+    fn propagate_diff_bounds(&mut self) {
+        if !self.feasible {
+            return;
+        }
+        let vars: Vec<SymbolId> = self.intervals.keys().copied().collect();
+        if vars.len() > 16 {
+            return;
+        }
+        // Transitive Floyd-Warshall closure on `x - y <= k`
+        for &m in &vars {
+            for &i in &vars {
+                let Some(&d_im) = self.diff_upper.get(&(i, m)) else {
+                    continue;
+                };
+                for &j in &vars {
+                    let Some(&d_mj) = self.diff_upper.get(&(m, j)) else {
+                        continue;
+                    };
+                    let Some(sum) = d_im.checked_add(d_mj) else {
+                        continue;
+                    };
+                    if i == j {
+                        if sum < 0 {
+                            self.feasible = false;
+                            return;
+                        }
+                        continue;
+                    }
+                    let cur = self.diff_upper.get(&(i, j)).copied();
+                    if cur.is_none_or(|c| sum < c) {
+                        self.diff_upper.insert((i, j), sum);
+                    }
+                }
+            }
+        }
+        // Tighten unary intervals from difference bounds (2 passes for chains)
+        for _ in 0..2 {
+            let snapshot: Vec<((SymbolId, SymbolId), i128)> =
+                self.diff_upper.iter().map(|(&k, &v)| (k, v)).collect();
+            for ((x, y), k) in snapshot {
+                if let (Some(ix), Some(iy)) = (
+                    self.intervals.get(&x).copied(),
+                    self.intervals.get(&y).copied(),
+                ) {
+                    let nx = Interval {
+                        lo: ix.lo,
+                        hi: ix.hi.min(iy.hi.saturating_add(k)),
+                    };
+                    let ny = Interval {
+                        lo: iy.lo.max(ix.lo.saturating_sub(k)),
+                        hi: iy.hi,
+                    };
+                    if nx.is_empty() || ny.is_empty() {
+                        self.feasible = false;
+                        return;
+                    }
+                    self.intervals.insert(x, nx);
+                    self.intervals.insert(y, ny);
+                }
+            }
+        }
+    }
+
+    /// Assumes the linear inequality `expr <= 0` in exact `i128` arithmetic.
+    fn assume_linear_le_zero(&mut self, expr: &LinearExpr) {
+        if !self.feasible {
+            return;
+        }
+        if expr.coeffs.is_empty() {
+            if expr.constant > 0 {
+                self.feasible = false;
+            }
+            return;
+        }
+        if expr.coeffs.len() == 1 {
+            if let Some((&sid, &a)) = expr.coeffs.iter().next() {
+                if a > 0 {
+                    // a * x + c <= 0  =>  x <= floor(-c / a)
+                    if let Some(neg_c) = expr.constant.checked_neg() {
+                        let hi = neg_c.div_euclid(a);
+                        self.intersect_interval(
+                            sid,
+                            Interval {
+                                lo: Interval::I64_MIN,
+                                hi,
+                            },
+                        );
+                    }
+                } else if a < 0 {
+                    // -b * x + c <= 0 (b = -a > 0)  =>  b * x >= c  =>  x >= ceil(c / b)
+                    if let Some(b) = a.checked_neg() {
+                        if let Some(neg_c) = expr.constant.checked_neg() {
+                            let lo = neg_c.div_euclid(b).saturating_neg();
+                            self.intersect_interval(
+                                sid,
+                                Interval {
+                                    lo,
+                                    hi: Interval::I64_MAX,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            self.propagate_diff_bounds();
+            return;
+        }
+        if expr.coeffs.len() == 2 {
+            let mut it = expr.coeffs.iter();
+            if let (Some((&s1, &c1)), Some((&s2, &c2))) = (it.next(), it.next()) {
+                if let Some(neg_c2) = c2.checked_neg() {
+                    if c1 == neg_c2 {
+                        let (pos, neg, k) = if c1 > 0 { (s1, s2, c1) } else { (s2, s1, c2) };
+                        if let Some(neg_c) = expr.constant.checked_neg() {
+                            let bound = neg_c.div_euclid(k);
+                            self.add_diff_upper(pos, neg, bound);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn join(&self, other: &Self) -> Self {
+        if !self.is_feasible() {
+            return other.clone();
+        }
+        if !other.is_feasible() {
+            return self.clone();
+        }
+        let mut intervals = HashMap::new();
+        for (&k, &va) in &self.intervals {
+            if let Some(&vb) = other.intervals.get(&k) {
+                intervals.insert(k, va.join(vb));
+            }
+        }
+        let mut linear = HashMap::new();
+        for (&k, la) in &self.linear {
+            if other.linear.get(&k) == Some(la) {
+                linear.insert(k, la.clone());
+            }
+        }
+        let mut diff_upper = BTreeMap::new();
+        for (&pair, &ua) in &self.diff_upper {
+            if let Some(&ub) = other.diff_upper.get(&pair) {
+                diff_upper.insert(pair, ua.max(ub));
+            }
+        }
+        Self {
+            intervals,
+            linear,
+            diff_upper,
+            feasible: true,
+        }
+    }
+}
+
+fn eval_linear_expr(expr: &HirExpr, state: &RelState) -> Option<LinearExpr> {
     match &expr.kind {
-        HirExprKind::IntLit(v) => Some(Interval::point(*v)),
-        HirExprKind::Var(sid) => env.get(sid).copied(),
+        HirExprKind::IntLit(v) => Some(LinearExpr::from_const(*v as i128)),
+        HirExprKind::Var(sid) => state.linear.get(sid).cloned(),
         HirExprKind::Unary {
             op: UnaryOp::Neg,
             operand,
-        } => eval_interval_expr(operand, env)?.checked_neg(),
+        } => eval_linear_expr(operand, state)?.neg(),
         HirExprKind::Binary { op, left, right } => {
-            let l = eval_interval_expr(left, env)?;
-            let r = eval_interval_expr(right, env)?;
+            let l = eval_linear_expr(left, state)?;
+            let r = eval_linear_expr(right, state)?;
             match op {
-                BinaryOp::Add => l.checked_add(r),
-                BinaryOp::Sub => l.checked_sub(r),
-                BinaryOp::Mul => l.checked_mul(r),
-                BinaryOp::Div => l.checked_div(r),
+                BinaryOp::Add => l.add(&r),
+                BinaryOp::Sub => l.sub(&r),
+                BinaryOp::Mul => {
+                    if let Some(k) = l.as_const() {
+                        r.scale(k)
+                    } else if let Some(k) = r.as_const() {
+                        l.scale(k)
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             }
         }
@@ -609,66 +918,189 @@ fn eval_interval_expr(expr: &HirExpr, env: &HashMap<SymbolId, Interval>) -> Opti
     }
 }
 
-fn eval_interval_pred_holds(expr: &HirExpr, env: &HashMap<SymbolId, Interval>) -> bool {
+/// Evaluates an expression safely in `RelState`, verifying EVERY intermediate arithmetic op
+/// cannot overflow `i64` or divide by zero, returning `(tight_interval, optional_linear_expr)`.
+fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<LinearExpr>)> {
+    let lin = eval_linear_expr(expr, state);
+    let mut iv = match &expr.kind {
+        HirExprKind::IntLit(v) => Interval::point(*v),
+        HirExprKind::Var(sid) => *state.intervals.get(sid)?,
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => {
+            let (ov, _) = eval_rel_expr(operand, state)?;
+            ov.checked_neg()?
+        }
+        HirExprKind::Binary { op, left, right } => {
+            let (l, _) = eval_rel_expr(left, state)?;
+            let (r, _) = eval_rel_expr(right, state)?;
+            match op {
+                BinaryOp::Add => {
+                    let raw = Interval {
+                        lo: l.lo.checked_add(r.lo)?,
+                        hi: l.hi.checked_add(r.hi)?,
+                    };
+                    let tight = if let Some(ref le) = lin {
+                        le.bound_in(state).map_or(raw, |rb| raw.intersect(rb))
+                    } else {
+                        raw
+                    };
+                    if !tight.fits_i64() {
+                        return None;
+                    }
+                    tight
+                }
+                BinaryOp::Sub => {
+                    let raw = Interval {
+                        lo: l.lo.checked_sub(r.hi)?,
+                        hi: l.hi.checked_sub(r.lo)?,
+                    };
+                    let tight = if let Some(ref le) = lin {
+                        le.bound_in(state).map_or(raw, |rb| raw.intersect(rb))
+                    } else {
+                        raw
+                    };
+                    if !tight.fits_i64() {
+                        return None;
+                    }
+                    tight
+                }
+                BinaryOp::Mul => {
+                    let p1 = l.lo.checked_mul(r.lo)?;
+                    let p2 = l.lo.checked_mul(r.hi)?;
+                    let p3 = l.hi.checked_mul(r.lo)?;
+                    let p4 = l.hi.checked_mul(r.hi)?;
+                    let raw = Interval {
+                        lo: p1.min(p2).min(p3).min(p4),
+                        hi: p1.max(p2).max(p3).max(p4),
+                    };
+                    let tight = if let Some(ref le) = lin {
+                        le.bound_in(state).map_or(raw, |rb| raw.intersect(rb))
+                    } else {
+                        raw
+                    };
+                    if !tight.fits_i64() {
+                        return None;
+                    }
+                    tight
+                }
+                BinaryOp::Div => l.checked_div(r)?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    if let Some(ref le) = lin {
+        if let Some(rb) = le.bound_in(state) {
+            iv = iv.intersect(rb);
+        }
+    }
+    iv.fits_i64().then_some((iv, lin))
+}
+
+fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
     match &expr.kind {
         HirExprKind::BoolLit(b) => *b,
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => {
+            if let HirExprKind::Binary { op, left, right } = &operand.kind {
+                let negated_op = match op {
+                    BinaryOp::Lt => Some(BinaryOp::Ge),
+                    BinaryOp::Le => Some(BinaryOp::Gt),
+                    BinaryOp::Gt => Some(BinaryOp::Le),
+                    BinaryOp::Ge => Some(BinaryOp::Lt),
+                    BinaryOp::Eq => Some(BinaryOp::Ne),
+                    BinaryOp::Ne => Some(BinaryOp::Eq),
+                    _ => None,
+                };
+                if let Some(nop) = negated_op {
+                    return eval_rel_cmp_holds(nop, left, right, state);
+                }
+            }
+            false
+        }
         HirExprKind::Binary {
             op: BinaryOp::And,
             left,
             right,
-        } => eval_interval_pred_holds(left, env) && eval_interval_pred_holds(right, env),
+        } => eval_rel_pred_holds(left, state) && eval_rel_pred_holds(right, state),
         HirExprKind::Binary {
             op: BinaryOp::Or,
             left,
             right,
-        } => eval_interval_pred_holds(left, env) || eval_interval_pred_holds(right, env),
-        HirExprKind::Binary { op, left, right } => {
-            let (Some(l), Some(r)) = (
-                eval_interval_expr(left, env),
-                eval_interval_expr(right, env),
-            ) else {
-                return false;
-            };
-            match op {
-                BinaryOp::Lt => l.hi < r.lo,
-                BinaryOp::Le => l.hi <= r.lo,
-                BinaryOp::Gt => l.lo > r.hi,
-                BinaryOp::Ge => l.lo >= r.hi,
-                BinaryOp::Eq => l.lo == l.hi && r.lo == r.hi && l.lo == r.lo,
-                BinaryOp::Ne => l.hi < r.lo || l.lo > r.hi,
-                _ => false,
-            }
-        }
+        } => eval_rel_pred_holds(left, state) || eval_rel_pred_holds(right, state),
+        HirExprKind::Binary { op, left, right } => eval_rel_cmp_holds(*op, left, right, state),
         _ => false,
     }
 }
 
-fn refine_env_by_cond(
-    env: &HashMap<SymbolId, Interval>,
-    cond: &HirExpr,
-    assume_true: bool,
-) -> HashMap<SymbolId, Interval> {
-    let mut out = env.clone();
+fn eval_rel_cmp_holds(op: BinaryOp, left: &HirExpr, right: &HirExpr, state: &RelState) -> bool {
+    // 1. Direct relational linear difference check (exact algebraic identity + difference bounds!)
+    if let (Some(ll), Some(rl)) = (
+        eval_linear_expr(left, state),
+        eval_linear_expr(right, state),
+    ) {
+        if let Some(diff) = ll.sub(&rl) {
+            if op == BinaryOp::Eq && diff.is_zero() {
+                return true;
+            }
+            if let Some(div) = diff.bound_in(state) {
+                let holds = match op {
+                    BinaryOp::Lt => div.hi < 0,
+                    BinaryOp::Le => div.hi <= 0,
+                    BinaryOp::Gt => div.lo > 0,
+                    BinaryOp::Ge => div.lo >= 0,
+                    BinaryOp::Eq => div.lo == 0 && div.hi == 0,
+                    BinaryOp::Ne => div.hi < 0 || div.lo > 0,
+                    _ => false,
+                };
+                if holds {
+                    return true;
+                }
+            }
+        }
+    }
+    // 2. Fallback to sound non-relational interval comparison
+    let (Some((l, _)), Some((r, _))) = (eval_rel_expr(left, state), eval_rel_expr(right, state))
+    else {
+        return false;
+    };
+    match op {
+        BinaryOp::Lt => l.hi < r.lo,
+        BinaryOp::Le => l.hi <= r.lo,
+        BinaryOp::Gt => l.lo > r.hi,
+        BinaryOp::Ge => l.lo >= r.hi,
+        BinaryOp::Eq => l.lo == l.hi && r.lo == r.hi && l.lo == r.lo,
+        BinaryOp::Ne => l.hi < r.lo || l.lo > r.hi,
+        _ => false,
+    }
+}
+
+fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelState {
+    let mut out = state.clone();
     match &cond.kind {
         HirExprKind::Unary {
             op: UnaryOp::Not,
             operand,
-        } => return refine_env_by_cond(env, operand, !assume_true),
+        } => return refine_rel_state(state, operand, !assume_true),
         HirExprKind::Binary {
             op: BinaryOp::And,
             left,
             right,
         } if assume_true => {
-            let mid = refine_env_by_cond(env, left, true);
-            return refine_env_by_cond(&mid, right, true);
+            let mid = refine_rel_state(state, left, true);
+            return refine_rel_state(&mid, right, true);
         }
         HirExprKind::Binary {
             op: BinaryOp::Or,
             left,
             right,
         } if !assume_true => {
-            let mid = refine_env_by_cond(env, left, false);
-            return refine_env_by_cond(&mid, right, false);
+            let mid = refine_rel_state(state, left, false);
+            return refine_rel_state(&mid, right, false);
         }
         HirExprKind::Binary { op, left, right } => {
             let eff_op = if assume_true {
@@ -684,136 +1116,42 @@ fn refine_env_by_cond(
                     _ => return out,
                 }
             };
-            match (&left.kind, &right.kind) {
-                (HirExprKind::Var(sid), HirExprKind::IntLit(k)) => {
-                    if let Some(cur) = out.get(sid).copied() {
-                        let k128 = *k as i128;
-                        let bound = match eff_op {
-                            BinaryOp::Lt => Interval {
-                                lo: Interval::I64_MIN,
-                                hi: k128 - 1,
-                            },
-                            BinaryOp::Le => Interval {
-                                lo: Interval::I64_MIN,
-                                hi: k128,
-                            },
-                            BinaryOp::Gt => Interval {
-                                lo: k128 + 1,
-                                hi: Interval::I64_MAX,
-                            },
-                            BinaryOp::Ge => Interval {
-                                lo: k128,
-                                hi: Interval::I64_MAX,
-                            },
-                            BinaryOp::Eq => Interval::point(*k),
-                            _ => cur,
-                        };
-                        out.insert(*sid, cur.intersect(bound));
-                    }
-                }
-                (HirExprKind::IntLit(k), HirExprKind::Var(sid)) => {
-                    if let Some(cur) = out.get(sid).copied() {
-                        let k128 = *k as i128;
-                        let bound = match eff_op {
-                            BinaryOp::Lt => Interval {
-                                lo: k128 + 1,
-                                hi: Interval::I64_MAX,
-                            },
-                            BinaryOp::Le => Interval {
-                                lo: k128,
-                                hi: Interval::I64_MAX,
-                            },
-                            BinaryOp::Gt => Interval {
-                                lo: Interval::I64_MIN,
-                                hi: k128 - 1,
-                            },
-                            BinaryOp::Ge => Interval {
-                                lo: Interval::I64_MIN,
-                                hi: k128,
-                            },
-                            BinaryOp::Eq => Interval::point(*k),
-                            _ => cur,
-                        };
-                        out.insert(*sid, cur.intersect(bound));
-                    }
-                }
-                (HirExprKind::Var(a), HirExprKind::Var(b)) => {
-                    if let (Some(ia), Some(ib)) = (out.get(a).copied(), out.get(b).copied()) {
-                        match eff_op {
-                            BinaryOp::Le => {
-                                out.insert(
-                                    *a,
-                                    Interval {
-                                        lo: ia.lo,
-                                        hi: ia.hi.min(ib.hi),
-                                    },
-                                );
-                                out.insert(
-                                    *b,
-                                    Interval {
-                                        lo: ib.lo.max(ia.lo),
-                                        hi: ib.hi,
-                                    },
-                                );
-                            }
-                            BinaryOp::Lt => {
-                                out.insert(
-                                    *a,
-                                    Interval {
-                                        lo: ia.lo,
-                                        hi: ia.hi.min(ib.hi - 1),
-                                    },
-                                );
-                                out.insert(
-                                    *b,
-                                    Interval {
-                                        lo: ib.lo.max(ia.lo + 1),
-                                        hi: ib.hi,
-                                    },
-                                );
-                            }
-                            BinaryOp::Ge => {
-                                out.insert(
-                                    *a,
-                                    Interval {
-                                        lo: ia.lo.max(ib.lo),
-                                        hi: ia.hi,
-                                    },
-                                );
-                                out.insert(
-                                    *b,
-                                    Interval {
-                                        lo: ib.lo,
-                                        hi: ib.hi.min(ia.hi),
-                                    },
-                                );
-                            }
-                            BinaryOp::Gt => {
-                                out.insert(
-                                    *a,
-                                    Interval {
-                                        lo: ia.lo.max(ib.lo + 1),
-                                        hi: ia.hi,
-                                    },
-                                );
-                                out.insert(
-                                    *b,
-                                    Interval {
-                                        lo: ib.lo,
-                                        hi: ib.hi.min(ia.hi - 1),
-                                    },
-                                );
-                            }
-                            BinaryOp::Eq => {
-                                let both = ia.intersect(ib);
-                                out.insert(*a, both);
-                                out.insert(*b, both);
-                            }
-                            _ => {}
+            if let (Some(ll), Some(rl)) =
+                (eval_linear_expr(left, &out), eval_linear_expr(right, &out))
+            {
+                match eff_op {
+                    BinaryOp::Le => {
+                        if let Some(d) = ll.sub(&rl) {
+                            out.assume_linear_le_zero(&d);
                         }
                     }
+                    BinaryOp::Lt => {
+                        if let Some(d) = ll.sub(&rl).and_then(|x| x.add(&LinearExpr::from_const(1)))
+                        {
+                            out.assume_linear_le_zero(&d);
+                        }
+                    }
+                    BinaryOp::Ge => {
+                        if let Some(d) = rl.sub(&ll) {
+                            out.assume_linear_le_zero(&d);
+                        }
+                    }
+                    BinaryOp::Gt => {
+                        if let Some(d) = rl.sub(&ll).and_then(|x| x.add(&LinearExpr::from_const(1)))
+                        {
+                            out.assume_linear_le_zero(&d);
+                        }
+                    }
+                    BinaryOp::Eq => {
+                        if let Some(d1) = ll.sub(&rl) {
+                            out.assume_linear_le_zero(&d1);
+                        }
+                        if let Some(d2) = rl.sub(&ll) {
+                            out.assume_linear_le_zero(&d2);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         _ => {}
@@ -821,85 +1159,82 @@ fn refine_env_by_cond(
     out
 }
 
-fn env_is_feasible(env: &HashMap<SymbolId, Interval>) -> bool {
-    !env.values().any(|iv| iv.is_empty())
-}
+type ReturnPath = (RelState, Interval, Option<LinearExpr>);
+type RelExecOutcome = (Option<RelState>, Vec<ReturnPath>);
 
-fn join_envs(
-    a: &HashMap<SymbolId, Interval>,
-    b: &HashMap<SymbolId, Interval>,
-) -> HashMap<SymbolId, Interval> {
-    let mut out = HashMap::new();
-    for (&k, &va) in a {
-        if let Some(&vb) = b.get(&k) {
-            out.insert(k, va.join(vb));
-        }
+const MAX_REL_PATHS: usize = 32;
+
+/// Path-sensitive sound relational abstract execution over `i128` returning
+/// `(fallthrough_state, return_paths)`. Returns `None` if ANY feasible operation
+/// could overflow/trap or uses an unsupported construct.
+fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecOutcome> {
+    if !state.is_feasible() {
+        return Some((None, Vec::new()));
     }
-    out
-}
-
-type IntervalEnv = HashMap<SymbolId, Interval>;
-type AbsOutcome = (Option<IntervalEnv>, Option<Interval>);
-
-/// Abstractly executes `stmts` under `env`, returning `(fallthrough_env, returned_interval)`.
-/// Returns `None` if any expression could overflow/trap or uses an unsupported construct.
-fn abs_exec_stmts(stmts: &[HirStmt], mut env: IntervalEnv) -> Option<AbsOutcome> {
-    if !env_is_feasible(&env) {
-        return Some((None, None));
-    }
-    let mut ret_acc: Option<Interval> = None;
+    let mut returns: Vec<ReturnPath> = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
             HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
-                let iv = eval_interval_expr(expr, &env)?;
-                env.insert(*symbol, iv);
+                let (iv, lin) = eval_rel_expr(expr, &state)?;
+                state.intervals.insert(*symbol, iv);
+                if let Some(le) = lin {
+                    state.linear.insert(*symbol, le);
+                } else {
+                    state.linear.remove(symbol);
+                }
             }
             HirStmtKind::Return(Some(expr)) => {
-                let iv = eval_interval_expr(expr, &env)?;
-                ret_acc = Some(match ret_acc {
-                    Some(prev) => prev.join(iv),
-                    None => iv,
-                });
-                return Some((None, ret_acc));
+                let (iv, lin) = eval_rel_expr(expr, &state)?;
+                returns.push((state, iv, lin));
+                return Some((None, returns));
             }
             HirStmtKind::If {
                 cond,
                 then_stmts,
                 else_stmts,
             } => {
-                let then_env = refine_env_by_cond(&env, cond, true);
-                let else_env = refine_env_by_cond(&env, cond, false);
-                let (then_fall, then_ret) = if env_is_feasible(&then_env) {
-                    abs_exec_stmts(then_stmts, then_env)?
+                let then_state = refine_rel_state(&state, cond, true);
+                let else_state = refine_rel_state(&state, cond, false);
+                let (then_fall, then_rets) = if then_state.is_feasible() {
+                    abs_exec_stmts_rel(then_stmts, then_state)?
                 } else {
-                    (None, None)
+                    (None, Vec::new())
                 };
-                let (else_fall, else_ret) = if env_is_feasible(&else_env) {
-                    abs_exec_stmts(else_stmts, else_env)?
+                let (else_fall, else_rets) = if else_state.is_feasible() {
+                    abs_exec_stmts_rel(else_stmts, else_state)?
                 } else {
-                    (None, None)
+                    (None, Vec::new())
                 };
-                for r in [then_ret, else_ret].into_iter().flatten() {
-                    ret_acc = Some(match ret_acc {
-                        Some(prev) => prev.join(r),
-                        None => r,
-                    });
+                returns.extend(then_rets);
+                returns.extend(else_rets);
+                if returns.len() > MAX_REL_PATHS {
+                    // Soundly collapse paths by joining if branching explodes
+                    let mut merged = returns.remove(0);
+                    for (st, iv, lin) in returns.drain(..) {
+                        merged.0 = merged.0.join(&st);
+                        merged.1 = merged.1.join(iv);
+                        if merged.2 != lin {
+                            merged.2 = None;
+                        }
+                    }
+                    returns.push(merged);
                 }
                 match (then_fall, else_fall) {
-                    (Some(t), Some(e)) => env = join_envs(&t, &e),
-                    (Some(t), None) => env = t,
-                    (None, Some(e)) => env = e,
-                    (None, None) => return Some((None, ret_acc)),
+                    (Some(t), Some(e)) => state = t.join(&e),
+                    (Some(t), None) => state = t,
+                    (None, Some(e)) => state = e,
+                    (None, None) => return Some((None, returns)),
                 }
             }
             _ => return None,
         }
     }
-    Some((Some(env), ret_acc))
+    Some((Some(state), returns))
 }
 
-/// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive interval
-/// abstract interpretation. Returns `(overflow_free_proven, postconditions_universally_proven)`.
+/// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive
+/// relational linear + difference-bound abstract interpretation.
+/// Returns `(overflow_free_proven, postconditions_universally_proven)`.
 fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
     if func.return_type != TypeId::I64
         || func.param_inouts.iter().any(|&b| b)
@@ -907,35 +1242,35 @@ fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
     {
         return (false, false);
     }
-    let mut env = HashMap::new();
-    for &(sid, _) in &func.params {
-        env.insert(sid, Interval::full_i64());
-    }
+    let mut state = RelState::from_params(&func.params);
     for req in &func.requires {
-        env = refine_env_by_cond(&env, req, true);
+        state = refine_rel_state(&state, req, true);
     }
-    let Some((fallthrough, ret_iv)) = abs_exec_stmts(&func.body, env.clone()) else {
+    let Some((fallthrough, return_paths)) = abs_exec_stmts_rel(&func.body, state) else {
         return (false, false);
     };
-    if fallthrough.is_some() {
+    if fallthrough.is_some() || return_paths.is_empty() {
         return (false, false);
     }
-    let Some(ret_iv) = ret_iv else {
-        return (false, false);
-    };
-    // Reaching here means every arithmetic op along every feasible path stayed inside [i64::MIN, i64::MAX]!
+    // Reaching here guarantees EVERY arithmetic op along EVERY feasible path fits in [i64::MIN, i64::MAX]!
     let overflow_free = true;
     if func.ensures.is_empty() {
         return (overflow_free, true);
     }
-    let mut post_env = env;
-    if let Some(rsid) = func.result_symbol {
-        post_env.insert(rsid, ret_iv);
-    }
-    let all_ensures = func
-        .ensures
-        .iter()
-        .all(|ens| eval_interval_pred_holds(ens, &post_env));
+    let all_ensures = return_paths.iter().all(|(path_state, ret_iv, ret_lin)| {
+        let mut post = path_state.clone();
+        if let Some(rsid) = func.result_symbol {
+            post.intervals.insert(rsid, *ret_iv);
+            if let Some(ref le) = ret_lin {
+                post.linear.insert(rsid, le.clone());
+            } else {
+                post.linear.remove(&rsid);
+            }
+        }
+        func.ensures
+            .iter()
+            .all(|ens| eval_rel_pred_holds(ens, &post))
+    });
     (overflow_free, all_ensures)
 }
 
@@ -1058,9 +1393,12 @@ fn bounded_add(a: i64, b: i64) -> i64
     let rep = verify_contracts_bounded(&mir)?;
     if rep.functions_checked != 3
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions < 2
+        || rep.universally_proven_functions != 3
     {
-        return Err("verificador de contratos no cubrió las funciones de referencia".to_string());
+        return Err(
+            "verificador relacional de contratos no probó universalmente las 3 funciones de referencia"
+                .to_string(),
+        );
     }
     Ok((
         rep.total_admissible_verified,
@@ -1100,7 +1438,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 2);
+        assert_eq!(rep.contracts_universally_proven, 3);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -1136,6 +1474,67 @@ fn broken(x: i64) -> i64
         let err = verify_contracts_bounded(&mir_bad).expect_err("must find counterexample");
         assert!(err.contains("CONTRAEJEMPLO"));
         assert!(err.contains("broken(0)"));
+    }
+
+    #[test]
+    fn relational_linear_prover_proves_withdraw_max_abs_diff_and_rejects_unsound() {
+        let src = r#"
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn max_two(a: i64, b: i64) -> i64
+    ensures(result >= a && result >= b && (result == a || result == b))
+{
+    if a >= b {
+        return a;
+    }
+    return b;
+}
+
+fn abs_diff_nonneg(a: i64, b: i64) -> i64
+    requires(a >= 0 && b >= 0)
+    ensures(result >= 0 && (result == a - b || result == b - a))
+{
+    if a >= b {
+        return a - b;
+    }
+    return b - a;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all relational contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        for f in &rep.functions {
+            assert!(
+                f.overflow_free_proven,
+                "{} must be proven overflow-free",
+                f.name
+            );
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven",
+                f.name
+            );
+        }
+
+        // Soundness check: unbounded `a + b` with `a >= 0 && b >= 0` CAN overflow at i64::MAX!
+        let ov_src = r#"
+fn risky_add(a: i64, b: i64) -> i64
+    requires(a >= 0 && b >= 0)
+    ensures(result >= a)
+{
+    return a + b;
+}
+"#;
+        let ov_mir = lower_and_check(&analyze(&parse(ov_src).expect("p")).expect("s")).expect("m");
+        let (ov_free, univ) = prove_fn_intervals_universally(&ov_mir.hir.functions[0]);
+        assert!(!ov_free, "risky_add MUST NOT be marked overflow-free");
+        assert!(!univ, "risky_add MUST NOT be marked universally proven");
     }
 
     #[test]
