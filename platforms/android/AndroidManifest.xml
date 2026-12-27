@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NEXARY Android Template Manifest (NX-015, OWASP MASVS)
+     - Deny-by-default permissions (no CAMERA/MICROPHONE/LOCATION declared unless manifest.json grants them)
+     - Cleartext HTTP disabled (https_only = true)
+     - Cloud backup disabled to avoid leaking local SQLite/keychain state -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.example.nexary.app">
+
+    <application
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false"
+        android:supportsRtl="true"
+        android:label="NEXARY App">
+        <activity
+            android:name=".NexaryMainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|density|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

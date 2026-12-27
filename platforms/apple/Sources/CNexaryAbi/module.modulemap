@@ -1,0 +1,5 @@
+module CNexaryAbi [system] {
+    header "../../../../spec/abi/nexary_abi.h"
+    link "nex_ffi"
+    export *
+}
