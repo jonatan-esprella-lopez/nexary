@@ -36,6 +36,17 @@ Siguiendo `docs/01_vision.md` e `investigacion/05_experimentos.md`, se publican 
 | `B09_compiler_100mod` | `compile_time` | 1.335 | 1.897 | 2.002 | ms |
 | `B10_assets_64k` | `decode_time` | 47.7 | 50.36 | 58.05 | µs |
 
+## Benchmark Cabeza a Cabeza NX-012 / E01 (`H2H_sum_squares_1M`, `n = 30`, orden aleatorizado, commit `fd36359`)
+
+Misma carga exacta (`sum_squares(1_000_000) = 333333833333500000` con aritmética checked), ejecutada por `infra/bench/head_to_head.py` y resumida con `benchmarks/analyze.py`:
+
+| Runtime | Wall Time p50 | Wall Time p95 | Wall Time p99 | Tamaño Binario | Relación vs Rust Ref |
+|---|---:|---:|---:|---:|---:|
+| **NEXARY AOT (`nexary-aot`)** | **7.343 ms** | **8.109 ms** | **8.773 ms** | **126.5 KB** | **1.011× (+1.1%, cumple E01 <= 10%)** |
+| **Rust Referencia (`rust-ref-aot`)** | 7.264 ms | 7.879 ms | 8.118 ms | 126.5 KB | 1.000× (baseline) |
+| **Node.js V8 (`nodejs-v8`)** | 75.93 ms | 88.59 ms | 98.76 ms | runtime externo | 10.45× |
+| **Python 3.13 (`python-3.13`)** | 130.4 ms | 161.0 ms | 166.1 ms | runtime externo | 17.95× |
+
 ## Release Gate Checklist (`estandares/02_controles.md`)
 - [x] `cargo fmt --all -- --check` y `cargo clippy --workspace --locked -- -D warnings` (0 warnings).
 - [x] Pruebas unitarias, conformidad (`NX100`–`NX600`), diferencial (`MIR == rustc` y `MIR == Cranelift`), fuzz adversarial y FFI C ABI v1.
