@@ -6,9 +6,9 @@
 | NX-002 | P0 | Infra | Completado | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `SECURITY.md`, `infra/ci/github-actions.yml` |
 | NX-003 | P0 | Compiler | Completado | `crates/nex-syntax/src/lexer.rs` (`NX100`, spans, límites tamaño/tokens, UTF-8 estricto) |
 | NX-004 | P0 | Compiler | Completado | `crates/nex-syntax/src/parser.rs` (Pratt parser, precedencia, profundidad, `NX200`, `fmt.rs`) |
-| NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId`: `i64`/`f64`/`String`/`List`/`Map<String, i64>`/`struct`/`enum` ADT con payloads/`app` + vistas `if`/`else`, `for..in`/`break`/`continue`, `std` puras, `EffectSet`, `NX300`/`NX500`/`NX600`) |
-| NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked `i64`, `f64` IEEE-754, AOT `CanvasApp` via `emit_rust_app`, diferencial `MIR == rustc`) |
-| NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` (`new/check [--incremental]/build [--app|--emit-obj]/run [--db]/test [<file.nex>]/fmt/doctor/bench/audit/verify [--deep]/package/ui-ir/preview [--db|--gpu]/plugin/experiments`, JSON, exit 0/1/2) |
+| NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId`: `i64`/`f64`/`String`/`List`/`Map<String, i64>`/`struct`/`enum` ADT con payloads/`app` + vistas `if`/`else`/`for..in`/`row`, `for..in`/`break`/`continue`, `std` puras, `EffectSet`, `NX300`/`NX500`/`NX600`) |
+| NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked `i64`, `f64` IEEE-754, AOT `CanvasApp` via `emit_rust_app`/`emit_rust_app_module`, verificado end-to-end en `apps/aot_demo` + diferencial `MIR == rustc`) |
+| NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` + `repl.rs` (`new/check [--incremental]/build [--app|--emit-obj]/run [--db]/test [<file.nex>]/fmt/doctor/bench/audit/verify [--deep]/package/ui-ir/preview [--db|--gpu]/plugin/repl [-e]/experiments`, JSON, exit 0/1/2) |
 | NX-008 | P0 | QA | Completado (base) | `crates/nex-syntax/tests/syntax_tests.rs` (corpus adversarial sin panics ni OOM) |
 | NX-009 | P0 | UI | Completado | `spec/ui/ADR-002-ui-toolkit-spike.md` (evaluación Slint vs Xilem/Masonry vs Canvas IR) |
 | NX-010 | P0 | UI | Completado | `crates/nex-ui-ir/src/lib.rs` + `layout.rs` (`taffy 0.7` Flexbox/RTL, `VirtualList` 100k con claves estables) y `apps/counter` + `apps/reactive_counter.nex` |
