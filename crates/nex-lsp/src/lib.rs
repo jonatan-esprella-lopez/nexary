@@ -206,7 +206,11 @@ impl LspServer {
                 25,
                 "Colección acotada List<i64> con índices comprobados",
             ),
-            ("List", 25, "Colección acotada List<i64> con índices comprobados"),
+            (
+                "List",
+                25,
+                "Colección acotada List<i64> con índices comprobados",
+            ),
         ]
         .into_iter()
         .map(|(label, kind, detail)| json!({ "label": label, "kind": kind, "detail": detail }))
