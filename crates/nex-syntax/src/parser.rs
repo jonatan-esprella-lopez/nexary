@@ -356,6 +356,12 @@ impl Parser {
             let mut params = Vec::new();
             if self.peek().kind != TokenKind::RParen {
                 loop {
+                    let is_inout = if self.peek().kind == TokenKind::Inout {
+                        self.bump();
+                        true
+                    } else {
+                        false
+                    };
                     let (pname, pspan) = self.expect_ident("parámetro de método en trait")?;
                     let (ty, span) = if params.is_empty()
                         && pname == "self"
@@ -378,6 +384,7 @@ impl Parser {
                     params.push(Param {
                         name: pname,
                         ty,
+                        is_inout,
                         span,
                     });
                     if self.peek().kind == TokenKind::Comma {
@@ -695,6 +702,12 @@ impl Parser {
         let mut params = Vec::new();
         if self.peek().kind != TokenKind::RParen {
             loop {
+                let is_inout = if self.peek().kind == TokenKind::Inout {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
                 let (ty, span) = if params.is_empty()
                     && pname == "self"
@@ -719,6 +732,7 @@ impl Parser {
                 params.push(Param {
                     name: pname,
                     ty,
+                    is_inout,
                     span,
                 });
                 if self.peek().kind == TokenKind::Comma {
@@ -1052,6 +1066,52 @@ impl Parser {
                     }
                     unreachable!();
                 }
+                if matches!(
+                    self.peek().kind,
+                    TokenKind::Assign | TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq
+                ) && matches!(
+                    &expr.kind,
+                    ExprKind::FieldAccess { target, .. } if matches!(&target.kind, ExprKind::Ident(_))
+                ) {
+                    let op_tok = self.bump();
+                    let rhs = self.parse_expr(0, depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    let span = expr.span.merge(semi.span);
+                    let lhs_clone = expr.clone();
+                    if let ExprKind::FieldAccess { target, field } = expr.kind {
+                        if let ExprKind::Ident(name) = target.kind {
+                            let final_expr = match op_tok.kind {
+                                TokenKind::Assign => rhs,
+                                TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq => {
+                                    let bin_op = match op_tok.kind {
+                                        TokenKind::PlusEq => BinaryOp::Add,
+                                        TokenKind::MinusEq => BinaryOp::Sub,
+                                        _ => BinaryOp::Mul,
+                                    };
+                                    let bspan = lhs_clone.span.merge(rhs.span);
+                                    Expr {
+                                        kind: ExprKind::Binary {
+                                            op: bin_op,
+                                            left: Box::new(lhs_clone),
+                                            right: Box::new(rhs),
+                                        },
+                                        span: bspan,
+                                    }
+                                }
+                                _ => unreachable!(),
+                            };
+                            return Ok(Stmt {
+                                kind: StmtKind::FieldAssign {
+                                    name,
+                                    field,
+                                    expr: final_expr,
+                                },
+                                span,
+                            });
+                        }
+                    }
+                    unreachable!();
+                }
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 let span = expr.span.merge(semi.span);
                 Ok(Stmt {
@@ -1177,6 +1237,13 @@ impl Parser {
             TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
             TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
             TokenKind::Pipe => self.parse_closure(tok.span, depth)?,
+            TokenKind::Inout => {
+                let (vname, vspan) = self.expect_ident("variable mutable tras 'inout'")?;
+                Expr {
+                    kind: ExprKind::InoutArg(vname),
+                    span: tok.span.merge(vspan),
+                }
+            }
             TokenKind::Ident(name) => self.parse_ident_expr(name, tok.span, depth)?,
             TokenKind::LParen => {
                 let inner = self.parse_expr(0, depth + 1)?;

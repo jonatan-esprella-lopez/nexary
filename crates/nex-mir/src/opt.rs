@@ -92,6 +92,10 @@ impl OptCtx {
                     self.opt_expr(expr);
                     out.push(stmt);
                 }
+                HirStmtKind::FieldAssign { expr, .. } => {
+                    self.opt_expr(expr);
+                    out.push(stmt);
+                }
                 HirStmtKind::For { iter, body, .. } => {
                     self.opt_expr(iter);
                     self.opt_stmts(body);

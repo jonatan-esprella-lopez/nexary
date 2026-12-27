@@ -12,9 +12,10 @@ use nex_sema::{
 use nex_syntax::{BinaryOp, UnaryOp};
 use std::collections::HashSet;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct EmitCtx {
     state_symbols: HashSet<SymbolId>,
+    inout_symbols: HashSet<SymbolId>,
     use_sqlite_kv: bool,
 }
 
@@ -124,6 +125,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
     }
     let fn_ctx = EmitCtx {
         state_symbols: HashSet::new(),
+        inout_symbols: HashSet::new(),
         use_sqlite_kv,
     };
     for en in &mir.hir.enums {
@@ -243,6 +245,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
 
     let mut ctx = EmitCtx {
         state_symbols: HashSet::new(),
+        inout_symbols: HashSet::new(),
         use_sqlite_kv: has_fs,
     };
     for st in &app.states {
@@ -250,6 +253,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
     }
     let init_ctx = EmitCtx {
         state_symbols: HashSet::new(),
+        inout_symbols: HashSet::new(),
         use_sqlite_kv: has_fs,
     };
 
@@ -511,7 +515,8 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
     }
 }
 
-fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
+fn emit_fn(func: &HirFn, base_ctx: &EmitCtx, out: &mut String) {
+    let mut fn_ctx = base_ctx.clone();
     out.push_str(&format!(
         "// @nex {}:{} fn {}\n",
         func.span.line, func.span.col, func.name
@@ -521,7 +526,13 @@ fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&format!("v{}: {}", sid.0, ty.rust_name()));
+        let is_inout = func.param_inouts.get(i).copied().unwrap_or(false);
+        if is_inout {
+            fn_ctx.inout_symbols.insert(*sid);
+            out.push_str(&format!("v{}: &mut {}", sid.0, ty.rust_name()));
+        } else {
+            out.push_str(&format!("v{}: {}", sid.0, ty.rust_name()));
+        }
     }
     out.push(')');
     if func.return_type != TypeId::Unit {
@@ -529,7 +540,7 @@ fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
     }
     out.push_str(" {\n");
     for req in &func.requires {
-        let e = emit_expr(req, false, ctx);
+        let e = emit_expr(req, false, &fn_ctx);
         out.push_str(&format!(
             "    assert!({e}, \"violación de contrato requires en {}\");\n",
             func.name
@@ -537,7 +548,7 @@ fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
     }
     if func.ensures.is_empty() {
         for stmt in &func.body {
-            emit_stmt(stmt, 1, ctx, out);
+            emit_stmt(stmt, 1, &fn_ctx, out);
         }
     } else {
         let ret_sig = if func.return_type == TypeId::Unit {
@@ -551,11 +562,11 @@ fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
         };
         out.push_str(&format!("    let {res_var} = (||{ret_sig} {{\n"));
         for stmt in &func.body {
-            emit_stmt(stmt, 2, ctx, out);
+            emit_stmt(stmt, 2, &fn_ctx, out);
         }
         out.push_str("    })();\n");
         for ens in &func.ensures {
-            let e = emit_expr(ens, false, ctx);
+            let e = emit_expr(ens, false, &fn_ctx);
             out.push_str(&format!(
                 "    assert!({e}, \"violación de contrato ensures en {}\");\n",
                 func.name
@@ -590,8 +601,28 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         HirStmtKind::Assign { symbol, expr } => {
             let e = emit_expr(expr, false, ctx);
             let lhs = ctx.var_expr(*symbol);
+            if ctx.inout_symbols.contains(symbol) {
+                out.push_str(&format!(
+                    "{pad}*{lhs} = {e}; // @nex {}:{}\n",
+                    stmt.span.line, stmt.span.col
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{pad}{lhs} = {e}; // @nex {}:{}\n",
+                    stmt.span.line, stmt.span.col
+                ));
+            }
+        }
+        HirStmtKind::FieldAssign {
+            symbol,
+            field,
+            expr,
+            ..
+        } => {
+            let e = emit_expr(expr, false, ctx);
+            let lhs = ctx.var_expr(*symbol);
             out.push_str(&format!(
-                "{pad}{lhs} = {e}; // @nex {}:{}\n",
+                "{pad}{lhs}.f_{field} = {e}; // @nex {}:{}\n",
                 stmt.span.line, stmt.span.col
             ));
         }
@@ -757,7 +788,11 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
 
 fn emit_ref(expr: &HirExpr, ctx: &EmitCtx) -> String {
     if let HirExprKind::Var(sid) = expr.kind {
-        format!("(&{})", ctx.var_expr(sid))
+        if ctx.inout_symbols.contains(&sid) {
+            format!("(&*{})", ctx.var_expr(sid))
+        } else {
+            format!("(&{})", ctx.var_expr(sid))
+        }
     } else {
         format!("(&({}))", emit_expr(expr, false, ctx))
     }
@@ -775,9 +810,25 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::FloatLit(bits) => format!("f64::from_bits(0x{bits:016x}_u64)"),
         HirExprKind::BoolLit(b) => b.to_string(),
         HirExprKind::StringLit(s) => format!("String::from({})", escape_rust_string(s)),
+        HirExprKind::InoutVar(sid) => {
+            let name = ctx.var_expr(*sid);
+            if ctx.inout_symbols.contains(sid) {
+                name
+            } else {
+                format!("(&mut {name})")
+            }
+        }
         HirExprKind::Var(sid) => {
             let name = ctx.var_expr(*sid);
-            if borrow_read
+            if ctx.inout_symbols.contains(sid) {
+                if borrow_read {
+                    format!("(&*{name})")
+                } else if !expr.ty.is_copy() || matches!(expr.ty, TypeId::Enum(_)) {
+                    format!("(*{name}).clone()")
+                } else {
+                    format!("(*{name})")
+                }
+            } else if borrow_read
                 && matches!(
                     expr.ty,
                     TypeId::String

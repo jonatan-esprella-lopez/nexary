@@ -171,6 +171,7 @@ pub struct TypeRef {
 pub struct Param {
     pub name: String,
     pub ty: TypeRef,
+    pub is_inout: bool,
     pub span: Span,
 }
 
@@ -214,6 +215,11 @@ pub enum StmtKind {
     IndexAssign {
         name: String,
         index: Expr,
+        expr: Expr,
+    },
+    FieldAssign {
+        name: String,
+        field: String,
         expr: Expr,
     },
     Print(Expr),
@@ -326,6 +332,7 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Try(Box<Expr>),
+    InoutArg(String),
     Closure {
         params: Vec<String>,
         body: Box<Expr>,

@@ -1,0 +1,9 @@
+fn swap_i64(inout a: i64, inout b: i64) {
+    let t = a;
+    a = b;
+    b = t;
+}
+
+let mut x = 5;
+swap_i64(inout x, inout x);
+print(x);

@@ -306,6 +306,7 @@ pub struct HirFn {
     pub id: FnId,
     pub name: String,
     pub params: Vec<(SymbolId, TypeId)>,
+    pub param_inouts: Vec<bool>,
     pub return_type: TypeId,
     pub effects: EffectSet,
     pub requires: Vec<HirExpr>,
@@ -337,6 +338,12 @@ pub enum HirStmtKind {
         symbol: SymbolId,
         target_ty: TypeId,
         index: HirExpr,
+        expr: HirExpr,
+    },
+    FieldAssign {
+        symbol: SymbolId,
+        struct_id: StructId,
+        field: String,
         expr: HirExpr,
     },
     Print(HirExpr),
@@ -494,6 +501,7 @@ pub enum HirExprKind {
         field: String,
     },
     Try(Box<HirExpr>),
+    InoutVar(SymbolId),
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
@@ -505,6 +513,7 @@ pub enum HirExprKind {
 struct FnSig {
     id: FnId,
     params: Vec<TypeId>,
+    param_inouts: Vec<bool>,
     return_type: TypeId,
     effects: EffectSet,
 }
@@ -722,8 +731,10 @@ pub fn analyze_with_policy(
             continue;
         }
         let mut params = Vec::with_capacity(f.params.len());
+        let mut param_inouts = Vec::with_capacity(f.params.len());
         for p in &f.params {
             params.push(ctx.resolve_type_ref(&p.ty)?);
+            param_inouts.push(p.is_inout);
         }
         let return_type = match &f.return_type {
             Some(t) => ctx.resolve_type_ref(t)?,
@@ -737,6 +748,7 @@ pub fn analyze_with_policy(
             FnSig {
                 id: fn_id,
                 params,
+                param_inouts,
                 return_type,
                 effects,
             },
@@ -759,7 +771,8 @@ pub fn analyze_with_policy(
             ));
         };
 
-        let mut impl_method_sigs: HashMap<String, (Vec<TypeId>, TypeId)> = HashMap::new();
+        let mut impl_method_sigs: HashMap<String, (Vec<TypeId>, Vec<bool>, TypeId)> =
+            HashMap::new();
         for m in &imp.methods {
             if ctx.method_sigs.contains_key(&(target_ty, m.name.clone())) {
                 return Err(Diagnostic::error(
@@ -769,8 +782,10 @@ pub fn analyze_with_policy(
                 ));
             }
             let mut params = Vec::with_capacity(m.params.len());
+            let mut param_inouts = Vec::with_capacity(m.params.len());
             for p in &m.params {
                 params.push(ctx.resolve_type_ref(&p.ty)?);
+                param_inouts.push(p.is_inout);
             }
             if params.first().copied() != Some(target_ty)
                 || m.params.first().map(|p| p.name.as_str()) != Some("self")
@@ -795,12 +810,13 @@ pub fn analyze_with_policy(
             let sig = FnSig {
                 id: fn_id,
                 params: params.clone(),
+                param_inouts: param_inouts.clone(),
                 return_type,
                 effects,
             };
             ctx.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
-            impl_method_sigs.insert(m.name.clone(), (params, return_type));
+            impl_method_sigs.insert(m.name.clone(), (params, param_inouts, return_type));
             method_entries.push((target_ty, full_name, sig, m));
         }
 
@@ -827,7 +843,8 @@ pub fn analyze_with_policy(
                 ));
             }
             for req in &tr_decl.methods {
-                let Some((got_params, got_ret)) = impl_method_sigs.get(&req.name) else {
+                let Some((got_params, got_inouts, got_ret)) = impl_method_sigs.get(&req.name)
+                else {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -838,19 +855,21 @@ pub fn analyze_with_policy(
                     ));
                 };
                 let mut exp_params = Vec::with_capacity(req.params.len());
+                let mut exp_inouts = Vec::with_capacity(req.params.len());
                 for p in &req.params {
                     if p.ty.name == "Self" && p.ty.args.is_empty() {
                         exp_params.push(target_ty);
                     } else {
                         exp_params.push(ctx.resolve_type_ref(&p.ty)?);
                     }
+                    exp_inouts.push(p.is_inout);
                 }
                 let exp_ret = match &req.return_type {
                     Some(t) if t.name == "Self" && t.args.is_empty() => target_ty,
                     Some(t) => ctx.resolve_type_ref(t)?,
                     None => TypeId::Unit,
                 };
-                if *got_params != exp_params || *got_ret != exp_ret {
+                if *got_params != exp_params || *got_inouts != exp_inouts || *got_ret != exp_ret {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -952,6 +971,71 @@ fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
         }
         _ => false,
     })
+}
+
+fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
+    match &expr.kind {
+        HirExprKind::Var(sid) | HirExprKind::InoutVar(sid) => {
+            out.insert(*sid);
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => collect_hir_expr_vars(operand, out),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_hir_expr_vars(left, out);
+            collect_hir_expr_vars(right, out);
+        }
+        HirExprKind::Call { args, .. }
+        | HirExprKind::Builtin { args, .. }
+        | HirExprKind::ListLit(args) => {
+            for a in args {
+                collect_hir_expr_vars(a, out);
+            }
+        }
+        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+            collect_hir_expr_vars(list, out);
+            collect_hir_expr_vars(body, out);
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => {
+            collect_hir_expr_vars(list, out);
+            collect_hir_expr_vars(init, out);
+            collect_hir_expr_vars(body, out);
+        }
+        HirExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                collect_hir_expr_vars(k, out);
+                collect_hir_expr_vars(v, out);
+            }
+        }
+        HirExprKind::StructInit { fields, .. } => {
+            for (_, f) in fields {
+                collect_hir_expr_vars(f, out);
+            }
+        }
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => collect_hir_expr_vars(p, out),
+        _ => {}
+    }
 }
 
 struct SemaCtx<'a> {
@@ -1264,9 +1348,13 @@ impl<'a> SemaCtx<'a> {
 
         let saved_subst = std::mem::replace(&mut self.type_subst, next_subst);
         let mut params = Vec::with_capacity(decl.params.len());
+        let mut param_inouts = Vec::with_capacity(decl.params.len());
         for p in &decl.params {
             match self.resolve_type_ref(&p.ty) {
-                Ok(pt) => params.push(pt),
+                Ok(pt) => {
+                    params.push(pt);
+                    param_inouts.push(p.is_inout);
+                }
                 Err(d) => {
                     self.type_subst = saved_subst;
                     return Err(d);
@@ -1296,6 +1384,7 @@ impl<'a> SemaCtx<'a> {
         let sig = FnSig {
             id: fn_id,
             params,
+            param_inouts,
             return_type,
             effects,
         };
@@ -1314,6 +1403,47 @@ impl<'a> SemaCtx<'a> {
         self.hir_functions[fn_id.0 as usize] = Some(hir_fn);
         Ok(sig)
     }
+    fn check_inout_aliasing(&self, args: &[HirExpr], call_span: Span) -> Result<(), Diagnostic> {
+        let mut inout_sids: HashSet<SymbolId> = HashSet::new();
+        for arg in args {
+            if let HirExprKind::InoutVar(sid) = arg.kind {
+                if !inout_sids.insert(sid) {
+                    let name = &self.symbols[sid.0 as usize].name;
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        arg.span,
+                        format!(
+                            "doble préstamo mutable exclusivo (alias 'inout') prohibido sobre variable '{name}'"
+                        ),
+                    ));
+                }
+            }
+        }
+        if inout_sids.is_empty() {
+            return Ok(());
+        }
+        for arg in args {
+            if matches!(arg.kind, HirExprKind::InoutVar(_)) {
+                continue;
+            }
+            let mut read_sids = HashSet::new();
+            collect_hir_expr_vars(arg, &mut read_sids);
+            for sid in read_sids {
+                if inout_sids.contains(&sid) {
+                    let name = &self.symbols[sid.0 as usize].name;
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        call_span,
+                        format!(
+                            "conflicto de préstamo: variable '{name}' prestada como 'inout' y leída simultáneamente en la misma llamada"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -1380,8 +1510,12 @@ impl<'a> SemaCtx<'a> {
         self.push_scope();
         let saved_ret = self.current_return_type.replace(sig.return_type);
         let mut params = Vec::with_capacity(f.params.len());
-        for (p, &pty) in f.params.iter().zip(sig.params.iter()) {
-            let sid = match self.define_symbol(p.name.clone(), pty, false, p.span) {
+        for (p, (&pty, &is_inout)) in f
+            .params
+            .iter()
+            .zip(sig.params.iter().zip(sig.param_inouts.iter()))
+        {
+            let sid = match self.define_symbol(p.name.clone(), pty, is_inout, p.span) {
                 Ok(s) => s,
                 Err(d) => {
                     self.current_return_type = saved_ret;
@@ -1525,6 +1659,7 @@ impl<'a> SemaCtx<'a> {
             id: sig.id,
             name: display_name,
             params,
+            param_inouts: sig.param_inouts,
             return_type: sig.return_type,
             effects: sig.effects,
             requires,
@@ -1979,6 +2114,57 @@ impl<'a> SemaCtx<'a> {
                     symbol: info.id,
                     target_ty: info.ty,
                     index: hi,
+                    expr: hv,
+                }
+            }
+            StmtKind::FieldAssign { name, field, expr } => {
+                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
+                    Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
+                })?;
+                if !info.mutable {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        stmt.span,
+                        format!("no se puede mutar campo '{field}' de variable inmutable '{name}'"),
+                    ));
+                }
+                let TypeId::Struct(sid) = info.ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "asignación de campo '.{field}' requiere struct (recibido '{}')",
+                            info.ty.display_name()
+                        ),
+                    ));
+                };
+                let (st_name, expected_ty) = {
+                    let st_info = &self.structs[sid.0 as usize];
+                    let Some((_, fty)) = st_info.fields.iter().find(|(n, _)| n == field) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            format!("el struct '{}' no tiene campo '{field}'", st_info.name),
+                        ));
+                    };
+                    (st_info.name.clone(), *fty)
+                };
+                let hv = self.analyze_expr(expr)?;
+                if hv.ty != expected_ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "campo '{st_name}.{field}' esperaba '{}', se encontró '{}'",
+                            expected_ty.display_name(),
+                            hv.ty.display_name()
+                        ),
+                    ));
+                }
+                HirStmtKind::FieldAssign {
+                    symbol: info.id,
+                    struct_id: sid,
+                    field: field.clone(),
                     expr: hv,
                 }
             }
@@ -2594,8 +2780,25 @@ impl<'a> SemaCtx<'a> {
                         ));
                     }
                     let mut hir_args = Vec::with_capacity(args.len());
-                    for (arg, &expected) in args.iter().zip(sig.params.iter()) {
+                    for (arg, (&expected, &exp_inout)) in args
+                        .iter()
+                        .zip(sig.params.iter().zip(sig.param_inouts.iter()))
+                    {
                         let ha = self.analyze_expr(arg)?;
+                        if exp_inout && !matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                arg.span,
+                                format!("parámetro 'inout' de '{callee}' requiere pasar 'inout <variable_mutable>'"),
+                            ));
+                        }
+                        if !exp_inout && matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                arg.span,
+                                format!("parámetro de '{callee}' no es 'inout'"),
+                            ));
+                        }
                         if ha.ty != expected {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -2610,6 +2813,7 @@ impl<'a> SemaCtx<'a> {
                         }
                         hir_args.push(ha);
                     }
+                    self.check_inout_aliasing(&hir_args, expr.span)?;
                     self.inferred_effects.union_with(&sig.effects);
                     (
                         HirExprKind::Call {
@@ -2656,7 +2860,24 @@ impl<'a> SemaCtx<'a> {
                         type_args.push(ty);
                     }
                     let sig = self.instantiate_generic_fn(callee, type_args, expr.span)?;
-                    for (ha, &expected) in hir_args.iter().zip(sig.params.iter()) {
+                    for (ha, (&expected, &exp_inout)) in hir_args
+                        .iter()
+                        .zip(sig.params.iter().zip(sig.param_inouts.iter()))
+                    {
+                        if exp_inout && !matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                ha.span,
+                                format!("parámetro 'inout' de '{callee}' requiere pasar 'inout <variable_mutable>'"),
+                            ));
+                        }
+                        if !exp_inout && matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                ha.span,
+                                format!("parámetro de '{callee}' no es 'inout'"),
+                            ));
+                        }
                         if ha.ty != expected {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -2669,6 +2890,7 @@ impl<'a> SemaCtx<'a> {
                             ));
                         }
                     }
+                    self.check_inout_aliasing(&hir_args, expr.span)?;
                     self.inferred_effects.union_with(&sig.effects);
                     (
                         HirExprKind::Call {
@@ -3121,9 +3343,55 @@ impl<'a> SemaCtx<'a> {
                     ));
                 }
                 let mut call_args = Vec::with_capacity(sig.params.len());
-                call_args.push(hrecv);
-                for (arg, &expected) in args.iter().zip(sig.params.iter().skip(1)) {
+                if sig.param_inouts.first().copied().unwrap_or(false) {
+                    let HirExprKind::Var(recv_sid) = hrecv.kind else {
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            receiver.span,
+                            format!(
+                                "el método mutador '{method}' (inout self) requiere una variable mutable como receptor"
+                            ),
+                        ));
+                    };
+                    if !self.symbols[recv_sid.0 as usize].mutable {
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            receiver.span,
+                            format!(
+                                "no se puede invocar método 'inout self' '{method}' sobre variable inmutable '{}'",
+                                self.symbols[recv_sid.0 as usize].name
+                            ),
+                        ));
+                    }
+                    call_args.push(HirExpr {
+                        kind: HirExprKind::InoutVar(recv_sid),
+                        ty: hrecv.ty,
+                        span: hrecv.span,
+                    });
+                } else {
+                    call_args.push(hrecv);
+                }
+                for (arg, (&expected, &exp_inout)) in args.iter().zip(
+                    sig.params
+                        .iter()
+                        .skip(1)
+                        .zip(sig.param_inouts.iter().skip(1)),
+                ) {
                     let ha = self.analyze_expr(arg)?;
+                    if exp_inout && !matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            arg.span,
+                            format!("parámetro 'inout' de '{method}' requiere pasar 'inout <variable_mutable>'"),
+                        ));
+                    }
+                    if !exp_inout && matches!(ha.kind, HirExprKind::InoutVar(_)) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arg.span,
+                            format!("parámetro de '{method}' no es 'inout'"),
+                        ));
+                    }
                     if ha.ty != expected {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -3137,6 +3405,7 @@ impl<'a> SemaCtx<'a> {
                     }
                     call_args.push(ha);
                 }
+                self.check_inout_aliasing(&call_args, expr.span)?;
                 self.inferred_effects.union_with(&sig.effects);
                 (
                     HirExprKind::Call {
@@ -3164,6 +3433,28 @@ impl<'a> SemaCtx<'a> {
                         ));
                     }
                 }
+            }
+            ExprKind::InoutArg(name) => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        expr.span,
+                        "préstamo mutable 'inout' no permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
+                    Diagnostic::error("NX300", expr.span, format!("nombre no definido: '{name}'"))
+                })?;
+                if !info.mutable {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        expr.span,
+                        format!(
+                            "no se puede pasar variable inmutable '{name}' como parámetro 'inout'"
+                        ),
+                    ));
+                }
+                (HirExprKind::InoutVar(info.id), info.ty)
             }
             ExprKind::Closure { .. } => {
                 return Err(Diagnostic::error(

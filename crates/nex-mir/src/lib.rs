@@ -263,6 +263,26 @@ impl<'a> MoveState<'a> {
                 self.check_expr(expr, UseMode::MoveOrCopy)?;
                 self.push_op(MirOp::Assign { symbol: *symbol });
             }
+            HirStmtKind::FieldAssign { symbol, expr, .. } => {
+                let info = &self.hir.symbols[symbol.0 as usize];
+                if !info.mutable {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        stmt.span,
+                        format!("no se puede mutar struct inmutable '{}'", info.name),
+                    )
+                    .with_help("declara la variable con 'let mut'"));
+                }
+                if !self.initialized.contains(symbol) || self.moved.contains(symbol) {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        stmt.span,
+                        format!("struct '{}' no inicializado o ya movido", info.name),
+                    ));
+                }
+                self.check_expr(expr, UseMode::MoveOrCopy)?;
+                self.push_op(MirOp::Assign { symbol: *symbol });
+            }
             HirStmtKind::Print(expr) => {
                 // `print` borrows read-only (&T), keeping compatibility with starter examples
                 // while still rejecting use-after-move.
@@ -595,6 +615,32 @@ impl<'a> MoveState<'a> {
             HirExprKind::FieldAccess { target, .. } => {
                 // Reading a field borrows the struct read-only so `s.a + s.b` works cleanly!
                 self.check_expr(target, UseMode::BorrowRead)
+            }
+            HirExprKind::InoutVar(sid) => {
+                let info = &self.hir.symbols[sid.0 as usize];
+                if !info.mutable {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        expr.span,
+                        format!("préstamo 'inout' requiere variable mutable '{}'", info.name),
+                    ));
+                }
+                if !self.initialized.contains(sid) {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        expr.span,
+                        format!("uso de variable no inicializada '{}'", info.name),
+                    ));
+                }
+                if self.moved.contains(sid) {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        expr.span,
+                        format!("uso después de move de '{}'", info.name),
+                    ));
+                }
+                self.push_op(MirOp::Assign { symbol: *sid });
+                Ok(())
             }
             HirExprKind::Var(sid) => {
                 let info = &self.hir.symbols[sid.0 as usize];
@@ -1146,6 +1192,25 @@ impl<'a> Runtime<'a> {
                             ));
                         }
                     }
+                }
+                HirStmtKind::FieldAssign {
+                    symbol,
+                    field,
+                    expr,
+                    ..
+                } => {
+                    let new_val = self.eval_expr(expr, env)?;
+                    let slot = env.get_mut(symbol).ok_or_else(|| {
+                        Diagnostic::error("NX400", stmt.span, "struct sin valor en runtime")
+                    })?;
+                    let Value::Struct { fields, .. } = slot else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            "asignación de campo requiere struct",
+                        ));
+                    };
+                    fields.insert(field.clone(), new_val);
                 }
                 HirStmtKind::Print(expr) => {
                     let v = self.eval_expr(expr, env)?;
@@ -1876,6 +1941,9 @@ impl<'a> Runtime<'a> {
                 }
                 Ok(cur)
             }
+            HirExprKind::InoutVar(sid) => env.get(sid).cloned().ok_or_else(|| {
+                Diagnostic::error("NX400", expr.span, "variable 'inout' sin valor en runtime")
+            }),
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),
@@ -1996,7 +2064,11 @@ impl<'a> Runtime<'a> {
             HirExprKind::Call { callee, args } => {
                 let func: &HirFn = &self.hir.functions[callee.0 as usize];
                 let mut fn_env = HashMap::new();
+                let mut inout_writebacks: Vec<(SymbolId, SymbolId)> = Vec::new();
                 for ((param_id, _), arg_expr) in func.params.iter().zip(args.iter()) {
+                    if let HirExprKind::InoutVar(caller_sid) = arg_expr.kind {
+                        inout_writebacks.push((*param_id, caller_sid));
+                    }
                     let val = self.eval_expr(arg_expr, env)?;
                     fn_env.insert(*param_id, val);
                 }
@@ -2039,6 +2111,11 @@ impl<'a> Runtime<'a> {
                                 format!("violación de postcondición 'ensures' en '{}'", func.name),
                             ));
                         }
+                    }
+                }
+                for (param_id, caller_sid) in inout_writebacks {
+                    if let Some(updated) = fn_env.remove(&param_id) {
+                        env.insert(caller_sid, updated);
                     }
                 }
                 Ok(ret)

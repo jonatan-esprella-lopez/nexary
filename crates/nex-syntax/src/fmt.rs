@@ -58,8 +58,14 @@ pub fn format_program(prog: &Program) -> String {
                     out.push_str(", ");
                 }
                 if i == 0 && p.name == "self" && p.ty.name == "Self" {
+                    if p.is_inout {
+                        out.push_str("inout ");
+                    }
                     out.push_str("self");
                 } else {
+                    if p.is_inout {
+                        out.push_str("inout ");
+                    }
                     out.push_str(&p.name);
                     out.push_str(": ");
                     format_type_ref(&p.ty, &mut out);
@@ -92,8 +98,14 @@ pub fn format_program(prog: &Program) -> String {
                     out.push_str(", ");
                 }
                 if i == 0 && p.name == "self" && p.ty.name == imp.target_type {
+                    if p.is_inout {
+                        out.push_str("inout ");
+                    }
                     out.push_str("self");
                 } else {
+                    if p.is_inout {
+                        out.push_str("inout ");
+                    }
                     out.push_str(&p.name);
                     out.push_str(": ");
                     format_type_ref(&p.ty, &mut out);
@@ -286,6 +298,9 @@ fn format_fn(func: &FnDecl, out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
+        if p.is_inout {
+            out.push_str("inout ");
+        }
         out.push_str(&p.name);
         out.push_str(": ");
         format_type_ref(&p.ty, out);
@@ -351,6 +366,15 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push('[');
             format_expr(index, out);
             out.push_str("] = ");
+            format_expr(expr, out);
+            out.push_str(";\n");
+        }
+        StmtKind::FieldAssign { name, field, expr } => {
+            out.push_str(&pad);
+            out.push_str(name);
+            out.push('.');
+            out.push_str(field);
+            out.push_str(" = ");
             format_expr(expr, out);
             out.push_str(";\n");
         }
@@ -674,6 +698,10 @@ fn format_expr(expr: &Expr, out: &mut String) {
         ExprKind::Try(inner) => {
             format_expr(inner, out);
             out.push('?');
+        }
+        ExprKind::InoutArg(name) => {
+            out.push_str("inout ");
+            out.push_str(name);
         }
         ExprKind::Closure { params, body } => {
             out.push('|');

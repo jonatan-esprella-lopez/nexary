@@ -1,0 +1,48 @@
+// Conformance 19: Mutable Value Semantics (`inout` without lifetimes) + struct field mutation + contracts
+struct Wallet {
+    owner: String,
+    balance: i64,
+}
+
+impl Wallet {
+    fn deposit(inout self, amount: i64)
+        requires(amount > 0)
+    {
+        self.balance += amount;
+    }
+
+    fn summary(self) -> String {
+        return self.owner + ":" + to_string(self.balance);
+    }
+}
+
+fn swap_i64(inout a: i64, inout b: i64) {
+    let tmp = a;
+    a = b;
+    b = tmp;
+}
+
+fn transfer(inout from: Wallet, inout to: Wallet, amount: i64) -> bool
+    requires(amount > 0)
+{
+    if from.balance < amount {
+        return false;
+    }
+    from.balance -= amount;
+    to.deposit(amount);
+    return true;
+}
+
+let mut x = 10;
+let mut y = 99;
+swap_i64(inout x, inout y);
+print(x);
+print(y);
+
+let mut alice = Wallet { owner: "Alice", balance: 200 };
+let mut bob = Wallet { owner: "Bob", balance: 50 };
+alice.deposit(100);
+let ok = transfer(inout alice, inout bob, 120);
+print(ok);
+print(alice.summary());
+print(bob.summary());

@@ -22,6 +22,7 @@ pub enum TokenKind {
     // Keywords
     Let,
     Mut,
+    Inout,
     Fn,
     If,
     Else,
@@ -197,6 +198,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 match &source[start..pos] {
                     "let" => TokenKind::Let,
                     "mut" => TokenKind::Mut,
+                    "inout" => TokenKind::Inout,
                     "fn" => TokenKind::Fn,
                     "if" => TokenKind::If,
                     "else" => TokenKind::Else,

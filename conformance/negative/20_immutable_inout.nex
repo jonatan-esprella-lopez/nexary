@@ -1,0 +1,7 @@
+fn bump(inout x: i64) {
+    x += 1;
+}
+
+let fixed = 10;
+bump(inout fixed);
+print(fixed);

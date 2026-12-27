@@ -83,6 +83,12 @@ pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
     write_uleb128(&mut code_sec, mir.hir.functions.len() as u64);
 
     for (idx, func) in mir.hir.functions.iter().enumerate() {
+        if func.param_inouts.iter().any(|&b| b) {
+            return Err(WasmError::Unsupported(format!(
+                "parámetros 'inout' en '{}' aún no soportados en nex-wasm",
+                func.name
+            )));
+        }
         let fidx = idx as u32;
         fn_indices.insert(func.id, fidx);
         exported_functions.push(func.name.clone());
