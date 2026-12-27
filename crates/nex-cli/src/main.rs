@@ -3,6 +3,8 @@
 //! `nexary` CLI (`docs/03_herramientas_producto.md`, NX-007).
 //! Exit codes: 0 = ok, 1 = user/validation error, 2 = internal error.
 
+mod repl;
+
 use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
@@ -73,6 +75,7 @@ fn main() -> ExitCode {
         "ui-ir" => cmd_ui_ir(rest, json_mode),
         "preview" => cmd_preview(rest, json_mode),
         "plugin" => cmd_plugin(rest, json_mode),
+        "repl" => cmd_repl(rest, json_mode),
         "experiments" => cmd_experiments(json_mode),
         _ => {
             emit_err(
@@ -107,6 +110,7 @@ fn print_help() {
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
            nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--json]\n\
+           nexary repl [-e <code...>] [--json]\n\
            nexary experiments [--json]\n"
     );
 }
@@ -2002,6 +2006,69 @@ fn cmd_plugin(args: &[String], json_mode: bool) -> u8 {
         Err(e) => {
             emit_err("plugin", json_mode, vec![], e.to_string());
             1
+        }
+    }
+}
+
+fn cmd_repl(args: &[String], json_mode: bool) -> u8 {
+    if let Some(expr) = flag_value(args, "-e") {
+        let mut reader = std::io::Cursor::new(format!("{expr}\n"));
+        let mut sink = Vec::new();
+        match repl::run_repl_io(&mut reader, &mut sink, !json_mode) {
+            Ok(summary) => {
+                if json_mode {
+                    let ok = summary.errors == 0;
+                    if ok {
+                        emit_ok("repl", true, summary, "");
+                        return 0;
+                    }
+                    let detail = if summary.error_messages.is_empty() {
+                        format!("REPL reporto {} errores", summary.errors)
+                    } else {
+                        summary.error_messages.join("; ")
+                    };
+                    emit_err("repl", true, vec![], detail);
+                    return 1;
+                }
+                let text = String::from_utf8_lossy(&sink);
+                for line in text.lines() {
+                    if !line.starts_with("NEXARY 0.1.0 REPL") && !line.starts_with("nex> ") {
+                        println!("{line}");
+                    } else if let Some(rest) = line.strip_prefix("nex> ") {
+                        if !rest.is_empty() {
+                            println!("{rest}");
+                        }
+                    }
+                }
+                if summary.errors == 0 {
+                    0
+                } else {
+                    1
+                }
+            }
+            Err(e) => {
+                emit_err("repl", json_mode, vec![], e.to_string());
+                2
+            }
+        }
+    } else {
+        let stdin = std::io::stdin();
+        let stdout = std::io::stdout();
+        let mut reader = stdin.lock();
+        let mut writer = stdout.lock();
+        match repl::run_repl_io(&mut reader, &mut writer, !json_mode) {
+            Ok(summary) => {
+                if json_mode {
+                    drop(writer);
+                    emit_ok("repl", true, summary, "");
+                }
+                0
+            }
+            Err(e) => {
+                drop(writer);
+                emit_err("repl", json_mode, vec![], e.to_string());
+                2
+            }
         }
     }
 }
