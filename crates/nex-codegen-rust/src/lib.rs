@@ -35,11 +35,13 @@ fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usi
     }
     match ty {
         TypeId::F64 | TypeId::OptionF64 | TypeId::ListF64 => true,
-        TypeId::Struct(sid) => structs.get(sid.0 as usize).is_some_and(|s| {
-            s.fields
-                .iter()
-                .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
-        }),
+        TypeId::Struct(sid) | TypeId::OptionStruct(sid) | TypeId::ListStruct(sid) => {
+            structs.get(sid.0 as usize).is_some_and(|s| {
+                s.fields
+                    .iter()
+                    .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
+            })
+        }
         TypeId::Enum(eid) => enums.get(eid.0 as usize).is_some_and(|e| {
             e.variants
                 .iter()
@@ -846,11 +848,13 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         TypeId::OptionI64
                         | TypeId::OptionF64
                         | TypeId::OptionString
+                        | TypeId::OptionStruct(_)
                         | TypeId::ResultI64
                         | TypeId::ResultString
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListString
+                        | TypeId::ListStruct(_)
                         | TypeId::MapStringI64
                         | TypeId::MapStringString
                         | TypeId::Bytes
@@ -1171,11 +1175,13 @@ fn emit_app_view_items(
                         "{pad}    let v{}: String = v{}_ref.clone();\n",
                         var.0, var.0
                     ));
-                } else if *var_ty == TypeId::String {
+                } else if *var_ty == TypeId::String || matches!(*var_ty, TypeId::Struct(_)) {
                     out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                     out.push_str(&format!(
-                        "{pad}    let v{}: String = v{}_ref.clone();\n",
-                        var.0, var.0
+                        "{pad}    let v{}: {} = v{}_ref.clone();\n",
+                        var.0,
+                        var_ty.rust_name(),
+                        var.0
                     ));
                 } else {
                     out.push_str(&format!("{pad}for &v{} in ({it}).iter() {{\n", var.0));
@@ -1236,11 +1242,13 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         TypeId::OptionI64
         | TypeId::OptionF64
         | TypeId::OptionString
+        | TypeId::OptionStruct(_)
         | TypeId::ResultI64
         | TypeId::ResultString
         | TypeId::ListI64
         | TypeId::ListF64
         | TypeId::ListString
+        | TypeId::ListStruct(_)
         | TypeId::MapStringI64
         | TypeId::MapStringString
         | TypeId::Bytes
@@ -1400,11 +1408,13 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 TypeId::OptionI64
                 | TypeId::OptionF64
                 | TypeId::OptionString
+                | TypeId::OptionStruct(_)
                 | TypeId::ResultI64
                 | TypeId::ResultString
                 | TypeId::ListI64
                 | TypeId::ListF64
                 | TypeId::ListString
+                | TypeId::ListStruct(_)
                 | TypeId::MapStringI64
                 | TypeId::MapStringString
                 | TypeId::Bytes
@@ -1472,11 +1482,13 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                     "{pad}    let v{}: String = v{}_ref.clone();\n",
                     var.0, var.0
                 ));
-            } else if *var_ty == TypeId::String {
+            } else if *var_ty == TypeId::String || matches!(*var_ty, TypeId::Struct(_)) {
                 out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                 out.push_str(&format!(
-                    "{pad}    let v{}: String = v{}_ref.clone();\n",
-                    var.0, var.0
+                    "{pad}    let v{}: {} = v{}_ref.clone();\n",
+                    var.0,
+                    var_ty.rust_name(),
+                    var.0
                 ));
             } else {
                 out.push_str(&format!("{pad}for &v{} in ({it}).iter() {{\n", var.0));
@@ -1610,11 +1622,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     expr.ty,
                     TypeId::String
                         | TypeId::OptionString
+                        | TypeId::OptionStruct(_)
                         | TypeId::ResultI64
                         | TypeId::ResultString
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListString
+                        | TypeId::ListStruct(_)
                         | TypeId::MapStringI64
                         | TypeId::MapStringString
                         | TypeId::Bytes
@@ -1771,6 +1785,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     format!(
                         "{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).to_string()); __v }}"
                     )
+                } else if matches!(args[1].ty, TypeId::Struct(_)) {
+                    let elem = emit_expr(&args[1], true, ctx);
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).clone()); __v }}")
                 } else {
                     let elem = emit_expr(&args[1], false, ctx);
                     format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
@@ -1966,10 +1983,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         } => {
             let xs = emit_expr(list, true, ctx);
             let b = emit_expr(body, false, ctx);
-            if *param_ty == TypeId::String {
+            if *param_ty == TypeId::String || matches!(*param_ty, TypeId::Struct(_)) {
                 format!(
-                    "({xs}).iter().map(|v{}_ref| {{ let v{}: String = v{}_ref.clone(); {b} }}).collect::<Vec<_>>()",
-                    param.0, param.0, param.0
+                    "({xs}).iter().map(|v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }}).collect::<Vec<_>>()",
+                    param.0,
+                    param.0,
+                    param_ty.rust_name(),
+                    param.0
                 )
             } else {
                 format!("({xs}).iter().map(|&v{}| {b}).collect::<Vec<_>>()", param.0)
@@ -1983,10 +2003,14 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         } => {
             let xs = emit_expr(list, true, ctx);
             let b = emit_expr(body, false, ctx);
-            if *param_ty == TypeId::String {
+            if *param_ty == TypeId::String || matches!(*param_ty, TypeId::Struct(_)) {
                 format!(
-                    "({xs}).iter().filter(|v{}_ref| {{ let v{}: String = (*v{}_ref).clone(); {b} }}).cloned().collect::<Vec<String>>()",
-                    param.0, param.0, param.0
+                    "({xs}).iter().filter(|v{}_ref| {{ let v{}: {} = (*v{}_ref).clone(); {b} }}).cloned().collect::<Vec<{}>>()",
+                    param.0,
+                    param.0,
+                    param_ty.rust_name(),
+                    param.0,
+                    param_ty.rust_name()
                 )
             } else if *param_ty == TypeId::F64 {
                 format!(
@@ -2011,10 +2035,14 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let xs = emit_expr(list, true, ctx);
             let iv = emit_expr(init, false, ctx);
             let b = emit_expr(body, false, ctx);
-            if *elem_ty == TypeId::String {
+            if *elem_ty == TypeId::String || matches!(*elem_ty, TypeId::Struct(_)) {
                 format!(
-                    "({xs}).iter().fold({iv}, |v{}, v{}_ref| {{ let v{}: String = v{}_ref.clone(); {b} }})",
-                    acc.0, elem.0, elem.0, elem.0
+                    "({xs}).iter().fold({iv}, |v{}, v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }})",
+                    acc.0,
+                    elem.0,
+                    elem.0,
+                    elem_ty.rust_name(),
+                    elem.0
                 )
             } else {
                 format!("({xs}).iter().fold({iv}, |v{}, &v{}| {b})", acc.0, elem.0)
@@ -2024,6 +2052,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::NoneLit => match expr.ty {
             TypeId::OptionString => "None::<String>".to_string(),
             TypeId::OptionF64 => "None::<f64>".to_string(),
+            TypeId::OptionStruct(sid) => format!("None::<NexStruct{}>", sid.0),
             _ => "None::<i64>".to_string(),
         },
         HirExprKind::Ok(inner) => {
@@ -2045,6 +2074,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 match expr.ty {
                     TypeId::ListString => "Vec::<String>::new()".to_string(),
                     TypeId::ListF64 => "Vec::<f64>::new()".to_string(),
+                    TypeId::ListStruct(sid) => format!("Vec::<NexStruct{}>::new()", sid.0),
                     _ => "Vec::<i64>::new()".to_string(),
                 }
             } else {
@@ -2078,7 +2108,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 format!("({t}).get(({k}).as_str()).cloned()")
             } else {
                 let i = emit_expr(index, false, ctx);
-                if expr.ty == TypeId::String {
+                if expr.ty == TypeId::String || matches!(expr.ty, TypeId::Struct(_)) {
                     format!(
                         "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).cloned().expect(\"list index out of bounds\")"
                     )

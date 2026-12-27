@@ -147,11 +147,23 @@ fn wit_type_name(
         TypeId::OptionI64 => Ok("option<s64>".to_string()),
         TypeId::OptionF64 => Ok("option<f64>".to_string()),
         TypeId::OptionString => Ok("option<string>".to_string()),
+        TypeId::OptionStruct(sid) => {
+            let inner = struct_names.get(&sid).ok_or_else(|| {
+                WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
+            })?;
+            Ok(format!("option<{inner}>"))
+        }
         TypeId::ResultI64 => Ok("result<s64, string>".to_string()),
         TypeId::ResultString => Ok("result<string, string>".to_string()),
         TypeId::ListI64 => Ok("list<s64>".to_string()),
         TypeId::ListF64 => Ok("list<f64>".to_string()),
         TypeId::ListString => Ok("list<string>".to_string()),
+        TypeId::ListStruct(sid) => {
+            let inner = struct_names.get(&sid).ok_or_else(|| {
+                WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
+            })?;
+            Ok(format!("list<{inner}>"))
+        }
         TypeId::MapStringI64 => Ok("list<tuple<string, s64>>".to_string()),
         TypeId::MapStringString => Ok("list<tuple<string, string>>".to_string()),
         TypeId::Struct(sid) => struct_names.get(&sid).cloned().ok_or_else(|| {

@@ -1,0 +1,112 @@
+// Conformidad positiva: impl<T> genéricos (struct + enum + trait) y List<Struct> / Option<Struct>
+trait Summarizable {
+    fn tag(self) -> String;
+}
+
+struct Boxed<T> {
+    label: String,
+    value: T,
+}
+
+impl<T> Boxed<T> {
+    fn get(self) -> T {
+        return self.value;
+    }
+
+    fn replace(inout self, next: T) {
+        self.value = next;
+    }
+}
+
+impl<T> Summarizable for Boxed<T> {
+    fn tag(self) -> String {
+        return "box:" + self.label;
+    }
+}
+
+enum Maybe<T> {
+    Just(T),
+    Nothing,
+}
+
+impl<T> Maybe<T> {
+    fn or_else(self, fallback: T) -> T {
+        match self {
+            Maybe::Just(v) => {
+                return v;
+            }
+            Maybe::Nothing => {
+                return fallback;
+            }
+        }
+    }
+}
+
+struct Task {
+    id: i64,
+    title: String,
+}
+
+fn find_first_high(inout tasks: List<Task>, min_id: i64) -> Option<Task> {
+    for t in tasks {
+        if t.id >= min_id {
+            return Some(t);
+        }
+    }
+    return None;
+}
+
+fn lookup_title(inout tasks: List<Task>, min_id: i64) -> Option<Task> {
+    let found = find_first_high(inout tasks, min_id)?;
+    return Some(found);
+}
+
+fn show_tag<U: Summarizable>(item: U) -> String {
+    return item.tag();
+}
+
+let mut bi = Boxed { label: "score", value: 10 };
+bi.replace(42);
+print(bi.get());
+
+let bs = Boxed { label: "name", value: "nexary" };
+print(show_tag(bs));
+
+let m1 = Maybe::Just(77);
+let m2: Maybe<i64> = Maybe::Nothing;
+print(m1.or_else(0));
+print(m2.or_else(99));
+
+let mut tasks: List<Task> = [
+    Task { id: 1, title: "parse" },
+    Task { id: 5, title: "verify" },
+];
+tasks = append(tasks, Task { id: 9, title: "ship" });
+let rev = reverse(tasks);
+let hi = list_filter(rev, |t| t.id >= 5);
+let names = list_map(hi, |t| t.title);
+let id_sum = list_fold(hi, 0, |acc, t| acc + t.id);
+
+print(len(tasks));
+print(names);
+print(id_sum);
+
+let hit = lookup_title(inout tasks, 5);
+match hit {
+    Some(t) => {
+        print(t.title);
+    }
+    None => {
+        print("none");
+    }
+}
+
+let miss = lookup_title(inout tasks, 100);
+match miss {
+    Some(t) => {
+        print(t.title);
+    }
+    None => {
+        print("none");
+    }
+}

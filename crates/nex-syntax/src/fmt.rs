@@ -86,11 +86,25 @@ pub fn format_program(prog: &Program) -> String {
         out.push_str("}\n\n");
     }
     for imp in &prog.impls {
+        out.push_str("impl");
+        format_type_params(&imp.type_params, &mut out);
+        out.push(' ');
         if let Some(ref tr) = imp.trait_name {
-            out.push_str(&format!("impl {} for {} {{\n", tr, imp.target_type));
+            out.push_str(&format!("{tr} for {}", imp.target_type));
         } else {
-            out.push_str(&format!("impl {} {{\n", imp.target_type));
+            out.push_str(&imp.target_type);
         }
+        if !imp.target_type_args.is_empty() {
+            out.push('<');
+            for (i, a) in imp.target_type_args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                format_type_ref(a, &mut out);
+            }
+            out.push('>');
+        }
+        out.push_str(" {\n");
         for m in &imp.methods {
             out.push_str("    fn ");
             out.push_str(&m.name);

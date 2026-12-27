@@ -679,6 +679,7 @@ impl Parser {
 
     fn parse_impl(&mut self, depth: usize) -> Result<ImplDecl, Diagnostic> {
         let kw = self.bump();
+        let type_params = self.parse_type_params()?;
         let (first_ident, _) = self.expect_ident("nombre de tipo o trait en 'impl'")?;
         let (trait_name, target_type) = if self.peek().kind == TokenKind::For {
             self.bump();
@@ -687,6 +688,19 @@ impl Parser {
         } else {
             (None, first_ident)
         };
+        let mut target_type_args = Vec::new();
+        if self.peek().kind == TokenKind::Lt {
+            self.bump();
+            loop {
+                target_type_args.push(self.parse_type_ref(depth + 1)?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            self.expect(TokenKind::Gt, "'>'")?;
+        }
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -697,12 +711,15 @@ impl Parser {
                     "se esperaba 'fn' dentro de bloque 'impl'",
                 ));
             }
-            methods.push(self.parse_fn_with_self(depth + 1, Some(&target_type))?);
+            methods
+                .push(self.parse_fn_with_self(depth + 1, Some((&target_type, &target_type_args)))?);
         }
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(ImplDecl {
+            type_params,
             trait_name,
             target_type,
+            target_type_args,
             methods,
             span: kw.span.merge(close.span),
         })
@@ -715,7 +732,7 @@ impl Parser {
     fn parse_fn_with_self(
         &mut self,
         depth: usize,
-        impl_target: Option<&str>,
+        impl_target: Option<(&str, &[TypeRef])>,
     ) -> Result<FnDecl, Diagnostic> {
         if depth > self.limits.max_depth {
             return Err(Diagnostic::error(
@@ -743,11 +760,11 @@ impl Parser {
                     && impl_target.is_some()
                     && self.peek().kind != TokenKind::Colon
                 {
-                    let target_name = impl_target.unwrap_or_default().to_string();
+                    let (target_name, target_args) = impl_target.unwrap_or(("", &[]));
                     (
                         TypeRef {
-                            name: target_name,
-                            args: Vec::new(),
+                            name: target_name.to_string(),
+                            args: target_args.to_vec(),
                             span: pspan,
                         },
                         pspan,

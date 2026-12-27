@@ -86,8 +86,10 @@ pub struct TraitDecl {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImplDecl {
+    pub type_params: Vec<TypeParam>,
     pub trait_name: Option<String>,
     pub target_type: String,
+    pub target_type_args: Vec<TypeRef>,
     pub methods: Vec<FnDecl>,
     pub span: Span,
 }

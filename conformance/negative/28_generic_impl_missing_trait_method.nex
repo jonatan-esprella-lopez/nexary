@@ -1,0 +1,18 @@
+// EXPECT: NX300
+// Conformidad negativa: impl<T> Trait for Struct<T> incompleto al monomorfizar
+trait Named {
+    fn name(self) -> String;
+}
+
+struct Wrapper<T> {
+    inner: T,
+}
+
+impl<T> Named for Wrapper<T> {
+    fn other(self) -> String {
+        return "oops";
+    }
+}
+
+let w = Wrapper { inner: 10 };
+print(w.other());
