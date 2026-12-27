@@ -7,10 +7,12 @@ pub mod ast;
 pub mod diagnostic;
 pub mod fmt;
 pub mod lexer;
+pub mod loader;
 pub mod parser;
 
 pub use ast::*;
 pub use diagnostic::{Diagnostic, Severity, Span};
 pub use fmt::format_program;
 pub use lexer::{lex, LexLimits, Token, TokenKind};
+pub use loader::load_program_with_imports;
 pub use parser::{parse, parse_with_limits, ParseLimits};

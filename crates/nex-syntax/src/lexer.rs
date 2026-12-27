@@ -39,6 +39,11 @@ pub enum TokenKind {
     Capability,
     Effects,
     View,
+    Import,
+    Struct,
+    App,
+    StateKw,
+    OnKw,
 
     // Literals & identifiers
     Int(String),
@@ -50,6 +55,7 @@ pub enum TokenKind {
     Semi,
     Comma,
     Colon,
+    Dot,
     Arrow,
     FatArrow,
     Plus,
@@ -176,6 +182,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "capability" => TokenKind::Capability,
                     "effects" => TokenKind::Effects,
                     "view" => TokenKind::View,
+                    "import" => TokenKind::Import,
+                    "struct" => TokenKind::Struct,
+                    "app" => TokenKind::App,
+                    "state" => TokenKind::StateKw,
+                    "on" => TokenKind::OnKw,
                     ident => TokenKind::Ident(ident.to_string()),
                 }
             }
@@ -282,6 +293,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 pos += 1;
                 col += 1;
                 TokenKind::Colon
+            }
+            b'.' => {
+                pos += 1;
+                col += 1;
+                TokenKind::Dot
             }
             b'(' => {
                 pos += 1;

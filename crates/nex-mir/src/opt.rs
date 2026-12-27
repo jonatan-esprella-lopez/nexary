@@ -149,6 +149,14 @@ impl OptCtx {
                 self.opt_expr(target);
                 self.opt_expr(index);
             }
+            HirExprKind::StructInit { fields, .. } => {
+                for (_, fexpr) in fields {
+                    self.opt_expr(fexpr);
+                }
+            }
+            HirExprKind::FieldAccess { target, .. } => {
+                self.opt_expr(target);
+            }
             _ => {}
         }
 

@@ -146,25 +146,198 @@ impl Parser {
     }
 
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
+        let mut imports = Vec::new();
         let mut capabilities = Vec::new();
+        let mut structs = Vec::new();
         let mut functions = Vec::new();
         let mut views = Vec::new();
+        let mut apps = Vec::new();
         let mut statements = Vec::new();
 
         while self.peek().kind != TokenKind::Eof {
             match self.peek().kind {
+                TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
+                TokenKind::Struct => structs.push(self.parse_struct(0)?),
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
+                TokenKind::App => apps.push(self.parse_app(0)?),
                 _ => statements.push(self.parse_stmt(0)?),
             }
         }
 
         Ok(Program {
+            imports,
             capabilities,
+            structs,
             functions,
             views,
+            apps,
             statements,
+        })
+    }
+
+    fn parse_import(&mut self) -> Result<ImportDecl, Diagnostic> {
+        let kw = self.bump();
+        let tok = self.bump();
+        let TokenKind::String(path) = tok.kind else {
+            return Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                "se esperaba ruta de cadena en 'import'",
+            ));
+        };
+        let semi = self.expect(TokenKind::Semi, "';'")?;
+        Ok(ImportDecl {
+            path,
+            span: kw.span.merge(semi.span),
+        })
+    }
+
+    fn parse_struct(&mut self, depth: usize) -> Result<StructDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de struct")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut fields = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            let (fname, fspan) = self.expect_ident("nombre de campo")?;
+            self.expect(TokenKind::Colon, "':'")?;
+            let ty = self.parse_type_ref(depth + 1)?;
+            let span = fspan.merge(ty.span);
+            fields.push(StructFieldDecl {
+                name: fname,
+                ty,
+                span,
+            });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(StructDecl {
+            name,
+            fields,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    fn parse_app(&mut self, depth: usize) -> Result<AppDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de app")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut states = Vec::new();
+        let mut handlers = Vec::new();
+        let mut view_items = Vec::new();
+
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            match self.peek().kind {
+                TokenKind::StateKw => {
+                    let st_kw = self.bump();
+                    let (sname, _) = self.expect_ident("nombre de estado")?;
+                    self.expect(TokenKind::Colon, "':'")?;
+                    let ty = self.parse_type_ref(depth + 1)?;
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let init = self.parse_expr(0, depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    states.push(AppStateDecl {
+                        name: sname,
+                        ty,
+                        init,
+                        span: st_kw.span.merge(semi.span),
+                    });
+                }
+                TokenKind::OnKw => {
+                    let on_kw = self.bump();
+                    let act_tok = self.bump();
+                    let TokenKind::String(action_id) = act_tok.kind else {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            act_tok.span,
+                            "se esperaba cadena de acción en 'on \"...\"'",
+                        ));
+                    };
+                    let body = self.parse_block(depth + 1)?;
+                    let span = on_kw.span.merge(body.span);
+                    handlers.push(AppHandlerDecl {
+                        action_id,
+                        body,
+                        span,
+                    });
+                }
+                TokenKind::View => {
+                    self.bump();
+                    self.expect(TokenKind::LBrace, "'{'")?;
+                    while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                        view_items.push(self.parse_view_item(depth + 1)?);
+                    }
+                    self.expect(TokenKind::RBrace, "'}'")?;
+                }
+                _ => {
+                    let t = self.peek();
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        t.span,
+                        "en bloque 'app' se esperaba 'state', 'on' o 'view'",
+                    ));
+                }
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(AppDecl {
+            name,
+            states,
+            handlers,
+            view_items,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    fn parse_view_item(&mut self, depth: usize) -> Result<ViewItem, Diagnostic> {
+        let (elem, elem_span) =
+            self.expect_ident("elemento de vista (heading/text/button/input)")?;
+        self.expect(TokenKind::LParen, "'('")?;
+        let kind = match elem.as_str() {
+            "heading" => {
+                let e = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Heading(e)
+            }
+            "text" => {
+                let e = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Text(e)
+            }
+            "button" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Button { label, action_id }
+            }
+            "input" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let placeholder = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let input_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Input {
+                    label,
+                    placeholder,
+                    input_id,
+                }
+            }
+            other => {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    elem_span,
+                    format!("elemento de vista desconocido: '{other}'"),
+                ));
+            }
+        };
+        self.expect(TokenKind::RParen, "')'")?;
+        let semi = self.expect(TokenKind::Semi, "';'")?;
+        Ok(ViewItem {
+            kind,
+            span: elem_span.merge(semi.span),
         })
     }
 
@@ -592,6 +765,28 @@ impl Parser {
                         kind: ExprKind::Call { callee: name, args },
                         span: tok.span.merge(close.span),
                     }
+                } else if self.peek().kind == TokenKind::LBrace
+                    && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    // Struct literal: Point { x: 1, y: 2 } (uppercase disambiguates from `if cond {`)
+                    self.bump();
+                    let mut fields = Vec::new();
+                    while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                        let (fname, _) = self.expect_ident("campo de struct")?;
+                        self.expect(TokenKind::Colon, "':'")?;
+                        let val = self.parse_expr(0, depth + 1)?;
+                        fields.push((fname, val));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    let close = self.expect(TokenKind::RBrace, "'}'")?;
+                    Expr {
+                        kind: ExprKind::StructInit { name, fields },
+                        span: tok.span.merge(close.span),
+                    }
                 } else {
                     Expr {
                         kind: ExprKind::Ident(name),
@@ -638,19 +833,34 @@ impl Parser {
             }
         };
 
-        // Postfix indexing: expr[index]
-        while self.peek().kind == TokenKind::LBracket {
-            self.bump();
-            let index = self.parse_expr(0, depth + 1)?;
-            let close = self.expect(TokenKind::RBracket, "']'")?;
-            let span = lhs.span.merge(close.span);
-            lhs = Expr {
-                kind: ExprKind::Index {
-                    target: Box::new(lhs),
-                    index: Box::new(index),
-                },
-                span,
-            };
+        // Postfix indexing & field access: expr[index] / expr.field
+        loop {
+            if self.peek().kind == TokenKind::LBracket {
+                self.bump();
+                let index = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RBracket, "']'")?;
+                let span = lhs.span.merge(close.span);
+                lhs = Expr {
+                    kind: ExprKind::Index {
+                        target: Box::new(lhs),
+                        index: Box::new(index),
+                    },
+                    span,
+                };
+            } else if self.peek().kind == TokenKind::Dot {
+                self.bump();
+                let (field, fspan) = self.expect_ident("nombre de campo")?;
+                let span = lhs.span.merge(fspan);
+                lhs = Expr {
+                    kind: ExprKind::FieldAccess {
+                        target: Box::new(lhs),
+                        field,
+                    },
+                    span,
+                };
+            } else {
+                break;
+            }
         }
 
         let mut chain = 0usize;

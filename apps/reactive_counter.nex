@@ -1,0 +1,30 @@
+// Full-stack 100% .nex reactive desktop app (state + on handlers + pure view)
+fn double_step(n: i64) -> i64 {
+    return n + 2;
+}
+
+app ReactiveCounter {
+    state count: i64 = 0;
+    state title: String = "NEXARY 100% .nex Reactive App";
+
+    on "inc" {
+        count = count + 1;
+    }
+
+    on "inc2" {
+        count = double_step(count);
+    }
+
+    on "reset" {
+        count = 0;
+    }
+
+    view {
+        heading(title);
+        text(count);
+        button("+1 Incrementar", "inc");
+        button("+2 Doble Paso", "inc2");
+        button("Reiniciar", "reset");
+        input("Nota", "Escribe aqui...", "note");
+    }
+}

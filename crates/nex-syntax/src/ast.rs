@@ -5,10 +5,57 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Program {
+    pub imports: Vec<ImportDecl>,
     pub capabilities: Vec<CapabilityDecl>,
+    pub structs: Vec<StructDecl>,
     pub functions: Vec<FnDecl>,
     pub views: Vec<ViewDecl>,
+    pub apps: Vec<AppDecl>,
     pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportDecl {
+    pub path: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructFieldDecl {
+    pub name: String,
+    pub ty: TypeRef,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<StructFieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppStateDecl {
+    pub name: String,
+    pub ty: TypeRef,
+    pub init: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppHandlerDecl {
+    pub action_id: String,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppDecl {
+    pub name: String,
+    pub states: Vec<AppStateDecl>,
+    pub handlers: Vec<AppHandlerDecl>,
+    pub view_items: Vec<ViewItem>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +210,14 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     Len(Box<Expr>),
+    StructInit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    FieldAccess {
+        target: Box<Expr>,
+        field: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

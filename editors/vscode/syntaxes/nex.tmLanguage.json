@@ -39,7 +39,7 @@
         },
         {
           "name": "keyword.other.nex",
-          "match": "\\b(let|mut|fn|view|capability|effects)\\b"
+          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|capability|effects)\\b"
         },
         {
           "name": "support.function.builtin.nex",

@@ -6,13 +6,13 @@
 pub mod opt;
 
 use nex_sema::{
-    FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind, SymbolId,
-    TypeId,
+    FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind,
+    HirViewItem, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
@@ -70,6 +70,10 @@ pub enum Value {
     OptionI64(Option<i64>),
     ResultI64(Result<i64, String>),
     ListI64(Vec<i64>),
+    Struct {
+        id: StructId,
+        fields: BTreeMap<String, Value>,
+    },
     Unit,
 }
 
@@ -84,6 +88,13 @@ impl Value {
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
             Value::ResultI64(Err(e)) => format!("Err({e})"),
             Value::ListI64(xs) => format!("{xs:?}"),
+            Value::Struct { fields, .. } => {
+                let parts: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", v.format_output()))
+                    .collect();
+                format!("{{ {} }}", parts.join(", "))
+            }
             Value::Unit => "()".to_string(),
         }
     }
@@ -339,6 +350,16 @@ impl<'a> MoveState<'a> {
                 self.check_expr(index, UseMode::MoveOrCopy)
             }
             HirExprKind::Len(inner) => self.check_expr(inner, UseMode::BorrowRead),
+            HirExprKind::StructInit { fields, .. } => {
+                for (_, fexpr) in fields {
+                    self.check_expr(fexpr, UseMode::MoveOrCopy)?;
+                }
+                Ok(())
+            }
+            HirExprKind::FieldAccess { target, .. } => {
+                // Reading a field borrows the struct read-only so `s.a + s.b` works cleanly!
+                self.check_expr(target, UseMode::BorrowRead)
+            }
             HirExprKind::Var(sid) => {
                 let info = &self.hir.symbols[sid.0 as usize];
                 if !self.initialized.contains(sid) {
@@ -412,13 +433,115 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         max_steps: 10_000,
     };
     let mut env = HashMap::new();
-    match rt.eval_expr(expr, &mut env)? {
-        Value::String(s) => Ok(s),
-        _ => Err(Diagnostic::error(
-            "NX300",
-            expr.span,
-            "expresión de vista no produjo String",
-        )),
+    Ok(rt.eval_expr(expr, &mut env)?.format_output())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderedViewItem {
+    Heading(String),
+    Text(String),
+    Button {
+        label: String,
+        action_id: String,
+    },
+    Input {
+        label: String,
+        placeholder: String,
+        input_id: String,
+    },
+}
+
+/// Live reactive runtime executing a `.nex` `app` block's `state`, `on` handlers, and pure `view`.
+#[derive(Debug)]
+pub struct AppRuntime {
+    mir: MirProgram,
+    app_index: usize,
+    env: HashMap<SymbolId, Value>,
+}
+
+impl AppRuntime {
+    pub fn new(mir: MirProgram, app_index: usize) -> Result<Self, Diagnostic> {
+        let app: &HirApp = mir.hir.apps.get(app_index).ok_or_else(|| {
+            Diagnostic::error("NX300", Span::zero(), "bloque 'app' no encontrado")
+        })?;
+        let mut env = HashMap::new();
+        {
+            let mut rt = Runtime {
+                hir: &mir.hir,
+                output: Vec::new(),
+                steps: 0,
+                max_steps: 50_000,
+            };
+            for st in &app.states {
+                let val = rt.eval_expr(&st.init, &mut env)?;
+                env.insert(st.symbol, val);
+            }
+        }
+        Ok(Self {
+            mir,
+            app_index,
+            env,
+        })
+    }
+
+    pub fn app_name(&self) -> &str {
+        &self.mir.hir.apps[self.app_index].name
+    }
+
+    /// Executes the `.nex` `on "<action_id>"` handler, updating reactive state deterministically.
+    pub fn dispatch(&mut self, action_id: &str) -> Result<bool, Diagnostic> {
+        let handlers = &self.mir.hir.apps[self.app_index].handlers;
+        let Some(handler) = handlers.iter().find(|h| h.action_id == action_id) else {
+            return Ok(false);
+        };
+        let mut rt = Runtime {
+            hir: &self.mir.hir,
+            output: Vec::new(),
+            steps: 0,
+            max_steps: 50_000,
+        };
+        let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
+        Ok(true)
+    }
+
+    /// Evaluates the pure `.nex` `view` block against the current live reactive state.
+    pub fn render_view(&self) -> Result<Vec<RenderedViewItem>, Diagnostic> {
+        let app = &self.mir.hir.apps[self.app_index];
+        let mut rt = Runtime {
+            hir: &self.mir.hir,
+            output: Vec::new(),
+            steps: 0,
+            max_steps: 50_000,
+        };
+        let mut env_snapshot = self.env.clone();
+        let mut out = Vec::with_capacity(app.view_items.len());
+        for item in &app.view_items {
+            let rendered = match item {
+                HirViewItem::Heading(e) => {
+                    RenderedViewItem::Heading(rt.eval_expr(e, &mut env_snapshot)?.format_output())
+                }
+                HirViewItem::Text(e) => {
+                    RenderedViewItem::Text(rt.eval_expr(e, &mut env_snapshot)?.format_output())
+                }
+                HirViewItem::Button { label, action_id } => RenderedViewItem::Button {
+                    label: rt.eval_expr(label, &mut env_snapshot)?.format_output(),
+                    action_id: rt.eval_expr(action_id, &mut env_snapshot)?.format_output(),
+                },
+                HirViewItem::Input {
+                    label,
+                    placeholder,
+                    input_id,
+                } => RenderedViewItem::Input {
+                    label: rt.eval_expr(label, &mut env_snapshot)?.format_output(),
+                    placeholder: rt
+                        .eval_expr(placeholder, &mut env_snapshot)?
+                        .format_output(),
+                    input_id: rt.eval_expr(input_id, &mut env_snapshot)?.format_output(),
+                },
+            };
+            out.push(rendered);
+        }
+        Ok(out)
     }
 }
 
@@ -609,6 +732,29 @@ impl<'a> Runtime<'a> {
                     "len requiere List o String",
                 )),
             },
+            HirExprKind::StructInit { struct_id, fields } => {
+                let mut map = BTreeMap::new();
+                for (fname, fexpr) in fields {
+                    let v = self.eval_expr(fexpr, env)?;
+                    map.insert(fname.clone(), v);
+                }
+                Ok(Value::Struct {
+                    id: *struct_id,
+                    fields: map,
+                })
+            }
+            HirExprKind::FieldAccess { target, field, .. } => {
+                let Value::Struct { fields, .. } = self.eval_expr(target, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        target.span,
+                        "se esperaba struct",
+                    ));
+                };
+                fields.get(field).cloned().ok_or_else(|| {
+                    Diagnostic::error("NX300", expr.span, format!("campo '{field}' inexistente"))
+                })
+            }
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),

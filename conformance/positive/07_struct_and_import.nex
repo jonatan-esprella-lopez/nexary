@@ -1,0 +1,6 @@
+// Positive 07: Multi-file import + user-defined struct + field access
+import "helper_geom.nex.inc";
+
+let origin = Point { x: 15, y: 27 };
+print(origin.x);
+print(manhattan(origin));

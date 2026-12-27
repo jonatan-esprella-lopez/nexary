@@ -9,12 +9,14 @@ use nex_codegen_rust::emit_rust;
 use nex_cranelift::{compile_unary_i64_fn, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
-use nex_mir::{eval_pure_string, evaluate, lower_and_check, MirProgram};
+use nex_mir::{
+    eval_pure_string, evaluate, lower_and_check, AppRuntime, MirProgram, RenderedViewItem,
+};
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
-use nex_syntax::{format_program, parse, Diagnostic};
+use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, VerifyReport};
@@ -191,9 +193,7 @@ fn compile_file(
     path: &Path,
     policy: &CompilePolicy,
 ) -> Result<MirProgram, (Vec<Diagnostic>, String)> {
-    let src = fs::read_to_string(path)
-        .map_err(|e| (vec![], format!("no se pudo leer '{}': {e}", path.display())))?;
-    let ast = parse(&src).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let ast = load_program_with_imports(path).map_err(|d| (vec![d.clone()], d.to_string()))?;
     let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
     let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
     Ok(mir)
@@ -1367,6 +1367,7 @@ print(sum_squares(1000));
 
 struct NexPreviewApp {
     title: String,
+    runtime: Option<AppRuntime>,
     base_children: Vec<UiNode>,
     inputs: HashMap<String, String>,
     action_log: Vec<String>,
@@ -1378,26 +1379,66 @@ impl CanvasApp for NexPreviewApp {
     }
 
     fn view(&self) -> UiNode {
-        let mut children = Vec::with_capacity(self.base_children.len() + 1);
-        for node in &self.base_children {
-            let updated = match &node.kind {
-                UiNodeKind::TextInput {
-                    label,
-                    placeholder,
-                    input_id,
-                    ..
-                } => UiNode {
-                    key: node.key.clone(),
-                    kind: UiNodeKind::TextInput {
-                        label: label.clone(),
-                        value: self.inputs.get(input_id).cloned().unwrap_or_default(),
-                        placeholder: placeholder.clone(),
-                        input_id: input_id.clone(),
+        let mut children = Vec::new();
+        if let Some(rt) = &self.runtime {
+            if let Ok(items) = rt.render_view() {
+                for (idx, item) in items.into_iter().enumerate() {
+                    let key = format!("{}_{idx}", rt.app_name());
+                    let node = match item {
+                        RenderedViewItem::Heading(text) => UiNode {
+                            key,
+                            kind: UiNodeKind::Heading { text },
+                        },
+                        RenderedViewItem::Text(text) => UiNode {
+                            key,
+                            kind: UiNodeKind::Text { text, muted: false },
+                        },
+                        RenderedViewItem::Button { label, action_id } => UiNode {
+                            key,
+                            kind: UiNodeKind::Button {
+                                label,
+                                action_id,
+                                enabled: true,
+                            },
+                        },
+                        RenderedViewItem::Input {
+                            label,
+                            placeholder,
+                            input_id,
+                        } => UiNode {
+                            key,
+                            kind: UiNodeKind::TextInput {
+                                label,
+                                value: self.inputs.get(&input_id).cloned().unwrap_or_default(),
+                                placeholder,
+                                input_id,
+                            },
+                        },
+                    };
+                    children.push(node);
+                }
+            }
+        } else {
+            for node in &self.base_children {
+                let updated = match &node.kind {
+                    UiNodeKind::TextInput {
+                        label,
+                        placeholder,
+                        input_id,
+                        ..
+                    } => UiNode {
+                        key: node.key.clone(),
+                        kind: UiNodeKind::TextInput {
+                            label: label.clone(),
+                            value: self.inputs.get(input_id).cloned().unwrap_or_default(),
+                            placeholder: placeholder.clone(),
+                            input_id: input_id.clone(),
+                        },
                     },
-                },
-                _ => node.clone(),
-            };
-            children.push(updated);
+                    _ => node.clone(),
+                };
+                children.push(updated);
+            }
         }
         let status_text = if self.action_log.is_empty() {
             "NEXARY PREVIEW | TAB=FOCO | ENTER=ACCION".to_string()
@@ -1426,6 +1467,9 @@ impl CanvasApp for NexPreviewApp {
     }
 
     fn on_action(&mut self, action_id: &str) {
+        if let Some(rt) = &mut self.runtime {
+            let _ = rt.dispatch(action_id);
+        }
         self.action_log.push(action_id.to_string());
     }
 
@@ -1467,99 +1511,121 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
-    let Some(first_view) = mir.hir.views.first() else {
+    let (view_name, app) = if !mir.hir.apps.is_empty() {
+        let rt = match AppRuntime::new(mir, 0) {
+            Ok(r) => r,
+            Err(d) => {
+                emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                return 1;
+            }
+        };
+        let name = rt.app_name().to_string();
+        (
+            name.clone(),
+            NexPreviewApp {
+                title: format!("NEXARY App — {name}"),
+                runtime: Some(rt),
+                base_children: Vec::new(),
+                inputs: HashMap::new(),
+                action_log: Vec::new(),
+            },
+        )
+    } else if let Some(first_view) = mir.hir.views.first() {
+        let mut base_children = Vec::new();
+        for (idx, item) in first_view.items.iter().enumerate() {
+            let key = format!("{}_{idx}", first_view.name);
+            let node = match item {
+                HirViewItem::Heading(e) => match eval_pure_string(&mir, e) {
+                    Ok(text) => UiNode {
+                        key,
+                        kind: UiNodeKind::Heading { text },
+                    },
+                    Err(d) => {
+                        emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                        return 1;
+                    }
+                },
+                HirViewItem::Text(e) => match eval_pure_string(&mir, e) {
+                    Ok(text) => UiNode {
+                        key,
+                        kind: UiNodeKind::Text { text, muted: false },
+                    },
+                    Err(d) => {
+                        emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                        return 1;
+                    }
+                },
+                HirViewItem::Button { label, action_id } => {
+                    let (Ok(l), Ok(a)) = (
+                        eval_pure_string(&mir, label),
+                        eval_pure_string(&mir, action_id),
+                    ) else {
+                        emit_err(
+                            "preview",
+                            json_mode,
+                            vec![],
+                            "error evaluando botón".to_string(),
+                        );
+                        return 1;
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::Button {
+                            label: l,
+                            action_id: a,
+                            enabled: true,
+                        },
+                    }
+                }
+                HirViewItem::Input {
+                    label,
+                    placeholder,
+                    input_id,
+                } => {
+                    let (Ok(l), Ok(p), Ok(id)) = (
+                        eval_pure_string(&mir, label),
+                        eval_pure_string(&mir, placeholder),
+                        eval_pure_string(&mir, input_id),
+                    ) else {
+                        emit_err(
+                            "preview",
+                            json_mode,
+                            vec![],
+                            "error evaluando input".to_string(),
+                        );
+                        return 1;
+                    };
+                    UiNode {
+                        key,
+                        kind: UiNodeKind::TextInput {
+                            label: l,
+                            value: String::new(),
+                            placeholder: p,
+                            input_id: id,
+                        },
+                    }
+                }
+            };
+            base_children.push(node);
+        }
+        (
+            first_view.name.clone(),
+            NexPreviewApp {
+                title: format!("NEXARY Preview — {}", first_view.name),
+                runtime: None,
+                base_children,
+                inputs: HashMap::new(),
+                action_log: Vec::new(),
+            },
+        )
+    } else {
         emit_err(
             "preview",
             json_mode,
             vec![],
-            "el archivo no declara ningún bloque 'view'".to_string(),
+            "el archivo no declara ningún bloque 'app' ni 'view'".to_string(),
         );
         return 1;
-    };
-
-    let mut base_children = Vec::new();
-    for (idx, item) in first_view.items.iter().enumerate() {
-        let key = format!("{}_{idx}", first_view.name);
-        let node = match item {
-            HirViewItem::Heading(e) => match eval_pure_string(&mir, e) {
-                Ok(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Heading { text },
-                },
-                Err(d) => {
-                    emit_err("preview", json_mode, vec![d.clone()], d.to_string());
-                    return 1;
-                }
-            },
-            HirViewItem::Text(e) => match eval_pure_string(&mir, e) {
-                Ok(text) => UiNode {
-                    key,
-                    kind: UiNodeKind::Text { text, muted: false },
-                },
-                Err(d) => {
-                    emit_err("preview", json_mode, vec![d.clone()], d.to_string());
-                    return 1;
-                }
-            },
-            HirViewItem::Button { label, action_id } => {
-                let (Ok(l), Ok(a)) = (
-                    eval_pure_string(&mir, label),
-                    eval_pure_string(&mir, action_id),
-                ) else {
-                    emit_err(
-                        "preview",
-                        json_mode,
-                        vec![],
-                        "error evaluando botón".to_string(),
-                    );
-                    return 1;
-                };
-                UiNode {
-                    key,
-                    kind: UiNodeKind::Button {
-                        label: l,
-                        action_id: a,
-                        enabled: true,
-                    },
-                }
-            }
-            HirViewItem::Input {
-                label,
-                placeholder,
-                input_id,
-            } => {
-                let (Ok(l), Ok(p), Ok(id)) = (
-                    eval_pure_string(&mir, label),
-                    eval_pure_string(&mir, placeholder),
-                    eval_pure_string(&mir, input_id),
-                ) else {
-                    emit_err(
-                        "preview",
-                        json_mode,
-                        vec![],
-                        "error evaluando input".to_string(),
-                    );
-                    return 1;
-                };
-                UiNode {
-                    key,
-                    kind: UiNodeKind::TextInput {
-                        label: l,
-                        value: String::new(),
-                        placeholder: p,
-                        input_id: id,
-                    },
-                }
-            }
-        };
-        base_children.push(node);
-    }
-
-    let app = NexPreviewApp {
-        title: format!("NEXARY Preview — {}", first_view.name),
-        base_children,
-        inputs: HashMap::new(),
-        action_log: Vec::new(),
     };
 
     if headless {
@@ -1567,6 +1633,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
         session.focus_next();
         session.activate_focused();
         session.focus_next();
+        session.activate_focused();
         session.type_text("nexary");
 
         let gpu_draw_calls = if use_gpu {
@@ -1577,17 +1644,32 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
             None
         };
 
+        let rendered_texts: Vec<String> = session
+            .semantics()
+            .nodes
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n.role,
+                    nex_ui_ir::SemanticRole::Heading | nex_ui_ir::SemanticRole::Text
+                )
+            })
+            .map(|n| n.name.clone())
+            .collect();
+
         #[derive(Serialize)]
         struct PreviewReport {
             view_name: String,
             actions_triggered: Vec<String>,
+            rendered_texts: Vec<String>,
             inputs_captured: HashMap<String, String>,
             semantic_nodes: usize,
             gpu_draw_calls: Option<usize>,
         }
         let report = PreviewReport {
-            view_name: first_view.name.clone(),
+            view_name: view_name.clone(),
             actions_triggered: session.app.action_log.clone(),
+            rendered_texts,
             inputs_captured: session.app.inputs.clone(),
             semantic_nodes: session.semantics().nodes.len(),
             gpu_draw_calls,
@@ -1596,7 +1678,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
             "preview",
             json_mode,
             report,
-            &format!("Preview headless OK para vista '{}'", first_view.name),
+            &format!("Preview headless OK para '{view_name}'"),
         );
         0
     } else if use_gpu {
