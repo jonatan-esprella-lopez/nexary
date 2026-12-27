@@ -248,6 +248,8 @@ pub enum StmtKind {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
     },
+    Scope(Block),
+    Spawn(Block),
     Return(Option<Expr>),
     Expr(Expr),
 }

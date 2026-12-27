@@ -1,0 +1,4 @@
+// Expected: NX300
+spawn {
+    print(1);
+}

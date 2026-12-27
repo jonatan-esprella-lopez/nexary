@@ -47,6 +47,7 @@ pub enum TypeId {
     ListI64,
     ListString,
     MapStringI64,
+    ChannelI64,
     Struct(StructId),
     Enum(EnumId),
     Unit,
@@ -76,6 +77,7 @@ impl TypeId {
             TypeId::ListI64 => "Vec<i64>".to_string(),
             TypeId::ListString => "Vec<String>".to_string(),
             TypeId::MapStringI64 => "std::collections::BTreeMap<String, i64>".to_string(),
+            TypeId::ChannelI64 => "NexChannelI64".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
             TypeId::Unit => "()".to_string(),
@@ -93,6 +95,7 @@ impl TypeId {
             TypeId::ListI64 => "List<i64>",
             TypeId::ListString => "List<String>",
             TypeId::MapStringI64 => "Map<String, i64>",
+            TypeId::ChannelI64 => "Channel<i64>",
             TypeId::Struct(_) => "struct",
             TypeId::Enum(_) => "enum",
             TypeId::Unit => "()",
@@ -373,6 +376,8 @@ pub enum HirStmtKind {
         scrutinee: HirExpr,
         arms: Vec<HirMatchArm>,
     },
+    Scope(Vec<HirStmt>),
+    Spawn(Vec<HirStmt>),
     Return(Option<HirExpr>),
     Expr(HirExpr),
 }
@@ -426,6 +431,10 @@ pub enum BuiltinOp {
     ParseI64,
     InputValue,
     ClearInput,
+    ChannelNew,
+    ChanSend,
+    ChanRecv,
+    ChanClose,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,6 +598,8 @@ pub fn analyze_with_policy(
         type_subst: HashMap::new(),
         scopes: vec![HashMap::new()],
         loop_depth: 0,
+        scope_depth: 0,
+        spawn_symbol_floor: None,
         in_app_handler: false,
         in_app_view: false,
         current_return_type: None,
@@ -969,6 +980,7 @@ fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
         HirStmtKind::Match { arms, .. } => {
             !arms.is_empty() && arms.iter().all(|a| stmts_definitely_return(&a.body))
         }
+        HirStmtKind::Scope(body) => stmts_definitely_return(body),
         _ => false,
     })
 }
@@ -1057,6 +1069,8 @@ struct SemaCtx<'a> {
     type_subst: HashMap<String, TypeId>,
     scopes: Vec<HashMap<String, SymbolId>>,
     loop_depth: usize,
+    scope_depth: usize,
+    spawn_symbol_floor: Option<u32>,
     in_app_handler: bool,
     in_app_view: bool,
     current_return_type: Option<TypeId>,
@@ -1150,6 +1164,17 @@ impl<'a> SemaCtx<'a> {
                         "NX300",
                         t.span,
                         "en v0.1 Map soporta Map<String, i64>",
+                    ))
+                }
+            }
+            ("Channel", [inner]) => {
+                if self.resolve_type_ref(inner)? == TypeId::I64 {
+                    Ok(TypeId::ChannelI64)
+                } else {
+                    Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        "en v0.2 Channel soporta Channel<i64>",
                     ))
                 }
             }
@@ -1392,10 +1417,16 @@ impl<'a> SemaCtx<'a> {
 
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
         let saved_loop = self.loop_depth;
+        let saved_scope_depth = self.scope_depth;
+        let saved_spawn_floor = self.spawn_symbol_floor;
         self.loop_depth = 0;
+        self.scope_depth = 0;
+        self.spawn_symbol_floor = None;
         let full_name = format!("{name}__mono_{}", fn_id.0);
         let res = self.analyze_fn_with_sig(&decl, sig.clone(), full_name);
         self.loop_depth = saved_loop;
+        self.scope_depth = saved_scope_depth;
+        self.spawn_symbol_floor = saved_spawn_floor;
         self.scopes = saved_scopes;
         self.type_subst = saved_subst;
 
@@ -1403,6 +1434,22 @@ impl<'a> SemaCtx<'a> {
         self.hir_functions[fn_id.0 as usize] = Some(hir_fn);
         Ok(sig)
     }
+    fn check_no_spawn_mutation(&self, sid: SymbolId, span: Span) -> Result<(), Diagnostic> {
+        if let Some(floor) = self.spawn_symbol_floor {
+            if sid.0 < floor {
+                let name = &self.symbols[sid.0 as usize].name;
+                return Err(Diagnostic::error(
+                    "NX400",
+                    span,
+                    format!(
+                        "carrera de datos prevenida: no se puede mutar variable externa '{name}' dentro de 'spawn'; usa Channel<i64>"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_inout_aliasing(&self, args: &[HirExpr], call_span: Span) -> Result<(), Diagnostic> {
         let mut inout_sids: HashSet<SymbolId> = HashSet::new();
         for arg in args {
@@ -1942,7 +1989,17 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::EnumVariant { payload, .. } => {
                 payload.as_deref().and_then(|p| self.find_impure_effect(p))
             }
-            HirExprKind::Builtin { args, .. } => {
+            HirExprKind::Builtin { op, args } => {
+                if matches!(
+                    op,
+                    BuiltinOp::ChannelNew
+                        | BuiltinOp::ChanSend
+                        | BuiltinOp::ChanRecv
+                        | BuiltinOp::ChanClose
+                        | BuiltinOp::ClearInput
+                ) {
+                    return Some(Effect::Io);
+                }
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }
             HirExprKind::ListMap { list, body, .. }
@@ -2050,6 +2107,7 @@ impl<'a> SemaCtx<'a> {
                 let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
                     Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
                 })?;
+                self.check_no_spawn_mutation(info.id, stmt.span)?;
                 let hir_expr = self.analyze_expr(expr)?;
                 if info.ty != hir_expr.ty {
                     return Err(Diagnostic::error(
@@ -2071,6 +2129,7 @@ impl<'a> SemaCtx<'a> {
                 let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
                     Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
                 })?;
+                self.check_no_spawn_mutation(info.id, stmt.span)?;
                 let hi = self.analyze_expr(index)?;
                 let hv = self.analyze_expr(expr)?;
                 match info.ty {
@@ -2121,6 +2180,7 @@ impl<'a> SemaCtx<'a> {
                 let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
                     Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
                 })?;
+                self.check_no_spawn_mutation(info.id, stmt.span)?;
                 if !info.mutable {
                     return Err(Diagnostic::error(
                         "NX400",
@@ -2555,7 +2615,37 @@ impl<'a> SemaCtx<'a> {
                     arms: hir_arms,
                 }
             }
+            StmtKind::Scope(body) => {
+                self.scope_depth += 1;
+                let res = self.analyze_block(body, expected_ret);
+                self.scope_depth -= 1;
+                HirStmtKind::Scope(res?)
+            }
+            StmtKind::Spawn(body) => {
+                if self.scope_depth == 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        "'spawn' solo es válido dentro de un bloque 'scope { ... }' (concurrencia estructurada)",
+                    ));
+                }
+                let prev_floor = self.spawn_symbol_floor;
+                let prev_loop = self.loop_depth;
+                self.spawn_symbol_floor = Some(self.symbols.len() as u32);
+                self.loop_depth = 0;
+                let res = self.analyze_block(body, None);
+                self.spawn_symbol_floor = prev_floor;
+                self.loop_depth = prev_loop;
+                HirStmtKind::Spawn(res?)
+            }
             StmtKind::Return(opt_expr) => {
+                if self.scope_depth > 0 || self.spawn_symbol_floor.is_some() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        "'return' no está permitido dentro de 'scope'/'spawn'; retorna tras cerrar el bloque 'scope'",
+                    ));
+                }
                 let Some(ret_ty) = expected_ret else {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -3363,6 +3453,7 @@ impl<'a> SemaCtx<'a> {
                             ),
                         ));
                     }
+                    self.check_no_spawn_mutation(recv_sid, receiver.span)?;
                     call_args.push(HirExpr {
                         kind: HirExprKind::InoutVar(recv_sid),
                         ty: hrecv.ty,
@@ -3454,6 +3545,7 @@ impl<'a> SemaCtx<'a> {
                         ),
                     ));
                 }
+                self.check_no_spawn_mutation(info.id, expr.span)?;
                 (HirExprKind::InoutVar(info.id), info.ty)
             }
             ExprKind::Closure { .. } => {
@@ -4113,6 +4205,131 @@ impl<'a> SemaCtx<'a> {
                     HirExprKind::Builtin {
                         op: BuiltinOp::ClearInput,
                         args: vec![id],
+                    },
+                    TypeId::Unit,
+                ))
+            }
+            "channel" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "channel no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "channel espera 1 argumento i64 (capacidad acotada)",
+                    ));
+                }
+                let cap = self.analyze_expr(&args[0])?;
+                if cap.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "channel requiere capacidad i64",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChannelNew,
+                        args: vec![cap],
+                    },
+                    TypeId::ChannelI64,
+                ))
+            }
+            "chan_send" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_send no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_send espera 2 argumentos (Channel<i64>, i64)",
+                    ));
+                }
+                let ch = self.analyze_expr(&args[0])?;
+                let val = self.analyze_expr(&args[1])?;
+                if ch.ty != TypeId::ChannelI64 || val.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_send requiere (Channel<i64>, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChanSend,
+                        args: vec![ch, val],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "chan_recv" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_recv no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_recv espera 1 argumento Channel<i64>",
+                    ));
+                }
+                let ch = self.analyze_expr(&args[0])?;
+                if ch.ty != TypeId::ChannelI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "chan_recv requiere Channel<i64>",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChanRecv,
+                        args: vec![ch],
+                    },
+                    TypeId::OptionI64,
+                ))
+            }
+            "chan_close" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_close no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_close espera 1 argumento Channel<i64>",
+                    ));
+                }
+                let ch = self.analyze_expr(&args[0])?;
+                if ch.ty != TypeId::ChannelI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "chan_close requiere Channel<i64>",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChanClose,
+                        args: vec![ch],
                     },
                     TypeId::Unit,
                 ))

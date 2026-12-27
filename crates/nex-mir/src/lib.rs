@@ -12,7 +12,7 @@ use nex_sema::{
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
@@ -73,6 +73,7 @@ pub enum Value {
     ListI64(Vec<i64>),
     ListString(Vec<String>),
     MapStringI64(BTreeMap<String, i64>),
+    ChannelI64(usize),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -100,6 +101,7 @@ impl Value {
             Value::ListI64(xs) => format!("{xs:?}"),
             Value::ListString(xs) => format!("{xs:?}"),
             Value::MapStringI64(m) => format!("{m:?}"),
+            Value::ChannelI64(_) => "Channel<i64>".to_string(),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -452,6 +454,9 @@ impl<'a> MoveState<'a> {
                 self.current = join_bb;
             }
             HirStmtKind::Break | HirStmtKind::Continue => {}
+            HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => {
+                self.check_stmts(body)?;
+            }
             HirStmtKind::Return(opt_expr) => {
                 if let Some(e) = opt_expr {
                     self.check_expr(e, UseMode::MoveOrCopy)?;
@@ -494,7 +499,11 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::EndsWith
                     | BuiltinOp::ParseI64
                     | BuiltinOp::InputValue
-                    | BuiltinOp::ClearInput => UseMode::BorrowRead,
+                    | BuiltinOp::ClearInput
+                    | BuiltinOp::ChannelNew
+                    | BuiltinOp::ChanSend
+                    | BuiltinOp::ChanRecv
+                    | BuiltinOp::ChanClose => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
                 for a in args {
@@ -767,6 +776,7 @@ pub fn evaluate_with_host(
         store,
         net,
         inputs: &mut inputs,
+        channels: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -800,6 +810,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             store: &mut store,
             net: &net,
             inputs: &mut inputs,
+            channels: Vec::new(),
             pending_return: None,
         };
         let mut env = HashMap::new();
@@ -839,6 +850,7 @@ pub fn eval_pure_view(
         store: &mut store,
         net: &net,
         inputs: &mut inputs,
+        channels: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -944,6 +956,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         store: &mut store,
         net: &net,
         inputs: &mut inputs,
+        channels: Vec::new(),
         pending_return: None,
     };
     let mut env = HashMap::new();
@@ -1015,6 +1028,7 @@ impl AppRuntime {
                 store: store.as_mut(),
                 net: net.as_ref(),
                 inputs: &mut inputs,
+                channels: Vec::new(),
                 pending_return: None,
             };
             for st in &app.states {
@@ -1058,6 +1072,7 @@ impl AppRuntime {
             store: self.store.as_mut(),
             net: self.net.as_ref(),
             inputs: &mut self.inputs,
+            channels: Vec::new(),
             pending_return: None,
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
@@ -1079,6 +1094,7 @@ impl AppRuntime {
             store: &mut dummy_store,
             net: &dummy_net,
             inputs: &mut view_inputs,
+            channels: Vec::new(),
             pending_return: None,
         };
         let mut env_snapshot = self.env.clone();
@@ -1086,6 +1102,13 @@ impl AppRuntime {
         eval_view_items_into(&mut rt, &app.view_items, &mut env_snapshot, &mut out)?;
         Ok(out)
     }
+}
+
+#[derive(Debug, Clone)]
+struct ChannelState {
+    capacity: usize,
+    queue: VecDeque<i64>,
+    closed: bool,
 }
 
 struct Runtime<'a> {
@@ -1096,6 +1119,7 @@ struct Runtime<'a> {
     store: &'a mut dyn KvStore,
     net: &'a dyn NetClient,
     inputs: &'a mut HashMap<String, String>,
+    channels: Vec<ChannelState>,
     pending_return: Option<Value>,
 }
 
@@ -1353,6 +1377,14 @@ impl<'a> Runtime<'a> {
                             break;
                         }
                     }
+                }
+                HirStmtKind::Scope(stmts) => match self.exec_stmts(stmts, env)? {
+                    ExecFlow::Next => {}
+                    other => return Ok(other),
+                },
+                HirStmtKind::Spawn(body) => {
+                    let mut task_env = env.clone();
+                    let _ = self.exec_stmts(body, &mut task_env)?;
                 }
                 HirStmtKind::Return(opt) => {
                     let val = match opt {
@@ -1821,6 +1853,105 @@ impl<'a> Runtime<'a> {
                     self.inputs.remove(&id);
                     Ok(Value::Unit)
                 }
+                BuiltinOp::ChannelNew => {
+                    let Value::I64(cap) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error("NX300", expr.span, "channel espera i64"));
+                    };
+                    if !(1..=1_000_000).contains(&cap) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!("capacidad de canal fuera de rango [1, 1000000]: {cap}"),
+                        ));
+                    }
+                    let id = self.channels.len();
+                    self.channels.push(ChannelState {
+                        capacity: cap as usize,
+                        queue: VecDeque::new(),
+                        closed: false,
+                    });
+                    Ok(Value::ChannelI64(id))
+                }
+                BuiltinOp::ChanSend => {
+                    let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "chan_send espera Channel<i64>",
+                        ));
+                    };
+                    let Value::I64(val) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "chan_send espera i64",
+                        ));
+                    };
+                    let Some(ch) = self.channels.get_mut(id) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "identificador de canal inválido",
+                        ));
+                    };
+                    if ch.closed {
+                        return Ok(Value::Bool(false));
+                    }
+                    if ch.queue.len() >= ch.capacity {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "canal acotado lleno (backpressure excedido en evaluación determinista)",
+                        ));
+                    }
+                    ch.queue.push_back(val);
+                    Ok(Value::Bool(true))
+                }
+                BuiltinOp::ChanRecv => {
+                    let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "chan_recv espera Channel<i64>",
+                        ));
+                    };
+                    let Some(ch) = self.channels.get_mut(id) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "identificador de canal inválido",
+                        ));
+                    };
+                    if let Some(v) = ch.queue.pop_front() {
+                        Ok(Value::OptionI64(Some(v)))
+                    } else if ch.closed {
+                        Ok(Value::OptionI64(None))
+                    } else {
+                        Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "deadlock detectado: chan_recv sobre canal abierto y vacío",
+                        ))
+                    }
+                }
+                BuiltinOp::ChanClose => {
+                    let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "chan_close espera Channel<i64>",
+                        ));
+                    };
+                    let Some(ch) = self.channels.get_mut(id) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "identificador de canal inválido",
+                        ));
+                    };
+                    ch.closed = true;
+                    Ok(Value::Unit)
+                }
             },
             HirExprKind::ListMap {
                 list, param, body, ..
@@ -2211,5 +2342,42 @@ if false {
             evaluate(&trap_opt).expect_err("trap preserved").code,
             "NX300"
         );
+    }
+
+    #[test]
+    fn structured_concurrency_channel_backpressure_and_deadlock_guards() {
+        let ok_src = r#"
+let ch = channel(4);
+scope {
+    spawn { chan_send(ch, 10); }
+    spawn { chan_send(ch, 32); }
+}
+chan_close(ch);
+let mut sum = 0;
+let mut go = true;
+while go {
+    match chan_recv(ch) {
+        Some(v) => { sum += v; }
+        None => { go = false; }
+    }
+}
+print(sum);
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(ok_src).expect("parse")).expect("sema")).expect("mir");
+        assert_eq!(evaluate(&mir).expect("eval"), vec!["42"]);
+
+        let full_src = "let ch = channel(1); chan_send(ch, 1); chan_send(ch, 2);";
+        let full_mir = lower_and_check(&analyze(&parse(full_src).expect("parse")).expect("sema"))
+            .expect("mir");
+        assert_eq!(
+            evaluate(&full_mir).expect_err("backpressure full").code,
+            "NX300"
+        );
+
+        let deadlock_src = "let ch = channel(2); let x = chan_recv(ch);";
+        let dl_mir = lower_and_check(&analyze(&parse(deadlock_src).expect("parse")).expect("sema"))
+            .expect("mir");
+        assert_eq!(evaluate(&dl_mir).expect_err("deadlock").code, "NX300");
     }
 }

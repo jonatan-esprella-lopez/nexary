@@ -1,0 +1,8 @@
+// Expected: NX400
+let mut shared = 0;
+scope {
+    spawn {
+        shared += 1;
+    }
+}
+print(shared);

@@ -397,6 +397,7 @@ fn looks_like_statement(s: &str) -> bool {
         || s.starts_with("while ")
         || s.starts_with("for ")
         || s.starts_with("match ")
+        || s.starts_with("scope ")
         || s.starts_with("print(")
         || s.starts_with("assert(")
         || s.starts_with("assert_eq(")

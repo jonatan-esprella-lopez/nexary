@@ -490,6 +490,24 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        StmtKind::Scope(body) => {
+            out.push_str(&pad);
+            out.push_str("scope {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        StmtKind::Spawn(body) => {
+            out.push_str(&pad);
+            out.push_str("spawn {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
         StmtKind::Return(expr) => {
             out.push_str(&pad);
             out.push_str("return");

@@ -984,6 +984,24 @@ impl Parser {
                     span: start.merge(semi.span),
                 })
             }
+            TokenKind::Scope => {
+                let start = self.bump().span;
+                let body = self.parse_block(depth + 1)?;
+                let span = start.merge(body.span);
+                Ok(Stmt {
+                    kind: StmtKind::Scope(body),
+                    span,
+                })
+            }
+            TokenKind::Spawn => {
+                let start = self.bump().span;
+                let body = self.parse_block(depth + 1)?;
+                let span = start.merge(body.span);
+                Ok(Stmt {
+                    kind: StmtKind::Spawn(body),
+                    span,
+                })
+            }
             TokenKind::Return => {
                 let start = self.bump().span;
                 let expr = if self.peek().kind == TokenKind::Semi {

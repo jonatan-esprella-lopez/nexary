@@ -1,0 +1,45 @@
+// Structured concurrency (scope + spawn) with bounded Channel<i64> and real OS-thread join.
+// Deterministic across MIR interpreter and multi-threaded Rust AOT (`std::thread::scope`).
+
+fn square(x: i64) -> i64 {
+    return x * x;
+}
+
+let ch: Channel<i64> = channel(8);
+let factor = 10;
+
+scope {
+    spawn {
+        let v = square(2) * factor;
+        assert(chan_send(ch, v));
+    }
+    spawn {
+        let v = square(3) * factor;
+        assert(chan_send(ch, v));
+    }
+    spawn {
+        let v = square(4) * factor;
+        assert(chan_send(ch, v));
+    }
+}
+
+chan_close(ch);
+
+let mut total = 0;
+let mut count = 0;
+let mut draining = true;
+while draining {
+    match chan_recv(ch) {
+        Some(val) => {
+            total += val;
+            count += 1;
+        }
+        None => {
+            draining = false;
+        }
+    }
+}
+
+print(count);
+print(total);
+print(chan_send(ch, 999));

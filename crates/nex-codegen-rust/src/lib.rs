@@ -10,7 +10,7 @@ use nex_sema::{
     HirStmtKind, HirStruct, HirViewItem, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Default, Clone)]
 struct EmitCtx {
@@ -76,7 +76,358 @@ fn enum_derives(en: &HirEnum, structs: &[HirStruct], enums: &[HirEnum]) -> &'sta
     }
 }
 
+fn program_uses_channel(mir: &MirProgram) -> bool {
+    mir.hir.symbols.iter().any(|s| s.ty == TypeId::ChannelI64)
+        || stmts_use_channel(&mir.hir.main_stmts)
+        || mir.hir.functions.iter().any(|f| stmts_use_channel(&f.body))
+        || mir
+            .hir
+            .apps
+            .iter()
+            .any(|a| a.handlers.iter().any(|h| stmts_use_channel(&h.body)))
+        || mir.hir.tests.iter().any(|t| stmts_use_channel(&t.body))
+}
+
+fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::Let { ty, expr, .. } => *ty == TypeId::ChannelI64 || expr_uses_channel(expr),
+        HirStmtKind::Assign { expr, .. }
+        | HirStmtKind::FieldAssign { expr, .. }
+        | HirStmtKind::Print(expr)
+        | HirStmtKind::Assert(expr)
+        | HirStmtKind::Expr(expr) => expr_uses_channel(expr),
+        HirStmtKind::AssertEq { left, right } => {
+            expr_uses_channel(left) || expr_uses_channel(right)
+        }
+        HirStmtKind::IndexAssign { index, expr, .. } => {
+            expr_uses_channel(index) || expr_uses_channel(expr)
+        }
+        HirStmtKind::If {
+            cond,
+            then_stmts,
+            else_stmts,
+        } => {
+            expr_uses_channel(cond)
+                || stmts_use_channel(then_stmts)
+                || stmts_use_channel(else_stmts)
+        }
+        HirStmtKind::While { cond, body } => expr_uses_channel(cond) || stmts_use_channel(body),
+        HirStmtKind::For { iter, body, .. } => expr_uses_channel(iter) || stmts_use_channel(body),
+        HirStmtKind::Match { scrutinee, arms } => {
+            expr_uses_channel(scrutinee) || arms.iter().any(|a| stmts_use_channel(&a.body))
+        }
+        HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_channel(body),
+        HirStmtKind::Return(Some(e)) => expr_uses_channel(e),
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => false,
+    })
+}
+
+fn expr_uses_channel(expr: &HirExpr) -> bool {
+    if expr.ty == TypeId::ChannelI64 {
+        return true;
+    }
+    match &expr.kind {
+        HirExprKind::Builtin { op, args } => {
+            matches!(
+                op,
+                BuiltinOp::ChannelNew
+                    | BuiltinOp::ChanSend
+                    | BuiltinOp::ChanRecv
+                    | BuiltinOp::ChanClose
+            ) || args.iter().any(expr_uses_channel)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => expr_uses_channel(operand),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => expr_uses_channel(left) || expr_uses_channel(right),
+        HirExprKind::Call { args, .. } | HirExprKind::ListLit(args) => {
+            args.iter().any(expr_uses_channel)
+        }
+        HirExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_uses_channel(k) || expr_uses_channel(v)),
+        HirExprKind::StructInit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_channel(e)),
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => expr_uses_channel(p),
+        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+            expr_uses_channel(list) || expr_uses_channel(body)
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => expr_uses_channel(list) || expr_uses_channel(init) || expr_uses_channel(body),
+        _ => false,
+    }
+}
+
+fn collect_spawn_captures(stmts: &[HirStmt]) -> Vec<SymbolId> {
+    let mut defined = HashSet::new();
+    let mut used = BTreeSet::new();
+    collect_stmts_vars(stmts, &mut defined, &mut used);
+    used.into_iter().collect()
+}
+
+fn collect_stmts_vars(
+    stmts: &[HirStmt],
+    defined: &mut HashSet<SymbolId>,
+    used: &mut BTreeSet<SymbolId>,
+) {
+    for stmt in stmts {
+        match &stmt.kind {
+            HirStmtKind::Let { symbol, expr, .. } => {
+                collect_expr_vars(expr, defined, used);
+                defined.insert(*symbol);
+            }
+            HirStmtKind::Assign { symbol, expr }
+            | HirStmtKind::FieldAssign { symbol, expr, .. } => {
+                if !defined.contains(symbol) {
+                    used.insert(*symbol);
+                }
+                collect_expr_vars(expr, defined, used);
+            }
+            HirStmtKind::IndexAssign {
+                symbol,
+                index,
+                expr,
+                ..
+            } => {
+                if !defined.contains(symbol) {
+                    used.insert(*symbol);
+                }
+                collect_expr_vars(index, defined, used);
+                collect_expr_vars(expr, defined, used);
+            }
+            HirStmtKind::Print(e) | HirStmtKind::Assert(e) | HirStmtKind::Expr(e) => {
+                collect_expr_vars(e, defined, used);
+            }
+            HirStmtKind::AssertEq { left, right } => {
+                collect_expr_vars(left, defined, used);
+                collect_expr_vars(right, defined, used);
+            }
+            HirStmtKind::If {
+                cond,
+                then_stmts,
+                else_stmts,
+            } => {
+                collect_expr_vars(cond, defined, used);
+                let mut then_def = defined.clone();
+                collect_stmts_vars(then_stmts, &mut then_def, used);
+                let mut else_def = defined.clone();
+                collect_stmts_vars(else_stmts, &mut else_def, used);
+            }
+            HirStmtKind::While { cond, body } => {
+                collect_expr_vars(cond, defined, used);
+                let mut body_def = defined.clone();
+                collect_stmts_vars(body, &mut body_def, used);
+            }
+            HirStmtKind::For {
+                var, iter, body, ..
+            } => {
+                collect_expr_vars(iter, defined, used);
+                let mut body_def = defined.clone();
+                body_def.insert(*var);
+                collect_stmts_vars(body, &mut body_def, used);
+            }
+            HirStmtKind::Match { scrutinee, arms } => {
+                collect_expr_vars(scrutinee, defined, used);
+                for arm in arms {
+                    let mut arm_def = defined.clone();
+                    match arm.pattern {
+                        HirPattern::Some(s)
+                        | HirPattern::Ok(s)
+                        | HirPattern::Err(s)
+                        | HirPattern::EnumVariant { bind: Some(s), .. } => {
+                            arm_def.insert(s);
+                        }
+                        _ => {}
+                    }
+                    collect_stmts_vars(&arm.body, &mut arm_def, used);
+                }
+            }
+            HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => {
+                let mut sub_def = defined.clone();
+                collect_stmts_vars(body, &mut sub_def, used);
+            }
+            HirStmtKind::Return(Some(e)) => collect_expr_vars(e, defined, used),
+            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTreeSet<SymbolId>) {
+    match &expr.kind {
+        HirExprKind::Var(sid) | HirExprKind::InoutVar(sid) => {
+            if !defined.contains(sid) {
+                used.insert(*sid);
+            }
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => collect_expr_vars(operand, defined, used),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_expr_vars(left, defined, used);
+            collect_expr_vars(right, defined, used);
+        }
+        HirExprKind::Call { args, .. }
+        | HirExprKind::Builtin { args, .. }
+        | HirExprKind::ListLit(args) => {
+            for a in args {
+                collect_expr_vars(a, defined, used);
+            }
+        }
+        HirExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                collect_expr_vars(k, defined, used);
+                collect_expr_vars(v, defined, used);
+            }
+        }
+        HirExprKind::StructInit { fields, .. } => {
+            for (_, e) in fields {
+                collect_expr_vars(e, defined, used);
+            }
+        }
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => collect_expr_vars(p, defined, used),
+        HirExprKind::ListMap {
+            list, param, body, ..
+        }
+        | HirExprKind::ListFilter {
+            list, param, body, ..
+        } => {
+            collect_expr_vars(list, defined, used);
+            let mut sub_def = defined.clone();
+            sub_def.insert(*param);
+            collect_expr_vars(body, &sub_def, used);
+        }
+        HirExprKind::ListFold {
+            list,
+            init,
+            acc,
+            elem,
+            body,
+            ..
+        } => {
+            collect_expr_vars(list, defined, used);
+            collect_expr_vars(init, defined, used);
+            let mut sub_def = defined.clone();
+            sub_def.insert(*acc);
+            sub_def.insert(*elem);
+            collect_expr_vars(body, &sub_def, used);
+        }
+        _ => {}
+    }
+}
+
 fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String) {
+    if program_uses_channel(mir) {
+        out.push_str(
+            "#[derive(Clone)]\n\
+             struct NexChannelI64 {\n\
+             \x20   cap: usize,\n\
+             \x20   inner: std::sync::Arc<(\n\
+             \x20       std::sync::Mutex<(std::collections::VecDeque<i64>, bool)>,\n\
+             \x20       std::sync::Condvar,\n\
+             \x20       std::sync::Condvar,\n\
+             \x20   )>,\n\
+             }\n\
+             impl std::fmt::Debug for NexChannelI64 {\n\
+             \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+             \x20       write!(f, \"Channel<i64>\")\n\
+             \x20   }\n\
+             }\n\
+             impl std::fmt::Display for NexChannelI64 {\n\
+             \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+             \x20       write!(f, \"Channel<i64>\")\n\
+             \x20   }\n\
+             }\n\
+             impl PartialEq for NexChannelI64 {\n\
+             \x20   fn eq(&self, other: &Self) -> bool {\n\
+             \x20       std::sync::Arc::ptr_eq(&self.inner, &other.inner)\n\
+             \x20   }\n\
+             }\n\
+             impl Eq for NexChannelI64 {}\n\
+             impl NexChannelI64 {\n\
+             \x20   fn new(cap: i64) -> Self {\n\
+             \x20       assert!((1..=1_000_000).contains(&cap), \"capacidad de canal inválida\");\n\
+             \x20       Self {\n\
+             \x20           cap: cap as usize,\n\
+             \x20           inner: std::sync::Arc::new((\n\
+             \x20               std::sync::Mutex::new((std::collections::VecDeque::new(), false)),\n\
+             \x20               std::sync::Condvar::new(),\n\
+             \x20               std::sync::Condvar::new(),\n\
+             \x20           )),\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   fn send(&self, val: i64) -> bool {\n\
+             \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
+             \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       while state.0.len() >= self.cap && !state.1 {\n\
+             \x20           state = not_full.wait(state).expect(\"channel condvar poisoned\");\n\
+             \x20       }\n\
+             \x20       if state.1 {\n\
+             \x20           return false;\n\
+             \x20       }\n\
+             \x20       state.0.push_back(val);\n\
+             \x20       not_empty.notify_one();\n\
+             \x20       true\n\
+             \x20   }\n\
+             \x20   fn recv(&self) -> Option<i64> {\n\
+             \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
+             \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       while state.0.is_empty() && !state.1 {\n\
+             \x20           state = not_empty.wait(state).expect(\"channel condvar poisoned\");\n\
+             \x20       }\n\
+             \x20       let val = state.0.pop_front();\n\
+             \x20       if val.is_some() {\n\
+             \x20           not_full.notify_one();\n\
+             \x20       }\n\
+             \x20       val\n\
+             \x20   }\n\
+             \x20   fn close(&self) {\n\
+             \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
+             \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       state.1 = true;\n\
+             \x20       not_full.notify_all();\n\
+             \x20       not_empty.notify_all();\n\
+             \x20   }\n\
+             }\n\n",
+        );
+    }
     if mir.hir.inferred_effects.effects.contains(&Effect::Fs) {
         if use_sqlite_kv {
             out.push_str(
@@ -154,6 +505,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::ChannelI64
                         | TypeId::Struct(_) => "{val:?}",
                         _ => "{val}",
                     };
@@ -772,6 +1124,34 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         HirStmtKind::Continue => {
             out.push_str(&format!("{pad}continue;\n"));
         }
+        HirStmtKind::Scope(stmts) => {
+            out.push_str(&format!("{pad}std::thread::scope(|__nex_scope| {{\n"));
+            for s in stmts {
+                emit_stmt(s, indent + 1, ctx, out);
+            }
+            out.push_str(&format!("{pad}}});\n"));
+        }
+        HirStmtKind::Spawn(body) => {
+            let captures = collect_spawn_captures(body);
+            let mut spawn_ctx = ctx.clone();
+            out.push_str(&format!("{pad}{{\n"));
+            for sid in &captures {
+                let cap_expr = if ctx.inout_symbols.contains(sid) {
+                    format!("(*{}).clone()", ctx.var_expr(*sid))
+                } else {
+                    format!("({}).clone()", ctx.var_expr(*sid))
+                };
+                out.push_str(&format!("{pad}    let v{} = {cap_expr};\n", sid.0));
+                spawn_ctx.state_symbols.remove(sid);
+                spawn_ctx.inout_symbols.remove(sid);
+            }
+            out.push_str(&format!("{pad}    __nex_scope.spawn(move || {{\n"));
+            for s in body {
+                emit_stmt(s, indent + 2, &spawn_ctx, out);
+            }
+            out.push_str(&format!("{pad}    }});\n"));
+            out.push_str(&format!("{pad}}}\n"));
+        }
         HirStmtKind::Return(opt) => match opt {
             Some(e) => {
                 let re = emit_expr(e, false, ctx);
@@ -835,6 +1215,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::ChannelI64
                         | TypeId::Struct(_)
                         | TypeId::Enum(_)
                 )
@@ -1020,6 +1401,23 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 BuiltinOp::ClearInput => {
                     let id = emit_expr(&args[0], true, ctx);
                     format!("{{ self.inputs.remove(({id}).as_str()); }}")
+                }
+                BuiltinOp::ChannelNew => {
+                    let cap = emit_expr(&args[0], false, ctx);
+                    format!("NexChannelI64::new({cap})")
+                }
+                BuiltinOp::ChanSend => {
+                    let ch = emit_expr(&args[0], true, ctx);
+                    let val = emit_expr(&args[1], false, ctx);
+                    format!("({ch}).send({val})")
+                }
+                BuiltinOp::ChanRecv => {
+                    let ch = emit_expr(&args[0], true, ctx);
+                    format!("({ch}).recv()")
+                }
+                BuiltinOp::ChanClose => {
+                    let ch = emit_expr(&args[0], true, ctx);
+                    format!("({ch}).close()")
                 }
             }
         }
@@ -1267,5 +1665,26 @@ app ReactiveCounter {
         assert!(app_rs.contains("self.v1 = nex_fn_0(self.v1)"));
         assert!(app_rs.contains("\"inc\" =>"));
         assert!(app_rs.contains("UiNode::button("));
+    }
+
+    #[test]
+    fn emits_structured_concurrency_scope_spawn_and_channel() {
+        let src = r#"
+let ch: Channel<i64> = channel(4);
+let base = 7;
+scope {
+    spawn {
+        chan_send(ch, base * 2);
+    }
+}
+chan_close(ch);
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let rust = emit_rust(&mir);
+        assert!(rust.contains("struct NexChannelI64"));
+        assert!(rust.contains("std::thread::scope(|__nex_scope|"));
+        assert!(rust.contains("__nex_scope.spawn(move ||"));
+        assert!(rust.contains("NexChannelI64::new("));
     }
 }

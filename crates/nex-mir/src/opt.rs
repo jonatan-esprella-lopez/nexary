@@ -124,6 +124,10 @@ impl OptCtx {
                     }
                     out.push(stmt);
                 }
+                HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => {
+                    self.opt_stmts(body);
+                    out.push(stmt);
+                }
                 HirStmtKind::If {
                     cond,
                     then_stmts,
