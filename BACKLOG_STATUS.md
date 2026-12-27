@@ -17,7 +17,7 @@
 | NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (SQLite transaccional/migraciones) y `src/http.rs` (`LiveHttpsClient` `ureq`+`rustls` TLS 1.3 + `PolicyHttpClient`, `max_redirects=0`, cancelación, límite de bytes) |
 | NX-014 | P1 | Security | Completado | `crates/nex-shield/src/lib.rs` (manifest v1, deny-by-default, `FileGrant`/`NetworkGrant` revocables, anti path-traversal) |
 | NX-015 | P1 | Platform | Contrato + Bridge listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/` (bridge Kotlin/JNI sobre ABI v1; requiere dispositivo/NDK para build físico) |
-| NX-016 | P1 | UI | Completado | `SemanticsTree`, puente nativo `AccessKit 0.25` (`crates/nex-ui/src/a11y.rs`), navegación teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste |
+| NX-016 | P1 | UI | Completado | `SemanticsTree`, puente nativo `AccessKit 0.25` + `accesskit_winit 0.34` vivo en ventanas CPU (`desktop.rs`) y GPU (`surface.rs`), teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste |
 | NX-017 | P1 | FFI | Completado | `spec/abi/nexary_abi.h`, `crates/nex-core/src/abi.rs` y `crates/nex-ffi` (`cdylib` auditado con `catch_unwind`, `SAFETY:` y tests de frontera) |
 | NX-018 | P1 | Security | Completado | `nexary package` genera CycloneDX 1.5 SBOM + SLSA v1 provenance + SHA-256 en `dist/` |
 | NX-019/020 | P1 | Platform | Contrato listo | `platforms/apple/README.md` (requiere host macOS/Xcode físico para firma y pruebas Apple) |
@@ -27,7 +27,7 @@
 | NX-024 | P2 | Graphics | Completado | `crates/nex-gpu` (`wgpu 24`: compute RGBA 0-ULP en RTX 3060 Vulkan, renderer `DisplayList` de 1 draw-call con atlas TrueType `R8Unorm` 512 KiB y ventana swapchain `--gpu`) |
 | NX-025 | P2 | Security | Completado | `crates/nex-sandbox` (`wasmi 2.0`: SHA-256, allowlist de imports, fuel metering, `ResourceLimiter`, pruebas E08) |
 | NX-026 | P2 | Research | Completado (E04) | `crates/nex-arena` (Perceus `-95.12%` allocs / `6.06x` vs `Arc`; Arena `22.17x`; ver `spec/experiments/REPORT-E01-E12.md`) |
-| NX-027 | P2 | Research | Completado (spike E11) | `crates/nex-cranelift` (compilación directa x86_64 en `0.83 ms`, `55.2x` ejecución vs MIR, aritmética checked exacta) |
+| NX-027 | P2 | Research | Completado (E11 + AOT) | `crates/nex-cranelift` (`JITModule` + `ObjectModule` `cranelift-object` COFF/ELF vía `--emit-obj` sin `rustc`: `i64` checked, `f64` IEEE-754, recursión y llamadas) |
 | NX-028 | P2 | Research | Completado (base E06) | `crates/nex-mir/src/opt.rs` (optimizador algebraico acotado por fuel y preservación de traps con pruebas diferenciales) |
 | NX-029 | P2 | Research | Spike listo | `HyperionCodec` en `crates/nex-bench/src/lib.rs` (checksum SHA-256 + protección contra bombas de descompresión, B10) |
 | NX-030 | P2 | QA | Reporte publicado | `spec/experiments/REPORT-E01-E12.md` + `nexary audit` + `nexary verify` + `nexary experiments` |

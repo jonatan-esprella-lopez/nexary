@@ -4,7 +4,7 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 
 ## Estructura del monorepo
 - `crates/nex-syntax`: Lexer UTF-8 con spans/límites + parser Pratt + AST + diagnósticos `NX100`/`NX200` (`#![forbid(unsafe_code)]`).
-- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List`/`struct`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
+- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List<i64>`/`List<String>`/`struct`, concatenación `String + String`, `to_string(...)`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
 - `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), optimizador algebraico acotado por fuel, `AppRuntime` reactivo e intérprete de referencia para pruebas diferenciales.
 - `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked, `f64` IEEE-754 bit-exacto, source maps y compilación AOT de bloques `app` a `CanvasApp` (`emit_rust_app` / `nexary build --app`).
 - `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables, generación de SBOM y provenance SHA-256.
@@ -21,8 +21,8 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 - `crates/nex-query`: Motor de compilación incremental por DAG content-addressed (E10).
 - `crates/nex-hub`: Registro inmutable SemVer (`PackageRegistry`) y coordinador de builds aislado por tenant (`BuildCoordinator`, NX-031/032).
 - `crates/nex-gpu`: Backend `wgpu 24` con compute RGBA bit-exacto (E07), renderer `DisplayList` en 1 draw-call con atlas de glifos TrueType `R8Unorm` acotado a 512 KiB (`atlas.rs`) y ventana nativa por swapchain (`--gpu`, `surface.rs`, NX-024).
-- `crates/nex-cranelift`: Prototipo de backend directo a código máquina nativo x86_64 con aritmética checked (NX-027, E11).
-- `crates/nex-verify`: Suite de verificación diferencial 3-vías (`MIR unopt == MIR opt == Cranelift`), matriz exhaustiva de capacidades (`E12`) y fuzzing determinista.
+- `crates/nex-cranelift`: Backend directo a código máquina nativo x86_64/AArch64 con aritmética `i64` checked, `f64` IEEE-754, llamadas recursivas, lógica cortocircuito y emisión AOT directa de objetos nativos COFF/ELF vía `cranelift-object` (`nexary build --emit-obj`, NX-027, E11).
+- `crates/nex-verify`: Suite de verificación diferencial 3-vías (`200` programas `i64` + `50` programas `f64` IEEE-754 `MIR0 == MIR256 == Cranelift`), matriz exhaustiva de capacidades (`E12`) y fuzzing determinista.
 - `apps/counter` y `apps/inventory`: Aplicaciones de referencia multiplataforma con manifiesto de capacidades y ejecutable de escritorio.
 - `spec/`, `conformance/`, `platforms/`, `infra/`: Especificaciones RFC, ADRs, ABI C, pruebas de conformidad y CI.
 
