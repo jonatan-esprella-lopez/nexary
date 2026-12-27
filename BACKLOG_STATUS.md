@@ -6,25 +6,25 @@
 | NX-002 | P0 | Infra | Completado | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `SECURITY.md`, `infra/ci/github-actions.yml` |
 | NX-003 | P0 | Compiler | Completado | `crates/nex-syntax/src/lexer.rs` (`NX100`, spans, límites tamaño/tokens, UTF-8 estricto) |
 | NX-004 | P0 | Compiler | Completado | `crates/nex-syntax/src/parser.rs` (Pratt parser, precedencia, profundidad, `NX200`, `fmt.rs`) |
-| NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId`, `EffectSet`, `NX300`/`NX500`/`NX600`) |
-| NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked i64, diferencial `MIR == rustc`) |
+| NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId` incluyendo `f64`/IEEE-754/`struct`/`List`/`app`, `EffectSet`, `NX300`/`NX500`/`NX600`) |
+| NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked `i64`, `f64` IEEE-754, AOT `CanvasApp` via `emit_rust_app`, diferencial `MIR == rustc`) |
 | NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` (`new/check/build/run/test/fmt/doctor/bench/audit/verify/package`, JSON, exit 0/1/2) |
 | NX-008 | P0 | QA | Completado (base) | `crates/nex-syntax/tests/syntax_tests.rs` (corpus adversarial sin panics ni OOM) |
 | NX-009 | P0 | UI | Completado | `spec/ui/ADR-002-ui-toolkit-spike.md` (evaluación Slint vs Xilem/Masonry vs Canvas IR) |
-| NX-010 | P0 | UI | Completado | `crates/nex-ui-ir/src/lib.rs`, `apps/counter` (UI IR, estado unidireccional, `VirtualList` 100k con claves estables) |
-| NX-011 | P0 | Platform | Completado (Windows) | `crates/nex-ui/src/desktop.rs` (`winit`+`softbuffer` sin WebView), `crates/nex-platform/src/lib.rs`, `platforms/{windows,linux}/README.md` |
-| NX-012 | P0 | Bench | Completado (NEXARY baseline) | `crates/nex-bench/src/lib.rs`, `dist/benchmarks_n30.csv` validado por `../benchmarks/analyze.py` |
-| NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (SQLite transaccional/migraciones) y `src/http.rs` (TLS negativo, offline, cancelación) |
+| NX-010 | P0 | UI | Completado | `crates/nex-ui-ir/src/lib.rs` + `layout.rs` (`taffy 0.7` Flexbox/RTL, `VirtualList` 100k con claves estables) y `apps/counter` + `apps/reactive_counter.nex` |
+| NX-011 | P0 | Platform | Completado (Windows) | `crates/nex-ui/src/desktop.rs` (`winit`+`softbuffer`+`ab_glyph` TrueType) + `nex-gpu/src/surface.rs` (`--gpu` swapchain), `crates/nex-platform/src/lib.rs`, `platforms/{windows,linux}/README.md` |
+| NX-012 | P0 | Bench | Completado | `crates/nex-bench/src/lib.rs`, `infra/bench/head_to_head.py` (NEXARY AOT vs Rust vs Node vs Python, `n=30`), validado por `../benchmarks/analyze.py` |
+| NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (SQLite transaccional/migraciones) y `src/http.rs` (`LiveHttpsClient` `ureq`+`rustls` TLS 1.3 + `PolicyHttpClient`, `max_redirects=0`, cancelación, límite de bytes) |
 | NX-014 | P1 | Security | Completado | `crates/nex-shield/src/lib.rs` (manifest v1, deny-by-default, `FileGrant`/`NetworkGrant` revocables, anti path-traversal) |
-| NX-015 | P1 | Platform | Contrato listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/README.md` (requiere dispositivo Android + NDK para build físico) |
-| NX-016 | P1 | UI | Completado (base) | `SemanticsTree`, navegación teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste en `nex-ui-ir`/`nex-ui` |
+| NX-015 | P1 | Platform | Contrato + Bridge listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/` (bridge Kotlin/JNI sobre ABI v1; requiere dispositivo/NDK para build físico) |
+| NX-016 | P1 | UI | Completado | `SemanticsTree`, puente nativo `AccessKit 0.25` (`crates/nex-ui/src/a11y.rs`), navegación teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste |
 | NX-017 | P1 | FFI | Completado | `spec/abi/nexary_abi.h`, `crates/nex-core/src/abi.rs` y `crates/nex-ffi` (`cdylib` auditado con `catch_unwind`, `SAFETY:` y tests de frontera) |
 | NX-018 | P1 | Security | Completado | `nexary package` genera CycloneDX 1.5 SBOM + SLSA v1 provenance + SHA-256 en `dist/` |
 | NX-019/020 | P1 | Platform | Contrato listo | `platforms/apple/README.md` (requiere host macOS/Xcode físico para firma y pruebas Apple) |
 | NX-021 | P1 | SDK | Completado (desktop) | `apps/inventory` (SQLite offline + búsqueda paginada + UI virtualizada + manifest Shield) |
 | NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, moves/mutabilidad `NX400`, `Option`/`Result`/`match` exhaustivo, vistas puras `FR-03`) |
 | NX-023 | P2 | Tooling | Completado | `crates/nex-lsp` (`nexary-lsp`: JSON-RPC 2.0 stdio, diagnósticos en vivo, hover, completion, go-to-definition, formatting) |
-| NX-024 | P2 | Graphics | Completado (spike) | `crates/nex-gpu` (`wgpu 24`: shader UI quad + compute RGBA bit-exacto en RTX 3060 Vulkan + reporte honesto E07) |
+| NX-024 | P2 | Graphics | Completado | `crates/nex-gpu` (`wgpu 24`: compute RGBA 0-ULP en RTX 3060 Vulkan, renderer `DisplayList` de 1 draw-call con atlas TrueType `R8Unorm` 512 KiB y ventana swapchain `--gpu`) |
 | NX-025 | P2 | Security | Completado | `crates/nex-sandbox` (`wasmi 2.0`: SHA-256, allowlist de imports, fuel metering, `ResourceLimiter`, pruebas E08) |
 | NX-026 | P2 | Research | Completado (E04) | `crates/nex-arena` (Perceus `-95.12%` allocs / `6.06x` vs `Arc`; Arena `22.17x`; ver `spec/experiments/REPORT-E01-E12.md`) |
 | NX-027 | P2 | Research | Completado (spike E11) | `crates/nex-cranelift` (compilación directa x86_64 en `0.83 ms`, `55.2x` ejecución vs MIR, aritmética checked exacta) |

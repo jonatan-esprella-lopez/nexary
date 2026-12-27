@@ -4,13 +4,13 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 
 ## Estructura del monorepo
 - `crates/nex-syntax`: Lexer UTF-8 con spans/límites + parser Pratt + AST + diagnósticos `NX100`/`NX200` (`#![forbid(unsafe_code)]`).
-- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `EffectSet`), validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
-- `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), constant folding seguro e intérprete de referencia para pruebas diferenciales.
-- `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked y source maps.
+- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List`/`struct`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
+- `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), optimizador algebraico acotado por fuel, `AppRuntime` reactivo e intérprete de referencia para pruebas diferenciales.
+- `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked, `f64` IEEE-754 bit-exacto, source maps y compilación AOT de bloques `app` a `CanvasApp` (`emit_rust_app` / `nexary build --app`).
 - `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables, generación de SBOM y provenance SHA-256.
-- `crates/nex-core`: Contratos núcleo, arquitectura unidireccional `Action`/`Update`, almacenamiento SQLite transaccional parametrizado, validación TLS/HTTP y contrato ABI C v1.
-- `crates/nex-ui-ir`: UI IR independiente del renderer, grafo de estado/acciones, lista virtualizada por claves estables, layout Flex/RTL, `DisplayList` tipada y árbol de accesibilidad (`SemanticsTree`).
-- `crates/nex-ui`: Adaptadores de UI Canvas (backend headless determinista para CI/accesibilidad/benchmarks + backend nativo de escritorio con `winit` + `softbuffer` sin WebView).
+- `crates/nex-core`: Contratos núcleo, arquitectura unidireccional `Action`/`Update`, almacenamiento SQLite transaccional parametrizado, cliente HTTPS/TLS 1.3 puro en Rust (`LiveHttpsClient` vía `ureq` + `rustls` + `PolicyHttpClient`) y contrato ABI C v1.
+- `crates/nex-ui-ir`: UI IR independiente del renderer, grafo de estado/acciones, lista virtualizada por claves estables, motor de layout Flexbox/RTL (`taffy 0.7`), `DisplayList` tipada y árbol de accesibilidad (`SemanticsTree`).
+- `crates/nex-ui`: Adaptadores de UI Canvas (backend headless determinista, rasterizador CPU TrueType vía `ab_glyph`, puente de accesibilidad nativa `AccessKit 0.25` y backend nativo de escritorio con `winit` + `softbuffer` sin WebView).
 - `crates/nex-platform`: Traits de plataforma (`Clock`, `FileService`, `Keychain`, `Clipboard`, `Window`, `Camera`, `Notification`), ciclo de vida y adaptador de escritorio Windows/Linux.
 - `crates/nex-bench`: Benchmark lab reproducible (`B01`, `B02`, `B04`, `B09`, `B10` + spike codec Hyperion vs raw/RLE) compatible con `../benchmarks/analyze.py`.
 - `crates/nex-cli`: Herramienta `nexary` (`new`, `check`, `build`, `run`, `test`, `fmt`, `doctor`, `bench`, `audit`, `verify --deep`, `package`, `ui-ir`, `preview`, `experiments`) con salida JSON y códigos `0`/`1`/`2`.
@@ -20,7 +20,7 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 - `crates/nex-arena`: Experimento E04 (`PerceusReuseTree` vs `ArcCopyTree` vs `ArenaIndexTree`, NX-026).
 - `crates/nex-query`: Motor de compilación incremental por DAG content-addressed (E10).
 - `crates/nex-hub`: Registro inmutable SemVer (`PackageRegistry`) y coordinador de builds aislado por tenant (`BuildCoordinator`, NX-031/032).
-- `crates/nex-gpu`: Spike `wgpu` compute/render con paridad CPU/GPU bit-exacta y renderer `DisplayList` de 1 draw-call (NX-024, E07).
+- `crates/nex-gpu`: Backend `wgpu 24` con compute RGBA bit-exacto (E07), renderer `DisplayList` en 1 draw-call con atlas de glifos TrueType `R8Unorm` acotado a 512 KiB (`atlas.rs`) y ventana nativa por swapchain (`--gpu`, `surface.rs`, NX-024).
 - `crates/nex-cranelift`: Prototipo de backend directo a código máquina nativo x86_64 con aritmética checked (NX-027, E11).
 - `crates/nex-verify`: Suite de verificación diferencial 3-vías (`MIR unopt == MIR opt == Cranelift`), matriz exhaustiva de capacidades (`E12`) y fuzzing determinista.
 - `apps/counter` y `apps/inventory`: Aplicaciones de referencia multiplataforma con manifiesto de capacidades y ejecutable de escritorio.
@@ -32,6 +32,8 @@ cargo test --workspace
 cargo run -p nex-cli -- doctor --json
 cargo run -p nex-cli -- check ../starter/examples/counter.nex --json
 cargo run -p nex-cli -- run ../starter/examples/counter.nex --eval
-cargo run -p nex-cli -- verify --json
+cargo run -p nex-cli -- verify --deep --json
+cargo run -p nex-cli -- build apps/reactive_counter.nex --app -o dist/reactive_counter_app.rs --json
+cargo run -p nex-cli -- preview apps/reactive_counter.nex --headless --json
 cargo run -p nex-cli -- bench --output benchmarks_out.csv
 ```
