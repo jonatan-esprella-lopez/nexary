@@ -4,7 +4,7 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 
 ## Estructura del monorepo
 - `crates/nex-syntax`: Lexer UTF-8 con spans/límites + parser Pratt + AST + diagnósticos `NX100`/`NX200` (`#![forbid(unsafe_code)]`).
-- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List<i64>`/`List<String>`/`struct`, concatenación `String + String`, `to_string(...)`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
+- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List<i64>`/`List<String>`/`Map<String, i64>`/`struct`, bucles `for..in`, concatenación `String + String`, `to_string(...)`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
 - `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), optimizador algebraico acotado por fuel, `AppRuntime` reactivo e intérprete de referencia para pruebas diferenciales.
 - `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked, `f64` IEEE-754 bit-exacto, source maps y compilación AOT de bloques `app` a `CanvasApp` (`emit_rust_app` / `nexary build --app`).
 - `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables, generación de SBOM y provenance SHA-256.
