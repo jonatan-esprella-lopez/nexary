@@ -4,7 +4,7 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 
 ## Estructura del monorepo
 - `crates/nex-syntax`: Lexer UTF-8 con spans/límites + parser Pratt + AST + diagnósticos `NX100`/`NX200` (`#![forbid(unsafe_code)]`).
-- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List<i64>`/`List<String>`/`Map<String, i64>`/`struct`, bucles `for..in`, concatenación `String + String`, `to_string(...)`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
+- `crates/nex-sema`: Análisis semántico, HIR tipado (`SymbolId`, `TypeId`, `i64`/`f64` IEEE-754/`bool`/`String`/`Option`/`Result`/`List<i64>`/`List<String>`/`Map<String, i64>`/`struct`, bucles `for..in`, concatenación `String + String`, `to_string(...)`, pruebas `test`/`assert`/`assert_eq`, SQLite KV `db_put`/`db_get` bajo `capability fs`, `EffectSet`), vistas puras (`FR-03`), bloques reactivos `app` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`).
 - `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves (`NX400`), optimizador algebraico acotado por fuel, `AppRuntime` reactivo e intérprete de referencia para pruebas diferenciales.
 - `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), aritmética `i64` checked, `f64` IEEE-754 bit-exacto, source maps y compilación AOT de bloques `app` a `CanvasApp` (`emit_rust_app` / `nexary build --app`).
 - `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables, generación de SBOM y provenance SHA-256.
@@ -33,6 +33,7 @@ cargo run -p nex-cli -- doctor --json
 cargo run -p nex-cli -- check ../starter/examples/counter.nex --json
 cargo run -p nex-cli -- run ../starter/examples/counter.nex --eval
 cargo run -p nex-cli -- verify --deep --json
+cargo run -p nex-cli -- test apps/reactive_counter_test.nex --json
 cargo run -p nex-cli -- build apps/reactive_counter.nex --app -o dist/reactive_counter_app.rs --json
 cargo run -p nex-cli -- preview apps/reactive_counter.nex --headless --json
 cargo run -p nex-cli -- bench --output benchmarks_out.csv

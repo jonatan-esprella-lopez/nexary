@@ -8,13 +8,13 @@
 | NX-004 | P0 | Compiler | Completado | `crates/nex-syntax/src/parser.rs` (Pratt parser, precedencia, profundidad, `NX200`, `fmt.rs`) |
 | NX-005 | P0 | Compiler | Completado | `crates/nex-sema/src/lib.rs` (HIR, `SymbolId`, `TypeId`: `i64`/`f64`/`String`/`List`/`Map<String, i64>`/`struct`/`app`, `for..in`, `to_string`, `EffectSet`, `NX300`/`NX500`/`NX600`) |
 | NX-006 | P0 | Compiler | Completado | `crates/nex-codegen-rust/src/lib.rs` (`#![forbid(unsafe_code)]`, checked `i64`, `f64` IEEE-754, AOT `CanvasApp` via `emit_rust_app`, diferencial `MIR == rustc`) |
-| NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` (`new/check/build/run/test/fmt/doctor/bench/audit/verify/package`, JSON, exit 0/1/2) |
+| NX-007 | P0 | CLI | Completado | `crates/nex-cli/src/main.rs` (`new/check/build [--app|--emit-obj]/run [--db]/test [<file.nex>]/fmt/doctor/bench/audit/verify [--deep]/package/ui-ir/preview [--gpu]/experiments`, JSON, exit 0/1/2) |
 | NX-008 | P0 | QA | Completado (base) | `crates/nex-syntax/tests/syntax_tests.rs` (corpus adversarial sin panics ni OOM) |
 | NX-009 | P0 | UI | Completado | `spec/ui/ADR-002-ui-toolkit-spike.md` (evaluación Slint vs Xilem/Masonry vs Canvas IR) |
 | NX-010 | P0 | UI | Completado | `crates/nex-ui-ir/src/lib.rs` + `layout.rs` (`taffy 0.7` Flexbox/RTL, `VirtualList` 100k con claves estables) y `apps/counter` + `apps/reactive_counter.nex` |
 | NX-011 | P0 | Platform | Completado (Windows) | `crates/nex-ui/src/desktop.rs` (`winit`+`softbuffer`+`ab_glyph` TrueType) + `nex-gpu/src/surface.rs` (`--gpu` swapchain), `crates/nex-platform/src/lib.rs`, `platforms/{windows,linux}/README.md` |
 | NX-012 | P0 | Bench | Completado | `crates/nex-bench/src/lib.rs`, `infra/bench/head_to_head.py` (NEXARY AOT vs Rust vs Node vs Python, `n=30`), validado por `../benchmarks/analyze.py` |
-| NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (SQLite transaccional/migraciones) y `src/http.rs` (`LiveHttpsClient` `ureq`+`rustls` TLS 1.3 + `PolicyHttpClient`, `max_redirects=0`, cancelación, límite de bytes) |
+| NX-013 | P1 | Core | Completado | `crates/nex-core/src/storage.rs` (`InventoryStore` + `SqliteKvStore` bajo `FileGrant` para `db_put`/`db_get` en `.nex`) y `src/http.rs` (`LiveHttpsClient` `ureq`+`rustls` TLS 1.3 con tests loopback reales + `PolicyHttpClient`) |
 | NX-014 | P1 | Security | Completado | `crates/nex-shield/src/lib.rs` (manifest v1, deny-by-default, `FileGrant`/`NetworkGrant` revocables, anti path-traversal) |
 | NX-015 | P1 | Platform | Contrato + Bridge listo | `crates/nex-platform` (`LifecycleMachine`) + `platforms/android/` (bridge Kotlin/JNI sobre ABI v1; requiere dispositivo/NDK para build físico) |
 | NX-016 | P1 | UI | Completado | `SemanticsTree`, puente nativo `AccessKit 0.25` + `accesskit_winit 0.34` vivo en ventanas CPU (`desktop.rs`) y GPU (`surface.rs`), teclado `Tab`/`Shift+Tab`/`Enter`, IME UTF-8, RTL y alto contraste |

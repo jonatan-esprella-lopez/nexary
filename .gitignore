@@ -30,6 +30,8 @@
 *.db
 *.db-shm
 *.db-wal
+.nexary_data/
+**/.nexary_data/
 benchmarks_out.csv
 **/benchmarks_*.csv
 *.profraw
