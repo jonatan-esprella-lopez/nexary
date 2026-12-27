@@ -47,6 +47,7 @@ pub enum TypeId {
     ListI64,
     ListString,
     MapStringI64,
+    Bytes,
     ChannelI64,
     Struct(StructId),
     Enum(EnumId),
@@ -77,6 +78,7 @@ impl TypeId {
             TypeId::ListI64 => "Vec<i64>".to_string(),
             TypeId::ListString => "Vec<String>".to_string(),
             TypeId::MapStringI64 => "std::collections::BTreeMap<String, i64>".to_string(),
+            TypeId::Bytes => "Vec<u8>".to_string(),
             TypeId::ChannelI64 => "NexChannelI64".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
@@ -95,6 +97,7 @@ impl TypeId {
             TypeId::ListI64 => "List<i64>",
             TypeId::ListString => "List<String>",
             TypeId::MapStringI64 => "Map<String, i64>",
+            TypeId::Bytes => "Bytes",
             TypeId::ChannelI64 => "Channel<i64>",
             TypeId::Struct(_) => "struct",
             TypeId::Enum(_) => "enum",
@@ -435,6 +438,20 @@ pub enum BuiltinOp {
     ChanSend,
     ChanRecv,
     ChanClose,
+    BytesNew,
+    BytesFromStr,
+    BytesToHex,
+    BytesPush,
+    BytesGet,
+    BytesSlice,
+    BytesConcat,
+    BytesXor,
+    Sha256Hex,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1120,6 +1137,7 @@ impl<'a> SemaCtx<'a> {
             ("f64" | "Float", []) => Ok(TypeId::F64),
             ("bool" | "Bool", []) => Ok(TypeId::Bool),
             ("String", []) => Ok(TypeId::String),
+            ("Bytes", []) => Ok(TypeId::Bytes),
             ("Unit", []) => Ok(TypeId::Unit),
             ("Option", [inner]) => {
                 if self.resolve_type_ref(inner)? == TypeId::I64 {
@@ -3139,12 +3157,16 @@ impl<'a> SemaCtx<'a> {
                 let hi = self.analyze_expr(inner)?;
                 if !matches!(
                     hi.ty,
-                    TypeId::ListI64 | TypeId::ListString | TypeId::MapStringI64 | TypeId::String
+                    TypeId::ListI64
+                        | TypeId::ListString
+                        | TypeId::MapStringI64
+                        | TypeId::String
+                        | TypeId::Bytes
                 ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
-                        "len(...) requiere List, Map o String",
+                        "len(...) requiere List, Map, String o Bytes",
                     ));
                 }
                 (HirExprKind::Len(Box::new(hi)), TypeId::I64)
@@ -3635,6 +3657,7 @@ impl<'a> SemaCtx<'a> {
         })
     }
 
+    #[inline(never)]
     fn analyze_builtin_call(
         &mut self,
         callee: &str,
@@ -4332,6 +4355,232 @@ impl<'a> SemaCtx<'a> {
                         args: vec![ch],
                     },
                     TypeId::Unit,
+                ))
+            }
+            "bytes_new" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_new no espera argumentos",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesNew,
+                        args: Vec::new(),
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "bytes_from_str" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_from_str espera 1 argumento String",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "bytes_from_str requiere String",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesFromStr,
+                        args: vec![s],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "bytes_to_hex" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_to_hex espera 1 argumento Bytes",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                if b.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "bytes_to_hex requiere Bytes",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesToHex,
+                        args: vec![b],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "bytes_push" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_push espera 2 argumentos (Bytes, i64 en 0..=255)",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                let v = self.analyze_expr(&args[1])?;
+                if b.ty != TypeId::Bytes || v.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_push requiere (Bytes, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesPush,
+                        args: vec![b, v],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "bytes_get" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_get espera 2 argumentos (Bytes, i64)",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                let i = self.analyze_expr(&args[1])?;
+                if b.ty != TypeId::Bytes || i.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_get requiere (Bytes, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesGet,
+                        args: vec![b, i],
+                    },
+                    TypeId::OptionI64,
+                ))
+            }
+            "bytes_slice" => {
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_slice espera 3 argumentos (Bytes, start: i64, end: i64)",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                let start = self.analyze_expr(&args[1])?;
+                let end = self.analyze_expr(&args[2])?;
+                if b.ty != TypeId::Bytes || start.ty != TypeId::I64 || end.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_slice requiere (Bytes, i64, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesSlice,
+                        args: vec![b, start, end],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "bytes_concat" | "bytes_xor" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (Bytes, Bytes)"),
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::Bytes || b.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (Bytes, Bytes)"),
+                    ));
+                }
+                let op = if callee == "bytes_concat" {
+                    BuiltinOp::BytesConcat
+                } else {
+                    BuiltinOp::BytesXor
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![a, b],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "sha256_hex" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "sha256_hex espera 1 argumento String o Bytes",
+                    ));
+                }
+                let inp = self.analyze_expr(&args[0])?;
+                if !matches!(inp.ty, TypeId::String | TypeId::Bytes) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "sha256_hex requiere String o Bytes",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Sha256Hex,
+                        args: vec![inp],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (i64, i64)"),
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::I64 || b.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (i64, i64)"),
+                    ));
+                }
+                let op = match callee {
+                    "bit_and" => BuiltinOp::BitAnd,
+                    "bit_or" => BuiltinOp::BitOr,
+                    "bit_xor" => BuiltinOp::BitXor,
+                    "shl" => BuiltinOp::Shl,
+                    _ => BuiltinOp::Shr,
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![a, b],
+                    },
+                    TypeId::I64,
                 ))
             }
             _ => Err(Diagnostic::error(

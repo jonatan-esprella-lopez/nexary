@@ -648,4 +648,62 @@ fn broken(x: i64) -> i64
         assert!(err.contains("CONTRAEJEMPLO"));
         assert!(err.contains("broken(0)"));
     }
+
+    #[test]
+    fn four_way_checked_bitwise_parity_across_mir_cranelift_and_wasm() {
+        let src = r#"
+fn mix(x: i64) -> i64 {
+    let a = bit_xor(shl(x, 3), shr(x, 1));
+    return bit_or(bit_and(a, 65535), 7);
+}
+fn shift_var(s: i64) -> i64 {
+    return shl(-1, s);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let clif_mix = compile_unary_i64_fn(&mir, "mix").expect("clif mix");
+        let clif_sh = compile_unary_i64_fn(&mir, "shift_var").expect("clif shift");
+        let wasm = emit_wasm_bytes(&mir).expect("wasm");
+
+        for &arg in &[-1024i64, -1, 0, 1, 42, 999_999] {
+            let mir_res =
+                match eval_fn_contract_case(&mir, mir.hir.functions[0].id, &[Value::I64(arg)]) {
+                    ContractEvalOutcome::Verified(Value::I64(v)) => Outcome::Ok(v),
+                    _ => Outcome::Trap,
+                };
+            let clif_res = match clif_mix.call(arg) {
+                Ok(v) => Outcome::Ok(v),
+                Err(_) => Outcome::Trap,
+            };
+            let wasm_res = eval_wasm_unary_i64(&wasm.bytes, "mix", arg).expect("wasm mix");
+            assert_eq!(mir_res, clif_res, "MIR vs Cranelift mismatch on arg={arg}");
+            assert_eq!(mir_res, wasm_res, "MIR vs Wasm mismatch on arg={arg}");
+        }
+
+        // Shift bounds traps MUST agree across MIR, Cranelift, and Wasm!
+        for &shift in &[-1i64, 0, 1, 63, 64] {
+            let mir_res =
+                match eval_fn_contract_case(&mir, mir.hir.functions[1].id, &[Value::I64(shift)]) {
+                    ContractEvalOutcome::Verified(Value::I64(v)) => Outcome::Ok(v),
+                    _ => Outcome::Trap,
+                };
+            let clif_res = match clif_sh.call(shift) {
+                Ok(v) => Outcome::Ok(v),
+                Err(_) => Outcome::Trap,
+            };
+            let wasm_res = eval_wasm_unary_i64(&wasm.bytes, "shift_var", shift).expect("wasm sh");
+            assert_eq!(
+                mir_res, clif_res,
+                "shift MIR vs Cranelift mismatch on s={shift}"
+            );
+            assert_eq!(mir_res, wasm_res, "shift MIR vs Wasm mismatch on s={shift}");
+            if !(0..=63).contains(&shift) {
+                assert_eq!(
+                    mir_res,
+                    Outcome::Trap,
+                    "out-of-range shift {shift} must trap"
+                );
+            }
+        }
+    }
 }

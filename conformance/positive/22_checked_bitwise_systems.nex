@@ -1,0 +1,16 @@
+// Conformance 22: Checked bitwise systems operations (`MIR == rustc == Cranelift == Wasm`)
+
+fn pack_rgb(r: i64, g: i64, b: i64) -> i64 {
+    return bit_or(bit_or(shl(bit_and(r, 255), 16), shl(bit_and(g, 255), 8)), bit_and(b, 255));
+}
+
+fn unpack_green(packed: i64) -> i64 {
+    return bit_and(shr(packed, 8), 255);
+}
+
+let c = pack_rgb(18, 52, 86);
+print(c);
+print(unpack_green(c));
+print(bit_xor(240, 170));
+print(shr(-1, 1));
+print(shl(-1, 1));

@@ -19,7 +19,9 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use nex_mir::MirProgram;
-use nex_sema::{FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId};
+use nex_sema::{
+    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId,
+};
 use nex_syntax::{BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -750,6 +752,44 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let rty = clif_type(ret_ty)?;
                 Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
             }
+            HirExprKind::Builtin { op, args } => match op {
+                BuiltinOp::BitAnd => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    Ok(self.builder.ins().band(a, b))
+                }
+                BuiltinOp::BitOr => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    Ok(self.builder.ins().bor(a, b))
+                }
+                BuiltinOp::BitXor => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    Ok(self.builder.ins().bxor(a, b))
+                }
+                BuiltinOp::Shl | BuiltinOp::Shr => {
+                    let a = self.lower_expr(&args[0])?;
+                    let s = self.lower_expr(&args[1])?;
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let sixty_three = self.builder.ins().iconst(types::I64, 63);
+                    let too_low = self.builder.ins().icmp(IntCC::SignedLessThan, s, zero);
+                    let too_high =
+                        self.builder
+                            .ins()
+                            .icmp(IntCC::SignedGreaterThan, s, sixty_three);
+                    let bad = self.builder.ins().bor(too_low, too_high);
+                    self.branch_if_overflow(bad);
+                    if *op == BuiltinOp::Shl {
+                        Ok(self.builder.ins().ishl(a, s))
+                    } else {
+                        Ok(self.builder.ins().ushr(a, s))
+                    }
+                }
+                other => Err(CraneliftError::UnsupportedFeature(format!(
+                    "builtin {other:?} no soportado en backend Cranelift"
+                ))),
+            },
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "expresión {other:?} no soportada en backend Cranelift"
             ))),

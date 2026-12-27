@@ -76,6 +76,91 @@ fn enum_derives(en: &HirEnum, structs: &[HirStruct], enums: &[HirEnum]) -> &'sta
     }
 }
 
+fn program_uses_sha256(mir: &MirProgram) -> bool {
+    stmts_use_sha256(&mir.hir.main_stmts)
+        || mir.hir.functions.iter().any(|f| stmts_use_sha256(&f.body))
+        || mir
+            .hir
+            .apps
+            .iter()
+            .any(|a| a.handlers.iter().any(|h| stmts_use_sha256(&h.body)))
+        || mir.hir.tests.iter().any(|t| stmts_use_sha256(&t.body))
+}
+
+fn stmts_use_sha256(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::Let { expr, .. }
+        | HirStmtKind::Assign { expr, .. }
+        | HirStmtKind::FieldAssign { expr, .. }
+        | HirStmtKind::Print(expr)
+        | HirStmtKind::Assert(expr)
+        | HirStmtKind::Expr(expr) => expr_uses_sha256(expr),
+        HirStmtKind::AssertEq { left, right } => expr_uses_sha256(left) || expr_uses_sha256(right),
+        HirStmtKind::IndexAssign { index, expr, .. } => {
+            expr_uses_sha256(index) || expr_uses_sha256(expr)
+        }
+        HirStmtKind::If {
+            cond,
+            then_stmts,
+            else_stmts,
+        } => expr_uses_sha256(cond) || stmts_use_sha256(then_stmts) || stmts_use_sha256(else_stmts),
+        HirStmtKind::While { cond, body } => expr_uses_sha256(cond) || stmts_use_sha256(body),
+        HirStmtKind::For { iter, body, .. } => expr_uses_sha256(iter) || stmts_use_sha256(body),
+        HirStmtKind::Match { scrutinee, arms } => {
+            expr_uses_sha256(scrutinee) || arms.iter().any(|a| stmts_use_sha256(&a.body))
+        }
+        HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_sha256(body),
+        HirStmtKind::Return(Some(e)) => expr_uses_sha256(e),
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => false,
+    })
+}
+
+fn expr_uses_sha256(expr: &HirExpr) -> bool {
+    match &expr.kind {
+        HirExprKind::Builtin { op, args } => {
+            matches!(op, BuiltinOp::Sha256Hex) || args.iter().any(expr_uses_sha256)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => expr_uses_sha256(operand),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => expr_uses_sha256(left) || expr_uses_sha256(right),
+        HirExprKind::Call { args, .. } | HirExprKind::ListLit(args) => {
+            args.iter().any(expr_uses_sha256)
+        }
+        HirExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_uses_sha256(k) || expr_uses_sha256(v)),
+        HirExprKind::StructInit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_sha256(e)),
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => expr_uses_sha256(p),
+        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+            expr_uses_sha256(list) || expr_uses_sha256(body)
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => expr_uses_sha256(list) || expr_uses_sha256(init) || expr_uses_sha256(body),
+        _ => false,
+    }
+}
+
 fn program_uses_channel(mir: &MirProgram) -> bool {
     mir.hir.symbols.iter().any(|s| s.ty == TypeId::ChannelI64)
         || stmts_use_channel(&mir.hir.main_stmts)
@@ -354,6 +439,64 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
 }
 
 fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String) {
+    if program_uses_sha256(mir) {
+        out.push_str(
+            "fn nex_sha256_hex(data: &[u8]) -> String {\n\
+             \x20   const K: [u32; 64] = [\n\
+             \x20       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,\n\
+             \x20       0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,\n\
+             \x20       0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,\n\
+             \x20       0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,\n\
+             \x20       0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,\n\
+             \x20       0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,\n\
+             \x20       0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,\n\
+             \x20       0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,\n\
+             \x20   ];\n\
+             \x20   let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];\n\
+             \x20   let bit_len = (data.len() as u64).wrapping_mul(8);\n\
+             \x20   let mut msg = Vec::with_capacity(data.len() + 72);\n\
+             \x20   msg.extend_from_slice(data);\n\
+             \x20   msg.push(0x80);\n\
+             \x20   while (msg.len() % 64) != 56 { msg.push(0); }\n\
+             \x20   msg.extend_from_slice(&bit_len.to_be_bytes());\n\
+             \x20   for chunk in msg.chunks_exact(64) {\n\
+             \x20       let mut w = [0u32; 64];\n\
+             \x20       for i in 0..16 {\n\
+             \x20           w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);\n\
+             \x20       }\n\
+             \x20       for i in 16..64 {\n\
+             \x20           let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);\n\
+             \x20           let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);\n\
+             \x20           w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);\n\
+             \x20       }\n\
+             \x20       let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;\n\
+             \x20       for i in 0..64 {\n\
+             \x20           let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);\n\
+             \x20           let ch = (e & f) ^ ((!e) & g);\n\
+             \x20           let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);\n\
+             \x20           let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);\n\
+             \x20           let maj = (a & b) ^ (a & c) ^ (b & c);\n\
+             \x20           let t2 = s0.wrapping_add(maj);\n\
+             \x20           hh = g; g = f; f = e; e = d.wrapping_add(t1);\n\
+             \x20           d = c; c = b; b = a; a = t1.wrapping_add(t2);\n\
+             \x20       }\n\
+             \x20       h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);\n\
+             \x20       h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);\n\
+             \x20       h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);\n\
+             \x20       h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);\n\
+             \x20   }\n\
+             \x20   const HEX: &[u8; 16] = b\"0123456789abcdef\";\n\
+             \x20   let mut out = String::with_capacity(64);\n\
+             \x20   for word in h {\n\
+             \x20       for b in word.to_be_bytes() {\n\
+             \x20           out.push(HEX[(b >> 4) as usize] as char);\n\
+             \x20           out.push(HEX[(b & 0x0f) as usize] as char);\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   out\n\
+             }\n\n",
+        );
+    }
     if program_uses_channel(mir) {
         out.push_str(
             "#[derive(Clone)]\n\
@@ -505,6 +648,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::Struct(_) => "{val:?}",
                         _ => "{val}",
@@ -856,6 +1000,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::ListI64
         | TypeId::ListString
         | TypeId::MapStringI64
+        | TypeId::Bytes
         | TypeId::Struct(_) => {
             let e = emit_expr(expr, true, ctx);
             format!("format!(\"{{:?}}\", {e})")
@@ -1011,6 +1156,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::ListI64
                 | TypeId::ListString
                 | TypeId::MapStringI64
+                | TypeId::Bytes
                 | TypeId::Struct(_) => "{:?}",
                 _ => "{}",
             };
@@ -1215,6 +1361,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::Struct(_)
                         | TypeId::Enum(_)
@@ -1418,6 +1565,90 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 BuiltinOp::ChanClose => {
                     let ch = emit_expr(&args[0], true, ctx);
                     format!("({ch}).close()")
+                }
+                BuiltinOp::BytesNew => "Vec::<u8>::new()".to_string(),
+                BuiltinOp::BytesFromStr => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    format!("({s}).as_bytes().to_vec()")
+                }
+                BuiltinOp::BytesToHex => {
+                    let b = emit_expr(&args[0], true, ctx);
+                    format!(
+                        "{{ const __HEX: &[u8; 16] = b\"0123456789abcdef\"; let __src = {b}; let __bs: &[u8] = __src.as_slice(); let mut __out = String::with_capacity(__bs.len() * 2); for &__x in __bs {{ __out.push(__HEX[(__x >> 4) as usize] as char); __out.push(__HEX[(__x & 0x0f) as usize] as char); }} __out }}"
+                    )
+                }
+                BuiltinOp::BytesPush => {
+                    let b = emit_expr(&args[0], true, ctx);
+                    let v = emit_expr(&args[1], false, ctx);
+                    format!(
+                        "{{ let mut __bs = ({b}).to_vec(); let __byte = u8::try_from({v}).expect(\"byte out of range 0..=255\"); __bs.push(__byte); __bs }}"
+                    )
+                }
+                BuiltinOp::BytesGet => {
+                    let b = emit_expr(&args[0], true, ctx);
+                    let i = emit_expr(&args[1], false, ctx);
+                    format!(
+                        "usize::try_from({i}).ok().and_then(|__u| ({b}).get(__u).copied()).map(i64::from)"
+                    )
+                }
+                BuiltinOp::BytesSlice => {
+                    let b = emit_expr(&args[0], true, ctx);
+                    let s = emit_expr(&args[1], false, ctx);
+                    let e = emit_expr(&args[2], false, ctx);
+                    format!(
+                        "{{ let __src = {b}; let __bs: &[u8] = __src.as_slice(); let __s = usize::try_from({s}).expect(\"bytes_slice start\"); let __e = usize::try_from({e}).expect(\"bytes_slice end\"); assert!(__s <= __e && __e <= __bs.len(), \"bytes_slice bounds\"); __bs[__s..__e].to_vec() }}"
+                    )
+                }
+                BuiltinOp::BytesConcat => {
+                    let a = emit_expr(&args[0], true, ctx);
+                    let b = emit_expr(&args[1], true, ctx);
+                    format!(
+                        "{{ let mut __out = ({a}).to_vec(); __out.extend_from_slice(({b}).as_slice()); __out }}"
+                    )
+                }
+                BuiltinOp::BytesXor => {
+                    let a = emit_expr(&args[0], true, ctx);
+                    let b = emit_expr(&args[1], true, ctx);
+                    format!(
+                        "{{ let __sa = {a}; let __sb = {b}; let __a: &[u8] = __sa.as_slice(); let __b: &[u8] = __sb.as_slice(); assert_eq!(__a.len(), __b.len(), \"bytes_xor length mismatch\"); __a.iter().zip(__b.iter()).map(|(__x, __y)| __x ^ __y).collect::<Vec<u8>>() }}"
+                    )
+                }
+                BuiltinOp::Sha256Hex => {
+                    let inp = emit_expr(&args[0], true, ctx);
+                    if args[0].ty == TypeId::String {
+                        format!("nex_sha256_hex(({inp}).as_bytes())")
+                    } else {
+                        format!("nex_sha256_hex(({inp}).as_slice())")
+                    }
+                }
+                BuiltinOp::BitAnd => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let b = emit_expr(&args[1], false, ctx);
+                    format!("(({a}) & ({b}))")
+                }
+                BuiltinOp::BitOr => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let b = emit_expr(&args[1], false, ctx);
+                    format!("(({a}) | ({b}))")
+                }
+                BuiltinOp::BitXor => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let b = emit_expr(&args[1], false, ctx);
+                    format!("(({a}) ^ ({b}))")
+                }
+                BuiltinOp::Shl => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let s = emit_expr(&args[1], false, ctx);
+                    format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) << (__s as u32)) as i64 }}"
+                    )
+                }
+                BuiltinOp::Shr => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let s = emit_expr(&args[1], false, ctx);
+                    format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
+                    )
                 }
             }
         }

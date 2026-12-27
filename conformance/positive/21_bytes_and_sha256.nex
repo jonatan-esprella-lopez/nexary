@@ -1,0 +1,23 @@
+// Conformance 21: Safe systems `Bytes` buffer + pure-Rust FIPS 180-4 SHA-256 (`MIR == rustc`)
+
+let empty: Bytes = bytes_new();
+print(len(empty));
+print(sha256_hex(""));
+print(sha256_hex(empty));
+
+let abc: Bytes = bytes_from_str("abc");
+print(len(abc));
+print(bytes_to_hex(abc));
+print(sha256_hex("abc"));
+print(sha256_hex(abc));
+
+let b1 = bytes_push(bytes_push(empty, 65), 66);
+let b2 = bytes_push(bytes_push(bytes_new(), 255), 15);
+let xored = bytes_xor(b1, b2);
+print(bytes_to_hex(xored));
+
+let combined = bytes_concat(b1, abc);
+print(len(combined));
+print(bytes_to_hex(bytes_slice(combined, 1, 4)));
+print(bytes_get(combined, 0));
+print(bytes_get(combined, 99));

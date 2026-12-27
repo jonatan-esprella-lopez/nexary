@@ -1,0 +1,2 @@
+// Expected: NX300
+print(shl(1, 64));

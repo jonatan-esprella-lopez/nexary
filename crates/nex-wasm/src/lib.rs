@@ -463,6 +463,43 @@ impl<'a> FnEmitter<'a> {
                         .push(if *op == BuiltinOp::Min { 0x53 } else { 0x55 }); // lt_s / gt_s
                     self.code.push(0x1B); // select
                 }
+                (BuiltinOp::BitAnd, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x83); // i64.and
+                }
+                (BuiltinOp::BitOr, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x84); // i64.or
+                }
+                (BuiltinOp::BitXor, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x85); // i64.xor
+                }
+                (BuiltinOp::Shl | BuiltinOp::Shr, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(self.tmp_i64_b);
+                    self.emit_local_set(self.tmp_i64_a);
+                    // Guard: shift < 0 || shift > 63 -> unreachable
+                    self.emit_local_get(self.tmp_i64_b);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(self.tmp_i64_b);
+                    self.emit_i64_const(63);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(self.tmp_i64_a);
+                    self.emit_local_get(self.tmp_i64_b);
+                    self.code
+                        .push(if *op == BuiltinOp::Shl { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                }
                 _ => {
                     return Err(WasmError::Unsupported(format!(
                         "builtin {:?} aún no soportado en nex-wasm",
