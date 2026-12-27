@@ -6,7 +6,7 @@
 //! 3. Invariante anti path-traversal sobre rutas hostiles.
 //! 4. Fuzz determinista de 500 entradas adversarias sobre `nex-syntax` sin panics.
 
-use nex_cranelift::{compile_unary_i64_fn, CraneliftError};
+use nex_cranelift::{compile_unary_f64_fn, compile_unary_i64_fn, CraneliftError};
 use nex_mir::{evaluate, lower_and_check_with_fuel};
 use nex_sema::{analyze, analyze_with_policy};
 use nex_shield::{AppManifest, CapabilityBroker};
@@ -17,6 +17,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyReport {
     pub three_way_programs_checked: usize,
+    pub three_way_f64_programs_checked: usize,
     pub capability_matrix_checked: usize,
     pub path_traversal_cases_blocked: usize,
     pub parser_fuzz_cases_survived: usize,
@@ -119,6 +120,65 @@ pub fn verify_three_way_differential(count: usize) -> Result<usize, String> {
         if out_unopt != out_opt || out_opt != out_clif {
             return Err(format!(
                 "3-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}"
+            ));
+        }
+    }
+    Ok(count)
+}
+
+fn gen_f64_expr(rng: &mut Lcg, depth: usize) -> String {
+    if depth == 0 || rng.next().is_multiple_of(4) {
+        let atoms = ["x", "0.5", "1.25", "2.0", "3.5", "4.0", "-1.5", "8.0"];
+        return (*rng.choose(&atoms)).to_string();
+    }
+    match rng.next() % 5 {
+        0 => format!("(-({}))", gen_f64_expr(rng, depth - 1)),
+        _ => {
+            let ops = ["+", "-", "*", "/"];
+            let op = *rng.choose(&ops);
+            format!(
+                "({} {} {})",
+                gen_f64_expr(rng, depth - 1),
+                op,
+                gen_f64_expr(rng, depth - 1)
+            )
+        }
+    }
+}
+
+/// Runs 3-way IEEE-754 `f64` differential testing (`MIR fuel=0` == `MIR fuel=256` == `Cranelift native SSE2/AVX`).
+pub fn verify_three_way_f64_differential(count: usize) -> Result<usize, String> {
+    let mut rng = Lcg(0xF640_1EEE_7540_0001);
+    let test_inputs = [-3.5_f64, -1.0, 0.25, 1.5, 4.25, 10.0];
+
+    for idx in 0..count {
+        let expr = gen_f64_expr(&mut rng, 3);
+        let arg = *rng.choose(&test_inputs);
+        let arg_lit = format!("{arg:.2}");
+        let src = format!(
+            "fn fkernel(x: f64) -> f64 {{\n    let y = {expr};\n    return y;\n}}\nprint(fkernel({arg_lit}));\n"
+        );
+
+        let ast = parse(&src).map_err(|d| format!("f64 case {idx} parse failed: {d}"))?;
+        let hir = analyze(&ast).map_err(|d| format!("f64 case {idx} sema failed: {d}"))?;
+        let mir_unopt =
+            lower_and_check_with_fuel(&hir, 0).map_err(|d| format!("f64 case {idx} mir0: {d}"))?;
+        let mir_opt = lower_and_check_with_fuel(&hir, 256)
+            .map_err(|d| format!("f64 case {idx} mir256: {d}"))?;
+
+        let out_unopt = evaluate(&mir_unopt).map_err(|d| format!("f64 case {idx} eval0: {d}"))?;
+        let out_opt = evaluate(&mir_opt).map_err(|d| format!("f64 case {idx} eval256: {d}"))?;
+
+        let clif = compile_unary_f64_fn(&mir_opt, "fkernel")
+            .map_err(|e| format!("f64 case {idx} cranelift compile failed: {e}"))?;
+        let out_clif = clif
+            .call(arg)
+            .map_err(|e| format!("f64 case {idx} cranelift exec failed: {e}"))?;
+        let clif_str = out_clif.to_string();
+
+        if out_unopt != out_opt || out_opt[0] != clif_str {
+            return Err(format!(
+                "f64 3-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={clif_str}"
             ));
         }
     }
@@ -300,11 +360,13 @@ pub fn verify_parser_fuzz_no_panic(cases: usize) -> usize {
 
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
+    let three_way_f64 = verify_three_way_f64_differential(50)?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
     let fuzz = verify_parser_fuzz_no_panic(500);
     Ok(VerifyReport {
         three_way_programs_checked: three_way,
+        three_way_f64_programs_checked: three_way_f64,
         capability_matrix_checked: cap_matrix,
         path_traversal_cases_blocked: traversal,
         parser_fuzz_cases_survived: fuzz,
@@ -321,6 +383,7 @@ mod tests {
         let rep = run_all_invariants().expect("invariants must hold");
         assert!(rep.all_invariants_hold);
         assert_eq!(rep.three_way_programs_checked, 200);
+        assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
