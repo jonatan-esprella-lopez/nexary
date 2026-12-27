@@ -1,0 +1,8 @@
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0)
+{
+    return balance - amount;
+}
+
+print(withdraw(100, 150));

@@ -2000,10 +2000,47 @@ impl<'a> Runtime<'a> {
                     let val = self.eval_expr(arg_expr, env)?;
                     fn_env.insert(*param_id, val);
                 }
+                for req in &func.requires {
+                    let Value::Bool(ok) = self.eval_expr(req, &mut fn_env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            req.span,
+                            "contrato requires no booleano",
+                        ));
+                    };
+                    if !ok {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            req.span,
+                            format!("violación de precondición 'requires' en '{}'", func.name),
+                        ));
+                    }
+                }
                 let ret = match self.exec_stmts(&func.body, &mut fn_env)? {
                     ExecFlow::Return(v) => v,
                     _ => Value::Unit,
                 };
+                if !func.ensures.is_empty() {
+                    if let Some(rsid) = func.result_symbol {
+                        fn_env.insert(rsid, ret.clone());
+                    }
+                    for ens in &func.ensures {
+                        let Value::Bool(ok) = self.eval_expr(ens, &mut fn_env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                ens.span,
+                                "contrato ensures no booleano",
+                            ));
+                        };
+                        if !ok {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                ens.span,
+                                format!("violación de postcondición 'ensures' en '{}'", func.name),
+                            ));
+                        }
+                    }
+                }
                 Ok(ret)
             }
         }

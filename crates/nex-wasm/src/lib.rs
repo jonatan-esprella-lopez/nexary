@@ -147,6 +147,8 @@ struct FnEmitter<'a> {
     tmp_i64_a: u32,
     tmp_i64_b: u32,
     tmp_i64_r: u32,
+    ensures: &'a [HirExpr],
+    result_local: Option<u32>,
     code: Vec<u8>,
     control_depth: u32,
     loop_stack: Vec<(u32, u32)>,
@@ -265,6 +267,22 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::Return(opt) => {
                     if let Some(e) = opt {
                         self.emit_expr(e)?;
+                    }
+                    if !self.ensures.is_empty() {
+                        if let Some(rloc) = self.result_local {
+                            self.emit_local_set(rloc);
+                        }
+                        for ens in self.ensures {
+                            self.emit_expr(ens)?;
+                            self.code.push(0x45); // i32.eqz
+                            self.code.push(0x04); // if
+                            self.code.push(WASM_EMPTY);
+                            self.code.push(0x00); // unreachable
+                            self.code.push(0x0B); // end
+                        }
+                        if let Some(rloc) = self.result_local {
+                            self.emit_local_get(rloc);
+                        }
                     }
                     self.code.push(0x0F); // return
                 }
@@ -633,19 +651,41 @@ fn compile_fn_body(func: &HirFn, fn_indices: &HashMap<FnId, u32>) -> Result<Vec<
         locals.insert(*sid, i as u32);
     }
     let param_count = func.params.len() as u32;
+    let mut extra_locals = vec![WASM_I64, WASM_I64, WASM_I64];
+    let mut result_local = None;
+    if !func.ensures.is_empty() {
+        if let Some(rsid) = func.result_symbol {
+            if let Some(wt) = wasm_val_type(func.return_type)? {
+                let idx = param_count + extra_locals.len() as u32;
+                extra_locals.push(wt);
+                locals.insert(rsid, idx);
+                result_local = Some(idx);
+            }
+        }
+    }
     let mut emitter = FnEmitter {
         fn_indices,
         locals,
-        extra_locals: vec![WASM_I64, WASM_I64, WASM_I64],
+        extra_locals,
         param_count,
         tmp_i64_a: param_count,
         tmp_i64_b: param_count + 1,
         tmp_i64_r: param_count + 2,
+        ensures: &func.ensures,
+        result_local,
         code: Vec::new(),
         control_depth: 0,
         loop_stack: Vec::new(),
     };
     emitter.collect_locals(&func.body)?;
+    for req in &func.requires {
+        emitter.emit_expr(req)?;
+        emitter.code.push(0x45); // i32.eqz
+        emitter.code.push(0x04); // if
+        emitter.code.push(WASM_EMPTY);
+        emitter.code.push(0x00); // unreachable
+        emitter.code.push(0x0B); // end
+    }
     emitter.emit_stmts(&func.body)?;
     if func.return_type != TypeId::Unit {
         // Explicit trap if control ever falls off non-Unit function (sema guarantees return)
@@ -817,6 +857,51 @@ fn scale_f64(x: f64, k: f64) -> f64 {
                 .expect("scale min")
                 .to_bits(),
             1.5_f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn wasm_enforces_requires_and_ensures_contracts() {
+        let src = r#"
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn buggy_post(x: i64) -> i64
+    ensures(result > x)
+{
+    return x;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let withdraw = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "withdraw")
+            .expect("withdraw");
+        assert_eq!(withdraw.call(&mut store, (500, 125)).expect("valid"), 375);
+        assert!(
+            withdraw.call(&mut store, (100, 150)).is_err(),
+            "requires violation must trap in Wasm"
+        );
+
+        let buggy = instance
+            .get_typed_func::<i64, i64>(&store, "buggy_post")
+            .expect("buggy_post");
+        assert!(
+            buggy.call(&mut store, 10).is_err(),
+            "ensures violation must trap in Wasm"
         );
     }
 }

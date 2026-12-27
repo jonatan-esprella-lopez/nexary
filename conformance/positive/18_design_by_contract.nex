@@ -1,0 +1,25 @@
+// Conformance 18: Design-by-Contract (`requires` & `ensures`) verified identically in MIR, rustc, and Wasm
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn clamp_percent(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+print(withdraw(500, 125));
+print(withdraw(100, 100));
+print(clamp_percent(-15));
+print(clamp_percent(42));
+print(clamp_percent(999));

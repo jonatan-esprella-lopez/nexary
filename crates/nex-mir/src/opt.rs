@@ -22,6 +22,12 @@ pub fn optimize_hir(hir: &mut HirProgram, fuel: usize) -> OptStats {
         fuel,
     };
     for f in &mut hir.functions {
+        for req in &mut f.requires {
+            ctx.opt_expr(req);
+        }
+        for ens in &mut f.ensures {
+            ctx.opt_expr(ens);
+        }
         ctx.opt_stmts(&mut f.body);
     }
     for t in &mut hir.tests {

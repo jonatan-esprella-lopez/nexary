@@ -181,6 +181,8 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub return_type: Option<TypeRef>,
     pub effects: Vec<String>,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
     pub body: Block,
     pub span: Span,
 }

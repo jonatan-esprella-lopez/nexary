@@ -107,6 +107,16 @@ pub fn format_program(prog: &Program) -> String {
             if !m.effects.is_empty() {
                 out.push_str(&format!(" effects({})", m.effects.join(", ")));
             }
+            for req in &m.requires {
+                out.push_str(" requires(");
+                format_expr(req, &mut out);
+                out.push(')');
+            }
+            for ens in &m.ensures {
+                out.push_str(" ensures(");
+                format_expr(ens, &mut out);
+                out.push(')');
+            }
             out.push_str(" {\n");
             for stmt in &m.body.statements {
                 format_stmt(stmt, 2, &mut out);
@@ -287,6 +297,16 @@ fn format_fn(func: &FnDecl, out: &mut String) {
     }
     if !func.effects.is_empty() {
         out.push_str(&format!(" effects({})", func.effects.join(", ")));
+    }
+    for req in &func.requires {
+        out.push_str(" requires(");
+        format_expr(req, out);
+        out.push(')');
+    }
+    for ens in &func.ensures {
+        out.push_str(" ensures(");
+        format_expr(ens, out);
+        out.push(')');
     }
     out.push_str(" {\n");
     for stmt in &func.body.statements {

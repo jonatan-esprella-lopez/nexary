@@ -3,6 +3,7 @@
 //! `nexary` CLI (`docs/03_herramientas_producto.md`, NX-007).
 //! Exit codes: 0 = ok, 1 = user/validation error, 2 = internal error.
 
+mod compliance;
 mod repl;
 
 use nex_arena::{run_e04_experiment, E04Report};
@@ -71,6 +72,7 @@ fn main() -> ExitCode {
         "doctor" => cmd_doctor(json_mode),
         "bench" => cmd_bench(rest, json_mode),
         "audit" => cmd_audit(rest, json_mode),
+        "compliance" => cmd_compliance(rest, json_mode),
         "verify" => cmd_verify(rest, json_mode),
         "package" => cmd_package(rest, json_mode),
         "ui-ir" => cmd_ui_ir(rest, json_mode),
@@ -106,6 +108,7 @@ fn print_help() {
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
+           nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
            nexary verify [--conformance dir] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
@@ -2282,5 +2285,52 @@ fn cmd_repl(args: &[String], json_mode: bool) -> u8 {
                 2
             }
         }
+    }
+}
+
+fn cmd_compliance(args: &[String], json_mode: bool) -> u8 {
+    let ws = flag_value(args, "--workspace")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let manifest = flag_value(args, "--manifest").map(PathBuf::from);
+    let report = compliance::evaluate_workspace_compliance(&ws, manifest.as_deref());
+
+    if let Some(out_path) = flag_value(args, "--out").or_else(|| flag_value(args, "-o")) {
+        if let Some(parent) = Path::new(out_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        match serde_json::to_string_pretty(&report) {
+            Ok(serialized) => {
+                if let Err(e) = fs::write(out_path, serialized) {
+                    emit_err("compliance", json_mode, vec![], e.to_string());
+                    return 2;
+                }
+            }
+            Err(e) => {
+                emit_err("compliance", json_mode, vec![], e.to_string());
+                return 2;
+            }
+        }
+    }
+
+    let human = format!(
+        "NEXARY Compliance Report: {} verified, {} partial (external/hardware/HSM), {} failed | Safe crates: {}/{} (TCB={:?})",
+        report.summary_verified,
+        report.summary_partial,
+        report.summary_failed,
+        report.memory_safety.safe_forbid_unsafe_crates,
+        report.memory_safety.total_crates,
+        report.memory_safety.audited_tcb_crates
+    );
+
+    if report.summary_failed == 0 {
+        emit_ok("compliance", json_mode, report, &human);
+        0
+    } else {
+        emit_err("compliance", json_mode, vec![], human);
+        1
     }
 }

@@ -528,8 +528,42 @@ fn emit_fn(func: &HirFn, ctx: &EmitCtx, out: &mut String) {
         out.push_str(&format!(" -> {}", func.return_type.rust_name()));
     }
     out.push_str(" {\n");
-    for stmt in &func.body {
-        emit_stmt(stmt, 1, ctx, out);
+    for req in &func.requires {
+        let e = emit_expr(req, false, ctx);
+        out.push_str(&format!(
+            "    assert!({e}, \"violación de contrato requires en {}\");\n",
+            func.name
+        ));
+    }
+    if func.ensures.is_empty() {
+        for stmt in &func.body {
+            emit_stmt(stmt, 1, ctx, out);
+        }
+    } else {
+        let ret_sig = if func.return_type == TypeId::Unit {
+            String::new()
+        } else {
+            format!(" -> {}", func.return_type.rust_name())
+        };
+        let res_var = match func.result_symbol {
+            Some(sid) => format!("v{}", sid.0),
+            None => "__nex_contract_result".to_string(),
+        };
+        out.push_str(&format!("    let {res_var} = (||{ret_sig} {{\n"));
+        for stmt in &func.body {
+            emit_stmt(stmt, 2, ctx, out);
+        }
+        out.push_str("    })();\n");
+        for ens in &func.ensures {
+            let e = emit_expr(ens, false, ctx);
+            out.push_str(&format!(
+                "    assert!({e}, \"violación de contrato ensures en {}\");\n",
+                func.name
+            ));
+        }
+        if func.return_type != TypeId::Unit {
+            out.push_str(&format!("    {res_var}\n"));
+        }
     }
     out.push_str("}\n");
 }

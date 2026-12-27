@@ -755,6 +755,28 @@ impl Parser {
             self.expect(TokenKind::RParen, "')'")?;
         }
 
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            match &self.peek().kind {
+                TokenKind::Ident(kw_name) if kw_name == "requires" => {
+                    self.bump();
+                    self.expect(TokenKind::LParen, "'('")?;
+                    let cond = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::RParen, "')'")?;
+                    requires.push(cond);
+                }
+                TokenKind::Ident(kw_name) if kw_name == "ensures" => {
+                    self.bump();
+                    self.expect(TokenKind::LParen, "'('")?;
+                    let cond = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::RParen, "')'")?;
+                    ensures.push(cond);
+                }
+                _ => break,
+            }
+        }
+
         let body = self.parse_block(depth + 1)?;
         let span = kw.span.merge(body.span);
         Ok(FnDecl {
@@ -763,6 +785,8 @@ impl Parser {
             params,
             return_type,
             effects,
+            requires,
+            ensures,
             body,
             span,
         })

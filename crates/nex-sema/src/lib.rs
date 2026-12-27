@@ -308,6 +308,9 @@ pub struct HirFn {
     pub params: Vec<(SymbolId, TypeId)>,
     pub return_type: TypeId,
     pub effects: EffectSet,
+    pub requires: Vec<HirExpr>,
+    pub ensures: Vec<HirExpr>,
+    pub result_symbol: Option<SymbolId>,
     pub body: Vec<HirStmt>,
     pub span: Span,
 }
@@ -1389,6 +1392,108 @@ impl<'a> SemaCtx<'a> {
             params.push((sid, pty));
         }
 
+        let mut requires = Vec::with_capacity(f.requires.len());
+        for req in &f.requires {
+            let hr = match self.analyze_expr(req) {
+                Ok(e) => e,
+                Err(d) => {
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(d);
+                }
+            };
+            if let Some(impure) = self.find_impure_effect(&hr) {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX500",
+                    req.span,
+                    format!(
+                        "contrato 'requires' debe ser puro (efecto '{}' no permitido)",
+                        impure.as_str()
+                    ),
+                ));
+            }
+            if hr.ty != TypeId::Bool {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    req.span,
+                    format!(
+                        "contrato 'requires' debe ser bool (recibido '{}')",
+                        hr.ty.display_name()
+                    ),
+                ));
+            }
+            if matches!(hr.kind, HirExprKind::BoolLit(false)) {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    req.span,
+                    format!("precondición 'requires' insatisfacible (siempre falsa) en '{display_name}'"),
+                ));
+            }
+            requires.push(hr);
+        }
+
+        let mut ensures = Vec::with_capacity(f.ensures.len());
+        let mut result_symbol = None;
+        if !f.ensures.is_empty() {
+            self.push_scope();
+            if sig.return_type != TypeId::Unit {
+                match self.define_symbol("result".to_string(), sig.return_type, false, f.span) {
+                    Ok(rsid) => result_symbol = Some(rsid),
+                    Err(d) => {
+                        self.pop_scope();
+                        self.current_return_type = saved_ret;
+                        self.pop_scope();
+                        return Err(d);
+                    }
+                }
+            }
+            for ens in &f.ensures {
+                let he = match self.analyze_expr(ens) {
+                    Ok(e) => e,
+                    Err(d) => {
+                        self.pop_scope();
+                        self.current_return_type = saved_ret;
+                        self.pop_scope();
+                        return Err(d);
+                    }
+                };
+                if let Some(impure) = self.find_impure_effect(&he) {
+                    self.pop_scope();
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        ens.span,
+                        format!(
+                            "contrato 'ensures' debe ser puro (efecto '{}' no permitido)",
+                            impure.as_str()
+                        ),
+                    ));
+                }
+                if he.ty != TypeId::Bool {
+                    self.pop_scope();
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ens.span,
+                        format!(
+                            "contrato 'ensures' debe ser bool (recibido '{}')",
+                            he.ty.display_name()
+                        ),
+                    ));
+                }
+                ensures.push(he);
+            }
+            self.pop_scope();
+        }
+
         let mut body = Vec::with_capacity(f.body.statements.len());
         for stmt in &f.body.statements {
             match self.analyze_stmt(stmt, Some(sig.return_type)) {
@@ -1422,6 +1527,9 @@ impl<'a> SemaCtx<'a> {
             params,
             return_type: sig.return_type,
             effects: sig.effects,
+            requires,
+            ensures,
+            result_symbol,
             body,
             span: f.span,
         })
