@@ -1205,6 +1205,7 @@ dependencies = [
  "nex-sema",
  "nex-shield",
  "nex-syntax",
+ "nex-ui",
  "nex-ui-ir",
  "serde",
  "serde_json",

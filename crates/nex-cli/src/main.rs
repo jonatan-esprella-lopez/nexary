@@ -7,6 +7,7 @@ use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::emit_rust;
 use nex_cranelift::{compile_unary_i64_fn, E11BackendReport};
+use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{eval_pure_string, evaluate, lower_and_check, MirProgram};
 use nex_platform::TargetOs;
@@ -14,8 +15,10 @@ use nex_query::{run_e10_scaling, E10ScalingReport};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
 use nex_syntax::{format_program, parse, Diagnostic};
+use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,6 +60,7 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(rest, json_mode),
         "package" => cmd_package(rest, json_mode),
         "ui-ir" => cmd_ui_ir(rest, json_mode),
+        "preview" => cmd_preview(rest, json_mode),
         "experiments" => cmd_experiments(json_mode),
         _ => {
             emit_err(
@@ -89,6 +93,7 @@ fn print_help() {
            nexary verify [--conformance dir] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
+           nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--json]\n\
            nexary experiments [--json]\n"
     );
 }
@@ -1329,4 +1334,249 @@ print(sum_squares(1000));
         "Experimentos E04/E07/E10/E11 completados (usa --json para métricas crudas)",
     );
     0
+}
+
+struct NexPreviewApp {
+    title: String,
+    base_children: Vec<UiNode>,
+    inputs: HashMap<String, String>,
+    action_log: Vec<String>,
+}
+
+impl CanvasApp for NexPreviewApp {
+    fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn view(&self) -> UiNode {
+        let mut children = Vec::with_capacity(self.base_children.len() + 1);
+        for node in &self.base_children {
+            let updated = match &node.kind {
+                UiNodeKind::TextInput {
+                    label,
+                    placeholder,
+                    input_id,
+                    ..
+                } => UiNode {
+                    key: node.key.clone(),
+                    kind: UiNodeKind::TextInput {
+                        label: label.clone(),
+                        value: self.inputs.get(input_id).cloned().unwrap_or_default(),
+                        placeholder: placeholder.clone(),
+                        input_id: input_id.clone(),
+                    },
+                },
+                _ => node.clone(),
+            };
+            children.push(updated);
+        }
+        let status_text = if self.action_log.is_empty() {
+            "NEXARY PREVIEW | TAB=FOCO | ENTER=ACCION".to_string()
+        } else {
+            format!(
+                "ACCIONES ({}): {}",
+                self.action_log.len(),
+                self.action_log.last().map(String::as_str).unwrap_or("")
+            )
+        };
+        children.push(UiNode {
+            key: "_preview_status".to_string(),
+            kind: UiNodeKind::Text {
+                text: status_text,
+                muted: true,
+            },
+        });
+        UiNode {
+            key: self.title.clone(),
+            kind: UiNodeKind::Column {
+                gap: 10.0,
+                padding: 16.0,
+                children,
+            },
+        }
+    }
+
+    fn on_action(&mut self, action_id: &str) {
+        self.action_log.push(action_id.to_string());
+    }
+
+    fn on_text_input(&mut self, input_id: &str, text: &str) {
+        let entry = self.inputs.entry(input_id.to_string()).or_default();
+        if text == "\x08" {
+            entry.pop();
+        } else {
+            entry.push_str(text);
+        }
+    }
+
+    fn on_scroll(&mut self, _delta_y: f32) {}
+}
+
+fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "preview",
+            json_mode,
+            vec![],
+            "especifica archivo .nex".to_string(),
+        );
+        return 1;
+    };
+    let headless = args.iter().any(|a| a == "--headless");
+    let use_gpu = args.iter().any(|a| a == "--gpu");
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("preview", json_mode, vec![], e);
+            return 1;
+        }
+    };
+    let mir = match compile_file(Path::new(file), &policy) {
+        Ok(m) => m,
+        Err((diags, msg)) => {
+            emit_err("preview", json_mode, diags, msg);
+            return 1;
+        }
+    };
+    let Some(first_view) = mir.hir.views.first() else {
+        emit_err(
+            "preview",
+            json_mode,
+            vec![],
+            "el archivo no declara ningún bloque 'view'".to_string(),
+        );
+        return 1;
+    };
+
+    let mut base_children = Vec::new();
+    for (idx, item) in first_view.items.iter().enumerate() {
+        let key = format!("{}_{idx}", first_view.name);
+        let node = match item {
+            HirViewItem::Heading(e) => match eval_pure_string(&mir, e) {
+                Ok(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Heading { text },
+                },
+                Err(d) => {
+                    emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                    return 1;
+                }
+            },
+            HirViewItem::Text(e) => match eval_pure_string(&mir, e) {
+                Ok(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Text { text, muted: false },
+                },
+                Err(d) => {
+                    emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                    return 1;
+                }
+            },
+            HirViewItem::Button { label, action_id } => {
+                let (Ok(l), Ok(a)) = (
+                    eval_pure_string(&mir, label),
+                    eval_pure_string(&mir, action_id),
+                ) else {
+                    emit_err(
+                        "preview",
+                        json_mode,
+                        vec![],
+                        "error evaluando botón".to_string(),
+                    );
+                    return 1;
+                };
+                UiNode {
+                    key,
+                    kind: UiNodeKind::Button {
+                        label: l,
+                        action_id: a,
+                        enabled: true,
+                    },
+                }
+            }
+            HirViewItem::Input {
+                label,
+                placeholder,
+                input_id,
+            } => {
+                let (Ok(l), Ok(p), Ok(id)) = (
+                    eval_pure_string(&mir, label),
+                    eval_pure_string(&mir, placeholder),
+                    eval_pure_string(&mir, input_id),
+                ) else {
+                    emit_err(
+                        "preview",
+                        json_mode,
+                        vec![],
+                        "error evaluando input".to_string(),
+                    );
+                    return 1;
+                };
+                UiNode {
+                    key,
+                    kind: UiNodeKind::TextInput {
+                        label: l,
+                        value: String::new(),
+                        placeholder: p,
+                        input_id: id,
+                    },
+                }
+            }
+        };
+        base_children.push(node);
+    }
+
+    let app = NexPreviewApp {
+        title: format!("NEXARY Preview — {}", first_view.name),
+        base_children,
+        inputs: HashMap::new(),
+        action_log: Vec::new(),
+    };
+
+    if headless {
+        let mut session = HeadlessSession::new(app, 640, 420);
+        session.focus_next();
+        session.activate_focused();
+        session.focus_next();
+        session.type_text("nexary");
+
+        let gpu_draw_calls = if use_gpu {
+            render_display_list_offscreen(&session.last_scene, 640, 420)
+                .ok()
+                .map(|(_, st)| st.draw_calls)
+        } else {
+            None
+        };
+
+        #[derive(Serialize)]
+        struct PreviewReport {
+            view_name: String,
+            actions_triggered: Vec<String>,
+            inputs_captured: HashMap<String, String>,
+            semantic_nodes: usize,
+            gpu_draw_calls: Option<usize>,
+        }
+        let report = PreviewReport {
+            view_name: first_view.name.clone(),
+            actions_triggered: session.app.action_log.clone(),
+            inputs_captured: session.app.inputs.clone(),
+            semantic_nodes: session.semantics().nodes.len(),
+            gpu_draw_calls,
+        };
+        emit_ok(
+            "preview",
+            json_mode,
+            report,
+            &format!("Preview headless OK para vista '{}'", first_view.name),
+        );
+        0
+    } else {
+        match run_desktop_window(app, 760, 520) {
+            Ok(()) => 0,
+            Err(e) => {
+                emit_err("preview", json_mode, vec![], e);
+                2
+            }
+        }
+    }
 }
