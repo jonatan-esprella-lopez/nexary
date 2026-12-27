@@ -239,43 +239,8 @@ pub fn emit_rust_app(mir: &MirProgram) -> Result<String, String> {
 
     out.push_str("    fn view(&self) -> UiNode {\n");
     out.push_str("        let mut children = Vec::new();\n");
-    for (idx, item) in app.view_items.iter().enumerate() {
-        match item {
-            HirViewItem::Heading(e) => {
-                let rendered = emit_display_string(e, &ctx);
-                out.push_str(&format!(
-                    "        children.push(UiNode::heading(\"h_{idx}\", {rendered}));\n"
-                ));
-            }
-            HirViewItem::Text(e) => {
-                let rendered = emit_display_string(e, &ctx);
-                out.push_str(&format!(
-                    "        children.push(UiNode::text(\"t_{idx}\", {rendered}));\n"
-                ));
-            }
-            HirViewItem::Button { label, action_id } => {
-                let lbl = emit_display_string(label, &ctx);
-                let act = emit_display_string(action_id, &ctx);
-                out.push_str(&format!(
-                    "        children.push(UiNode::button(\"btn_{idx}\", {lbl}, {act}));\n"
-                ));
-            }
-            HirViewItem::Input {
-                label,
-                placeholder,
-                input_id,
-            } => {
-                let lbl = emit_display_string(label, &ctx);
-                let ph = emit_display_string(placeholder, &ctx);
-                let id = emit_display_string(input_id, &ctx);
-                out.push_str(&format!(
-                    "        let inp_id_{idx} = {id};\n\
-                     \x20       let inp_val_{idx} = self.inputs.get(&inp_id_{idx}).cloned().unwrap_or_default();\n\
-                     \x20       children.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
-                ));
-            }
-        }
-    }
+    let mut counter = 0usize;
+    emit_app_view_items(&app.view_items, 2, &mut counter, &ctx, &mut out);
     out.push_str("        UiNode::column(\"root\", children)\n");
     out.push_str("    }\n\n");
 
@@ -314,6 +279,71 @@ pub fn emit_rust_app(mir: &MirProgram) -> Result<String, String> {
     out.push_str("}\n");
 
     Ok(out)
+}
+
+fn emit_app_view_items(
+    items: &[HirViewItem],
+    indent: usize,
+    counter: &mut usize,
+    ctx: &EmitCtx,
+    out: &mut String,
+) {
+    let pad = "    ".repeat(indent);
+    for item in items {
+        let idx = *counter;
+        *counter += 1;
+        match item {
+            HirViewItem::Heading(e) => {
+                let rendered = emit_display_string(e, ctx);
+                out.push_str(&format!(
+                    "{pad}children.push(UiNode::heading(\"h_{idx}\", {rendered}));\n"
+                ));
+            }
+            HirViewItem::Text(e) => {
+                let rendered = emit_display_string(e, ctx);
+                out.push_str(&format!(
+                    "{pad}children.push(UiNode::text(\"t_{idx}\", {rendered}));\n"
+                ));
+            }
+            HirViewItem::Button { label, action_id } => {
+                let lbl = emit_display_string(label, ctx);
+                let act = emit_display_string(action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}children.push(UiNode::button(\"btn_{idx}\", {lbl}, {act}));\n"
+                ));
+            }
+            HirViewItem::Input {
+                label,
+                placeholder,
+                input_id,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let ph = emit_display_string(placeholder, ctx);
+                let id = emit_display_string(input_id, ctx);
+                out.push_str(&format!(
+                    "{pad}let inp_id_{idx} = {id};\n\
+                     {pad}let inp_val_{idx} = self.inputs.get(&inp_id_{idx}).cloned().unwrap_or_default();\n\
+                     {pad}children.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
+                ));
+            }
+            HirViewItem::If {
+                cond,
+                then_items,
+                else_items,
+            } => {
+                let c = emit_expr(cond, false, ctx);
+                out.push_str(&format!("{pad}if {c} {{\n"));
+                emit_app_view_items(then_items, indent + 1, counter, ctx, out);
+                out.push_str(&format!("{pad}}}"));
+                if !else_items.is_empty() {
+                    out.push_str(" else {\n");
+                    emit_app_view_items(else_items, indent + 1, counter, ctx, out);
+                    out.push_str(&format!("{pad}}}"));
+                }
+                out.push('\n');
+            }
+        }
+    }
 }
 
 fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {

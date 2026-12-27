@@ -205,6 +205,11 @@ pub enum HirViewItem {
         placeholder: HirExpr,
         input_id: HirExpr,
     },
+    If {
+        cond: HirExpr,
+        then_items: Vec<HirViewItem>,
+        else_items: Vec<HirViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1022,10 +1027,49 @@ impl<'a> SemaCtx<'a> {
                         input_id: hi,
                     }
                 }
+                ViewItemKind::If {
+                    cond,
+                    then_items,
+                    else_items,
+                } => {
+                    let hc = self.analyze_pure_view_bool(cond)?;
+                    let ht = self.analyze_view_items(then_items)?;
+                    let he = self.analyze_view_items(else_items)?;
+                    HirViewItem::If {
+                        cond: hc,
+                        then_items: ht,
+                        else_items: he,
+                    }
+                }
             };
             out.push(hir_item);
         }
         Ok(out)
+    }
+
+    fn analyze_pure_view_bool(&mut self, expr: &Expr) -> Result<HirExpr, Diagnostic> {
+        let he = self.analyze_expr(expr)?;
+        if let Some(impure) = self.find_impure_effect(&he) {
+            return Err(Diagnostic::error(
+                "NX500",
+                expr.span,
+                format!(
+                    "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                    impure.as_str()
+                ),
+            ));
+        }
+        if he.ty != TypeId::Bool {
+            return Err(Diagnostic::error(
+                "NX300",
+                expr.span,
+                format!(
+                    "la condición de 'if' en vista requiere bool, se encontró '{}'",
+                    he.ty.display_name()
+                ),
+            ));
+        }
+        Ok(he)
     }
 
     fn analyze_pure_view_printable(&mut self, expr: &Expr) -> Result<HirExpr, Diagnostic> {

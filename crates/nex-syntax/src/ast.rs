@@ -107,6 +107,11 @@ pub enum ViewItemKind {
         placeholder: Expr,
         input_id: Expr,
     },
+    If {
+        cond: Expr,
+        then_items: Vec<ViewItem>,
+        else_items: Vec<ViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

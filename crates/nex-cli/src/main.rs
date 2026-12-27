@@ -12,14 +12,14 @@ use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
-    eval_pure_string, evaluate, evaluate_with_host, lower_and_check, run_unit_tests, AppRuntime,
+    eval_pure_view, evaluate, evaluate_with_host, lower_and_check, run_unit_tests, AppRuntime,
     KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
     UnitTestResult,
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
 use nex_sandbox::run_sandboxed_i64;
-use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
+use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
     build_sbom, sha256_hex, AppManifest, CapabilityBroker, NetworkGrant, ProvenanceAttestation,
     SbomComponent,
@@ -1453,96 +1453,46 @@ fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
 
     let mut lowered = Vec::new();
     for view in &mir.hir.views {
-        let mut children = Vec::new();
-        for (idx, item) in view.items.iter().enumerate() {
+        let rendered = match eval_pure_view(&mir, &view.items) {
+            Ok(items) => items,
+            Err(d) => {
+                emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
+                return 1;
+            }
+        };
+        let mut children = Vec::with_capacity(rendered.len());
+        for (idx, item) in rendered.into_iter().enumerate() {
             let key = format!("{}_{idx}", view.name);
             let node = match item {
-                HirViewItem::Heading(e) => {
-                    let text = match eval_pure_string(&mir, e) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::Heading { text },
-                    }
-                }
-                HirViewItem::Text(e) => {
-                    let text = match eval_pure_string(&mir, e) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::Text { text, muted: false },
-                    }
-                }
-                HirViewItem::Button { label, action_id } => {
-                    let l = match eval_pure_string(&mir, label) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    let a = match eval_pure_string(&mir, action_id) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::Button {
-                            label: l,
-                            action_id: a,
-                            enabled: true,
-                        },
-                    }
-                }
-                HirViewItem::Input {
+                RenderedViewItem::Heading(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Heading { text },
+                },
+                RenderedViewItem::Text(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Text { text, muted: false },
+                },
+                RenderedViewItem::Button { label, action_id } => UiNode {
+                    key,
+                    kind: UiNodeKind::Button {
+                        label,
+                        action_id,
+                        enabled: true,
+                    },
+                },
+                RenderedViewItem::Input {
                     label,
                     placeholder,
                     input_id,
-                } => {
-                    let l = match eval_pure_string(&mir, label) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    let p = match eval_pure_string(&mir, placeholder) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    let id = match eval_pure_string(&mir, input_id) {
-                        Ok(s) => s,
-                        Err(d) => {
-                            emit_err("ui-ir", json_mode, vec![d.clone()], d.to_string());
-                            return 1;
-                        }
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::TextInput {
-                            label: l,
-                            value: String::new(),
-                            placeholder: p,
-                            input_id: id,
-                        },
-                    }
-                }
+                } => UiNode {
+                    key,
+                    kind: UiNodeKind::TextInput {
+                        label,
+                        value: String::new(),
+                        placeholder,
+                        input_id,
+                    },
+                },
             };
             children.push(node);
         }
@@ -1869,80 +1819,46 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
             },
         )
     } else if let Some(first_view) = mir.hir.views.first() {
-        let mut base_children = Vec::new();
-        for (idx, item) in first_view.items.iter().enumerate() {
+        let rendered = match eval_pure_view(&mir, &first_view.items) {
+            Ok(items) => items,
+            Err(d) => {
+                emit_err("preview", json_mode, vec![d.clone()], d.to_string());
+                return 1;
+            }
+        };
+        let mut base_children = Vec::with_capacity(rendered.len());
+        for (idx, item) in rendered.into_iter().enumerate() {
             let key = format!("{}_{idx}", first_view.name);
             let node = match item {
-                HirViewItem::Heading(e) => match eval_pure_string(&mir, e) {
-                    Ok(text) => UiNode {
-                        key,
-                        kind: UiNodeKind::Heading { text },
-                    },
-                    Err(d) => {
-                        emit_err("preview", json_mode, vec![d.clone()], d.to_string());
-                        return 1;
-                    }
+                RenderedViewItem::Heading(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Heading { text },
                 },
-                HirViewItem::Text(e) => match eval_pure_string(&mir, e) {
-                    Ok(text) => UiNode {
-                        key,
-                        kind: UiNodeKind::Text { text, muted: false },
-                    },
-                    Err(d) => {
-                        emit_err("preview", json_mode, vec![d.clone()], d.to_string());
-                        return 1;
-                    }
+                RenderedViewItem::Text(text) => UiNode {
+                    key,
+                    kind: UiNodeKind::Text { text, muted: false },
                 },
-                HirViewItem::Button { label, action_id } => {
-                    let (Ok(l), Ok(a)) = (
-                        eval_pure_string(&mir, label),
-                        eval_pure_string(&mir, action_id),
-                    ) else {
-                        emit_err(
-                            "preview",
-                            json_mode,
-                            vec![],
-                            "error evaluando botón".to_string(),
-                        );
-                        return 1;
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::Button {
-                            label: l,
-                            action_id: a,
-                            enabled: true,
-                        },
-                    }
-                }
-                HirViewItem::Input {
+                RenderedViewItem::Button { label, action_id } => UiNode {
+                    key,
+                    kind: UiNodeKind::Button {
+                        label,
+                        action_id,
+                        enabled: true,
+                    },
+                },
+                RenderedViewItem::Input {
                     label,
                     placeholder,
                     input_id,
-                } => {
-                    let (Ok(l), Ok(p), Ok(id)) = (
-                        eval_pure_string(&mir, label),
-                        eval_pure_string(&mir, placeholder),
-                        eval_pure_string(&mir, input_id),
-                    ) else {
-                        emit_err(
-                            "preview",
-                            json_mode,
-                            vec![],
-                            "error evaluando input".to_string(),
-                        );
-                        return 1;
-                    };
-                    UiNode {
-                        key,
-                        kind: UiNodeKind::TextInput {
-                            label: l,
-                            value: String::new(),
-                            placeholder: p,
-                            input_id: id,
-                        },
-                    }
-                }
+                } => UiNode {
+                    key,
+                    kind: UiNodeKind::TextInput {
+                        label,
+                        value: String::new(),
+                        placeholder,
+                        input_id,
+                    },
+                },
             };
             base_children.push(node);
         }

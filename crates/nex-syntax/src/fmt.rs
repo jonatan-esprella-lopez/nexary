@@ -82,8 +82,7 @@ pub fn format_program(prog: &Program) -> String {
         if !app.view_items.is_empty() {
             out.push_str("    view {\n");
             for item in &app.view_items {
-                out.push_str("        ");
-                format_view_item_inline(item, &mut out);
+                format_view_item(item, 2, &mut out);
             }
             out.push_str("    }\n");
         }
@@ -102,19 +101,23 @@ pub fn format_program(prog: &Program) -> String {
     out
 }
 
-fn format_view_item_inline(item: &ViewItem, out: &mut String) {
+fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
+    let pad = "    ".repeat(indent);
     match &item.kind {
         ViewItemKind::Heading(e) => {
+            out.push_str(&pad);
             out.push_str("heading(");
             format_expr(e, out);
             out.push_str(");\n");
         }
         ViewItemKind::Text(e) => {
+            out.push_str(&pad);
             out.push_str("text(");
             format_expr(e, out);
             out.push_str(");\n");
         }
         ViewItemKind::Button { label, action_id } => {
+            out.push_str(&pad);
             out.push_str("button(");
             format_expr(label, out);
             out.push_str(", ");
@@ -126,6 +129,7 @@ fn format_view_item_inline(item: &ViewItem, out: &mut String) {
             placeholder,
             input_id,
         } => {
+            out.push_str(&pad);
             out.push_str("input(");
             format_expr(label, out);
             out.push_str(", ");
@@ -133,6 +137,30 @@ fn format_view_item_inline(item: &ViewItem, out: &mut String) {
             out.push_str(", ");
             format_expr(input_id, out);
             out.push_str(");\n");
+        }
+        ViewItemKind::If {
+            cond,
+            then_items,
+            else_items,
+        } => {
+            out.push_str(&pad);
+            out.push_str("if ");
+            format_expr(cond, out);
+            out.push_str(" {\n");
+            for sub in then_items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push('}');
+            if !else_items.is_empty() {
+                out.push_str(" else {\n");
+                for sub in else_items {
+                    format_view_item(sub, indent + 1, out);
+                }
+                out.push_str(&pad);
+                out.push('}');
+            }
+            out.push('\n');
         }
     }
 }
@@ -142,39 +170,7 @@ fn format_view(view: &ViewDecl, out: &mut String) {
     out.push_str(&view.name);
     out.push_str(" {\n");
     for item in &view.items {
-        out.push_str("    ");
-        match &item.kind {
-            ViewItemKind::Heading(e) => {
-                out.push_str("heading(");
-                format_expr(e, out);
-                out.push_str(");\n");
-            }
-            ViewItemKind::Text(e) => {
-                out.push_str("text(");
-                format_expr(e, out);
-                out.push_str(");\n");
-            }
-            ViewItemKind::Button { label, action_id } => {
-                out.push_str("button(");
-                format_expr(label, out);
-                out.push_str(", ");
-                format_expr(action_id, out);
-                out.push_str(");\n");
-            }
-            ViewItemKind::Input {
-                label,
-                placeholder,
-                input_id,
-            } => {
-                out.push_str("input(");
-                format_expr(label, out);
-                out.push_str(", ");
-                format_expr(placeholder, out);
-                out.push_str(", ");
-                format_expr(input_id, out);
-                out.push_str(");\n");
-            }
-        }
+        format_view_item(item, 1, out);
     }
     out.push_str("}\n");
 }

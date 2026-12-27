@@ -1,0 +1,61 @@
+// Full-stack 100% .nex state-machine app with ADT enum + conditional `if/else` inside pure `view`
+enum JobState {
+    Idle,
+    Running(i64),
+    Completed(String),
+}
+
+fn state_banner(st: JobState) -> String {
+    match st {
+        JobState::Idle => {
+            return "LISTO PARA INICIAR";
+        }
+        JobState::Running(pct) => {
+            return "PROGRESO: " + to_string(min(pct, 100)) + "%";
+        }
+        JobState::Completed(msg) => {
+            return "COMPLETADO: " + to_upper(trim(msg));
+        }
+    }
+}
+
+app TaskMonitor {
+    state progress: i64 = 0;
+    state finished: bool = false;
+
+    on "step" {
+        if !finished {
+            progress += 50;
+            if progress >= 100 {
+                progress = 100;
+                finished = true;
+            }
+        }
+    }
+
+    on "reset" {
+        progress = 0;
+        finished = false;
+    }
+
+    view {
+        heading("NEXARY Conditional View App");
+        if finished {
+            text(state_banner(JobState::Completed("  build verificado  ")));
+            button("Reiniciar Tarea", "reset");
+        } else {
+            if progress == 0 {
+                text(state_banner(JobState::Idle));
+            } else {
+                text(state_banner(JobState::Running(progress)));
+            }
+            button("Avanzar +50%", "step");
+        }
+    }
+}
+
+test "state_banner_formats_all_variants" {
+    assert_eq(state_banner(JobState::Idle), "LISTO PARA INICIAR");
+    assert_eq(state_banner(JobState::Running(125)), "PROGRESO: 100%");
+    assert_eq(state_banner(JobState::Completed(" ok ")), "COMPLETADO: OK");
+}

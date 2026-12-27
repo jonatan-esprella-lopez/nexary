@@ -685,6 +685,85 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
     results
 }
 
+/// Evaluates a pure declarative `view` item list (supporting nested `if / else`) into rendered UI items.
+pub fn eval_pure_view(
+    mir: &MirProgram,
+    items: &[HirViewItem],
+) -> Result<Vec<RenderedViewItem>, Diagnostic> {
+    let mut store = MemoryKvStore::default();
+    let net = OfflineNetClient;
+    let mut rt = Runtime {
+        hir: &mir.hir,
+        output: Vec::new(),
+        steps: 0,
+        max_steps: 50_000,
+        store: &mut store,
+        net: &net,
+    };
+    let mut env = HashMap::new();
+    let mut out = Vec::new();
+    eval_view_items_into(&mut rt, items, &mut env, &mut out)?;
+    Ok(out)
+}
+
+fn eval_view_items_into(
+    rt: &mut Runtime<'_>,
+    items: &[HirViewItem],
+    env: &mut HashMap<SymbolId, Value>,
+    out: &mut Vec<RenderedViewItem>,
+) -> Result<(), Diagnostic> {
+    for item in items {
+        match item {
+            HirViewItem::Heading(e) => {
+                out.push(RenderedViewItem::Heading(
+                    rt.eval_expr(e, env)?.format_output(),
+                ));
+            }
+            HirViewItem::Text(e) => {
+                out.push(RenderedViewItem::Text(
+                    rt.eval_expr(e, env)?.format_output(),
+                ));
+            }
+            HirViewItem::Button { label, action_id } => {
+                out.push(RenderedViewItem::Button {
+                    label: rt.eval_expr(label, env)?.format_output(),
+                    action_id: rt.eval_expr(action_id, env)?.format_output(),
+                });
+            }
+            HirViewItem::Input {
+                label,
+                placeholder,
+                input_id,
+            } => {
+                out.push(RenderedViewItem::Input {
+                    label: rt.eval_expr(label, env)?.format_output(),
+                    placeholder: rt.eval_expr(placeholder, env)?.format_output(),
+                    input_id: rt.eval_expr(input_id, env)?.format_output(),
+                });
+            }
+            HirViewItem::If {
+                cond,
+                then_items,
+                else_items,
+            } => {
+                let Value::Bool(c) = rt.eval_expr(cond, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        cond.span,
+                        "condición de vista no bool",
+                    ));
+                };
+                if c {
+                    eval_view_items_into(rt, then_items, env, out)?;
+                } else {
+                    eval_view_items_into(rt, else_items, env, out)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Evaluates a pure String expression (used when lowering declarative `view` blocks to UI IR).
 pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
     let mut store = MemoryKvStore::default();
@@ -815,32 +894,7 @@ impl AppRuntime {
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
-        for item in &app.view_items {
-            let rendered = match item {
-                HirViewItem::Heading(e) => {
-                    RenderedViewItem::Heading(rt.eval_expr(e, &mut env_snapshot)?.format_output())
-                }
-                HirViewItem::Text(e) => {
-                    RenderedViewItem::Text(rt.eval_expr(e, &mut env_snapshot)?.format_output())
-                }
-                HirViewItem::Button { label, action_id } => RenderedViewItem::Button {
-                    label: rt.eval_expr(label, &mut env_snapshot)?.format_output(),
-                    action_id: rt.eval_expr(action_id, &mut env_snapshot)?.format_output(),
-                },
-                HirViewItem::Input {
-                    label,
-                    placeholder,
-                    input_id,
-                } => RenderedViewItem::Input {
-                    label: rt.eval_expr(label, &mut env_snapshot)?.format_output(),
-                    placeholder: rt
-                        .eval_expr(placeholder, &mut env_snapshot)?
-                        .format_output(),
-                    input_id: rt.eval_expr(input_id, &mut env_snapshot)?.format_output(),
-                },
-            };
-            out.push(rendered);
-        }
+        eval_view_items_into(&mut rt, &app.view_items, &mut env_snapshot, &mut out)?;
         Ok(out)
     }
 }

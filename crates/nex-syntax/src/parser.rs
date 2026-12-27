@@ -371,8 +371,42 @@ impl Parser {
     }
 
     fn parse_view_item(&mut self, depth: usize) -> Result<ViewItem, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima de vista alcanzada",
+            ));
+        }
+        if self.peek().kind == TokenKind::If {
+            let kw = self.bump();
+            let cond = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut then_items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                then_items.push(self.parse_view_item(depth + 1)?);
+            }
+            let mut end_span = self.expect(TokenKind::RBrace, "'}'")?.span;
+            let mut else_items = Vec::new();
+            if self.peek().kind == TokenKind::Else {
+                self.bump();
+                self.expect(TokenKind::LBrace, "'{'")?;
+                while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                    else_items.push(self.parse_view_item(depth + 1)?);
+                }
+                end_span = self.expect(TokenKind::RBrace, "'}'")?.span;
+            }
+            return Ok(ViewItem {
+                kind: ViewItemKind::If {
+                    cond,
+                    then_items,
+                    else_items,
+                },
+                span: kw.span.merge(end_span),
+            });
+        }
         let (elem, elem_span) =
-            self.expect_ident("elemento de vista (heading/text/button/input)")?;
+            self.expect_ident("elemento de vista (heading/text/button/input/if)")?;
         self.expect(TokenKind::LParen, "'('")?;
         let kind = match elem.as_str() {
             "heading" => {
@@ -430,50 +464,7 @@ impl Parser {
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut items = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            let (elem, elem_span) =
-                self.expect_ident("elemento de vista (heading/text/button/input)")?;
-            self.expect(TokenKind::LParen, "'('")?;
-            let kind = match elem.as_str() {
-                "heading" => {
-                    let e = self.parse_expr(0, depth + 1)?;
-                    ViewItemKind::Heading(e)
-                }
-                "text" => {
-                    let e = self.parse_expr(0, depth + 1)?;
-                    ViewItemKind::Text(e)
-                }
-                "button" => {
-                    let label = self.parse_expr(0, depth + 1)?;
-                    self.expect(TokenKind::Comma, "','")?;
-                    let action_id = self.parse_expr(0, depth + 1)?;
-                    ViewItemKind::Button { label, action_id }
-                }
-                "input" => {
-                    let label = self.parse_expr(0, depth + 1)?;
-                    self.expect(TokenKind::Comma, "','")?;
-                    let placeholder = self.parse_expr(0, depth + 1)?;
-                    self.expect(TokenKind::Comma, "','")?;
-                    let input_id = self.parse_expr(0, depth + 1)?;
-                    ViewItemKind::Input {
-                        label,
-                        placeholder,
-                        input_id,
-                    }
-                }
-                other => {
-                    return Err(Diagnostic::error(
-                        "NX200",
-                        elem_span,
-                        format!("elemento de vista desconocido: '{other}'"),
-                    ));
-                }
-            };
-            self.expect(TokenKind::RParen, "')'")?;
-            let semi = self.expect(TokenKind::Semi, "';'")?;
-            items.push(ViewItem {
-                kind,
-                span: elem_span.merge(semi.span),
-            });
+            items.push(self.parse_view_item(depth + 1)?);
         }
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(ViewDecl {
