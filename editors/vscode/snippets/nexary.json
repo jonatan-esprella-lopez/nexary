@@ -108,5 +108,14 @@
       "}"
     ],
     "description": "Función con parámetro mutable exclusivo inout (MVS sin lifetimes)"
+  },
+  "NEXARY Bytes & SHA-256 Digest": {
+    "prefix": "sha256",
+    "body": [
+      "let ${1:payload}: Bytes = bytes_from_str(${2:\"nexary\"});",
+      "let ${3:digest} = sha256_hex(${1:payload});",
+      "print(${3:digest});"
+    ],
+    "description": "Buffer binario Bytes con cálculo FIPS 180-4 SHA-256 integrado"
   }
 }

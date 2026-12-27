@@ -110,6 +110,12 @@ def main():
             cwd=str(ROOT),
             check=True,
         )
+        nex_wasm = td / "bench_nex.wasm"
+        subprocess.run(
+            [str(nexary_cli), "build", str(nex_file), "--emit-wasm", str(nex_wasm)],
+            cwd=str(ROOT),
+            check=True,
+        )
 
         # Compile both NEXARY generated Rust and Reference Rust with identical release flags
         flags = ["--edition=2021", "-C", "opt-level=3", "-C", "lto=thin", "-C", "strip=symbols"]
@@ -118,6 +124,19 @@ def main():
 
         runners = [
             ("nexary-aot", [str(nex_bin)]),
+            (
+                "nexary-cranelift-jit",
+                [
+                    str(nexary_cli),
+                    "run",
+                    str(nex_file),
+                    "--cranelift",
+                    "--fn",
+                    "sum_squares",
+                    "--arg",
+                    "1000000",
+                ],
+            ),
             ("rust-ref-aot", [str(rust_bin)]),
             ("nodejs-v8", ["node", str(js_file)]),
             ("python-3.13", [sys.executable, str(py_file)]),
@@ -145,10 +164,10 @@ def main():
                 [fw, commit, target, device, "H2H_sum_squares_1M", "wall_time", "ms", run, f"{elapsed_ms:.4f}"]
             )
 
-        # Record AOT binary sizes (KB)
-        for fw, path in [("nexary-aot", nex_bin), ("rust-ref-aot", rust_bin)]:
+        # Record AOT binary sizes (KB) & direct Wasm binary size (KB)
+        for fw, path in [("nexary-aot", nex_bin), ("rust-ref-aot", rust_bin), ("nexary-wasm", nex_wasm)]:
             kb = path.stat().st_size / 1024.0
-            rows.append([fw, commit, target, device, "H2H_sum_squares_1M", "binary_size", "KB", 1, f"{kb:.2f}"])
+            rows.append([fw, commit, target, device, "H2H_sum_squares_1M", "binary_size", "KB", 1, f"{kb:.4f}"])
 
         OUT_CSV.parent.mkdir(parents=True, exist_ok=True)
         with OUT_CSV.open("w", encoding="utf-8", newline="") as f:
