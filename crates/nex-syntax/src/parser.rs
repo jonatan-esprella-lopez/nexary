@@ -536,6 +536,43 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
+            TokenKind::LenKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::Len(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::LBracket => {
+                let mut elems = Vec::new();
+                if self.peek().kind != TokenKind::RBracket {
+                    loop {
+                        if elems.len() >= 1024 {
+                            return Err(Diagnostic::error(
+                                "NX200",
+                                self.peek().span,
+                                "literal de lista excede límite máximo de 1024 elementos",
+                            ));
+                        }
+                        elems.push(self.parse_expr(0, depth + 1)?);
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                            if self.peek().kind == TokenKind::RBracket {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let close = self.expect(TokenKind::RBracket, "']'")?;
+                Expr {
+                    kind: ExprKind::ListLit(elems),
+                    span: tok.span.merge(close.span),
+                }
+            }
             TokenKind::Ident(name) => {
                 if self.peek().kind == TokenKind::LParen {
                     self.bump();
@@ -600,6 +637,21 @@ impl Parser {
                 ));
             }
         };
+
+        // Postfix indexing: expr[index]
+        while self.peek().kind == TokenKind::LBracket {
+            self.bump();
+            let index = self.parse_expr(0, depth + 1)?;
+            let close = self.expect(TokenKind::RBracket, "']'")?;
+            let span = lhs.span.merge(close.span);
+            lhs = Expr {
+                kind: ExprKind::Index {
+                    target: Box::new(lhs),
+                    index: Box::new(index),
+                },
+                span,
+            };
+        }
 
         let mut chain = 0usize;
         while let Some((op, prec)) = binary_op_prec(&self.peek().kind) {

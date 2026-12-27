@@ -157,6 +157,12 @@ pub enum ExprKind {
     NoneLit,
     Ok(Box<Expr>),
     Err(Box<Expr>),
+    ListLit(Vec<Expr>),
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Len(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

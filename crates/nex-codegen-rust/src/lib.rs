@@ -78,7 +78,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, out: &mut String) {
         HirStmtKind::Print(expr) => {
             let e = emit_expr(expr, true);
             let fmt_str = match expr.ty {
-                TypeId::OptionI64 | TypeId::ResultI64 => "{:?}",
+                TypeId::OptionI64 | TypeId::ResultI64 | TypeId::ListI64 => "{:?}",
                 _ => "{}",
             };
             out.push_str(&format!(
@@ -161,7 +161,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool) -> String {
         HirExprKind::BoolLit(b) => b.to_string(),
         HirExprKind::StringLit(s) => format!("String::from({})", escape_rust_string(s)),
         HirExprKind::Var(sid) => {
-            if borrow_read && expr.ty == TypeId::String {
+            if borrow_read && matches!(expr.ty, TypeId::String | TypeId::ListI64) {
                 format!("(&v{})", sid.0)
             } else {
                 format!("v{}", sid.0)
@@ -214,6 +214,21 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool) -> String {
         HirExprKind::NoneLit => "None::<i64>".to_string(),
         HirExprKind::Ok(inner) => format!("Ok::<i64, String>({})", emit_expr(inner, false)),
         HirExprKind::Err(inner) => format!("Err::<i64, String>({})", emit_expr(inner, false)),
+        HirExprKind::ListLit(elems) => {
+            let items: Vec<String> = elems.iter().map(|e| emit_expr(e, false)).collect();
+            format!("vec![{}]", items.join(", "))
+        }
+        HirExprKind::Index { target, index } => {
+            let t = emit_expr(target, true);
+            let i = emit_expr(index, false);
+            format!(
+                "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).copied().expect(\"list index out of bounds\")"
+            )
+        }
+        HirExprKind::Len(inner) => {
+            let v = emit_expr(inner, true);
+            format!("(({v}).len() as i64)")
+        }
     }
 }
 

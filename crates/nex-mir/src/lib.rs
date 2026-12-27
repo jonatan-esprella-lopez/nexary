@@ -69,6 +69,7 @@ pub enum Value {
     String(String),
     OptionI64(Option<i64>),
     ResultI64(Result<i64, String>),
+    ListI64(Vec<i64>),
     Unit,
 }
 
@@ -82,6 +83,7 @@ impl Value {
             Value::OptionI64(None) => "None".to_string(),
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
             Value::ResultI64(Err(e)) => format!("Err({e})"),
+            Value::ListI64(xs) => format!("{xs:?}"),
             Value::Unit => "()".to_string(),
         }
     }
@@ -325,6 +327,18 @@ impl<'a> MoveState<'a> {
             HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
                 self.check_expr(inner, UseMode::MoveOrCopy)
             }
+            HirExprKind::ListLit(elems) => {
+                for el in elems {
+                    self.check_expr(el, UseMode::MoveOrCopy)?;
+                }
+                Ok(())
+            }
+            HirExprKind::Index { target, index } => {
+                // Indexing borrows the collection read-only (&Vec<i64>), preserving ownership while rejecting use-after-move!
+                self.check_expr(target, UseMode::BorrowRead)?;
+                self.check_expr(index, UseMode::MoveOrCopy)
+            }
+            HirExprKind::Len(inner) => self.check_expr(inner, UseMode::BorrowRead),
             HirExprKind::Var(sid) => {
                 let info = &self.hir.symbols[sid.0 as usize];
                 if !self.initialized.contains(sid) {
@@ -546,6 +560,55 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::ResultI64(Err(s)))
             }
+            HirExprKind::ListLit(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for el in elems {
+                    let Value::I64(v) = self.eval_expr(el, env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            el.span,
+                            "elemento de lista no i64",
+                        ));
+                    };
+                    out.push(v);
+                }
+                Ok(Value::ListI64(out))
+            }
+            HirExprKind::Index { target, index } => {
+                let Value::ListI64(xs) = self.eval_expr(target, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        target.span,
+                        "objetivo no es lista",
+                    ));
+                };
+                let Value::I64(idx) = self.eval_expr(index, env)? else {
+                    return Err(Diagnostic::error("NX300", index.span, "índice no es i64"));
+                };
+                let Ok(u) = usize::try_from(idx) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!("índice negativo fuera de rango: {idx}"),
+                    ));
+                };
+                xs.get(u).copied().map(Value::I64).ok_or_else(|| {
+                    Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!("índice {idx} fuera de rango (len={})", xs.len()),
+                    )
+                })
+            }
+            HirExprKind::Len(inner) => match self.eval_expr(inner, env)? {
+                Value::ListI64(xs) => Ok(Value::I64(xs.len() as i64)),
+                Value::String(s) => Ok(Value::I64(s.len() as i64)),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    inner.span,
+                    "len requiere List o String",
+                )),
+            },
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),

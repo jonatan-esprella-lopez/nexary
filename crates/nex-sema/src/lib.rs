@@ -37,6 +37,7 @@ pub enum TypeId {
     String,
     OptionI64,
     ResultI64,
+    ListI64,
     Unit,
 }
 
@@ -55,6 +56,7 @@ impl TypeId {
             TypeId::String => "String",
             TypeId::OptionI64 => "Option<i64>",
             TypeId::ResultI64 => "Result<i64, String>",
+            TypeId::ListI64 => "Vec<i64>",
             TypeId::Unit => "()",
         }
     }
@@ -284,6 +286,12 @@ pub enum HirExprKind {
     NoneLit,
     Ok(Box<HirExpr>),
     Err(Box<HirExpr>),
+    ListLit(Vec<HirExpr>),
+    Index {
+        target: Box<HirExpr>,
+        index: Box<HirExpr>,
+    },
+    Len(Box<HirExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -472,6 +480,17 @@ fn resolve_type_ref(t: &TypeRef) -> Result<TypeId, Diagnostic> {
                     "NX300",
                     t.span,
                     "en v0.1 Result solo soporta Result<i64, String>",
+                ))
+            }
+        }
+        ("List", [inner]) => {
+            if resolve_type_ref(inner)? == TypeId::I64 {
+                Ok(TypeId::ListI64)
+            } else {
+                Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "en v0.1 List solo soporta List<i64>",
                 ))
             }
         }
@@ -1218,6 +1237,57 @@ impl<'a> SemaCtx<'a> {
                     ));
                 }
                 (HirExprKind::Err(Box::new(hi)), TypeId::ResultI64)
+            }
+            ExprKind::ListLit(elems) => {
+                let mut hir_elems = Vec::with_capacity(elems.len());
+                for el in elems {
+                    let he = self.analyze_expr(el)?;
+                    if he.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            el.span,
+                            "en v0.1 los literales de lista requieren elementos i64",
+                        ));
+                    }
+                    hir_elems.push(he);
+                }
+                (HirExprKind::ListLit(hir_elems), TypeId::ListI64)
+            }
+            ExprKind::Index { target, index } => {
+                let ht = self.analyze_expr(target)?;
+                if ht.ty != TypeId::ListI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        target.span,
+                        "la indexación [...] requiere List<i64>",
+                    ));
+                }
+                let hi = self.analyze_expr(index)?;
+                if hi.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        index.span,
+                        "el índice de lista debe ser i64",
+                    ));
+                }
+                (
+                    HirExprKind::Index {
+                        target: Box::new(ht),
+                        index: Box::new(hi),
+                    },
+                    TypeId::I64,
+                )
+            }
+            ExprKind::Len(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                if !matches!(hi.ty, TypeId::ListI64 | TypeId::String) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        "len(...) requiere List<i64> o String",
+                    ));
+                }
+                (HirExprKind::Len(Box::new(hi)), TypeId::I64)
             }
         };
 

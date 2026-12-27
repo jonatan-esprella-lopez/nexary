@@ -35,6 +35,7 @@ pub enum TokenKind {
     NoneKw,
     OkKw,
     ErrKw,
+    LenKw,
     Capability,
     Effects,
     View,
@@ -60,6 +61,8 @@ pub enum TokenKind {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
     EqEq,
     NotEq,
     Lt,
@@ -169,6 +172,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "None" => TokenKind::NoneKw,
                     "Ok" => TokenKind::OkKw,
                     "Err" => TokenKind::ErrKw,
+                    "len" => TokenKind::LenKw,
                     "capability" => TokenKind::Capability,
                     "effects" => TokenKind::Effects,
                     "view" => TokenKind::View,
@@ -298,6 +302,16 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 pos += 1;
                 col += 1;
                 TokenKind::RBrace
+            }
+            b'[' => {
+                pos += 1;
+                col += 1;
+                TokenKind::LBracket
+            }
+            b']' => {
+                pos += 1;
+                col += 1;
+                TokenKind::RBracket
             }
             _ => {
                 return Err(Diagnostic::error(

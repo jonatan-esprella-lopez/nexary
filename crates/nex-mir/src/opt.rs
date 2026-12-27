@@ -134,8 +134,20 @@ impl OptCtx {
                     self.opt_expr(a);
                 }
             }
-            HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
+            HirExprKind::Some(inner)
+            | HirExprKind::Ok(inner)
+            | HirExprKind::Err(inner)
+            | HirExprKind::Len(inner) => {
                 self.opt_expr(inner);
+            }
+            HirExprKind::ListLit(elems) => {
+                for el in elems {
+                    self.opt_expr(el);
+                }
+            }
+            HirExprKind::Index { target, index } => {
+                self.opt_expr(target);
+                self.opt_expr(index);
             }
             _ => {}
         }

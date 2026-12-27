@@ -1,0 +1,4 @@
+// Negative 10: List<i64> has affine move semantics; reuse after move fails with NX400
+let xs: List<i64> = [1, 2, 3];
+let ys = xs;
+print(len(xs));

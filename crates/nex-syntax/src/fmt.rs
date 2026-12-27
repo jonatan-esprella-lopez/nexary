@@ -316,6 +316,27 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(inner, out);
             out.push(')');
         }
+        ExprKind::ListLit(elems) => {
+            out.push('[');
+            for (i, e) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(e, out);
+            }
+            out.push(']');
+        }
+        ExprKind::Index { target, index } => {
+            format_expr(target, out);
+            out.push('[');
+            format_expr(index, out);
+            out.push(']');
+        }
+        ExprKind::Len(inner) => {
+            out.push_str("len(");
+            format_expr(inner, out);
+            out.push(')');
+        }
     }
 }
 

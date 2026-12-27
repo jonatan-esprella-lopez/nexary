@@ -195,11 +195,18 @@ impl LspServer {
             ("match", 14, "Coincidencia de patrones exhaustiva"),
             ("return", 14, "Retorno de función"),
             ("print", 3, "Salida estándar (efecto io)"),
+            ("len", 3, "Longitud en i64 de List<i64> o String"),
             ("i64", 25, "Entero checked de 64 bits"),
             ("bool", 25, "Booleano"),
             ("String", 25, "Cadena UTF-8 con ownership afín"),
             ("Option", 25, "Valor opcional algebraico Option<i64>"),
             ("Result", 25, "Resultado tipado Result<i64, String>"),
+            (
+                "List",
+                25,
+                "Colección acotada List<i64> con índices comprobados",
+            ),
+            ("List", 25, "Colección acotada List<i64> con índices comprobados"),
         ]
         .into_iter()
         .map(|(label, kind, detail)| json!({ "label": label, "kind": kind, "detail": detail }))
