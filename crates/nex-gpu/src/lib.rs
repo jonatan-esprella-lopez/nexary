@@ -5,6 +5,7 @@
 //! - Shader de quads Canvas UI validado en driver real (DX12/Vulkan/Metal).
 //! - Fallback seguro a CPU si el entorno no expone adaptador GPU.
 
+pub mod atlas;
 pub mod canvas;
 pub mod surface;
 
@@ -404,6 +405,8 @@ mod tests {
             Ok((pixels, stats)) => {
                 assert_eq!(stats.draw_calls, 1);
                 assert!(stats.quad_count >= 5);
+                assert!(stats.atlas_glyphs >= 8, "expected cached TrueType glyphs");
+                assert_eq!(stats.atlas_budget_bytes, atlas::ATLAS_BUDGET_BYTES);
                 assert_eq!(pixels.len(), 256 * 128 * 4);
                 assert!(pixels.iter().any(|&b| b > 20));
             }

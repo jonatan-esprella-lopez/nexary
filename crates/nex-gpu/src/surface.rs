@@ -4,7 +4,10 @@
 //! Renders any `nex_ui::CanvasApp` directly to a native OS GPU swapchain surface
 //! via 1 batched draw call per frame with zero CPU readback.
 
-use crate::canvas::{batch_display_list, QuadVertex, DISPLAY_LIST_WGSL};
+use crate::atlas::GlyphAtlas;
+use crate::canvas::{
+    batch_display_list_with_atlas, create_canvas_pipeline, upload_atlas_if_dirty, QuadVertex,
+};
 use nex_ui::CanvasApp;
 use nex_ui_ir::{build_scene, DisplayList};
 use std::sync::Arc;
@@ -47,6 +50,9 @@ struct GpuSurfaceState {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    atlas_tex: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    atlas: GlyphAtlas,
 }
 
 impl GpuSurfaceState {
@@ -108,51 +114,9 @@ impl GpuSurfaceState {
         };
         surface.configure(&device, &config);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("nex-gpu-swapchain-shader"),
-            source: wgpu::ShaderSource::Wgsl(DISPLAY_LIST_WGSL.into()),
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("nex-gpu-swapchain-pipeline"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: QuadVertex::STRIDE,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            offset: 0,
-                            shader_location: 0,
-                            format: wgpu::VertexFormat::Float32x2,
-                        },
-                        wgpu::VertexAttribute {
-                            offset: 8,
-                            shader_location: 1,
-                            format: wgpu::VertexFormat::Float32x4,
-                        },
-                    ],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview: None,
-            cache: None,
-        });
+        let (pipeline, atlas_tex, bind_group) = create_canvas_pipeline(&device, format);
+        let mut atlas = GlyphAtlas::new();
+        upload_atlas_if_dirty(&queue, &atlas_tex, &mut atlas);
 
         Ok(Self {
             window,
@@ -161,6 +125,9 @@ impl GpuSurfaceState {
             queue,
             config,
             pipeline,
+            atlas_tex,
+            bind_group,
+            atlas,
         })
     }
 
@@ -185,14 +152,15 @@ impl GpuSurfaceState {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        let verts = batch_display_list(dl);
+        let verts = batch_display_list_with_atlas(dl, &mut self.atlas);
+        upload_atlas_if_dirty(&self.queue, &self.atlas_tex, &mut self.atlas);
         let mut vbytes = Vec::with_capacity(verts.len() * (QuadVertex::STRIDE as usize));
         for v in &verts {
             v.write_le_bytes(&mut vbytes);
         }
         let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nex-swapchain-vbuf"),
-            size: (vbytes.len().max(24)) as u64,
+            size: (vbytes.len().max(QuadVertex::STRIDE as usize)) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -222,6 +190,7 @@ impl GpuSurfaceState {
             });
             if !verts.is_empty() {
                 rpass.set_pipeline(&self.pipeline);
+                rpass.set_bind_group(0, &self.bind_group, &[]);
                 rpass.set_vertex_buffer(0, vbuf.slice(..));
                 rpass.draw(0..verts.len() as u32, 0..1);
             }
