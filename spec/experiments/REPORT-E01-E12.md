@@ -36,16 +36,18 @@ Siguiendo `docs/01_vision.md` e `investigacion/05_experimentos.md`, se publican 
 | `B09_compiler_100mod` | `compile_time` | 1.335 | 1.897 | 2.002 | ms |
 | `B10_assets_64k` | `decode_time` | 47.7 | 50.36 | 58.05 | µs |
 
-## Benchmark Cabeza a Cabeza NX-012 / E01 (`H2H_sum_squares_1M`, `n = 30`, orden aleatorizado, commit `fd36359`)
+## Benchmark Cabeza a Cabeza NX-012 / E01 (`H2H_sum_squares_1M`, `n = 30`, orden aleatorizado, commit `a75077c`)
 
 Misma carga exacta (`sum_squares(1_000_000) = 333333833333500000` con aritmética checked), ejecutada por `infra/bench/head_to_head.py` y resumida con `benchmarks/analyze.py`:
 
 | Runtime | Wall Time p50 | Wall Time p95 | Wall Time p99 | Tamaño Binario | Relación vs Rust Ref |
-|---|---:|---:|---:|---:|---:|
-| **NEXARY AOT (`nexary-aot`)** | **7.343 ms** | **8.109 ms** | **8.773 ms** | **126.5 KB** | **1.011× (+1.1%, cumple E01 <= 10%)** |
-| **Rust Referencia (`rust-ref-aot`)** | 7.264 ms | 7.879 ms | 8.118 ms | 126.5 KB | 1.000× (baseline) |
-| **Node.js V8 (`nodejs-v8`)** | 75.93 ms | 88.59 ms | 98.76 ms | runtime externo | 10.45× |
-| **Python 3.13 (`python-3.13`)** | 130.4 ms | 161.0 ms | 166.1 ms | runtime externo | 17.95× |
+|---|---:|---:|---:|---:|---|
+| **NEXARY AOT (`nexary-aot`)** | **5.905 ms** | **6.463 ms** | **6.477 ms** | **126.5 KB** | **0.981× (paridad total con Rust, cumple E01 <= 10%)** |
+| **Rust Referencia (`rust-ref-aot`)** | 6.020 ms | 6.906 ms | 7.024 ms | 126.5 KB | 1.000× (baseline) |
+| **Node.js V8 (`nodejs-v8`)** | 63.04 ms | 65.33 ms | 68.48 ms | runtime externo | 10.47× |
+| **NEXARY Cranelift JIT (`nexary-cranelift-jit`, cold CLI+compile+run)** | 75.27 ms | 79.71 ms | 80.72 ms | sin `rustc` | 12.50× (incluye parse+sema+MIR+codegen x86_64 desde cero) |
+| **Python 3.13 (`python-3.13`)** | 109.1 ms | 115.9 ms | 122.7 ms | runtime externo | 18.12× |
+| **NEXARY Wasm (`nexary-wasm`, `--emit-wasm`)** | compile **29.3 µs** | — | — | **210 B (0.205 KB)** | módulo W3C Wasm 1.0 directo sin `rustc` |
 
 ## Release Gate Checklist (`estandares/02_controles.md`)
 - [x] `cargo fmt --all -- --check` y `cargo clippy --workspace --locked -- -D warnings` (0 warnings).
