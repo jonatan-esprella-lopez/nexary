@@ -1,19 +1,24 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-//! `nex-cranelift`: Prototipo de backend directo a código máquina nativo con Cranelift
+//! `nex-cranelift`: Backend directo a código máquina nativo con Cranelift
 //! (`NX-027`, `E11`, `arquitectura/02_compilador.md`).
-//! - Compila funciones numéricas `i64`/`bool` de NEXARY MIR directamente a código máquina host.
+//! - Compila funciones `i64`/`f64`/`bool` de NEXARY MIR directamente a código máquina host (x86_64/AArch64).
+//! - Soporta variables locales/mutables, `if`/`else`, bucles `while`, lógica cortocircuito `&&`/`||`,
+//!   llamadas entre funciones y recursión, e IEEE-754 `f64` sin fast-math.
 //! - Mantiene semántica exacta de RFC-001: aritmética `i64` checked (overflow y div-by-zero
 //!   retornan error estructurado sin UB ni wraparound silencioso).
 
-use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, Block, InstBuilder, MemFlags, Value};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{
+    types, AbiParam, Block, FuncRef, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type,
+    Value,
+};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Linkage, Module};
+use cranelift_module::{FuncId, Linkage, Module};
 use nex_mir::MirProgram;
-use nex_sema::{HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId};
+use nex_sema::{FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId};
 use nex_syntax::{BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -35,7 +40,9 @@ pub enum CraneliftError {
 impl fmt::Display for CraneliftError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedFeature(m) => write!(f, "NX700 no soportado en spike Cranelift: {m}"),
+            Self::UnsupportedFeature(m) => {
+                write!(f, "NX700 no soportado en backend Cranelift: {m}")
+            }
             Self::Backend(m) => write!(f, "NX700 error Cranelift: {m}"),
             Self::RuntimeOverflow => write!(f, "NX300 overflow i64 en ejecución nativa Cranelift"),
             Self::RuntimeDivByZero => {
@@ -70,24 +77,102 @@ impl CompiledUnaryI64 {
             unsafe { std::mem::transmute(self.code_ptr) };
         let mut out_val: i64 = 0;
         let status = unsafe { func(arg, &mut out_val) };
-        match status {
-            STATUS_OK => Ok(out_val),
-            STATUS_OVERFLOW => Err(CraneliftError::RuntimeOverflow),
-            STATUS_DIV_ZERO => Err(CraneliftError::RuntimeDivByZero),
-            other => Err(CraneliftError::Backend(format!(
-                "unexpected status {other}"
-            ))),
-        }
+        decode_status(status, out_val)
     }
 }
 
-/// Compiles a single `fn(x: i64) -> i64` from validated `MirProgram` directly to native host code.
-pub fn compile_unary_i64_fn(
+pub struct CompiledBinaryI64 {
+    _module: JITModule,
+    code_ptr: *const u8,
+    pub compile_us: f64,
+}
+
+impl fmt::Debug for CompiledBinaryI64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledBinaryI64")
+            .field("compile_us", &self.compile_us)
+            .finish()
+    }
+}
+
+impl CompiledBinaryI64 {
+    /// Invokes the compiled native machine-code function `fn(i64, i64) -> Result<i64, CraneliftError>`.
+    pub fn call(&self, a: i64, b: i64) -> Result<i64, CraneliftError> {
+        // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
+        // `extern "C" fn(i64, i64, *mut i64) -> i64`.
+        let func: unsafe extern "C" fn(i64, i64, *mut i64) -> i64 =
+            unsafe { std::mem::transmute(self.code_ptr) };
+        let mut out_val: i64 = 0;
+        let status = unsafe { func(a, b, &mut out_val) };
+        decode_status(status, out_val)
+    }
+}
+
+pub struct CompiledUnaryF64 {
+    _module: JITModule,
+    code_ptr: *const u8,
+    pub compile_us: f64,
+}
+
+impl fmt::Debug for CompiledUnaryF64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledUnaryF64")
+            .field("compile_us", &self.compile_us)
+            .finish()
+    }
+}
+
+impl CompiledUnaryF64 {
+    /// Invokes the compiled native machine-code function `fn(f64) -> Result<f64, CraneliftError>`.
+    pub fn call(&self, arg: f64) -> Result<f64, CraneliftError> {
+        // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
+        // `extern "C" fn(f64, *mut f64) -> i64` (IEEE-754 binary64 arg0, out_result_ptr -> status_code).
+        let func: unsafe extern "C" fn(f64, *mut f64) -> i64 =
+            unsafe { std::mem::transmute(self.code_ptr) };
+        let mut out_val: f64 = 0.0;
+        let status = unsafe { func(arg, &mut out_val) };
+        decode_status(status, out_val)
+    }
+}
+
+fn decode_status<T>(status: i64, val: T) -> Result<T, CraneliftError> {
+    match status {
+        STATUS_OK => Ok(val),
+        STATUS_OVERFLOW => Err(CraneliftError::RuntimeOverflow),
+        STATUS_DIV_ZERO => Err(CraneliftError::RuntimeDivByZero),
+        other => Err(CraneliftError::Backend(format!(
+            "unexpected status {other}"
+        ))),
+    }
+}
+
+fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
+    match ty {
+        TypeId::I64 => Ok(types::I64),
+        TypeId::F64 => Ok(types::F64),
+        TypeId::Bool => Ok(types::I8),
+        other => Err(CraneliftError::UnsupportedFeature(format!(
+            "tipo '{:?}' no soportado en backend numérico Cranelift",
+            other
+        ))),
+    }
+}
+
+fn is_numeric_fn(f: &HirFn) -> bool {
+    f.params
+        .iter()
+        .all(|(_, ty)| matches!(ty, TypeId::I64 | TypeId::F64 | TypeId::Bool))
+        && matches!(f.return_type, TypeId::I64 | TypeId::F64 | TypeId::Bool)
+}
+
+fn compile_target_fn(
     mir: &MirProgram,
     fn_name: &str,
-) -> Result<CompiledUnaryI64, CraneliftError> {
+    expected_params: &[TypeId],
+    expected_ret: TypeId,
+) -> Result<(JITModule, *const u8, f64), CraneliftError> {
     let t0 = Instant::now();
-    let func_hir = mir
+    let target_hir = mir
         .hir
         .functions
         .iter()
@@ -96,13 +181,12 @@ pub fn compile_unary_i64_fn(
             CraneliftError::UnsupportedFeature(format!("función '{fn_name}' no encontrada"))
         })?;
 
-    if func_hir.params.len() != 1
-        || func_hir.params[0].1 != TypeId::I64
-        || func_hir.return_type != TypeId::I64
-    {
-        return Err(CraneliftError::UnsupportedFeature(
-            "el prototipo E11 compila funciones fn(i64) -> i64".to_string(),
-        ));
+    let actual_params: Vec<TypeId> = target_hir.params.iter().map(|(_, t)| *t).collect();
+    if actual_params != expected_params || target_hir.return_type != expected_ret {
+        return Err(CraneliftError::UnsupportedFeature(format!(
+            "firma de '{}' ({:?} -> {:?}) no coincide con ({:?} -> {:?})",
+            fn_name, actual_params, target_hir.return_type, expected_params, expected_ret
+        )));
     }
 
     let mut flag_builder = settings::builder();
@@ -119,80 +203,168 @@ pub fn compile_unary_i64_fn(
     let mut module = JITModule::new(jit_builder);
     let ptr_type = module.target_config().pointer_type();
 
-    let mut ctx = module.make_context();
-    ctx.func.signature.params.push(AbiParam::new(types::I64));
-    ctx.func.signature.params.push(AbiParam::new(ptr_type));
-    ctx.func.signature.returns.push(AbiParam::new(types::I64));
-
-    let func_id = module
-        .declare_function(fn_name, Linkage::Export, &ctx.func.signature)
-        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
-
-    let mut fb_ctx = FunctionBuilderContext::new();
-    {
-        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
-        let entry = builder.create_block();
-        let overflow_bb = builder.create_block();
-        let div_zero_bb = builder.create_block();
-
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let arg0 = builder.block_params(entry)[0];
-        let out_ptr = builder.block_params(entry)[1];
-
-        let mut lowerer = Lowerer {
-            builder: &mut builder,
-            vars: HashMap::new(),
-            next_var: 0,
-            out_ptr,
-            overflow_bb,
-            div_zero_bb,
-            terminated: false,
-        };
-
-        lowerer.declare_and_init_param(func_hir)?;
-        let param_var = lowerer.vars[&func_hir.params[0].0];
-        lowerer.builder.def_var(param_var, arg0);
-
-        lowerer.lower_stmts(&func_hir.body)?;
-        if !lowerer.terminated {
-            let zero = lowerer.builder.ins().iconst(types::I64, 0);
-            lowerer
-                .builder
-                .ins()
-                .store(MemFlags::new(), zero, out_ptr, 0);
-            let ok = lowerer.builder.ins().iconst(types::I64, STATUS_OK);
-            lowerer.builder.ins().return_(&[ok]);
+    // 1. Declare all numeric functions in the program so calls & recursion work seamlessly.
+    let mut declared: HashMap<FnId, (FuncId, TypeId)> = HashMap::new();
+    let mut numeric_fns: Vec<&HirFn> = Vec::new();
+    for f in &mir.hir.functions {
+        if !is_numeric_fn(f) {
+            continue;
         }
+        let mut sig = module.make_signature();
+        for &(_, pty) in &f.params {
+            sig.params.push(AbiParam::new(clif_type(pty)?));
+        }
+        sig.params.push(AbiParam::new(ptr_type));
+        sig.returns.push(AbiParam::new(types::I64));
 
-        // Structured checked-arithmetic trap blocks (no OS signal / no UB)
-        lowerer.builder.switch_to_block(overflow_bb);
-        lowerer.builder.seal_block(overflow_bb);
-        let st_ov = lowerer.builder.ins().iconst(types::I64, STATUS_OVERFLOW);
-        lowerer.builder.ins().return_(&[st_ov]);
-
-        lowerer.builder.switch_to_block(div_zero_bb);
-        lowerer.builder.seal_block(div_zero_bb);
-        let st_dz = lowerer.builder.ins().iconst(types::I64, STATUS_DIV_ZERO);
-        lowerer.builder.ins().return_(&[st_dz]);
-
-        builder.finalize();
+        let linkage = if f.id == target_hir.id {
+            Linkage::Export
+        } else {
+            Linkage::Local
+        };
+        let fid = module
+            .declare_function(&format!("nex_clif_{}", f.id.0), linkage, &sig)
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        declared.insert(f.id, (fid, f.return_type));
+        numeric_fns.push(f);
     }
 
-    module
-        .define_function(func_id, &mut ctx)
-        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
-    module.clear_context(&mut ctx);
+    // 2. Define every numeric function in the JITModule.
+    let mut ctx = module.make_context();
+    for f in numeric_fns {
+        let (fid, ret_ty) = declared[&f.id];
+        ctx.func.signature.params.clear();
+        ctx.func.signature.returns.clear();
+        for &(_, pty) in &f.params {
+            ctx.func
+                .signature
+                .params
+                .push(AbiParam::new(clif_type(pty)?));
+        }
+        ctx.func.signature.params.push(AbiParam::new(ptr_type));
+        ctx.func.signature.returns.push(AbiParam::new(types::I64));
+
+        // Pre-declare FuncRefs for all known numeric functions inside this function
+        let mut callees: HashMap<FnId, (FuncRef, TypeId)> = HashMap::new();
+        for (&callee_hir_id, &(callee_fid, callee_ret)) in &declared {
+            let fref = module.declare_func_in_func(callee_fid, &mut ctx.func);
+            callees.insert(callee_hir_id, (fref, callee_ret));
+        }
+
+        let mut fb_ctx = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+            let entry = builder.create_block();
+            let overflow_bb = builder.create_block();
+            let div_zero_bb = builder.create_block();
+
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+
+            let block_params: Vec<Value> = builder.block_params(entry).to_vec();
+            let out_ptr = *block_params
+                .last()
+                .ok_or_else(|| CraneliftError::Backend("falta parámetro out_ptr".to_string()))?;
+
+            let mut lowerer = Lowerer {
+                builder: &mut builder,
+                vars: HashMap::new(),
+                next_var: 0,
+                out_ptr,
+                ptr_type,
+                callees,
+                overflow_bb,
+                div_zero_bb,
+                terminated: false,
+            };
+
+            for (idx, &(sid, pty)) in f.params.iter().enumerate() {
+                let var = lowerer.declare_var(sid, pty)?;
+                lowerer.builder.def_var(var, block_params[idx]);
+            }
+
+            lowerer.lower_stmts(&f.body)?;
+            if !lowerer.terminated {
+                let default_val = match ret_ty {
+                    TypeId::F64 => lowerer.builder.ins().f64const(0.0),
+                    TypeId::Bool => lowerer.builder.ins().iconst(types::I8, 0),
+                    _ => lowerer.builder.ins().iconst(types::I64, 0),
+                };
+                lowerer
+                    .builder
+                    .ins()
+                    .store(MemFlags::new(), default_val, out_ptr, 0);
+                let ok = lowerer.builder.ins().iconst(types::I64, STATUS_OK);
+                lowerer.builder.ins().return_(&[ok]);
+            }
+
+            // Structured checked-arithmetic trap blocks (no OS signal / no UB)
+            lowerer.builder.switch_to_block(overflow_bb);
+            lowerer.builder.seal_block(overflow_bb);
+            let st_ov = lowerer.builder.ins().iconst(types::I64, STATUS_OVERFLOW);
+            lowerer.builder.ins().return_(&[st_ov]);
+
+            lowerer.builder.switch_to_block(div_zero_bb);
+            lowerer.builder.seal_block(div_zero_bb);
+            let st_dz = lowerer.builder.ins().iconst(types::I64, STATUS_DIV_ZERO);
+            lowerer.builder.ins().return_(&[st_dz]);
+
+            builder.finalize();
+        }
+
+        module
+            .define_function(fid, &mut ctx)
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        module.clear_context(&mut ctx);
+    }
+
     module
         .finalize_definitions()
         .map_err(|e| CraneliftError::Backend(e.to_string()))?;
 
-    let code_ptr = module.get_finalized_function(func_id);
+    let (target_fid, _) = declared[&target_hir.id];
+    let code_ptr = module.get_finalized_function(target_fid);
     let compile_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+    Ok((module, code_ptr, compile_us))
+}
 
+/// Compiles a `fn(x: i64) -> i64` (plus any helper/recursive numeric functions it calls) to native code.
+pub fn compile_unary_i64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledUnaryI64, CraneliftError> {
+    let (module, code_ptr, compile_us) =
+        compile_target_fn(mir, fn_name, &[TypeId::I64], TypeId::I64)?;
     Ok(CompiledUnaryI64 {
+        _module: module,
+        code_ptr,
+        compile_us,
+    })
+}
+
+/// Compiles a `fn(a: i64, b: i64) -> i64` (plus helper/recursive numeric functions) to native code.
+pub fn compile_binary_i64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledBinaryI64, CraneliftError> {
+    let (module, code_ptr, compile_us) =
+        compile_target_fn(mir, fn_name, &[TypeId::I64, TypeId::I64], TypeId::I64)?;
+    Ok(CompiledBinaryI64 {
+        _module: module,
+        code_ptr,
+        compile_us,
+    })
+}
+
+/// Compiles a `fn(x: f64) -> f64` (IEEE-754 binary64, zero fast-math) directly to native code.
+pub fn compile_unary_f64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledUnaryF64, CraneliftError> {
+    let (module, code_ptr, compile_us) =
+        compile_target_fn(mir, fn_name, &[TypeId::F64], TypeId::F64)?;
+    Ok(CompiledUnaryF64 {
         _module: module,
         code_ptr,
         compile_us,
@@ -204,6 +376,8 @@ struct Lowerer<'a, 'b> {
     vars: HashMap<SymbolId, Variable>,
     next_var: u32,
     out_ptr: Value,
+    ptr_type: Type,
+    callees: HashMap<FnId, (FuncRef, TypeId)>,
     overflow_bb: Block,
     div_zero_bb: Block,
     terminated: bool,
@@ -211,28 +385,12 @@ struct Lowerer<'a, 'b> {
 
 impl<'a, 'b> Lowerer<'a, 'b> {
     fn declare_var(&mut self, sym: SymbolId, ty: TypeId) -> Result<Variable, CraneliftError> {
-        let clif_ty = match ty {
-            TypeId::I64 => types::I64,
-            TypeId::Bool => types::I8,
-            other => {
-                return Err(CraneliftError::UnsupportedFeature(format!(
-                    "tipo '{:?}' no soportado en spike numérico Cranelift",
-                    other
-                )));
-            }
-        };
+        let cty = clif_type(ty)?;
         let v = Variable::from_u32(self.next_var);
         self.next_var += 1;
-        self.builder.declare_var(v, clif_ty);
+        self.builder.declare_var(v, cty);
         self.vars.insert(sym, v);
         Ok(v)
-    }
-
-    fn declare_and_init_param(&mut self, f: &HirFn) -> Result<(), CraneliftError> {
-        for &(sid, ty) in &f.params {
-            self.declare_var(sid, ty)?;
-        }
-        Ok(())
     }
 
     fn lower_stmts(&mut self, stmts: &[HirStmt]) -> Result<(), CraneliftError> {
@@ -332,7 +490,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             other => {
                 return Err(CraneliftError::UnsupportedFeature(format!(
-                    "sentencia {other:?} no soportada en spike Cranelift"
+                    "sentencia {other:?} no soportada en backend Cranelift"
                 )));
             }
         }
@@ -342,6 +500,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     fn lower_expr(&mut self, expr: &HirExpr) -> Result<Value, CraneliftError> {
         match &expr.kind {
             HirExprKind::IntLit(v) => Ok(self.builder.ins().iconst(types::I64, *v)),
+            HirExprKind::FloatLit(bits) => Ok(self.builder.ins().f64const(f64::from_bits(*bits))),
             HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I8, i64::from(*b))),
             HirExprKind::Var(sid) => {
                 let var = *self.vars.get(sid).ok_or_else(|| {
@@ -353,10 +512,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let v = self.lower_expr(operand)?;
                 match op {
                     UnaryOp::Neg => {
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
-                        self.branch_if_overflow(ov);
-                        Ok(res)
+                        if expr.ty == TypeId::F64 {
+                            Ok(self.builder.ins().fneg(v))
+                        } else {
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
+                            self.branch_if_overflow(ov);
+                            Ok(res)
+                        }
                     }
                     UnaryOp::Not => {
                         let one = self.builder.ins().iconst(types::I8, 1);
@@ -365,8 +528,61 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 }
             }
             HirExprKind::Binary { op, left, right } => {
+                // Exact short-circuit evaluation for `&&` and `||` (preserves trap semantics!)
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let lv = self.lower_expr(left)?;
+                    let rhs_bb = self.builder.create_block();
+                    let short_bb = self.builder.create_block();
+                    let merge_bb = self.builder.create_block();
+                    self.builder.append_block_param(merge_bb, types::I8);
+
+                    if *op == BinaryOp::And {
+                        self.builder.ins().brif(lv, rhs_bb, &[], short_bb, &[]);
+                    } else {
+                        self.builder.ins().brif(lv, short_bb, &[], rhs_bb, &[]);
+                    }
+
+                    self.builder.switch_to_block(short_bb);
+                    self.builder.seal_block(short_bb);
+                    let short_val = self
+                        .builder
+                        .ins()
+                        .iconst(types::I8, i64::from(*op == BinaryOp::Or));
+                    self.builder.ins().jump(merge_bb, &[short_val]);
+
+                    self.builder.switch_to_block(rhs_bb);
+                    self.builder.seal_block(rhs_bb);
+                    let rv = self.lower_expr(right)?;
+                    self.builder.ins().jump(merge_bb, &[rv]);
+
+                    self.builder.switch_to_block(merge_bb);
+                    self.builder.seal_block(merge_bb);
+                    return Ok(self.builder.block_params(merge_bb)[0]);
+                }
+
                 let l = self.lower_expr(left)?;
                 let r = self.lower_expr(right)?;
+
+                if left.ty == TypeId::F64 {
+                    return match op {
+                        BinaryOp::Add => Ok(self.builder.ins().fadd(l, r)),
+                        BinaryOp::Sub => Ok(self.builder.ins().fsub(l, r)),
+                        BinaryOp::Mul => Ok(self.builder.ins().fmul(l, r)),
+                        BinaryOp::Div => Ok(self.builder.ins().fdiv(l, r)),
+                        BinaryOp::Eq => Ok(self.builder.ins().fcmp(FloatCC::Equal, l, r)),
+                        BinaryOp::Ne => Ok(self.builder.ins().fcmp(FloatCC::NotEqual, l, r)),
+                        BinaryOp::Lt => Ok(self.builder.ins().fcmp(FloatCC::LessThan, l, r)),
+                        BinaryOp::Le => Ok(self.builder.ins().fcmp(FloatCC::LessThanOrEqual, l, r)),
+                        BinaryOp::Gt => Ok(self.builder.ins().fcmp(FloatCC::GreaterThan, l, r)),
+                        BinaryOp::Ge => {
+                            Ok(self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r))
+                        }
+                        other => Err(CraneliftError::UnsupportedFeature(format!(
+                            "operador binario {other:?} no válido para f64"
+                        ))),
+                    };
+                }
+
                 match op {
                     BinaryOp::Add => {
                         let (res, ov) = self.builder.ins().sadd_overflow(l, r);
@@ -419,12 +635,47 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             .ins()
                             .icmp(IntCC::SignedGreaterThanOrEqual, l, r))
                     }
-                    BinaryOp::And => Ok(self.builder.ins().band(l, r)),
-                    BinaryOp::Or => Ok(self.builder.ins().bor(l, r)),
+                    BinaryOp::And | BinaryOp::Or => unreachable!(),
                 }
             }
+            HirExprKind::Call { callee, args } => {
+                let &(fref, ret_ty) = self.callees.get(callee).ok_or_else(|| {
+                    CraneliftError::UnsupportedFeature(
+                        "llamada a función no numérica no soportada en backend Cranelift"
+                            .to_string(),
+                    )
+                })?;
+                let mut call_args = Vec::with_capacity(args.len() + 1);
+                for a in args {
+                    call_args.push(self.lower_expr(a)?);
+                }
+                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let slot_addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                call_args.push(slot_addr);
+
+                let inst = self.builder.ins().call(fref, &call_args);
+                let status = self.builder.inst_results(inst)[0];
+                let ok_const = self.builder.ins().iconst(types::I64, STATUS_OK);
+                let is_ok = self.builder.ins().icmp(IntCC::Equal, status, ok_const);
+                let ok_bb = self.builder.create_block();
+                let err_bb = self.builder.create_block();
+                self.builder.ins().brif(is_ok, ok_bb, &[], err_bb, &[]);
+
+                self.builder.switch_to_block(err_bb);
+                self.builder.seal_block(err_bb);
+                self.builder.ins().return_(&[status]);
+
+                self.builder.switch_to_block(ok_bb);
+                self.builder.seal_block(ok_bb);
+                let rty = clif_type(ret_ty)?;
+                Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
-                "expresión {other:?} no soportada en spike Cranelift"
+                "expresión {other:?} no soportada en backend Cranelift"
             ))),
         }
     }
@@ -494,5 +745,62 @@ print(sum_squares(100));
         assert_eq!(div_fn.call(0), Err(CraneliftError::RuntimeDivByZero));
         assert_eq!(div_fn.call(-1), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(div_fn.call(2), Ok(i64::MIN / 2));
+    }
+
+    #[test]
+    fn cranelift_compiles_recursion_helper_calls_short_circuit_and_f64() {
+        // 1. Recursive Fibonacci + helper function + short-circuit safety (`false && (1/0 == 0)`)
+        let src = r#"
+fn add_pair(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+fn fib(n: i64) -> i64 {
+    if n <= 1 || (false && (1 / 0 == 0)) {
+        return n;
+    }
+    return add_pair(fib(n - 1), fib(n - 2));
+}
+print(fib(12));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let expected: i64 = evaluate(&mir).expect("eval")[0].parse().expect("i64");
+        let fib_native = compile_unary_i64_fn(&mir, "fib").expect("compile fib");
+        assert_eq!(fib_native.call(12).expect("fib(12)"), expected);
+        assert_eq!(expected, 144);
+
+        let add_native = compile_binary_i64_fn(&mir, "add_pair").expect("compile add_pair");
+        assert_eq!(add_native.call(19, 23).expect("add"), 42);
+        assert_eq!(
+            add_native.call(i64::MAX, 1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+
+        // 2. IEEE-754 f64 polynomial & comparison in native machine code
+        let fsrc = r#"
+fn poly(x: f64) -> f64 {
+    let mut y = x * x + 2.5 * x - 1.25;
+    if y < 0.0 {
+        y = -y;
+    }
+    return y / 2.0;
+}
+print(poly(3.0));
+print(poly(0.0));
+"#;
+        let fmir =
+            lower_and_check(&analyze(&parse(fsrc).expect("parse")).expect("sema")).expect("mir");
+        let fout = evaluate(&fmir).expect("feval");
+        let poly_native = compile_unary_f64_fn(&fmir, "poly").expect("compile poly");
+        assert_eq!(poly_native.call(3.0).expect("poly(3)").to_string(), fout[0]);
+        assert_eq!(poly_native.call(0.0).expect("poly(0)").to_string(), fout[1]);
+        assert_eq!(
+            poly_native.call(3.0).expect("poly(3)").to_bits(),
+            7.625_f64.to_bits()
+        );
+        assert_eq!(
+            poly_native.call(0.0).expect("poly(0)").to_bits(),
+            0.625_f64.to_bits()
+        );
     }
 }
