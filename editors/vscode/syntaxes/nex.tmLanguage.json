@@ -43,7 +43,7 @@
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|len|to_string|abs|min|max|contains|trim|to_upper|to_lower|split|join|replace|append|sort|reverse|starts_with|ends_with|parse_i64|list_map|list_filter|list_fold|input_value|clear_input|channel|chan_send|chan_recv|chan_close|bytes_new|bytes_from_str|bytes_to_hex|bytes_push|bytes_get|bytes_slice|bytes_concat|bytes_xor|sha256_hex|bit_and|bit_or|bit_xor|shl|shr|assert|assert_eq|db_put|db_get|http_status|heading|text|button|input|row)\\b"
+          "match": "\\b(print|len|to_string|abs|min|max|contains|trim|to_upper|to_lower|split|join|replace|append|sort|reverse|starts_with|ends_with|parse_i64|list_map|list_filter|list_fold|input_value|clear_input|channel|channel_str|chan_send|chan_recv|chan_close|bytes_new|bytes_from_str|bytes_to_str|bytes_to_hex|bytes_push|bytes_get|bytes_slice|bytes_concat|bytes_xor|sha256_hex|bit_and|bit_or|bit_xor|shl|shr|assert|assert_eq|db_put|db_get|http_status|heading|text|button|input|row|card|badge|divider|progress)\\b"
         }
       ]
     },

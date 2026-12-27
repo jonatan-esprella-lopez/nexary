@@ -117,5 +117,16 @@
       "print(${3:digest});"
     ],
     "description": "Buffer binario Bytes con cálculo FIPS 180-4 SHA-256 integrado"
+  },
+  "NEXARY Canvas Telemetry Card": {
+    "prefix": "card",
+    "body": [
+      "card(\"${1:Resumen}\") {",
+      "    badge(\"${2:OK}\");",
+      "    divider();",
+      "    progress(\"${3:Progreso}\", ${4:75});",
+      "}"
+    ],
+    "description": "Tarjeta Canvas accesible con badge, separador y barra de progreso"
   }
 }
