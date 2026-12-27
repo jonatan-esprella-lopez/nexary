@@ -1694,6 +1694,7 @@ dependencies = [
  "nex-arena",
  "nex-bench",
  "nex-codegen-rust",
+ "nex-core",
  "nex-cranelift",
  "nex-gpu",
  "nex-mir",

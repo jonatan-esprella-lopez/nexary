@@ -1,0 +1,3 @@
+// Calling db_put without authorized `fs` capability must fail with NX500 (deny-by-default)
+let v = db_put("secret", 1);
+print(v);

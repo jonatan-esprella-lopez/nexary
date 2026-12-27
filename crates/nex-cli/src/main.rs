@@ -6,17 +6,20 @@
 use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
+use nex_core::storage::SqliteKvStore;
 use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
-    eval_pure_string, evaluate, lower_and_check, run_unit_tests, AppRuntime, MirProgram,
-    RenderedViewItem, UnitTestResult,
+    eval_pure_string, evaluate, evaluate_with_store, lower_and_check, run_unit_tests, AppRuntime,
+    KvStore, MirProgram, RenderedViewItem, UnitTestResult,
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
-use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
+use nex_shield::{
+    build_sbom, sha256_hex, AppManifest, CapabilityBroker, ProvenanceAttestation, SbomComponent,
+};
 use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
@@ -88,7 +91,7 @@ fn print_help() {
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary run <file.nex> [--eval|--native] [--manifest manifest.json]\n\
+           nexary run <file.nex> [--eval|--native] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
@@ -123,6 +126,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "-o"
                 | "--output"
                 | "--emit-obj"
+                | "--db"
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
@@ -594,7 +598,72 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
             }
         }
     } else {
-        match evaluate(&mir) {
+        let eval_res = if let Some(db_rel) = flag_value(args, "--db") {
+            let Some(mpath) = flag_value(args, "--manifest") else {
+                emit_err(
+                    "run",
+                    json_mode,
+                    vec![],
+                    "--db requiere --manifest con capacidad filesystem autorizada".to_string(),
+                );
+                return 1;
+            };
+            let raw = match fs::read_to_string(mpath) {
+                Ok(s) => s,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let manifest = match AppManifest::parse_json(&raw) {
+                Ok(m) => m,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let broker = match CapabilityBroker::new(manifest) {
+                Ok(b) => b,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let base_root = Path::new(mpath)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .join(".nexary_data");
+            let grant = match broker.grant_filesystem(base_root) {
+                Ok(g) => g,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let sqlite = match SqliteKvStore::open_with_grant(&grant, Path::new(db_rel)) {
+                Ok(s) => s,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            #[derive(Debug)]
+            struct CliSqliteKv(SqliteKvStore);
+            impl KvStore for CliSqliteKv {
+                fn put(&mut self, key: &str, value: i64) -> Result<(), String> {
+                    self.0.put(key, value).map_err(|e| e.to_string())
+                }
+                fn get(&self, key: &str) -> Result<Option<i64>, String> {
+                    self.0.get(key).map_err(|e| e.to_string())
+                }
+            }
+            let mut kv = CliSqliteKv(sqlite);
+            evaluate_with_store(&mir, &mut kv)
+        } else {
+            evaluate(&mir)
+        };
+        match eval_res {
             Ok(lines) => {
                 let human = lines.join("\n");
                 emit_ok("run", json_mode, lines, &human);

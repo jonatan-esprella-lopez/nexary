@@ -378,6 +378,11 @@ pub enum HirExprKind {
     },
     Len(Box<HirExpr>),
     ToString(Box<HirExpr>),
+    DbPut {
+        key: Box<HirExpr>,
+        value: Box<HirExpr>,
+    },
+    DbGet(Box<HirExpr>),
     StructInit {
         struct_id: StructId,
         fields: Vec<(String, HirExpr)>,
@@ -952,6 +957,7 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::StructInit { fields, .. } => {
                 fields.iter().find_map(|(_, e)| self.find_impure_effect(e))
             }
+            HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::Call { callee, args } => {
                 for sig in self.fn_sigs.values() {
                     if sig.id == *callee {
@@ -1807,6 +1813,60 @@ impl<'a> SemaCtx<'a> {
                     ));
                 }
                 (HirExprKind::ToString(Box::new(hi)), TypeId::String)
+            }
+            ExprKind::DbPut { key, value } => {
+                if !self.policy.allowed_capabilities.contains(&Effect::Fs) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        expr.span,
+                        "db_put requiere capacidad 'fs' autorizada en manifest.json (deny-by-default)",
+                    )
+                    .with_help("declara filesystem en manifest.json y 'capability fs;'"));
+                }
+                let hk = self.analyze_expr(key)?;
+                let hv = self.analyze_expr(value)?;
+                if hk.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        key.span,
+                        "db_put requiere clave String",
+                    ));
+                }
+                if hv.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        value.span,
+                        "db_put requiere valor i64",
+                    ));
+                }
+                self.inferred_effects.insert(Effect::Fs);
+                (
+                    HirExprKind::DbPut {
+                        key: Box::new(hk),
+                        value: Box::new(hv),
+                    },
+                    TypeId::I64,
+                )
+            }
+            ExprKind::DbGet(key) => {
+                if !self.policy.allowed_capabilities.contains(&Effect::Fs) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        expr.span,
+                        "db_get requiere capacidad 'fs' autorizada en manifest.json (deny-by-default)",
+                    )
+                    .with_help("declara filesystem en manifest.json y 'capability fs;'"));
+                }
+                let hk = self.analyze_expr(key)?;
+                if hk.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        key.span,
+                        "db_get requiere clave String",
+                    ));
+                }
+                self.inferred_effects.insert(Effect::Fs);
+                (HirExprKind::DbGet(Box::new(hk)), TypeId::OptionI64)
             }
             ExprKind::StructInit { name, fields } => {
                 let Some(&sid) = self.struct_names.get(name) else {

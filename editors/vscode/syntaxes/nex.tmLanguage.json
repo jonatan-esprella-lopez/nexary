@@ -43,7 +43,7 @@
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|len|to_string|assert|assert_eq|heading|text|button|input)\\b"
+          "match": "\\b(print|len|to_string|assert|assert_eq|db_put|db_get|heading|text|button|input)\\b"
         }
       ]
     },

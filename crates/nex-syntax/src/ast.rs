@@ -236,6 +236,11 @@ pub enum ExprKind {
     },
     Len(Box<Expr>),
     ToString(Box<Expr>),
+    DbPut {
+        key: Box<Expr>,
+        value: Box<Expr>,
+    },
+    DbGet(Box<Expr>),
     StructInit {
         name: String,
         fields: Vec<(String, Expr)>,

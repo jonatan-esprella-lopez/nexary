@@ -442,8 +442,12 @@ impl<'a> MoveState<'a> {
                 self.check_expr(target, UseMode::BorrowRead)?;
                 self.check_expr(index, UseMode::BorrowRead)
             }
-            HirExprKind::Len(inner) | HirExprKind::ToString(inner) => {
+            HirExprKind::Len(inner) | HirExprKind::ToString(inner) | HirExprKind::DbGet(inner) => {
                 self.check_expr(inner, UseMode::BorrowRead)
+            }
+            HirExprKind::DbPut { key, value } => {
+                self.check_expr(key, UseMode::BorrowRead)?;
+                self.check_expr(value, UseMode::MoveOrCopy)
             }
             HirExprKind::StructInit { fields, .. } => {
                 for (_, fexpr) in fields {
@@ -507,13 +511,46 @@ enum UseMode {
     BorrowRead,
 }
 
+/// Capability-gated key-value storage interface backing `.nex` `db_put` / `db_get`.
+pub trait KvStore: std::fmt::Debug {
+    fn put(&mut self, key: &str, value: i64) -> Result<(), String>;
+    fn get(&self, key: &str) -> Result<Option<i64>, String>;
+}
+
+/// Deterministic in-memory `KvStore` default (used for unit tests and ephemeral runs).
+#[derive(Debug, Default, Clone)]
+pub struct MemoryKvStore {
+    data: BTreeMap<String, i64>,
+}
+
+impl KvStore for MemoryKvStore {
+    fn put(&mut self, key: &str, value: i64) -> Result<(), String> {
+        self.data.insert(key.to_string(), value);
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Result<Option<i64>, String> {
+        Ok(self.data.get(key).copied())
+    }
+}
+
 /// Reference interpreter for differential testing against generated Rust binaries.
 pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
+    let mut store = MemoryKvStore::default();
+    evaluate_with_store(mir, &mut store)
+}
+
+/// Evaluates `mir` against an explicit capability-scoped `KvStore` (e.g., `SqliteKvStore`).
+pub fn evaluate_with_store(
+    mir: &MirProgram,
+    store: &mut dyn KvStore,
+) -> Result<Vec<String>, Diagnostic> {
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
         steps: 0,
         max_steps: 100_000,
+        store,
     };
     let mut env = HashMap::new();
     let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
@@ -535,11 +572,13 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
     let mut results = Vec::with_capacity(mir.hir.tests.len());
     for t in &mir.hir.tests {
         let t0 = std::time::Instant::now();
+        let mut store = MemoryKvStore::default();
         let mut rt = Runtime {
             hir: &mir.hir,
             output: Vec::new(),
             steps: 0,
             max_steps: 100_000,
+            store: &mut store,
         };
         let mut env = HashMap::new();
         let res = rt.exec_stmts(&t.body, &mut env);
@@ -564,11 +603,13 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
 
 /// Evaluates a pure String expression (used when lowering declarative `view` blocks to UI IR).
 pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
+    let mut store = MemoryKvStore::default();
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
         steps: 0,
         max_steps: 10_000,
+        store: &mut store,
     };
     let mut env = HashMap::new();
     Ok(rt.eval_expr(expr, &mut env)?.format_output())
@@ -595,10 +636,19 @@ pub struct AppRuntime {
     mir: MirProgram,
     app_index: usize,
     env: HashMap<SymbolId, Value>,
+    store: Box<dyn KvStore>,
 }
 
 impl AppRuntime {
     pub fn new(mir: MirProgram, app_index: usize) -> Result<Self, Diagnostic> {
+        Self::with_store(mir, app_index, Box::new(MemoryKvStore::default()))
+    }
+
+    pub fn with_store(
+        mir: MirProgram,
+        app_index: usize,
+        mut store: Box<dyn KvStore>,
+    ) -> Result<Self, Diagnostic> {
         let app: &HirApp = mir.hir.apps.get(app_index).ok_or_else(|| {
             Diagnostic::error("NX300", Span::zero(), "bloque 'app' no encontrado")
         })?;
@@ -609,6 +659,7 @@ impl AppRuntime {
                 output: Vec::new(),
                 steps: 0,
                 max_steps: 50_000,
+                store: store.as_mut(),
             };
             for st in &app.states {
                 let val = rt.eval_expr(&st.init, &mut env)?;
@@ -619,6 +670,7 @@ impl AppRuntime {
             mir,
             app_index,
             env,
+            store,
         })
     }
 
@@ -637,6 +689,7 @@ impl AppRuntime {
             output: Vec::new(),
             steps: 0,
             max_steps: 50_000,
+            store: self.store.as_mut(),
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
         Ok(true)
@@ -645,11 +698,14 @@ impl AppRuntime {
     /// Evaluates the pure `.nex` `view` block against the current live reactive state.
     pub fn render_view(&self) -> Result<Vec<RenderedViewItem>, Diagnostic> {
         let app = &self.mir.hir.apps[self.app_index];
+        // Pure views cannot call db_put/db_get (enforced by sema FR-03)
+        let mut dummy_store = MemoryKvStore::default();
         let mut rt = Runtime {
             hir: &self.mir.hir,
             output: Vec::new(),
             steps: 0,
             max_steps: 50_000,
+            store: &mut dummy_store,
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
@@ -688,6 +744,7 @@ struct Runtime<'a> {
     output: Vec<String>,
     steps: usize,
     max_steps: usize,
+    store: &'a mut dyn KvStore,
 }
 
 impl<'a> Runtime<'a> {
@@ -1018,6 +1075,28 @@ impl<'a> Runtime<'a> {
             HirExprKind::ToString(inner) => {
                 let v = self.eval_expr(inner, env)?;
                 Ok(Value::String(v.format_output()))
+            }
+            HirExprKind::DbPut { key, value } => {
+                let Value::String(k) = self.eval_expr(key, env)? else {
+                    return Err(Diagnostic::error("NX300", key.span, "db_put espera String"));
+                };
+                let Value::I64(v) = self.eval_expr(value, env)? else {
+                    return Err(Diagnostic::error("NX300", value.span, "db_put espera i64"));
+                };
+                self.store
+                    .put(&k, v)
+                    .map_err(|e| Diagnostic::error("NX500", expr.span, e))?;
+                Ok(Value::I64(v))
+            }
+            HirExprKind::DbGet(key) => {
+                let Value::String(k) = self.eval_expr(key, env)? else {
+                    return Err(Diagnostic::error("NX300", key.span, "db_get espera String"));
+                };
+                let val = self
+                    .store
+                    .get(&k)
+                    .map_err(|e| Diagnostic::error("NX500", expr.span, e))?;
+                Ok(Value::OptionI64(val))
             }
             HirExprKind::StructInit { struct_id, fields } => {
                 let mut map = BTreeMap::new();

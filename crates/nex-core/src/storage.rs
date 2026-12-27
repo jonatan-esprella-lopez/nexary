@@ -3,9 +3,70 @@
 //! Parameterized, transactional SQLite storage with explicit schema migrations (NX-013, B04).
 
 use crate::CoreError;
-use rusqlite::{params, Connection};
+use nex_shield::FileGrant;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// Parameterized, Shield-scoped SQLite key-value store backing `.nex` `db_put` / `db_get` (`capability fs`).
+#[derive(Debug)]
+pub struct SqliteKvStore {
+    conn: Connection,
+}
+
+impl SqliteKvStore {
+    pub fn open_in_memory() -> Result<Self, CoreError> {
+        let conn = Connection::open_in_memory().map_err(|e| CoreError::Storage(e.to_string()))?;
+        let mut s = Self { conn };
+        s.init_schema()?;
+        Ok(s)
+    }
+
+    /// Opens a persistent SQLite database strictly inside a revocable Shield `FileGrant` sandbox.
+    pub fn open_with_grant(grant: &FileGrant, rel_path: &Path) -> Result<Self, CoreError> {
+        let safe_path = grant
+            .resolve_relative(rel_path)
+            .map_err(|e| CoreError::PermissionDenied(e.to_string()))?;
+        if let Some(parent) = safe_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| CoreError::Io(e.to_string()))?;
+        }
+        let conn = Connection::open(safe_path).map_err(|e| CoreError::Storage(e.to_string()))?;
+        let mut s = Self { conn };
+        s.init_schema()?;
+        Ok(s)
+    }
+
+    fn init_schema(&mut self) -> Result<(), CoreError> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS nex_kv (
+                    k TEXT PRIMARY KEY,
+                    v INTEGER NOT NULL
+                );",
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))
+    }
+
+    pub fn put(&mut self, key: &str, value: i64) -> Result<(), CoreError> {
+        self.conn
+            .execute(
+                "INSERT INTO nex_kv (k, v) VALUES (?1, ?2)
+                 ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+                params![key, value],
+            )
+            .map_err(|e| CoreError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn get(&self, key: &str) -> Result<Option<i64>, CoreError> {
+        self.conn
+            .query_row("SELECT v FROM nex_kv WHERE k = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| CoreError::Storage(e.to_string()))
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryItem {
@@ -220,5 +281,47 @@ mod tests {
         let found = store.search_paginated("Teclado", 10, 0).expect("found");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].quantity, 7);
+    }
+
+    #[test]
+    fn sqlite_kv_store_persists_within_shield_grant_and_blocks_traversal() {
+        use nex_shield::{AppManifest, CapabilityBroker};
+        let m = AppManifest::parse_json(
+            r#"{
+              "schema_version": 1,
+              "application": {"id": "org.example.kv", "version": "0.1.0"},
+              "targets": ["windows"],
+              "capabilities": {"filesystem": {"scope": "app_data"}},
+              "plugins": {"default_policy": "deny", "allow": []},
+              "resources": {"cache_budget_bytes": 1048576}
+            }"#,
+        )
+        .expect("manifest");
+        let root = std::env::temp_dir().join("nexary_kv_test_sandbox");
+        let _ = std::fs::create_dir_all(&root);
+        let grant = CapabilityBroker::new(m)
+            .expect("broker")
+            .grant_filesystem(root.clone())
+            .expect("grant");
+
+        // Blocks path traversal before opening SQLite
+        assert!(matches!(
+            SqliteKvStore::open_with_grant(&grant, Path::new("../escape.db")),
+            Err(CoreError::PermissionDenied(_))
+        ));
+
+        // Persists key/value across reopen
+        let rel = Path::new("state.db");
+        {
+            let mut kv = SqliteKvStore::open_with_grant(&grant, rel).expect("open kv");
+            kv.put("visits", 41).expect("put");
+            kv.put("visits", 42).expect("upsert");
+        }
+        {
+            let kv = SqliteKvStore::open_with_grant(&grant, rel).expect("reopen kv");
+            assert_eq!(kv.get("visits").expect("get"), Some(42));
+            assert_eq!(kv.get("missing").expect("get missing"), None);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

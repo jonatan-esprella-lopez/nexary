@@ -158,8 +158,13 @@ impl OptCtx {
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)
             | HirExprKind::Len(inner)
-            | HirExprKind::ToString(inner) => {
+            | HirExprKind::ToString(inner)
+            | HirExprKind::DbGet(inner) => {
                 self.opt_expr(inner);
+            }
+            HirExprKind::DbPut { key, value } => {
+                self.opt_expr(key);
+                self.opt_expr(value);
             }
             HirExprKind::ListLit(elems) => {
                 for el in elems {

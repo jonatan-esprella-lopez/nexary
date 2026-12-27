@@ -809,6 +809,29 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
+            TokenKind::DbPutKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let key = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let value = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::DbPut {
+                        key: Box::new(key),
+                        value: Box::new(value),
+                    },
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::DbGetKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let key = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::DbGet(Box::new(key)),
+                    span: tok.span.merge(close.span),
+                }
+            }
             TokenKind::MapKw => {
                 self.expect(TokenKind::LBrace, "'{'")?;
                 let mut entries = Vec::new();

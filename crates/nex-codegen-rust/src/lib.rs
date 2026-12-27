@@ -6,8 +6,8 @@
 
 use nex_mir::MirProgram;
 use nex_sema::{
-    HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, HirStruct, HirViewItem,
-    SymbolId, TypeId,
+    Effect, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, HirStruct,
+    HirViewItem, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use std::collections::HashSet;
@@ -52,6 +52,13 @@ fn struct_derives(st: &HirStruct, all_structs: &[HirStruct]) -> &'static str {
 }
 
 fn emit_structs_and_fns(mir: &MirProgram, out: &mut String) {
+    if mir.hir.inferred_effects.effects.contains(&Effect::Fs) {
+        out.push_str(
+            "std::thread_local! {\n\
+             \x20   static NEX_KV: std::cell::RefCell<std::collections::BTreeMap<String, i64>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };\n\
+             }\n\n",
+        );
+    }
     let empty_ctx = EmitCtx::default();
     for st in &mir.hir.structs {
         out.push_str(&format!(
@@ -612,6 +619,17 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::ToString(inner) => {
             let v = emit_expr(inner, true, ctx);
             format!("format!(\"{{}}\", {v})")
+        }
+        HirExprKind::DbPut { key, value } => {
+            let k = emit_expr(key, true, ctx);
+            let v = emit_expr(value, false, ctx);
+            format!(
+                "{{ let __v = {v}; NEX_KV.with(|m| m.borrow_mut().insert(({k}).to_string(), __v)); __v }}"
+            )
+        }
+        HirExprKind::DbGet(key) => {
+            let k = emit_expr(key, true, ctx);
+            format!("NEX_KV.with(|m| m.borrow().get(({k}).as_str()).copied())")
         }
         HirExprKind::StructInit { struct_id, fields } => {
             let parts: Vec<String> = fields

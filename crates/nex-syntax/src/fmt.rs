@@ -479,6 +479,18 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(inner, out);
             out.push(')');
         }
+        ExprKind::DbPut { key, value } => {
+            out.push_str("db_put(");
+            format_expr(key, out);
+            out.push_str(", ");
+            format_expr(value, out);
+            out.push(')');
+        }
+        ExprKind::DbGet(key) => {
+            out.push_str("db_get(");
+            format_expr(key, out);
+            out.push(')');
+        }
         ExprKind::StructInit { name, fields } => {
             out.push_str(name);
             out.push_str(" { ");

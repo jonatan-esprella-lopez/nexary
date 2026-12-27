@@ -15,6 +15,7 @@ nex-sema = { workspace = true }
 nex-mir = { workspace = true }
 nex-codegen-rust = { workspace = true }
 nex-shield = { workspace = true }
+nex-core = { workspace = true }
 nex-platform = { workspace = true }
 nex-bench = { workspace = true }
 nex-ui-ir = { workspace = true }
