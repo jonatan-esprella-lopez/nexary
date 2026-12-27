@@ -820,6 +820,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nex-hub"
+version = "0.1.0"
+dependencies = [
+ "nex-shield",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nex-lsp"
 version = "0.1.0"
 dependencies = [
@@ -845,6 +854,18 @@ version = "0.1.0"
 dependencies = [
  "nex-core",
  "nex-shield",
+ "serde",
+]
+
+[[package]]
+name = "nex-query"
+version = "0.1.0"
+dependencies = [
+ "nex-codegen-rust",
+ "nex-mir",
+ "nex-sema",
+ "nex-shield",
+ "nex-syntax",
  "serde",
 ]
 

@@ -1,0 +1,17 @@
+[package]
+name = "nex-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY content-addressed incremental compiler query DAG cache (E10, arquitectura/06_escalabilidad.md)"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+nex-codegen-rust = { workspace = true }
+nex-shield = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

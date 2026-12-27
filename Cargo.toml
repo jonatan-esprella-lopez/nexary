@@ -16,6 +16,8 @@ members = [
     "crates/nex-sandbox",
     "crates/nex-ffi",
     "crates/nex-arena",
+    "crates/nex-query",
+    "crates/nex-hub",
     "apps/counter",
     "apps/inventory",
 ]
