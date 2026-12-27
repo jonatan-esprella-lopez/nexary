@@ -1,0 +1,138 @@
+#![forbid(unsafe_code)]
+
+//! Taffy Flexbox layout bridge for `nex-ui-ir` (`investigacion/repositorios.csv` P0).
+//! Computes exact Flexbox Row/Column bounding boxes using `taffy::TaffyTree`
+//! with padding, gap, intrinsic sizing, and RTL reversal.
+
+use crate::{Rect, TextDirection, UiNode, UiNodeKind};
+use taffy::prelude::*;
+
+/// Computes a Taffy-solved Flexbox layout rect for a container's direct children.
+pub fn solve_flex_children(
+    is_row: bool,
+    avail: Rect,
+    gap: f32,
+    padding: f32,
+    direction: TextDirection,
+    child_heights: &[f32],
+) -> Vec<Rect> {
+    if child_heights.is_empty() {
+        return Vec::new();
+    }
+    let mut taffy: TaffyTree<()> = TaffyTree::new();
+    let mut child_ids = Vec::with_capacity(child_heights.len());
+
+    for &h in child_heights {
+        let style = if is_row {
+            Style {
+                flex_grow: 1.0,
+                flex_basis: Dimension::Length(0.0),
+                size: Size {
+                    width: Dimension::Auto,
+                    height: Dimension::Length(h.max(1.0)),
+                },
+                ..Default::default()
+            }
+        } else {
+            Style {
+                size: Size {
+                    width: Dimension::Percent(1.0),
+                    height: Dimension::Length(h.max(1.0)),
+                },
+                ..Default::default()
+            }
+        };
+        if let Ok(id) = taffy.new_leaf(style) {
+            child_ids.push(id);
+        }
+    }
+
+    let flex_dir = if is_row {
+        match direction {
+            TextDirection::Ltr => FlexDirection::Row,
+            TextDirection::Rtl => FlexDirection::RowReverse,
+        }
+    } else {
+        FlexDirection::Column
+    };
+
+    let root_style = Style {
+        display: Display::Flex,
+        flex_direction: flex_dir,
+        gap: Size {
+            width: LengthPercentage::Length(gap),
+            height: LengthPercentage::Length(gap),
+        },
+        padding: taffy::Rect {
+            left: LengthPercentage::Length(padding),
+            right: LengthPercentage::Length(padding),
+            top: LengthPercentage::Length(padding),
+            bottom: LengthPercentage::Length(padding),
+        },
+        size: Size {
+            width: Dimension::Length(avail.w.max(1.0)),
+            height: Dimension::Auto,
+        },
+        ..Default::default()
+    };
+
+    let Ok(root_id) = taffy.new_with_children(root_style, &child_ids) else {
+        return Vec::new();
+    };
+    let available = Size {
+        width: AvailableSpace::Definite(avail.w.max(1.0)),
+        height: AvailableSpace::MaxContent,
+    };
+    if taffy.compute_layout(root_id, available).is_err() {
+        return Vec::new();
+    }
+
+    child_ids
+        .into_iter()
+        .map(|cid| {
+            let l = taffy.layout(cid).copied().unwrap_or_default();
+            Rect {
+                x: avail.x + l.location.x,
+                y: avail.y + l.location.y,
+                w: l.size.width,
+                h: l.size.height,
+            }
+        })
+        .collect()
+}
+
+/// Estimates intrinsic height of a `UiNode` for Taffy leaf sizing.
+pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32 {
+    let scale = font_scale.clamp(0.75, 2.5);
+    match &node.kind {
+        UiNodeKind::Heading { .. } => 30.0 * scale,
+        UiNodeKind::Text { .. } => 22.0 * scale,
+        UiNodeKind::Button { .. } => (38.0 * scale).max(36.0),
+        UiNodeKind::TextInput { .. } => (40.0 * scale).max(36.0),
+        UiNodeKind::VirtualList {
+            viewport_height,
+            row_height,
+            ..
+        } => viewport_height.min(avail_h.max(*row_height)),
+        UiNodeKind::Row { children, .. } => children
+            .iter()
+            .map(|c| estimate_node_height(c, avail_h, font_scale))
+            .fold(0.0f32, f32::max),
+        UiNodeKind::Column {
+            gap,
+            padding,
+            children,
+        } => {
+            let sum: f32 = children
+                .iter()
+                .map(|c| estimate_node_height(c, avail_h, font_scale))
+                .sum();
+            let gaps = if children.len() > 1 {
+                *gap * ((children.len() - 1) as f32)
+            } else {
+                0.0
+            };
+            sum + gaps + 2.0 * *padding
+        }
+    }
+}

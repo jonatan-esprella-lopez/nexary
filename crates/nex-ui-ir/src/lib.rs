@@ -7,6 +7,8 @@
 //! - `DisplayList` tipada + hit-testing.
 //! - `SemanticsTree` accesible (roles, nombres, foco teclado, acciones).
 
+pub mod layout;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -350,42 +352,38 @@ fn layout_node(
             padding,
             children,
         } => {
-            let mut y = avail.y + *padding;
-            let inner_w = (avail.w - 2.0 * *padding).max(0.0);
-            for (idx, child) in children.iter().enumerate() {
-                if idx > 0 {
-                    y += *gap;
-                }
-                let child_avail = Rect {
-                    x: avail.x + *padding,
-                    y,
-                    w: inner_w,
-                    h: (avail.y + avail.h - y).max(0.0),
-                };
-                y += layout_node(child, child_avail, theme, focused_key, dl);
+            let heights: Vec<f32> = children
+                .iter()
+                .map(|c| layout::estimate_node_height(c, avail.h, theme.font_scale))
+                .collect();
+            let rects = layout::solve_flex_children(
+                false,
+                avail,
+                *gap,
+                *padding,
+                theme.direction,
+                &heights,
+            );
+            let mut max_bottom = avail.y + *padding;
+            for (child, child_rect) in children.iter().zip(rects) {
+                let h = layout_node(child, child_rect, theme, focused_key, dl);
+                max_bottom = max_bottom.max(child_rect.y + h);
             }
-            (y + *padding) - avail.y
+            (max_bottom + *padding) - avail.y
         }
         UiNodeKind::Row { gap, children } => {
             if children.is_empty() {
                 return 0.0;
             }
-            let n = children.len() as f32;
-            let item_w = ((avail.w - *gap * (n - 1.0)) / n).max(40.0);
+            let heights: Vec<f32> = children
+                .iter()
+                .map(|c| layout::estimate_node_height(c, avail.h, theme.font_scale))
+                .collect();
+            let rects =
+                layout::solve_flex_children(true, avail, *gap, 0.0, theme.direction, &heights);
             let mut max_h = 0.0f32;
-            for (idx, child) in children.iter().enumerate() {
-                let visual_idx = match theme.direction {
-                    TextDirection::Ltr => idx,
-                    TextDirection::Rtl => children.len() - 1 - idx,
-                };
-                let cx = avail.x + (visual_idx as f32) * (item_w + *gap);
-                let child_avail = Rect {
-                    x: cx,
-                    y: avail.y,
-                    w: item_w,
-                    h: avail.h,
-                };
-                let ch = layout_node(child, child_avail, theme, focused_key, dl);
+            for (child, child_rect) in children.iter().zip(rects) {
+                let ch = layout_node(child, child_rect, theme, focused_key, dl);
                 if ch > max_h {
                     max_h = ch;
                 }
