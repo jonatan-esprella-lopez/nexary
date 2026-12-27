@@ -5,6 +5,8 @@
 //! - Shader de quads Canvas UI validado en driver real (DX12/Vulkan/Metal).
 //! - Fallback seguro a CPU si el entorno no expone adaptador GPU.
 
+pub mod canvas;
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::mpsc;
@@ -367,6 +369,48 @@ mod tests {
         );
         if let Some(meta) = res.adapter {
             assert!(!meta.name.is_empty());
+        }
+    }
+
+    #[test]
+    fn gpu_display_list_renders_batched_canvas_scene_in_single_draw_call() {
+        use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
+        let tree = UiNode {
+            key: "root".to_string(),
+            kind: UiNodeKind::Column {
+                gap: 8.0,
+                padding: 12.0,
+                children: vec![
+                    UiNode {
+                        key: "h".to_string(),
+                        kind: UiNodeKind::Heading {
+                            text: "NEXARY GPU".to_string(),
+                        },
+                    },
+                    UiNode {
+                        key: "b".to_string(),
+                        kind: UiNodeKind::Button {
+                            label: "OK".to_string(),
+                            action_id: "ok".to_string(),
+                            enabled: true,
+                        },
+                    },
+                ],
+            },
+        };
+        let dl = build_scene(&tree, 256.0, 128.0, &Theme::default(), Some("b"));
+        match canvas::render_display_list_offscreen(&dl, 256, 128) {
+            Ok((pixels, stats)) => {
+                assert_eq!(stats.draw_calls, 1);
+                assert!(stats.quad_count >= 5);
+                assert_eq!(pixels.len(), 256 * 128 * 4);
+                assert!(pixels.iter().any(|&b| b > 20));
+            }
+            Err(GpuError::AdapterUnavailable) => {
+                let verts = canvas::batch_display_list(&dl);
+                assert!(!verts.is_empty());
+            }
+            Err(other) => panic!("unexpected GPU error: {other}"),
         }
     }
 }
