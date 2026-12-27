@@ -2,12 +2,13 @@
 
 //! `nex-lsp`: Servidor Language Server Protocol (JSON-RPC 2.0 sobre stdio, NX-023).
 //! Provee diagnósticos en vivo (`NX100`–`NX600`), hover de tipos/efectos/stdlib, autocompletado,
-//! go-to-definition, símbolos de documento (`documentSymbol`), acciones rápidas (`codeAction`)
+//! go-to-definition, referencias (`references`), renombrado seguro (`rename`), pistas de tipo
+//! (`inlayHint`), símbolos de documento (`documentSymbol`), acciones rápidas (`codeAction`)
 //! y formateo canónico.
 
 use nex_mir::lower_and_check;
-use nex_sema::{analyze, HirProgram};
-use nex_syntax::{format_program, parse, Diagnostic, Span};
+use nex_sema::{analyze, HirProgram, TypeId};
+use nex_syntax::{format_program, parse, Block, Diagnostic, Span, Stmt, StmtKind};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -57,6 +58,9 @@ impl LspServer {
                         "textDocumentSync": 1,
                         "hoverProvider": true,
                         "definitionProvider": true,
+                        "referencesProvider": true,
+                        "renameProvider": true,
+                        "inlayHintProvider": true,
                         "documentSymbolProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
@@ -121,6 +125,22 @@ impl LspServer {
                 let res = self.compute_definition(&params).unwrap_or(Value::Null);
                 vec![json_response(id, res)]
             }
+            "textDocument/references" => {
+                let res = self.compute_references(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/rename" => match self.compute_rename(&params) {
+                Ok(res) => vec![json_response(id, res)],
+                Err(msg) => vec![json!({
+                    "jsonrpc": "2.0",
+                    "id": id.unwrap_or(Value::Null),
+                    "error": { "code": -32602, "message": msg }
+                })],
+            },
+            "textDocument/inlayHint" => {
+                let res = self.compute_inlay_hints(&params);
+                vec![json_response(id, res)]
+            }
             "textDocument/documentSymbol" => {
                 let res = self.compute_document_symbols(&params);
                 vec![json_response(id, res)]
@@ -173,7 +193,7 @@ impl LspServer {
                 let sig = format!(
                     "fn {}(...) -> {} [effects: {}]",
                     f.name,
-                    f.return_type.display_name(),
+                    format_hir_type(f.return_type, &hir),
                     if effs.is_empty() {
                         "pure".to_string()
                     } else {
@@ -249,7 +269,7 @@ impl LspServer {
                 return Some(json!({
                     "contents": {
                         "kind": "markdown",
-                        "value": format!("```nex\n{mut_str} {}: {}\n```", sym.name, sym.ty.display_name())
+                        "value": format!("```nex\n{mut_str} {}: {}\n```", sym.name, format_hir_type(sym.ty, &hir))
                     }
                 }));
             }
@@ -293,6 +313,11 @@ impl LspServer {
                 "ensures",
                 14,
                 "Postcondición pura sobre result verificada al retornar",
+            ),
+            (
+                "invariant",
+                14,
+                "Invariante inductivo de bucle while probado universalmente y verificado en ejecución",
             ),
             ("import", 14, "Importación segura de módulo .nex"),
             (
@@ -710,6 +735,160 @@ impl LspServer {
         None
     }
 
+    fn compute_references(&self, params: &Value) -> Value {
+        let Some((uri, src, word)) = self.doc_and_word(params) else {
+            return Value::Array(Vec::new());
+        };
+        if is_reserved_keyword(&word) {
+            return Value::Array(Vec::new());
+        }
+        let include_decl = params
+            .pointer("/context/includeDeclaration")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let decl_line = if !include_decl {
+            self.compute_definition(params)
+                .and_then(|d| d.pointer("/range/start/line").and_then(|v| v.as_u64()))
+                .map(|l| l as usize)
+        } else {
+            None
+        };
+
+        let mut locs = Vec::new();
+        for (line, start_col, end_col) in find_identifier_ranges(&src, &word) {
+            if decl_line == Some(line) && !include_decl {
+                continue;
+            }
+            locs.push(json!({
+                "uri": uri,
+                "range": {
+                    "start": { "line": line, "character": start_col },
+                    "end": { "line": line, "character": end_col }
+                }
+            }));
+        }
+        Value::Array(locs)
+    }
+
+    fn compute_rename(&self, params: &Value) -> Result<Value, String> {
+        let Some(new_name) = params.pointer("/newName").and_then(|v| v.as_str()) else {
+            return Err("falta parámetro 'newName' en textDocument/rename".to_string());
+        };
+        if !is_valid_rename_ident(new_name) {
+            return Err(format!(
+                "nombre de identificador inválido o palabra reservada para rename: '{new_name}'"
+            ));
+        }
+        let Some((uri, src, word)) = self.doc_and_word(params) else {
+            return Ok(Value::Null);
+        };
+        if is_reserved_keyword(&word) {
+            return Err(format!("no se puede renombrar palabra reservada '{word}'"));
+        }
+        let edits: Vec<Value> = find_identifier_ranges(&src, &word)
+            .into_iter()
+            .map(|(line, start_col, end_col)| {
+                json!({
+                    "range": {
+                        "start": { "line": line, "character": start_col },
+                        "end": { "line": line, "character": end_col }
+                    },
+                    "newText": new_name
+                })
+            })
+            .collect();
+        if edits.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(json!({
+            "changes": {
+                uri: edits
+            }
+        }))
+    }
+
+    fn compute_inlay_hints(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return Value::Array(Vec::new());
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return Value::Array(Vec::new());
+        };
+        let Ok(ast) = parse(src) else {
+            return Value::Array(Vec::new());
+        };
+        let Ok(hir) = analyze(&ast) else {
+            return Value::Array(Vec::new());
+        };
+
+        let range_start = params
+            .pointer("/range/start/line")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        let range_end = params
+            .pointer("/range/end/line")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+
+        let mut unannotated = Vec::new();
+        collect_unannotated_lets_stmts(&ast.statements, &mut unannotated);
+        for f in &ast.functions {
+            collect_unannotated_lets_block(&f.body, &mut unannotated);
+        }
+        for imp in &ast.impls {
+            for m in &imp.methods {
+                collect_unannotated_lets_block(&m.body, &mut unannotated);
+            }
+        }
+        for app in &ast.apps {
+            for h in &app.handlers {
+                collect_unannotated_lets_block(&h.body, &mut unannotated);
+            }
+        }
+        for t in &ast.tests {
+            collect_unannotated_lets_block(&t.body, &mut unannotated);
+        }
+
+        let lines: Vec<&str> = src.lines().collect();
+        let mut hints = Vec::new();
+        for (name, stmt_span) in unannotated {
+            let line_idx = stmt_span.line.saturating_sub(1);
+            if let Some(rs) = range_start {
+                if line_idx < rs {
+                    continue;
+                }
+            }
+            if let Some(re) = range_end {
+                if line_idx > re {
+                    continue;
+                }
+            }
+            let Some(sym) = hir
+                .symbols
+                .iter()
+                .find(|s| s.name == name && s.span.line == stmt_span.line)
+                .or_else(|| hir.symbols.iter().find(|s| s.name == name))
+            else {
+                continue;
+            };
+            let Some(line_text) = lines.get(line_idx) else {
+                continue;
+            };
+            let search_from = stmt_span.col.saturating_sub(1).min(line_text.len());
+            let Some(end_col) = find_let_binding_end_col(line_text, search_from, &name) else {
+                continue;
+            };
+            hints.push(json!({
+                "position": { "line": line_idx, "character": end_col },
+                "label": format!(": {}", format_hir_type(sym.ty, &hir)),
+                "kind": 1,
+                "paddingLeft": false,
+                "paddingRight": false
+            }));
+        }
+        Value::Array(hints)
+    }
+
     fn compute_document_symbols(&self, params: &Value) -> Value {
         let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
             return Value::Array(Vec::new());
@@ -978,6 +1157,7 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "trait" => Some("```nex\ntrait Name { fn method(self, ...) -> Ret; }\n```\nDefine una interfaz estática comprobada en compilación para cotas genéricas `<T: Name>`."),
         "requires" => Some("```nex\nrequires(condición_booleana_pura)\n```\nPrecondición de contrato verificada en MIR, Rust AOT y WebAssembly (`NX300`)."),
         "ensures" => Some("```nex\nensures(condición_sobre_result)\n```\nPostcondición de contrato verificada antes de cada retorno en MIR, Rust AOT y WebAssembly."),
+        "invariant" => Some("```nex\nwhile cond invariant(condición_pura) { ... }\n```\nInvariante inductivo de bucle `while`: probado universalmente por inducción relacional en `nex-verify` y comprobado en ejecución en MIR, Rust AOT, Cranelift y Wasm."),
         "list_map" => Some("```nex\nfn list_map(xs: List<T>, |x| expr) -> List<U> [pure]\n```\nAplica un closure a cada elemento sin mutar la lista original."),
         "list_filter" => Some("```nex\nfn list_filter(xs: List<T>, |x| pred) -> List<T> [pure]\n```\nConserva solo los elementos que satisfacen el predicado booleano."),
         "list_fold" => Some("```nex\nfn list_fold(xs: List<T>, init: A, |acc, x| expr) -> A [pure]\n```\nReduce una lista de izquierda a derecha de forma determinista."),
@@ -1019,6 +1199,211 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
     }
+}
+
+fn format_hir_type(ty: TypeId, hir: &HirProgram) -> String {
+    match ty {
+        TypeId::Struct(sid) => hir
+            .structs
+            .get(sid.0 as usize)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "struct".to_string()),
+        TypeId::ListStruct(sid) => hir
+            .structs
+            .get(sid.0 as usize)
+            .map(|s| format!("List<{}>", s.name))
+            .unwrap_or_else(|| "List<struct>".to_string()),
+        TypeId::OptionStruct(sid) => hir
+            .structs
+            .get(sid.0 as usize)
+            .map(|s| format!("Option<{}>", s.name))
+            .unwrap_or_else(|| "Option<struct>".to_string()),
+        TypeId::Enum(eid) => hir
+            .enums
+            .get(eid.0 as usize)
+            .map(|e| e.name.clone())
+            .unwrap_or_else(|| "enum".to_string()),
+        other => other.display_name().to_string(),
+    }
+}
+
+fn is_reserved_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "let"
+            | "mut"
+            | "inout"
+            | "fn"
+            | "if"
+            | "else"
+            | "while"
+            | "for"
+            | "in"
+            | "break"
+            | "continue"
+            | "map"
+            | "match"
+            | "return"
+            | "scope"
+            | "spawn"
+            | "print"
+            | "true"
+            | "false"
+            | "Some"
+            | "None"
+            | "Ok"
+            | "Err"
+            | "len"
+            | "to_string"
+            | "db_put"
+            | "db_get"
+            | "http_status"
+            | "capability"
+            | "effects"
+            | "view"
+            | "import"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "app"
+            | "state"
+            | "on"
+            | "test"
+            | "assert"
+            | "assert_eq"
+    )
+}
+
+fn is_valid_rename_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !is_reserved_keyword(name)
+}
+
+/// Finds all whole-identifier occurrences `(line_0based, start_col_0based, end_col_0based)`
+/// of `target` in `src`, accurately skipping line comments (`// ...`) and string literals (`"..."`).
+fn find_identifier_ranges(src: &str, target: &str) -> Vec<(usize, usize, usize)> {
+    let mut results = Vec::new();
+    if target.is_empty() {
+        return results;
+    }
+    let is_id_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
+    let is_id_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+
+    for (line_idx, line) in src.lines().enumerate() {
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break; // Line comment
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if is_id_start(bytes[i]) {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && is_id_cont(bytes[i]) {
+                    i += 1;
+                }
+                if &line[start..i] == target {
+                    results.push((line_idx, start, i));
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    results
+}
+
+fn collect_unannotated_lets_block(block: &Block, out: &mut Vec<(String, Span)>) {
+    collect_unannotated_lets_stmts(&block.statements, out);
+}
+
+fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Let { name, ty: None, .. } => {
+                out.push((name.clone(), stmt.span));
+            }
+            StmtKind::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_unannotated_lets_block(then_block, out);
+                if let Some(eb) = else_block {
+                    collect_unannotated_lets_block(eb, out);
+                }
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::Scope(body)
+            | StmtKind::Spawn(body) => {
+                collect_unannotated_lets_block(body, out);
+            }
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_unannotated_lets_block(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let is_id_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
+    let is_id_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = search_from;
+    let mut saw_let = false;
+    while i < bytes.len() {
+        if is_id_start(bytes[i]) {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && is_id_cont(bytes[i]) {
+                i += 1;
+            }
+            let tok = &line[start..i];
+            if !saw_let {
+                if tok == "let" {
+                    saw_let = true;
+                }
+            } else if tok == "mut" {
+                continue;
+            } else if tok == name {
+                return Some(i);
+            } else {
+                return None;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 fn compile_hir(src: &str) -> Result<HirProgram, Diagnostic> {
@@ -1343,5 +1728,104 @@ test \"smoke\" {
         assert!(act_arr
             .iter()
             .any(|a| a["title"] == "Declarar 'capability fs;' en el encabezado"));
+    }
+
+    #[test]
+    fn lsp_references_rename_and_type_inlay_hints() {
+        let uri = "file:///refactor.nex";
+        let src = "\
+struct Task {
+    id: i64,
+    label: String,
+}
+// total in comment must be ignored
+fn compute(base: i64) -> i64 {
+    let total = base + 10;
+    let explicit: i64 = total * 2;
+    let note = \"total inside string\";
+    return explicit + len(note);
+}
+let item = Task { id: 1, label: \"build\" };
+let list = [item];
+print(compute(len(list)));
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["referencesProvider"],
+            true
+        );
+        assert_eq!(init[0]["result"]["capabilities"]["renameProvider"], true);
+        assert_eq!(init[0]["result"]["capabilities"]["inlayHintProvider"], true);
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. references on `total` (line 6, col 8): finds declaration + usage on line 7, skips comment & string!
+        let refs = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":8},"context":{"includeDeclaration":true}}
+        }));
+        let ref_arr = refs[0]["result"].as_array().expect("references array");
+        assert_eq!(ref_arr.len(), 2);
+        assert_eq!(ref_arr[0]["range"]["start"]["line"], 6);
+        assert_eq!(ref_arr[1]["range"]["start"]["line"], 7);
+
+        // includeDeclaration: false omits line 6
+        let refs_no_decl = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":8},"context":{"includeDeclaration":false}}
+        }));
+        let no_decl_arr = refs_no_decl[0]["result"].as_array().expect("refs no decl");
+        assert_eq!(no_decl_arr.len(), 1);
+        assert_eq!(no_decl_arr[0]["range"]["start"]["line"], 7);
+
+        // 2. rename `total` -> `subtotal` produces WorkspaceEdit with 2 text edits
+        let ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":8},"newName":"subtotal"}
+        }));
+        let edits = ren[0]["result"]["changes"][uri]
+            .as_array()
+            .expect("rename edits");
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0]["newText"], "subtotal");
+        assert_eq!(edits[1]["newText"], "subtotal");
+
+        // Invalid rename target (reserved keyword) returns JSON-RPC error -32602
+        let bad_ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":8},"newName":"while"}
+        }));
+        assert_eq!(bad_ren[0]["error"]["code"], -32602);
+
+        // 3. inlayHint emits `: i64`, `: String`, `: Task`, `: List<Task>` and skips annotated `explicit`
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/inlayHint",
+            "params":{"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}}}
+        }));
+        let hint_arr = hints[0]["result"].as_array().expect("inlay hints");
+        let labels: Vec<&str> = hint_arr
+            .iter()
+            .filter_map(|h| h["label"].as_str())
+            .collect();
+        assert!(labels.contains(&": i64"), "expected : i64 in {labels:?}");
+        assert!(
+            labels.contains(&": String"),
+            "expected : String in {labels:?}"
+        );
+        assert!(labels.contains(&": Task"), "expected : Task in {labels:?}");
+        assert!(
+            labels.contains(&": List<Task>"),
+            "expected : List<Task> in {labels:?}"
+        );
+        assert!(
+            !hint_arr.iter().any(|h| h["position"]["line"] == 7),
+            "annotated `let explicit: i64` must not receive a redundant inlay hint"
+        );
     }
 }
