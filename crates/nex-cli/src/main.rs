@@ -23,7 +23,7 @@ use nex_mir::{
     UnitTestResult,
 };
 use nex_platform::TargetOs;
-use nex_query::{run_e10_scaling, E10ScalingReport};
+use nex_query::{check_file_dag_incremental, run_e10_scaling, BuildStats, E10ScalingReport};
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
@@ -35,7 +35,7 @@ use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
 use nex_wasm::emit_wasm_bytes;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -112,7 +112,7 @@ fn print_help() {
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
            nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
-           nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--json]\n\
+           nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--reproducible <file.nex>] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--watch] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
@@ -153,6 +153,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--workspace"
                 | "--conformance"
                 | "--contracts"
+                | "--reproducible"
                 | "--out"
         ) {
             skip_next = true;
@@ -384,45 +385,18 @@ fn cmd_new(args: &[String], json_mode: bool) -> u8 {
     0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct CachedCheckEntry {
-    functions: usize,
-    symbols: usize,
-    effects: Vec<String>,
-}
-
-fn compute_check_fingerprint(file: &Path, args: &[String]) -> Result<String, String> {
-    let mut material = Vec::new();
-    let src =
-        fs::read_to_string(file).map_err(|e| format!("no se pudo leer {}: {e}", file.display()))?;
-    material.extend_from_slice(src.as_bytes());
-    material.push(0);
-    // Include any directly imported relative `.nex` files in the content hash so edits invalidate cache
-    let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("import \"") {
-            if let Some(end) = rest.find('"') {
-                let rel = &rest[..end];
-                if let Ok(imp_bytes) = fs::read(base_dir.join(rel)) {
-                    material.extend_from_slice(rel.as_bytes());
-                    material.push(0);
-                    material.extend_from_slice(&imp_bytes);
-                    material.push(0);
-                }
-            }
-        }
-    }
+fn policy_fingerprint(args: &[String]) -> String {
+    let mut mat = Vec::new();
     if let Some(mpath) = flag_value(args, "--manifest") {
         if let Ok(mbytes) = fs::read(mpath) {
-            material.extend_from_slice(&mbytes);
+            mat.extend_from_slice(&mbytes);
         }
     }
-    material.push(0);
+    mat.push(0);
     if let Some(t) = flag_value(args, "--target") {
-        material.extend_from_slice(t.as_bytes());
+        mat.extend_from_slice(t.as_bytes());
     }
-    Ok(sha256_hex(&material))
+    sha256_hex(&mat)
 }
 
 fn cmd_check(args: &[String], json_mode: bool) -> u8 {
@@ -436,7 +410,13 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         return 1;
     };
     let incremental = args.iter().any(|a| a == "--incremental");
-    let cache_path = env::temp_dir().join("nexary_incremental_check_cache_v1.json");
+    let policy = match load_policy(args) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_err("check", json_mode, vec![], e);
+            return 1;
+        }
+    };
 
     #[derive(Serialize)]
     struct CheckOut {
@@ -445,48 +425,51 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         symbols: usize,
         effects: Vec<String>,
         cache_hit: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dag_digest: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dag_stats: Option<BuildStats>,
     }
 
-    let mut cache_map: HashMap<String, CachedCheckEntry> = HashMap::new();
-    let mut fingerprint: Option<String> = None;
-
     if incremental {
-        if let Ok(fp) = compute_check_fingerprint(Path::new(file), args) {
-            if let Ok(raw) = fs::read_to_string(&cache_path) {
-                if let Ok(parsed) = serde_json::from_str::<HashMap<String, CachedCheckEntry>>(&raw)
-                {
-                    cache_map = parsed;
-                }
-            }
-            if let Some(hit) = cache_map.get(&fp) {
+        let cache_path = env::temp_dir().join("nexary_dag_incremental_cache_v2.json");
+        let pfp = policy_fingerprint(args);
+        return match check_file_dag_incremental(Path::new(file), &policy, &pfp, &cache_path) {
+            Ok(rep) => {
+                let tag = if rep.cache_hit {
+                    "OK (DAG cache hit)"
+                } else {
+                    "OK (DAG compiled)"
+                };
                 emit_ok(
                     "check",
                     json_mode,
                     CheckOut {
                         file: file.to_string(),
-                        functions: hit.functions,
-                        symbols: hit.symbols,
-                        effects: hit.effects.clone(),
-                        cache_hit: true,
+                        functions: rep.functions,
+                        symbols: rep.symbols,
+                        effects: rep.effects.clone(),
+                        cache_hit: rep.cache_hit,
+                        dag_digest: Some(rep.dag_digest),
+                        dag_stats: Some(rep.stats),
                     },
                     &format!(
-                        "OK (cache hit): {file} (effects: [{}])",
-                        hit.effects.join(", ")
+                        "{tag}: {file} (modules={}, hits={}, recompiled={}, effects: [{}])",
+                        rep.stats.total_modules,
+                        rep.stats.cache_hits,
+                        rep.stats.recompiled,
+                        rep.effects.join(", ")
                     ),
                 );
-                return 0;
+                0
             }
-            fingerprint = Some(fp);
-        }
+            Err((diags, msg)) => {
+                emit_err("check", json_mode, diags, msg);
+                1
+            }
+        };
     }
 
-    let policy = match load_policy(args) {
-        Ok(p) => p,
-        Err(e) => {
-            emit_err("check", json_mode, vec![], e);
-            return 1;
-        }
-    };
     match compile_file(Path::new(file), &policy) {
         Ok(mir) => {
             let effects: Vec<String> = mir
@@ -496,23 +479,6 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 .iter()
                 .map(|e| e.as_str().to_string())
                 .collect();
-            if let Some(fp) = fingerprint {
-                // Keep cache bounded to 512 entries
-                if cache_map.len() >= 512 {
-                    cache_map.clear();
-                }
-                cache_map.insert(
-                    fp,
-                    CachedCheckEntry {
-                        functions: mir.functions.len(),
-                        symbols: mir.hir.symbols.len(),
-                        effects: effects.clone(),
-                    },
-                );
-                if let Ok(serialized) = serde_json::to_string(&cache_map) {
-                    let _ = fs::write(&cache_path, serialized);
-                }
-            }
             emit_ok(
                 "check",
                 json_mode,
@@ -522,6 +488,8 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                     symbols: mir.hir.symbols.len(),
                     effects: effects.clone(),
                     cache_hit: false,
+                    dag_digest: None,
+                    dag_stats: None,
                 },
                 &format!("OK: {file} (effects: [{}])", effects.join(", ")),
             );
@@ -1624,6 +1592,110 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
 }
 
 fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
+    if let Some(repro_file) = flag_value(args, "--reproducible") {
+        let policy = match load_policy(args) {
+            Ok(p) => p,
+            Err(e) => {
+                emit_err("verify", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let path = Path::new(repro_file);
+        let mir_a = match compile_file(path, &policy) {
+            Ok(m) => m,
+            Err((diags, msg)) => {
+                emit_err("verify", json_mode, diags, msg);
+                return 1;
+            }
+        };
+        let mir_b = match compile_file(path, &policy) {
+            Ok(m) => m,
+            Err((diags, msg)) => {
+                emit_err("verify", json_mode, diags, msg);
+                return 1;
+            }
+        };
+
+        let rust_sha_a = sha256_hex(emit_rust(&mir_a).as_bytes());
+        let rust_sha_b = sha256_hex(emit_rust(&mir_b).as_bytes());
+        let rust_ok = rust_sha_a == rust_sha_b;
+
+        let (wasm_sha, wasm_ok) = match (emit_wasm_bytes(&mir_a), emit_wasm_bytes(&mir_b)) {
+            (Ok(a), Ok(b)) => {
+                let sa = sha256_hex(&a.bytes);
+                let sb = sha256_hex(&b.bytes);
+                (Some(sa.clone()), Some(sa == sb))
+            }
+            _ => (None, None),
+        };
+
+        let mod_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexary_repro");
+        let (obj_sha, obj_ok) = match (
+            emit_object_bytes(&mir_a, mod_name),
+            emit_object_bytes(&mir_b, mod_name),
+        ) {
+            (Ok(a), Ok(b)) => {
+                let sa = sha256_hex(&a.bytes);
+                let sb = sha256_hex(&b.bytes);
+                (Some(sa.clone()), Some(sa == sb))
+            }
+            _ => (None, None),
+        };
+
+        let all_ok = rust_ok && wasm_ok.unwrap_or(true) && obj_ok.unwrap_or(true);
+
+        #[derive(Serialize)]
+        struct ReproducibleOut {
+            file: String,
+            rust_aot_sha256: String,
+            rust_aot_reproducible: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wasm_sha256: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wasm_reproducible: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            native_obj_sha256: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            native_obj_reproducible: Option<bool>,
+            all_reproducible: bool,
+        }
+
+        let out = ReproducibleOut {
+            file: repro_file.to_string(),
+            rust_aot_sha256: rust_sha_a.clone(),
+            rust_aot_reproducible: rust_ok,
+            wasm_sha256: wasm_sha,
+            wasm_reproducible: wasm_ok,
+            native_obj_sha256: obj_sha,
+            native_obj_reproducible: obj_ok,
+            all_reproducible: all_ok,
+        };
+        if all_ok {
+            emit_ok(
+                "verify",
+                json_mode,
+                out,
+                &format!(
+                    "REPRODUCIBLE OK ({repro_file}): rust={}, wasm={:?}, obj={:?}",
+                    &rust_sha_a[..16],
+                    wasm_ok,
+                    obj_ok
+                ),
+            );
+            return 0;
+        }
+        emit_err(
+            "verify",
+            json_mode,
+            vec![],
+            format!("no-determinismo detectado compilando {repro_file}"),
+        );
+        return 1;
+    }
+
     if let Some(contract_file) = flag_value(args, "--contracts") {
         let policy = match load_policy(args) {
             Ok(p) => p,

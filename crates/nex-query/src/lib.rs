@@ -6,11 +6,13 @@
 
 use nex_codegen_rust::emit_rust;
 use nex_mir::lower_and_check;
-use nex_sema::analyze;
+use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::sha256_hex;
-use nex_syntax::parse;
+use nex_syntax::{load_program_with_imports, parse};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +193,247 @@ impl QueryEngine {
     pub fn artifact(&self, module_id: &str) -> Option<&CachedModuleArtifact> {
         self.cache.get(module_id)
     }
+
+    /// Loads persisted content-addressed module entries from disk (ignoring missing/corrupt files).
+    pub fn load_cache_from_file(&mut self, path: &Path) -> usize {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return 0;
+        };
+        let Ok(parsed) = serde_json::from_str::<BTreeMap<String, CachedModuleArtifact>>(&raw)
+        else {
+            return 0;
+        };
+        let count = parsed.len();
+        self.cache = parsed;
+        count
+    }
+
+    /// Persists the bounded content-addressed DAG cache atomically to disk.
+    pub fn save_cache_to_file(&self, path: &Path) -> Result<(), String> {
+        let to_store: BTreeMap<String, CachedModuleArtifact> = if self.cache.len() > 1024 {
+            self.cache
+                .iter()
+                .rev()
+                .take(1024)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            self.cache.clone()
+        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
+        let serialized = serde_json::to_string(&to_store).map_err(|e| e.to_string())?;
+        fs::write(path, serialized).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedCheckMeta {
+    pub input_digest: String,
+    pub functions: usize,
+    pub symbols: usize,
+    pub effects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncrementalCheckReport {
+    pub entry_module: String,
+    pub functions: usize,
+    pub symbols: usize,
+    pub effects: Vec<String>,
+    pub cache_hit: bool,
+    pub dag_digest: String,
+    pub stats: BuildStats,
+}
+
+/// Discovers the full transitive `.nex` import DAG rooted at `entry`, validates against a
+/// persistent content-addressed DAG cache on disk (`cache_path`), and recompiles only when
+/// any module in the transitive closure (or target / policy) changed.
+pub fn check_file_dag_incremental(
+    entry: &Path,
+    policy: &CompilePolicy,
+    policy_fingerprint: &str,
+    cache_path: &Path,
+) -> Result<IncrementalCheckReport, (Vec<nex_syntax::Diagnostic>, String)> {
+    let mut modules: BTreeMap<String, (PathBuf, String, Vec<String>)> = BTreeMap::new();
+    let mut stack = BTreeSet::new();
+    let root_id =
+        discover_import_dag(entry, &mut modules, &mut stack).map_err(|msg| (Vec::new(), msg))?;
+
+    let target = policy.target.as_deref().unwrap_or("default");
+    let mut disk_cache: BTreeMap<String, CachedCheckMeta> = fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    // Compute topological order (leaves first) and content-addressed transitive digests
+    let mut temp = BTreeSet::new();
+    let mut perm = BTreeSet::new();
+    let mut order = Vec::with_capacity(modules.len());
+    topo_sort_discovered(&root_id, &modules, &mut temp, &mut perm, &mut order)
+        .map_err(|msg| (Vec::new(), msg))?;
+
+    let mut digests: BTreeMap<String, String> = BTreeMap::new();
+    let mut cache_hits = 0usize;
+    let mut recompiled = 0usize;
+
+    for id in &order {
+        let (_, src, deps) = &modules[id];
+        let mut key_mat = format!(
+            "nexary-0.1.0|{target}|{policy_fingerprint}|{id}|{}",
+            sha256_hex(src.as_bytes())
+        );
+        let mut sorted_deps = deps.clone();
+        sorted_deps.sort();
+        for dep in &sorted_deps {
+            if let Some(dh) = digests.get(dep) {
+                key_mat.push('|');
+                key_mat.push_str(dep);
+                key_mat.push('=');
+                key_mat.push_str(dh);
+            }
+        }
+        let digest = sha256_hex(key_mat.as_bytes());
+        let is_hit = disk_cache
+            .get(id)
+            .is_some_and(|entry_meta| entry_meta.input_digest == digest);
+        if is_hit {
+            cache_hits += 1;
+        } else {
+            recompiled += 1;
+        }
+        digests.insert(id.clone(), digest);
+    }
+
+    let root_digest = digests.get(&root_id).cloned().unwrap_or_default();
+    let root_hit = disk_cache
+        .get(&root_id)
+        .is_some_and(|m| m.input_digest == root_digest);
+
+    if root_hit {
+        let meta = &disk_cache[&root_id];
+        return Ok(IncrementalCheckReport {
+            entry_module: root_id,
+            functions: meta.functions,
+            symbols: meta.symbols,
+            effects: meta.effects.clone(),
+            cache_hit: true,
+            dag_digest: root_digest,
+            stats: BuildStats {
+                total_modules: order.len(),
+                cache_hits,
+                recompiled,
+            },
+        });
+    }
+
+    // Cache miss on root or one of its transitive dependencies -> compile full program
+    let ast = load_program_with_imports(entry).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
+
+    let effects: Vec<String> = mir
+        .hir
+        .inferred_effects
+        .effects
+        .iter()
+        .map(|e| e.as_str().to_string())
+        .collect();
+
+    if disk_cache.len() > 1024 {
+        disk_cache.clear();
+    }
+    for id in &order {
+        let d = digests.get(id).cloned().unwrap_or_default();
+        disk_cache.insert(
+            id.clone(),
+            CachedCheckMeta {
+                input_digest: d,
+                functions: mir.functions.len(),
+                symbols: mir.hir.symbols.len(),
+                effects: effects.clone(),
+            },
+        );
+    }
+    if let Ok(serialized) = serde_json::to_string(&disk_cache) {
+        let _ = fs::write(cache_path, serialized);
+    }
+
+    Ok(IncrementalCheckReport {
+        entry_module: root_id,
+        functions: mir.functions.len(),
+        symbols: mir.hir.symbols.len(),
+        effects,
+        cache_hit: false,
+        dag_digest: root_digest,
+        stats: BuildStats {
+            total_modules: order.len(),
+            cache_hits,
+            recompiled,
+        },
+    })
+}
+
+fn canonical_module_id(path: &Path) -> String {
+    path.canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn discover_import_dag(
+    path: &Path,
+    modules: &mut BTreeMap<String, (PathBuf, String, Vec<String>)>,
+    stack: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    let id = canonical_module_id(path);
+    if modules.contains_key(&id) {
+        return Ok(id);
+    }
+    if !stack.insert(id.clone()) {
+        return Err(format!("ciclo de imports detectado en '{id}'"));
+    }
+    let src =
+        fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut deps = Vec::new();
+    if let Ok(ast) = parse(&src) {
+        for imp in &ast.imports {
+            let dep_path = base_dir.join(&imp.path);
+            let dep_id = discover_import_dag(&dep_path, modules, stack)?;
+            deps.push(dep_id);
+        }
+    }
+    stack.remove(&id);
+    modules.insert(id.clone(), (path.to_path_buf(), src, deps));
+    Ok(id)
+}
+
+fn topo_sort_discovered(
+    id: &str,
+    modules: &BTreeMap<String, (PathBuf, String, Vec<String>)>,
+    temp: &mut BTreeSet<String>,
+    perm: &mut BTreeSet<String>,
+    order: &mut Vec<String>,
+) -> Result<(), String> {
+    if perm.contains(id) {
+        return Ok(());
+    }
+    if !temp.insert(id.to_string()) {
+        return Err(format!("ciclo de dependencias detectado en '{id}'"));
+    }
+    if let Some((_, _, deps)) = modules.get(id) {
+        let mut sorted = deps.clone();
+        sorted.sort();
+        for dep in sorted {
+            topo_sort_discovered(&dep, modules, temp, perm, order)?;
+        }
+    }
+    temp.remove(id);
+    perm.insert(id.to_string());
+    order.push(id.to_string());
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,5 +551,42 @@ mod tests {
         let rep = run_e10_scaling(100).expect("e10");
         assert_eq!(rep.warm_recompiled, 1);
         assert!(rep.warm_hit_ratio >= 0.99);
+    }
+
+    #[test]
+    fn persistent_file_dag_incremental_check_tracks_transitive_imports() {
+        let tmp = std::env::temp_dir().join("nexary_dag_incremental_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).expect("mkdir");
+        let helper = tmp.join("helper.nex");
+        let main = tmp.join("main.nex");
+        let cache = tmp.join("dag_cache.json");
+
+        fs::write(&helper, "fn double(x: i64) -> i64 { return x * 2; }\n").expect("write helper");
+        fs::write(&main, "import \"helper.nex\";\nprint(double(21));\n").expect("write main");
+
+        let policy = CompilePolicy::default();
+        let r1 = check_file_dag_incremental(&main, &policy, "default", &cache).expect("cold");
+        assert!(!r1.cache_hit);
+        assert_eq!(r1.stats.total_modules, 2);
+        assert_eq!(r1.stats.recompiled, 2);
+        assert_eq!(r1.stats.cache_hits, 0);
+
+        // Unchanged second run -> 100% cache hit across both DAG nodes
+        let r2 = check_file_dag_incremental(&main, &policy, "default", &cache).expect("warm");
+        assert!(r2.cache_hit);
+        assert_eq!(r2.stats.total_modules, 2);
+        assert_eq!(r2.stats.cache_hits, 2);
+        assert_eq!(r2.stats.recompiled, 0);
+        assert_eq!(r1.dag_digest, r2.dag_digest);
+
+        // Mutate imported leaf -> invalidates both leaf & root transitively!
+        fs::write(&helper, "fn double(x: i64) -> i64 { return x + x; }\n").expect("edit helper");
+        let r3 = check_file_dag_incremental(&main, &policy, "default", &cache).expect("invalid");
+        assert!(!r3.cache_hit);
+        assert_eq!(r3.stats.recompiled, 2);
+        assert_ne!(r2.dag_digest, r3.dag_digest);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

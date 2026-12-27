@@ -12,6 +12,7 @@ nex-mir = { workspace = true }
 nex-codegen-rust = { workspace = true }
 nex-shield = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
