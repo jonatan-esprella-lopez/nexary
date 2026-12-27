@@ -43,7 +43,7 @@
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|heading|text|button|input)\\b"
+          "match": "\\b(print|len|heading|text|button|input)\\b"
         }
       ]
     },
@@ -51,7 +51,7 @@
       "patterns": [
         {
           "name": "storage.type.nex",
-          "match": "\\b(i64|Int|bool|Bool|String|Unit|Option|Result)\\b"
+          "match": "\\b(i64|Int|bool|Bool|String|Unit|Option|Result|List)\\b"
         },
         {
           "name": "entity.name.type.variant.nex",
