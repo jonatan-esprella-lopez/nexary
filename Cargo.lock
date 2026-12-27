@@ -1885,6 +1885,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexary-app-aot-demo"
+version = "0.1.0"
+dependencies = [
+ "nex-codegen-rust",
+ "nex-mir",
+ "nex-sema",
+ "nex-syntax",
+ "nex-ui",
+ "nex-ui-ir",
+]
+
+[[package]]
 name = "nexary-app-counter"
 version = "0.1.0"
 dependencies = [

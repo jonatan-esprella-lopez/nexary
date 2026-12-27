@@ -23,6 +23,7 @@ members = [
     "crates/nex-verify",
     "apps/counter",
     "apps/inventory",
+    "apps/aot_demo",
 ]
 
 [workspace.package]

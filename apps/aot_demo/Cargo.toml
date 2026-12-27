@@ -1,0 +1,19 @@
+[package]
+name = "nexary-app-aot-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "End-to-end AOT compilation proof of real .nex reactive CanvasApp modules against nex-ui"
+
+[dependencies]
+nex-ui-ir = { workspace = true }
+nex-ui = { workspace = true }
+
+[build-dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+nex-codegen-rust = { workspace = true }
+
+[lints]
+workspace = true
