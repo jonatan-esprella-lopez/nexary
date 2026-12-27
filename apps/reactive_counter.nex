@@ -21,7 +21,7 @@ app ReactiveCounter {
 
     view {
         heading(title);
-        text(count);
+        text("Contador actual: " + to_string(count));
         button("+1 Incrementar", "inc");
         button("+2 Doble Paso", "inc2");
         button("Reiniciar", "reset");

@@ -43,7 +43,7 @@
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|len|heading|text|button|input)\\b"
+          "match": "\\b(print|len|to_string|heading|text|button|input)\\b"
         }
       ]
     },

@@ -71,6 +71,7 @@ pub enum Value {
     OptionI64(Option<i64>),
     ResultI64(Result<i64, String>),
     ListI64(Vec<i64>),
+    ListString(Vec<String>),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -90,6 +91,7 @@ impl Value {
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
             Value::ResultI64(Err(e)) => format!("Err({e})"),
             Value::ListI64(xs) => format!("{xs:?}"),
+            Value::ListString(xs) => format!("{xs:?}"),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -352,7 +354,9 @@ impl<'a> MoveState<'a> {
                 self.check_expr(target, UseMode::BorrowRead)?;
                 self.check_expr(index, UseMode::MoveOrCopy)
             }
-            HirExprKind::Len(inner) => self.check_expr(inner, UseMode::BorrowRead),
+            HirExprKind::Len(inner) | HirExprKind::ToString(inner) => {
+                self.check_expr(inner, UseMode::BorrowRead)
+            }
             HirExprKind::StructInit { fields, .. } => {
                 for (_, fexpr) in fields {
                     self.check_expr(fexpr, UseMode::MoveOrCopy)?;
@@ -392,6 +396,7 @@ impl<'a> MoveState<'a> {
             HirExprKind::Binary { op, left, right } => {
                 let sub_mode = match op {
                     BinaryOp::Eq | BinaryOp::Ne => UseMode::BorrowRead,
+                    BinaryOp::Add if left.ty == TypeId::String => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
                 self.check_expr(left, sub_mode)?;
@@ -688,27 +693,36 @@ impl<'a> Runtime<'a> {
                 Ok(Value::ResultI64(Err(s)))
             }
             HirExprKind::ListLit(elems) => {
-                let mut out = Vec::with_capacity(elems.len());
-                for el in elems {
-                    let Value::I64(v) = self.eval_expr(el, env)? else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            el.span,
-                            "elemento de lista no i64",
-                        ));
-                    };
-                    out.push(v);
+                if expr.ty == TypeId::ListString {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        let Value::String(s) = self.eval_expr(el, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                el.span,
+                                "elemento de lista no String",
+                            ));
+                        };
+                        out.push(s);
+                    }
+                    Ok(Value::ListString(out))
+                } else {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        let Value::I64(v) = self.eval_expr(el, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                el.span,
+                                "elemento de lista no i64",
+                            ));
+                        };
+                        out.push(v);
+                    }
+                    Ok(Value::ListI64(out))
                 }
-                Ok(Value::ListI64(out))
             }
             HirExprKind::Index { target, index } => {
-                let Value::ListI64(xs) = self.eval_expr(target, env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        target.span,
-                        "objetivo no es lista",
-                    ));
-                };
+                let target_val = self.eval_expr(target, env)?;
                 let Value::I64(idx) = self.eval_expr(index, env)? else {
                     return Err(Diagnostic::error("NX300", index.span, "índice no es i64"));
                 };
@@ -719,16 +733,33 @@ impl<'a> Runtime<'a> {
                         format!("índice negativo fuera de rango: {idx}"),
                     ));
                 };
-                xs.get(u).copied().map(Value::I64).ok_or_else(|| {
-                    Diagnostic::error(
+                match target_val {
+                    Value::ListI64(xs) => xs.get(u).copied().map(Value::I64).ok_or_else(|| {
+                        Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!("índice {idx} fuera de rango (len={})", xs.len()),
+                        )
+                    }),
+                    Value::ListString(xs) => {
+                        xs.get(u).cloned().map(Value::String).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice {idx} fuera de rango (len={})", xs.len()),
+                            )
+                        })
+                    }
+                    _ => Err(Diagnostic::error(
                         "NX300",
-                        expr.span,
-                        format!("índice {idx} fuera de rango (len={})", xs.len()),
-                    )
-                })
+                        target.span,
+                        "objetivo no es lista",
+                    )),
+                }
             }
             HirExprKind::Len(inner) => match self.eval_expr(inner, env)? {
                 Value::ListI64(xs) => Ok(Value::I64(xs.len() as i64)),
+                Value::ListString(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::String(s) => Ok(Value::I64(s.len() as i64)),
                 _ => Err(Diagnostic::error(
                     "NX300",
@@ -736,6 +767,10 @@ impl<'a> Runtime<'a> {
                     "len requiere List o String",
                 )),
             },
+            HirExprKind::ToString(inner) => {
+                let v = self.eval_expr(inner, env)?;
+                Ok(Value::String(v.format_output()))
+            }
             HirExprKind::StructInit { struct_id, fields } => {
                 let mut map = BTreeMap::new();
                 for (fname, fexpr) in fields {
@@ -805,6 +840,9 @@ impl<'a> Runtime<'a> {
                         .checked_add(b)
                         .map(Value::I64)
                         .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
+                    (BinaryOp::Add, Value::String(a), Value::String(b)) => {
+                        Ok(Value::String(format!("{a}{b}")))
+                    }
                     (BinaryOp::Sub, Value::I64(a), Value::I64(b)) => a
                         .checked_sub(b)
                         .map(Value::I64)

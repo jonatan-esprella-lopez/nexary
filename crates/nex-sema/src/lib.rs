@@ -42,6 +42,7 @@ pub enum TypeId {
     OptionI64,
     ResultI64,
     ListI64,
+    ListString,
     Struct(StructId),
     Unit,
 }
@@ -63,6 +64,7 @@ impl TypeId {
             TypeId::OptionI64 => "Option<i64>".to_string(),
             TypeId::ResultI64 => "Result<i64, String>".to_string(),
             TypeId::ListI64 => "Vec<i64>".to_string(),
+            TypeId::ListString => "Vec<String>".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Unit => "()".to_string(),
         }
@@ -77,6 +79,7 @@ impl TypeId {
             TypeId::OptionI64 => "Option<i64>",
             TypeId::ResultI64 => "Result<i64, String>",
             TypeId::ListI64 => "List<i64>",
+            TypeId::ListString => "List<String>",
             TypeId::Struct(_) => "struct",
             TypeId::Unit => "()",
         }
@@ -345,6 +348,7 @@ pub enum HirExprKind {
         index: Box<HirExpr>,
     },
     Len(Box<HirExpr>),
+    ToString(Box<HirExpr>),
     StructInit {
         struct_id: StructId,
         fields: Vec<(String, HirExpr)>,
@@ -594,17 +598,15 @@ fn resolve_type_ref(
                 ))
             }
         }
-        ("List", [inner]) => {
-            if resolve_type_ref(inner, structs)? == TypeId::I64 {
-                Ok(TypeId::ListI64)
-            } else {
-                Err(Diagnostic::error(
-                    "NX300",
-                    t.span,
-                    "en v0.1 List solo soporta List<i64>",
-                ))
-            }
-        }
+        ("List", [inner]) => match resolve_type_ref(inner, structs)? {
+            TypeId::I64 => Ok(TypeId::ListI64),
+            TypeId::String => Ok(TypeId::ListString),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                t.span,
+                "en v0.1 List soporta List<i64> y List<String>",
+            )),
+        },
         (name, []) if structs.contains_key(name) => Ok(TypeId::Struct(structs[name])),
         _ => Err(Diagnostic::error(
             "NX300",
@@ -874,10 +876,24 @@ impl<'a> SemaCtx<'a> {
 
     fn find_impure_effect(&self, expr: &HirExpr) -> Option<Effect> {
         match &expr.kind {
-            HirExprKind::Unary { operand, .. } => self.find_impure_effect(operand),
-            HirExprKind::Binary { left, right, .. } => self
+            HirExprKind::Unary { operand, .. }
+            | HirExprKind::Len(operand)
+            | HirExprKind::ToString(operand)
+            | HirExprKind::Some(operand)
+            | HirExprKind::Ok(operand)
+            | HirExprKind::Err(operand) => self.find_impure_effect(operand),
+            HirExprKind::Binary { left, right, .. }
+            | HirExprKind::Index {
+                target: left,
+                index: right,
+            } => self
                 .find_impure_effect(left)
                 .or_else(|| self.find_impure_effect(right)),
+            HirExprKind::FieldAccess { target, .. } => self.find_impure_effect(target),
+            HirExprKind::ListLit(elems) => elems.iter().find_map(|e| self.find_impure_effect(e)),
+            HirExprKind::StructInit { fields, .. } => {
+                fields.iter().find_map(|(_, e)| self.find_impure_effect(e))
+            }
             HirExprKind::Call { callee, args } => {
                 for sig in self.fn_sigs.values() {
                     if sig.id == *callee {
@@ -923,10 +939,15 @@ impl<'a> SemaCtx<'a> {
                 ty,
                 expr,
             } => {
-                let hir_expr = self.analyze_expr(expr)?;
+                let mut hir_expr = self.analyze_expr(expr)?;
                 let declared_ty = match ty {
                     Some(t) => {
                         let resolved = resolve_type_ref(t, &self.struct_names)?;
+                        if resolved == TypeId::ListString
+                            && matches!(&hir_expr.kind, HirExprKind::ListLit(v) if v.is_empty())
+                        {
+                            hir_expr.ty = TypeId::ListString;
+                        }
                         if resolved != hir_expr.ty {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -1310,23 +1331,37 @@ impl<'a> SemaCtx<'a> {
                 let hl = self.analyze_expr(left)?;
                 let hr = self.analyze_expr(right)?;
                 let out_ty = match op {
-                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
-                        match (hl.ty, hr.ty) {
-                            (TypeId::I64, TypeId::I64) => TypeId::I64,
-                            (TypeId::F64, TypeId::F64) => TypeId::F64,
-                            _ => {
-                                return Err(Diagnostic::error(
-                                    "NX300",
-                                    expr.span,
-                                    format!(
-                                        "operador aritmético requiere operandos homogéneos i64 o f64 (sin conversión implícita: '{}' vs '{}')",
-                                        hl.ty.display_name(),
-                                        hr.ty.display_name()
-                                    ),
-                                ));
-                            }
+                    BinaryOp::Add => match (hl.ty, hr.ty) {
+                        (TypeId::I64, TypeId::I64) => TypeId::I64,
+                        (TypeId::F64, TypeId::F64) => TypeId::F64,
+                        (TypeId::String, TypeId::String) => TypeId::String,
+                        _ => {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "operador '+' requiere operandos homogéneos i64, f64 o String (sin conversión implícita: '{}' vs '{}')",
+                                    hl.ty.display_name(),
+                                    hr.ty.display_name()
+                                ),
+                            ));
                         }
-                    }
+                    },
+                    BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => match (hl.ty, hr.ty) {
+                        (TypeId::I64, TypeId::I64) => TypeId::I64,
+                        (TypeId::F64, TypeId::F64) => TypeId::F64,
+                        _ => {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "operador aritmético requiere operandos homogéneos i64 o f64 (sin conversión implícita: '{}' vs '{}')",
+                                    hl.ty.display_name(),
+                                    hr.ty.display_name()
+                                ),
+                            ));
+                        }
+                    },
                     BinaryOp::Rem => {
                         if hl.ty != TypeId::I64 || hr.ty != TypeId::I64 {
                             return Err(Diagnostic::error(
@@ -1465,28 +1500,52 @@ impl<'a> SemaCtx<'a> {
             }
             ExprKind::ListLit(elems) => {
                 let mut hir_elems = Vec::with_capacity(elems.len());
+                let mut elem_ty: Option<TypeId> = None;
                 for el in elems {
                     let he = self.analyze_expr(el)?;
-                    if he.ty != TypeId::I64 {
+                    if !matches!(he.ty, TypeId::I64 | TypeId::String) {
                         return Err(Diagnostic::error(
                             "NX300",
                             el.span,
-                            "en v0.1 los literales de lista requieren elementos i64",
+                            "en v0.1 los literales de lista soportan elementos i64 o String",
                         ));
+                    }
+                    if let Some(prev) = elem_ty {
+                        if prev != he.ty {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                el.span,
+                                format!(
+                                    "lista heterogénea no permitida: se esperaba '{}', se encontró '{}'",
+                                    prev.display_name(),
+                                    he.ty.display_name()
+                                ),
+                            ));
+                        }
+                    } else {
+                        elem_ty = Some(he.ty);
                     }
                     hir_elems.push(he);
                 }
-                (HirExprKind::ListLit(hir_elems), TypeId::ListI64)
+                let list_ty = match elem_ty {
+                    Some(TypeId::String) => TypeId::ListString,
+                    _ => TypeId::ListI64,
+                };
+                (HirExprKind::ListLit(hir_elems), list_ty)
             }
             ExprKind::Index { target, index } => {
                 let ht = self.analyze_expr(target)?;
-                if ht.ty != TypeId::ListI64 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        target.span,
-                        "la indexación [...] requiere List<i64>",
-                    ));
-                }
+                let item_ty = match ht.ty {
+                    TypeId::ListI64 => TypeId::I64,
+                    TypeId::ListString => TypeId::String,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            target.span,
+                            "la indexación [...] requiere List<i64> o List<String>",
+                        ));
+                    }
+                };
                 let hi = self.analyze_expr(index)?;
                 if hi.ty != TypeId::I64 {
                     return Err(Diagnostic::error(
@@ -1500,19 +1559,36 @@ impl<'a> SemaCtx<'a> {
                         target: Box::new(ht),
                         index: Box::new(hi),
                     },
-                    TypeId::I64,
+                    item_ty,
                 )
             }
             ExprKind::Len(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                if !matches!(hi.ty, TypeId::ListI64 | TypeId::String) {
+                if !matches!(hi.ty, TypeId::ListI64 | TypeId::ListString | TypeId::String) {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
-                        "len(...) requiere List<i64> o String",
+                        "len(...) requiere List<i64>, List<String> o String",
                     ));
                 }
                 (HirExprKind::Len(Box::new(hi)), TypeId::I64)
+            }
+            ExprKind::ToString(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                if !matches!(
+                    hi.ty,
+                    TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String
+                ) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        format!(
+                            "to_string(...) requiere i64, f64, bool o String (recibido '{}')",
+                            hi.ty.display_name()
+                        ),
+                    ));
+                }
+                (HirExprKind::ToString(Box::new(hi)), TypeId::String)
             }
             ExprKind::StructInit { name, fields } => {
                 let Some(&sid) = self.struct_names.get(name) else {

@@ -419,6 +419,11 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(inner, out);
             out.push(')');
         }
+        ExprKind::ToString(inner) => {
+            out.push_str("to_string(");
+            format_expr(inner, out);
+            out.push(')');
+        }
         ExprKind::StructInit { name, fields } => {
             out.push_str(name);
             out.push_str(" { ");

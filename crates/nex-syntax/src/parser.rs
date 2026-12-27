@@ -722,6 +722,15 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
+            TokenKind::ToStringKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::ToString(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
             TokenKind::LBracket => {
                 let mut elems = Vec::new();
                 if self.peek().kind != TokenKind::RBracket {

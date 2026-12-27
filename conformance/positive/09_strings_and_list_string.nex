@@ -1,0 +1,9 @@
+// String concatenation, explicit to_string(...) and List<String> with bounds-checked indexing
+let tags: List<String> = ["nexary", "forge", "canvas"];
+let count = len(tags);
+let ratio: f64 = 1.5;
+let banner = tags[0] + " v" + to_string(count) + " (" + to_string(ratio) + ", " + to_string(true) + ")";
+print(banner);
+print(tags[2]);
+print(count);
+print(tags);

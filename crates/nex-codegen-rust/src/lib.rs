@@ -232,7 +232,11 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
             let e = emit_expr(expr, true, ctx);
             format!("({e}).to_string()")
         }
-        TypeId::OptionI64 | TypeId::ResultI64 | TypeId::ListI64 | TypeId::Struct(_) => {
+        TypeId::OptionI64
+        | TypeId::ResultI64
+        | TypeId::ListI64
+        | TypeId::ListString
+        | TypeId::Struct(_) => {
             let e = emit_expr(expr, true, ctx);
             format!("format!(\"{{:?}}\", {e})")
         }
@@ -296,9 +300,11 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         HirStmtKind::Print(expr) => {
             let e = emit_expr(expr, true, ctx);
             let fmt_str = match expr.ty {
-                TypeId::OptionI64 | TypeId::ResultI64 | TypeId::ListI64 | TypeId::Struct(_) => {
-                    "{:?}"
-                }
+                TypeId::OptionI64
+                | TypeId::ResultI64
+                | TypeId::ListI64
+                | TypeId::ListString
+                | TypeId::Struct(_) => "{:?}",
                 _ => "{}",
             };
             out.push_str(&format!(
@@ -386,7 +392,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             if borrow_read
                 && matches!(
                     expr.ty,
-                    TypeId::String | TypeId::ListI64 | TypeId::Struct(_)
+                    TypeId::String | TypeId::ListI64 | TypeId::ListString | TypeId::Struct(_)
                 )
             {
                 format!("(&{name})")
@@ -410,13 +416,16 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Binary { op, left, right } => {
-            let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
-            let l = emit_expr(left, is_eq && left.ty == TypeId::String, ctx);
-            let r = emit_expr(right, is_eq && right.ty == TypeId::String, ctx);
+            let borrow_str = matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add)
+                && left.ty == TypeId::String;
+            let l = emit_expr(left, borrow_str, ctx);
+            let r = emit_expr(right, borrow_str, ctx);
             let is_f64 = left.ty == TypeId::F64;
             match op {
                 BinaryOp::Add => {
-                    if is_f64 {
+                    if left.ty == TypeId::String {
+                        format!("format!(\"{{}}{{}}\", {l}, {r})")
+                    } else if is_f64 {
                         format!("({l} + {r})")
                     } else {
                         format!("({l}).checked_add({r}).expect(\"i64 arithmetic error\")")
@@ -481,13 +490,23 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::Index { target, index } => {
             let t = emit_expr(target, true, ctx);
             let i = emit_expr(index, false, ctx);
-            format!(
-                "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).copied().expect(\"list index out of bounds\")"
-            )
+            if expr.ty == TypeId::String {
+                format!(
+                    "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).cloned().expect(\"list index out of bounds\")"
+                )
+            } else {
+                format!(
+                    "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).copied().expect(\"list index out of bounds\")"
+                )
+            }
         }
         HirExprKind::Len(inner) => {
             let v = emit_expr(inner, true, ctx);
             format!("(({v}).len() as i64)")
+        }
+        HirExprKind::ToString(inner) => {
+            let v = emit_expr(inner, true, ctx);
+            format!("format!(\"{{}}\", {v})")
         }
         HirExprKind::StructInit { struct_id, fields } => {
             let parts: Vec<String> = fields

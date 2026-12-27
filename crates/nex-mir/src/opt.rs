@@ -138,7 +138,8 @@ impl OptCtx {
             HirExprKind::Some(inner)
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)
-            | HirExprKind::Len(inner) => {
+            | HirExprKind::Len(inner)
+            | HirExprKind::ToString(inner) => {
                 self.opt_expr(inner);
             }
             HirExprKind::ListLit(elems) => {
@@ -163,6 +164,12 @@ impl OptCtx {
 
         // Apply constant folding & overflow-preserving algebraic identities
         let replacement: Option<HirExprKind> = match &expr.kind {
+            HirExprKind::ToString(inner) => match &inner.kind {
+                HirExprKind::IntLit(v) => Some(HirExprKind::StringLit(v.to_string())),
+                HirExprKind::BoolLit(b) => Some(HirExprKind::StringLit(b.to_string())),
+                HirExprKind::StringLit(s) => Some(HirExprKind::StringLit(s.clone())),
+                _ => None,
+            },
             HirExprKind::Unary { op, operand } => match (op, &operand.kind) {
                 (UnaryOp::Neg, HirExprKind::IntLit(v)) => v.checked_neg().map(HirExprKind::IntLit),
                 (UnaryOp::Neg, HirExprKind::FloatLit(bits)) => {
@@ -183,6 +190,9 @@ impl OptCtx {
             },
             HirExprKind::Binary { op, left, right } => match (op, &left.kind, &right.kind) {
                 // Constant folding (overflow & div-by-zero safe)
+                (BinaryOp::Add, HirExprKind::StringLit(a), HirExprKind::StringLit(b)) => {
+                    Some(HirExprKind::StringLit(format!("{a}{b}")))
+                }
                 (BinaryOp::Add, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
                     a.checked_add(*b).map(HirExprKind::IntLit)
                 }

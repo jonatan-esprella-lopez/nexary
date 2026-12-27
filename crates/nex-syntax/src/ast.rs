@@ -211,6 +211,7 @@ pub enum ExprKind {
         index: Box<Expr>,
     },
     Len(Box<Expr>),
+    ToString(Box<Expr>),
     StructInit {
         name: String,
         fields: Vec<(String, Expr)>,
