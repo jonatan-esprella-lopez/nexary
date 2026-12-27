@@ -20,7 +20,21 @@ Siguiendo `docs/01_vision.md` e `investigacion/05_experimentos.md`, se publican 
 | **E09** | Codec Hyperion (`B10`) | 64 KiB con SHA-256 + protección anti-bomba: decode p50 `48.85 µs` / p95 `49.3 µs` (`n=30`) | **GO (opt-in, ADR-008)** |
 | **E10** | Caché incremental DAG (`nex-query`) | 100 mód: cold `2.26 ms` -> warm 1 archivo `0.67 ms` (99.0% hit); 1,000 mód: cold `17.80 ms` -> warm `6.09 ms` (99.9% hit, 0 stale) | **GO** |
 | **E11** | Backend nativo Cranelift (`nex-cranelift`) | `sum_squares(1000)`: compilación `826 µs` (0.83 ms), ejecución nativa `3.4 µs` vs MIR `187.7 µs` (**55.2x más rápido**), aritmética checked exacta | **GO para dev/kernels numéricos**; mantener `nex-codegen-rust` para release completo (ADR-001) |
-| **E05/E12** | Controles nativos híbridos / Verus SMT | `SemanticsTree` y teclado/IME cubiertos en P1; verificación formal SMT (Verus) y pruebas físicas móviles (Android/Apple) pendientes de hardware dedicado | **Pendiente hardware / P3** |
+| **E12** | Invariantes de capacidades, FFI y diferencial 3-vías (`nex-verify`) | `200/200` programas aleatorios 3-vías (`MIR0 == MIR256 == Cranelift`), `160/160` matriz exhaustiva de capacidades (`2^5 × 5`), `12/12` bloqueos path-traversal, `500/500` fuzz sin panics | **GO** (Verus SMT externo queda como extensión P3) |
+| **E05** | Controles nativos híbridos | `SemanticsTree`, navegación teclado, RTL, alto contraste e IME cubiertos en desktop; lectores móviles (TalkBack/VoiceOver) pendientes de hardware físico | **Pendiente hardware móvil** |
+
+## Benchmarks Reproducibles B01–B10 (`--release`, commit `83806a9`, `n = 30`, `analyze.py`)
+
+| Workload | Métrica | p50 | p95 | p99 | Unidad |
+|---|---|---:|---:|---:|---|
+| `B01_counter` | `click_to_frame` | 88.15 | 136.5 | 157.3 | µs |
+| `B02_list_100k` | `scroll_frame_time` | 192.1 | 202.4 | 229.1 | µs |
+| `B03_dashboard_10x10k` | `update_1pct` | 0.1 | 0.2 | 0.342 | µs |
+| `B04_inventory_10k` | `query_latency` | 633.4 | 749.2 | 801.1 | µs |
+| `B05_text_1mb_bidi_emoji` | `scan_layout_metrics` | 1049 | 1227 | 1307 | µs |
+| `B08_network_loopback` | `request_roundtrip` | 343.9 | 455.8 | 480.3 | µs |
+| `B09_compiler_100mod` | `compile_time` | 1.335 | 1.897 | 2.002 | ms |
+| `B10_assets_64k` | `decode_time` | 47.7 | 50.36 | 58.05 | µs |
 
 ## Release Gate Checklist (`estandares/02_controles.md`)
 - [x] `cargo fmt --all -- --check` y `cargo clippy --workspace --locked -- -D warnings` (0 warnings).
