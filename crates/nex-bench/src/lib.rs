@@ -12,7 +12,12 @@ use nex_syntax::parse;
 use nex_ui::{CanvasApp, HeadlessSession};
 use nex_ui_ir::{virtual_window, UiNode, UiNodeKind, VirtualRow};
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Sample row matching `benchmarks/samples.csv` and `benchmarks/analyze.py`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,7 +355,205 @@ pub fn run_suite(commit: &str, target: &str, device: &str, reps: usize) -> Vec<B
         }
     }
 
+    // B03: Dashboard 10 series x 10k points, 1% incremental update (reactive dirty invalidation)
+    let mut series: Vec<Vec<f64>> = (0..10)
+        .map(|s| (0..10_000).map(|p| ((s * 100 + p) as f64) * 0.25).collect())
+        .collect();
+    let mut series_minmax: Vec<(f64, f64)> = series
+        .iter()
+        .map(|pts| {
+            let mut mn = f64::INFINITY;
+            let mut mx = f64::NEG_INFINITY;
+            for &v in pts {
+                if v < mn {
+                    mn = v;
+                }
+                if v > mx {
+                    mx = v;
+                }
+            }
+            (mn, mx)
+        })
+        .collect();
+    for run in 1..=reps {
+        let t0 = Instant::now();
+        // Mutate 1% of points (100 points inside 1 dirty series) and recompute ONLY that series!
+        let dirty_series = run % 10;
+        let pts = &mut series[dirty_series];
+        for i in (0..10_000).step_by(100) {
+            pts[i] += 1.5;
+        }
+        let mut mn = f64::INFINITY;
+        let mut mx = f64::NEG_INFINITY;
+        for &v in pts.iter() {
+            if v < mn {
+                mn = v;
+            }
+            if v > mx {
+                mx = v;
+            }
+        }
+        series_minmax[dirty_series] = (mn, mx);
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        samples.push(BenchSample {
+            framework: "nexary-reactive".to_string(),
+            commit: commit.to_string(),
+            target: target.to_string(),
+            device: device.to_string(),
+            workload: "B03_dashboard_10x10k".to_string(),
+            metric: "update_1pct".to_string(),
+            unit: "us".to_string(),
+            run,
+            value: us,
+        });
+    }
+    let _ = series_minmax;
+
+    // B05: Multilingual UTF-8 text buffer (Latin + Arabic RTL + Hebrew + Emoji ZWJ, ~1 MiB)
+    let phrase = "NEXARY España ñáéíóú | مرحبا بالعالم | שלום עולם | 🚀👨‍👩‍👧‍👦\n";
+    let mut text_1mb = String::with_capacity(1_048_576 + phrase.len());
+    while text_1mb.len() < 1_048_576 {
+        text_1mb.push_str(phrase);
+    }
+    for run in 1..=reps {
+        let t0 = Instant::now();
+        let (rtl_chars, visual_cols) = scan_multilingual_text(&text_1mb);
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        if rtl_chars > 0 && visual_cols > 0 {
+            samples.push(BenchSample {
+                framework: "nexary-text-utf8".to_string(),
+                commit: commit.to_string(),
+                target: target.to_string(),
+                device: device.to_string(),
+                workload: "B05_text_1mb_bidi_emoji".to_string(),
+                metric: "scan_layout_metrics".to_string(),
+                unit: "us".to_string(),
+                run,
+                value: us,
+            });
+        }
+    }
+
+    // B08: Real local loopback HTTP/1.1 request latency with timeout & size limits
+    if let Ok(b08_latencies) = run_b08_loopback_http(reps) {
+        for (idx, us) in b08_latencies.into_iter().enumerate() {
+            samples.push(BenchSample {
+                framework: "nexary-net-loopback".to_string(),
+                commit: commit.to_string(),
+                target: target.to_string(),
+                device: device.to_string(),
+                workload: "B08_network_loopback".to_string(),
+                metric: "request_roundtrip".to_string(),
+                unit: "us".to_string(),
+                run: idx + 1,
+                value: us,
+            });
+        }
+    }
+
     samples
+}
+
+/// Scans UTF-8 multilingual text tracking RTL codepoints (Hebrew/Arabic) and visual column width
+/// (recognizing ZWJ emoji sequences & wide glyphs instead of naive `str.len()`).
+pub fn scan_multilingual_text(text: &str) -> (usize, usize) {
+    let mut rtl = 0usize;
+    let mut cols = 0usize;
+    let mut after_zwj = false;
+    for ch in text.chars() {
+        let cp = ch as u32;
+        if cp == 0x200D {
+            after_zwj = true;
+            continue;
+        }
+        if (0x0590..=0x08FF).contains(&cp) {
+            rtl += 1;
+        }
+        if after_zwj {
+            after_zwj = false;
+            continue;
+        }
+        cols += if cp >= 0x1F300 { 2 } else { 1 };
+    }
+    (rtl, cols)
+}
+
+/// Runs B08 real loopback HTTP/1.1 roundtrip benchmark against an ephemeral `127.0.0.1` server
+/// with explicit read timeout and max response byte cap.
+pub fn run_b08_loopback_http(reps: usize) -> Result<Vec<f64>, String> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let server = thread::spawn(move || {
+        for incoming in listener.incoming() {
+            if stop_srv.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Ok(mut stream) = incoming {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+                let _ = stream.write_all(resp);
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let mut latencies = Vec::with_capacity(reps);
+    let max_bytes = 4096usize;
+    // 2 warmup requests
+    for _ in 0..2 {
+        let _ = http_get_loopback(addr, max_bytes);
+    }
+    for _ in 0..reps {
+        let t0 = Instant::now();
+        let body = http_get_loopback(addr, max_bytes)?;
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        if body != b"{\"ok\":true}" {
+            stop.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect(addr);
+            let _ = server.join();
+            return Err("unexpected B08 response body".to_string());
+        }
+        latencies.push(us);
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    let _ = server.join();
+    Ok(latencies)
+}
+
+fn http_get_loopback(addr: std::net::SocketAddr, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .map_err(|e| e.to_string())?;
+    let mut buf = Vec::with_capacity(256);
+    let mut chunk = [0u8; 256];
+    loop {
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() + n > max_bytes {
+            return Err("response exceeded max_bytes limit".to_string());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let sep = b"\r\n\r\n";
+    let body_start = buf
+        .windows(4)
+        .position(|w| w == sep)
+        .map(|i| i + 4)
+        .ok_or_else(|| "malformed HTTP response".to_string())?;
+    Ok(buf[body_start..].to_vec())
 }
 
 pub fn samples_to_csv(samples: &[BenchSample]) -> String {
