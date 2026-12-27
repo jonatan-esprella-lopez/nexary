@@ -34,20 +34,23 @@ fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usi
         return true;
     }
     match ty {
-        TypeId::F64 | TypeId::OptionF64 | TypeId::ListF64 => true,
-        TypeId::Struct(sid) | TypeId::OptionStruct(sid) | TypeId::ListStruct(sid) => {
-            structs.get(sid.0 as usize).is_some_and(|s| {
-                s.fields
+        TypeId::F64 | TypeId::OptionF64 | TypeId::ListF64 | TypeId::MapStringF64 => true,
+        TypeId::Struct(sid)
+        | TypeId::OptionStruct(sid)
+        | TypeId::ResultStruct(sid)
+        | TypeId::ListStruct(sid) => structs.get(sid.0 as usize).is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
+        }),
+        TypeId::Enum(eid) | TypeId::OptionEnum(eid) | TypeId::ListEnum(eid) => {
+            enums.get(eid.0 as usize).is_some_and(|e| {
+                e.variants
                     .iter()
-                    .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
+                    .filter_map(|v| v.payload)
+                    .any(|pt| type_has_f64(pt, structs, enums, depth + 1))
             })
         }
-        TypeId::Enum(eid) => enums.get(eid.0 as usize).is_some_and(|e| {
-            e.variants
-                .iter()
-                .filter_map(|v| v.payload)
-                .any(|pt| type_has_f64(pt, structs, enums, depth + 1))
-        }),
         _ => false,
     }
 }
@@ -888,13 +891,17 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::OptionF64
                         | TypeId::OptionString
                         | TypeId::OptionStruct(_)
+                        | TypeId::OptionEnum(_)
                         | TypeId::ResultI64
                         | TypeId::ResultString
+                        | TypeId::ResultStruct(_)
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListString
                         | TypeId::ListStruct(_)
+                        | TypeId::ListEnum(_)
                         | TypeId::MapStringI64
+                        | TypeId::MapStringF64
                         | TypeId::MapStringString
                         | TypeId::Bytes
                         | TypeId::ChannelI64
@@ -1208,13 +1215,18 @@ fn emit_app_view_items(
                 items,
             } => {
                 let it = emit_expr(iter, true, ctx);
-                if matches!(iter.ty, TypeId::MapStringI64 | TypeId::MapStringString) {
+                if matches!(
+                    iter.ty,
+                    TypeId::MapStringI64 | TypeId::MapStringF64 | TypeId::MapStringString
+                ) {
                     out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
                     out.push_str(&format!(
                         "{pad}    let v{}: String = v{}_ref.clone();\n",
                         var.0, var.0
                     ));
-                } else if *var_ty == TypeId::String || matches!(*var_ty, TypeId::Struct(_)) {
+                } else if *var_ty == TypeId::String
+                    || matches!(*var_ty, TypeId::Struct(_) | TypeId::Enum(_))
+                {
                     out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                     out.push_str(&format!(
                         "{pad}    let v{}: {} = v{}_ref.clone();\n",
@@ -1282,13 +1294,17 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::OptionF64
         | TypeId::OptionString
         | TypeId::OptionStruct(_)
+        | TypeId::OptionEnum(_)
         | TypeId::ResultI64
         | TypeId::ResultString
+        | TypeId::ResultStruct(_)
         | TypeId::ListI64
         | TypeId::ListF64
         | TypeId::ListString
         | TypeId::ListStruct(_)
+        | TypeId::ListEnum(_)
         | TypeId::MapStringI64
+        | TypeId::MapStringF64
         | TypeId::MapStringString
         | TypeId::Bytes
         | TypeId::ChannelI64
@@ -1425,7 +1441,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let lhs = ctx.var_expr(*symbol);
             let val = emit_expr(expr, false, ctx);
             match target_ty {
-                TypeId::MapStringI64 | TypeId::MapStringString => {
+                TypeId::MapStringI64 | TypeId::MapStringF64 | TypeId::MapStringString => {
                     let key = emit_expr(index, true, ctx);
                     out.push_str(&format!(
                         "{pad}{lhs}.insert(({key}).to_string(), {val}); // @nex {}:{}\n",
@@ -1448,13 +1464,17 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::OptionF64
                 | TypeId::OptionString
                 | TypeId::OptionStruct(_)
+                | TypeId::OptionEnum(_)
                 | TypeId::ResultI64
                 | TypeId::ResultString
+                | TypeId::ResultStruct(_)
                 | TypeId::ListI64
                 | TypeId::ListF64
                 | TypeId::ListString
                 | TypeId::ListStruct(_)
+                | TypeId::ListEnum(_)
                 | TypeId::MapStringI64
+                | TypeId::MapStringF64
                 | TypeId::MapStringString
                 | TypeId::Bytes
                 | TypeId::Struct(_) => "{:?}",
@@ -1552,13 +1572,18 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             body,
         } => {
             let it = emit_expr(iter, true, ctx);
-            if matches!(iter.ty, TypeId::MapStringI64 | TypeId::MapStringString) {
+            if matches!(
+                iter.ty,
+                TypeId::MapStringI64 | TypeId::MapStringF64 | TypeId::MapStringString
+            ) {
                 out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
                 out.push_str(&format!(
                     "{pad}    let v{}: String = v{}_ref.clone();\n",
                     var.0, var.0
                 ));
-            } else if *var_ty == TypeId::String || matches!(*var_ty, TypeId::Struct(_)) {
+            } else if *var_ty == TypeId::String
+                || matches!(*var_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
                 out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                 out.push_str(&format!(
                     "{pad}    let v{}: {} = v{}_ref.clone();\n",
@@ -1699,13 +1724,17 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     TypeId::String
                         | TypeId::OptionString
                         | TypeId::OptionStruct(_)
+                        | TypeId::OptionEnum(_)
                         | TypeId::ResultI64
                         | TypeId::ResultString
+                        | TypeId::ResultStruct(_)
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListString
                         | TypeId::ListStruct(_)
+                        | TypeId::ListEnum(_)
                         | TypeId::MapStringI64
+                        | TypeId::MapStringF64
                         | TypeId::MapStringString
                         | TypeId::Bytes
                         | TypeId::ChannelI64
@@ -1818,7 +1847,10 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             BuiltinOp::Contains => {
                 let t = emit_expr(&args[0], true, ctx);
                 let n = emit_expr(&args[1], true, ctx);
-                if matches!(args[0].ty, TypeId::MapStringI64 | TypeId::MapStringString) {
+                if matches!(
+                    args[0].ty,
+                    TypeId::MapStringI64 | TypeId::MapStringF64 | TypeId::MapStringString
+                ) {
                     format!("({t}).contains_key(({n}).as_str())")
                 } else {
                     format!("({t}).contains(({n}).as_str())")
@@ -1861,13 +1893,37 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     format!(
                         "{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).to_string()); __v }}"
                     )
-                } else if matches!(args[1].ty, TypeId::Struct(_)) {
+                } else if matches!(args[1].ty, TypeId::Struct(_) | TypeId::Enum(_)) {
                     let elem = emit_expr(&args[1], true, ctx);
                     format!("{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).clone()); __v }}")
                 } else {
                     let elem = emit_expr(&args[1], false, ctx);
                     format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
                 }
+            }
+            BuiltinOp::ListSlice => {
+                let xs = emit_expr(&args[0], true, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                let e = emit_expr(&args[2], false, ctx);
+                format!(
+                    "{{ let __src = {xs}; let __s = usize::try_from({s}).expect(\"list_slice start\"); let __e = usize::try_from({e}).expect(\"list_slice end\"); assert!(__s <= __e && __e <= __src.len(), \"list_slice bounds\"); __src[__s..__e].to_vec() }}"
+                )
+            }
+            BuiltinOp::ListConcat => {
+                let a = emit_expr(&args[0], true, ctx);
+                let b = emit_expr(&args[1], true, ctx);
+                format!(
+                    "{{ let mut __out = ({a}).to_vec(); __out.extend_from_slice(({b}).as_slice()); __out }}"
+                )
+            }
+            BuiltinOp::MapKeys => {
+                let m = emit_expr(&args[0], true, ctx);
+                format!("({m}).keys().cloned().collect::<Vec<String>>()")
+            }
+            BuiltinOp::MapRemove => {
+                let m = emit_expr(&args[0], true, ctx);
+                let k = emit_expr(&args[1], true, ctx);
+                format!("{{ let mut __m = ({m}).clone(); __m.remove(({k}).as_str()); __m }}")
             }
             BuiltinOp::Sort => {
                 let xs = emit_expr(&args[0], true, ctx);
@@ -2059,7 +2115,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         } => {
             let xs = emit_expr(list, true, ctx);
             let b = emit_expr(body, false, ctx);
-            if *param_ty == TypeId::String || matches!(*param_ty, TypeId::Struct(_)) {
+            if *param_ty == TypeId::String
+                || matches!(*param_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
                 format!(
                     "({xs}).iter().map(|v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }}).collect::<Vec<_>>()",
                     param.0,
@@ -2079,7 +2137,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         } => {
             let xs = emit_expr(list, true, ctx);
             let b = emit_expr(body, false, ctx);
-            if *param_ty == TypeId::String || matches!(*param_ty, TypeId::Struct(_)) {
+            if *param_ty == TypeId::String
+                || matches!(*param_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
                 format!(
                     "({xs}).iter().filter(|v{}_ref| {{ let v{}: {} = (*v{}_ref).clone(); {b} }}).cloned().collect::<Vec<{}>>()",
                     param.0,
@@ -2111,7 +2171,8 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let xs = emit_expr(list, true, ctx);
             let iv = emit_expr(init, false, ctx);
             let b = emit_expr(body, false, ctx);
-            if *elem_ty == TypeId::String || matches!(*elem_ty, TypeId::Struct(_)) {
+            if *elem_ty == TypeId::String || matches!(*elem_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
                 format!(
                     "({xs}).iter().fold({iv}, |v{}, v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }})",
                     acc.0,
@@ -2129,28 +2190,38 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             TypeId::OptionString => "None::<String>".to_string(),
             TypeId::OptionF64 => "None::<f64>".to_string(),
             TypeId::OptionStruct(sid) => format!("None::<NexStruct{}>", sid.0),
+            TypeId::OptionEnum(eid) => format!("None::<NexEnum{}>", eid.0),
             _ => "None::<i64>".to_string(),
         },
-        HirExprKind::Ok(inner) => {
-            if expr.ty == TypeId::ResultString {
+        HirExprKind::Ok(inner) => match expr.ty {
+            TypeId::ResultString => {
                 format!("Ok::<String, String>({})", emit_expr(inner, false, ctx))
-            } else {
-                format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx))
             }
-        }
-        HirExprKind::Err(inner) => {
-            if expr.ty == TypeId::ResultString {
+            TypeId::ResultStruct(sid) => format!(
+                "Ok::<NexStruct{}, String>({})",
+                sid.0,
+                emit_expr(inner, false, ctx)
+            ),
+            _ => format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx)),
+        },
+        HirExprKind::Err(inner) => match expr.ty {
+            TypeId::ResultString => {
                 format!("Err::<String, String>({})", emit_expr(inner, false, ctx))
-            } else {
-                format!("Err::<i64, String>({})", emit_expr(inner, false, ctx))
             }
-        }
+            TypeId::ResultStruct(sid) => format!(
+                "Err::<NexStruct{}, String>({})",
+                sid.0,
+                emit_expr(inner, false, ctx)
+            ),
+            _ => format!("Err::<i64, String>({})", emit_expr(inner, false, ctx)),
+        },
         HirExprKind::ListLit(elems) => {
             if elems.is_empty() {
                 match expr.ty {
                     TypeId::ListString => "Vec::<String>::new()".to_string(),
                     TypeId::ListF64 => "Vec::<f64>::new()".to_string(),
                     TypeId::ListStruct(sid) => format!("Vec::<NexStruct{}>::new()", sid.0),
+                    TypeId::ListEnum(eid) => format!("Vec::<NexEnum{}>::new()", eid.0),
                     _ => "Vec::<i64>::new()".to_string(),
                 }
             } else {
@@ -2159,12 +2230,16 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::MapLit(entries) => {
-            let mut s = if expr.ty == TypeId::MapStringString {
-                String::from(
+            let mut s = match expr.ty {
+                TypeId::MapStringString => String::from(
                     "{ let mut __m = std::collections::BTreeMap::<String, String>::new(); ",
-                )
-            } else {
-                String::from("{ let mut __m = std::collections::BTreeMap::<String, i64>::new(); ")
+                ),
+                TypeId::MapStringF64 => String::from(
+                    "{ let mut __m = std::collections::BTreeMap::<String, f64>::new(); ",
+                ),
+                _ => String::from(
+                    "{ let mut __m = std::collections::BTreeMap::<String, i64>::new(); ",
+                ),
             };
             for (k, v) in entries {
                 let ke = emit_expr(k, true, ctx);
@@ -2176,7 +2251,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         }
         HirExprKind::Index { target, index } => {
             let t = emit_expr(target, true, ctx);
-            if target.ty == TypeId::MapStringI64 {
+            if matches!(target.ty, TypeId::MapStringI64 | TypeId::MapStringF64) {
                 let k = emit_expr(index, true, ctx);
                 format!("({t}).get(({k}).as_str()).copied()")
             } else if target.ty == TypeId::MapStringString {
@@ -2184,7 +2259,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 format!("({t}).get(({k}).as_str()).cloned()")
             } else {
                 let i = emit_expr(index, false, ctx);
-                if expr.ty == TypeId::String || matches!(expr.ty, TypeId::Struct(_)) {
+                if expr.ty == TypeId::String
+                    || matches!(expr.ty, TypeId::Struct(_) | TypeId::Enum(_))
+                {
                     format!(
                         "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).cloned().expect(\"list index out of bounds\")"
                     )

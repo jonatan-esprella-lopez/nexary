@@ -153,8 +153,20 @@ fn wit_type_name(
             })?;
             Ok(format!("option<{inner}>"))
         }
+        TypeId::OptionEnum(eid) => {
+            let inner = enum_names.get(&eid).ok_or_else(|| {
+                WasmError::Unsupported(format!("enum {:?} no registrado en WIT", eid))
+            })?;
+            Ok(format!("option<{inner}>"))
+        }
         TypeId::ResultI64 => Ok("result<s64, string>".to_string()),
         TypeId::ResultString => Ok("result<string, string>".to_string()),
+        TypeId::ResultStruct(sid) => {
+            let inner = struct_names.get(&sid).ok_or_else(|| {
+                WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
+            })?;
+            Ok(format!("result<{inner}, string>"))
+        }
         TypeId::ListI64 => Ok("list<s64>".to_string()),
         TypeId::ListF64 => Ok("list<f64>".to_string()),
         TypeId::ListString => Ok("list<string>".to_string()),
@@ -164,7 +176,14 @@ fn wit_type_name(
             })?;
             Ok(format!("list<{inner}>"))
         }
+        TypeId::ListEnum(eid) => {
+            let inner = enum_names.get(&eid).ok_or_else(|| {
+                WasmError::Unsupported(format!("enum {:?} no registrado en WIT", eid))
+            })?;
+            Ok(format!("list<{inner}>"))
+        }
         TypeId::MapStringI64 => Ok("list<tuple<string, s64>>".to_string()),
+        TypeId::MapStringF64 => Ok("list<tuple<string, f64>>".to_string()),
         TypeId::MapStringString => Ok("list<tuple<string, string>>".to_string()),
         TypeId::Struct(sid) => struct_names.get(&sid).cloned().ok_or_else(|| {
             WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
