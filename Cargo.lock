@@ -1732,6 +1732,7 @@ name = "nex-gpu"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "accesskit_winit",
  "nex-ui",
  "nex-ui-ir",
  "pollster",

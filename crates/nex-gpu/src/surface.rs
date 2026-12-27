@@ -8,29 +8,39 @@ use crate::atlas::GlyphAtlas;
 use crate::canvas::{
     batch_display_list_with_atlas, create_canvas_pipeline, upload_atlas_if_dirty, QuadVertex,
 };
+use accesskit_winit::{
+    Adapter as AccessKitAdapter, Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent,
+};
+use nex_ui::a11y::{self, A11yAction};
 use nex_ui::CanvasApp;
 use nex_ui_ir::{build_scene, DisplayList};
 use std::sync::Arc;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
-/// Launches `app` in a native Windows/Linux window backed by a live `wgpu` GPU swapchain.
+/// Launches `app` in a native Windows/Linux window backed by a live `wgpu` GPU swapchain
+/// and native OS accessibility (`accesskit_winit`).
 pub fn run_gpu_window<A: CanvasApp + 'static>(
     app: A,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<AccessKitEvent>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
     let mut runner = GpuWindowRunner {
         app,
         initial_width: width,
         initial_height: height,
+        proxy,
         state: None,
+        a11y_adapter: None,
         cursor: (0.0, 0.0),
         focused_key: None,
         last_scene: DisplayList::default(),
@@ -204,7 +214,9 @@ struct GpuWindowRunner<A: CanvasApp> {
     app: A,
     initial_width: u32,
     initial_height: u32,
+    proxy: EventLoopProxy<AccessKitEvent>,
     state: Option<GpuSurfaceState>,
+    a11y_adapter: Option<AccessKitAdapter>,
     cursor: (f32, f32),
     focused_key: Option<String>,
     last_scene: DisplayList,
@@ -225,6 +237,11 @@ impl<A: CanvasApp> GpuWindowRunner<A> {
             &theme,
             self.focused_key.as_deref(),
         );
+        if let Some(adapter) = &mut self.a11y_adapter {
+            let title = self.app.title();
+            let semantics = &self.last_scene.semantics;
+            adapter.update_if_active(|| a11y::build_tree_update(title, semantics));
+        }
         st.render(&self.last_scene);
     }
 
@@ -246,18 +263,26 @@ impl<A: CanvasApp> GpuWindowRunner<A> {
     }
 }
 
-impl<A: CanvasApp> ApplicationHandler for GpuWindowRunner<A> {
+impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for GpuWindowRunner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             let attrs = WindowAttributes::default()
                 .with_title(format!("{} [GPU wgpu]", self.app.title()))
-                .with_inner_size(LogicalSize::new(self.initial_width, self.initial_height));
+                .with_inner_size(LogicalSize::new(self.initial_width, self.initial_height))
+                .with_visible(false);
             match event_loop.create_window(attrs) {
                 Ok(win) => {
+                    let adapter = AccessKitAdapter::with_event_loop_proxy(
+                        event_loop,
+                        &win,
+                        self.proxy.clone(),
+                    );
+                    win.set_visible(true);
                     let win = Arc::new(win);
                     match GpuSurfaceState::new(Arc::clone(&win)) {
                         Ok(st) => {
                             win.request_redraw();
+                            self.a11y_adapter = Some(adapter);
                             self.state = Some(st);
                         }
                         Err(e) => {
@@ -274,7 +299,51 @@ impl<A: CanvasApp> ApplicationHandler for GpuWindowRunner<A> {
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AccessKitEvent) {
+        match event.window_event {
+            AccessKitWindowEvent::InitialTreeRequested => {
+                if let Some(adapter) = &mut self.a11y_adapter {
+                    let title = self.app.title();
+                    let semantics = &self.last_scene.semantics;
+                    adapter.update_if_active(|| a11y::build_tree_update(title, semantics));
+                }
+            }
+            AccessKitWindowEvent::ActionRequested(req) => {
+                if let Some(act) = a11y::resolve_action(&self.last_scene.semantics, &req) {
+                    match act {
+                        A11yAction::Focus(key) => {
+                            self.focused_key = Some(key);
+                        }
+                        A11yAction::Click { key, action_id } => {
+                            self.focused_key = Some(key);
+                            self.app.on_action(&action_id);
+                        }
+                        A11yAction::SetText { key, value } => {
+                            self.focused_key = Some(key.clone());
+                            if let Some(input_id) = self
+                                .last_scene
+                                .hit_regions
+                                .iter()
+                                .find(|r| r.key == key)
+                                .and_then(|r| r.input_id.clone())
+                            {
+                                self.app.on_text_input(&input_id, &value);
+                            }
+                        }
+                    }
+                    if let Some(st) = &self.state {
+                        st.window.request_redraw();
+                    }
+                }
+            }
+            AccessKitWindowEvent::AccessibilityDeactivated => {}
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(adapter), Some(st)) = (&mut self.a11y_adapter, &self.state) {
+            adapter.process_event(&st.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
