@@ -13,10 +13,15 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 - `crates/nex-ui`: Adaptadores de UI Canvas (backend headless determinista para CI/accesibilidad/benchmarks + backend nativo de escritorio con `winit` + `softbuffer` sin WebView).
 - `crates/nex-platform`: Traits de plataforma (`Clock`, `FileService`, `Keychain`, `Clipboard`, `Window`, `Camera`, `Notification`), ciclo de vida y adaptador de escritorio Windows/Linux.
 - `crates/nex-bench`: Benchmark lab reproducible (`B01`, `B02`, `B04`, `B09`, `B10` + spike codec Hyperion vs raw/RLE) compatible con `../benchmarks/analyze.py`.
-- `crates/nex-cli`: Herramienta `nexary` (`new`, `check`, `build`, `run`, `test`, `fmt`, `doctor`, `bench`, `audit`, `verify`, `package`, `ui-ir`) con salida JSON y códigos `0`/`1`/`2`.
+- `crates/nex-cli`: Herramienta `nexary` (`new`, `check`, `build`, `run`, `test`, `fmt`, `doctor`, `bench`, `audit`, `verify`, `package`, `ui-ir`, `experiments`) con salida JSON y códigos `0`/`1`/`2`.
 - `crates/nex-lsp`: Servidor LSP (`nexary-lsp`) JSON-RPC 2.0 sobre stdio (diagnósticos en vivo, hover, completion, go-to-definition, formatting).
 - `crates/nex-sandbox`: Sandbox de plugins WebAssembly (`wasmi 2.0`, SHA-256, allowlist de imports, cuotas de fuel y memoria, E08).
 - `crates/nex-ffi`: Frontera FFI C ABI v1 aislada y auditada (`rlib` + `cdylib`, `catch_unwind`, `SAFETY:`, `spec/abi/nexary_abi.h`).
+- `crates/nex-arena`: Experimento E04 (`PerceusReuseTree` vs `ArcCopyTree` vs `ArenaIndexTree`, NX-026).
+- `crates/nex-query`: Motor de compilación incremental por DAG content-addressed (E10).
+- `crates/nex-hub`: Registro inmutable SemVer (`PackageRegistry`) y coordinador de builds aislado por tenant (`BuildCoordinator`, NX-031/032).
+- `crates/nex-gpu`: Spike `wgpu` compute/render con paridad CPU/GPU bit-exacta (NX-024, E07).
+- `crates/nex-cranelift`: Prototipo de backend directo a código máquina nativo x86_64 con aritmética checked (NX-027, E11).
 - `apps/counter` y `apps/inventory`: Aplicaciones de referencia multiplataforma con manifiesto de capacidades y ejecutable de escritorio.
 - `spec/`, `conformance/`, `platforms/`, `infra/`: Especificaciones RFC, ADRs, ABI C, pruebas de conformidad y CI.
 

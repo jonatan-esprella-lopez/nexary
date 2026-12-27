@@ -22,8 +22,14 @@
 | NX-018 | P1 | Security | Completado | `nexary package` genera CycloneDX 1.5 SBOM + SLSA v1 provenance + SHA-256 en `dist/` |
 | NX-019/020 | P1 | Platform | Contrato listo | `platforms/apple/README.md` (requiere host macOS/Xcode físico para firma y pruebas Apple) |
 | NX-021 | P1 | SDK | Completado (desktop) | `apps/inventory` (SQLite offline + búsqueda paginada + UI virtualizada + manifest Shield) |
-| NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, validación moves/mutabilidad `NX400`, vistas puras `FR-03`) |
+| NX-022 | P2 | Compiler | Completado (v0.1) | `crates/nex-mir/src/lib.rs` (CFG bloques básicos, moves/mutabilidad `NX400`, `Option`/`Result`/`match` exhaustivo, vistas puras `FR-03`) |
 | NX-023 | P2 | Tooling | Completado | `crates/nex-lsp` (`nexary-lsp`: JSON-RPC 2.0 stdio, diagnósticos en vivo, hover, completion, go-to-definition, formatting) |
+| NX-024 | P2 | Graphics | Completado (spike) | `crates/nex-gpu` (`wgpu 24`: shader UI quad + compute RGBA bit-exacto en RTX 3060 Vulkan + reporte honesto E07) |
 | NX-025 | P2 | Security | Completado | `crates/nex-sandbox` (`wasmi 2.0`: SHA-256, allowlist de imports, fuel metering, `ResourceLimiter`, pruebas E08) |
+| NX-026 | P2 | Research | Completado (E04) | `crates/nex-arena` (Perceus `-95.12%` allocs / `6.06x` vs `Arc`; Arena `22.17x`; ver `spec/experiments/REPORT-E01-E12.md`) |
+| NX-027 | P2 | Research | Completado (spike E11) | `crates/nex-cranelift` (compilación directa x86_64 en `0.83 ms`, `55.2x` ejecución vs MIR, aritmética checked exacta) |
 | NX-028 | P2 | Research | Completado (base E06) | `crates/nex-mir/src/opt.rs` (optimizador algebraico acotado por fuel y preservación de traps con pruebas diferenciales) |
 | NX-029 | P2 | Research | Spike listo | `HyperionCodec` en `crates/nex-bench/src/lib.rs` (checksum SHA-256 + protección contra bombas de descompresión, B10) |
+| NX-030 | P2 | QA | Reporte publicado | `spec/experiments/REPORT-E01-E12.md` + `nexary audit` + `nexary verify` + `nexary experiments` |
+| NX-031 | P3 | Cloud | Completado (local) | `crates/nex-hub` (`BuildCoordinator`: cuotas por tenant, aislamiento caché PR/Release, idempotencia, DLQ, 1k jobs) |
+| NX-032 | P3 | Product | Completado (local) | `crates/nex-hub` (`PackageRegistry` inmutable SemVer + yank sin borrar historial) + `crates/nex-query` (caché DAG E10) |
