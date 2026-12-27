@@ -3,11 +3,15 @@
 //! `nexary` CLI (`docs/03_herramientas_producto.md`, NX-007).
 //! Exit codes: 0 = ok, 1 = user/validation error, 2 = internal error.
 
+use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::emit_rust;
+use nex_cranelift::{compile_unary_i64_fn, E11BackendReport};
+use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{eval_pure_string, evaluate, lower_and_check, MirProgram};
 use nex_platform::TargetOs;
-use nex_sema::{analyze_with_policy, CompilePolicy, HirViewItem};
+use nex_query::{run_e10_scaling, E10ScalingReport};
+use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, SbomComponent};
 use nex_syntax::{format_program, parse, Diagnostic};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
@@ -53,6 +57,7 @@ fn main() -> ExitCode {
         "verify" => cmd_verify(rest, json_mode),
         "package" => cmd_package(rest, json_mode),
         "ui-ir" => cmd_ui_ir(rest, json_mode),
+        "experiments" => cmd_experiments(json_mode),
         _ => {
             emit_err(
                 cmd,
@@ -83,7 +88,8 @@ fn print_help() {
            nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
            nexary verify [--conformance dir] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
-           nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n"
+           nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
+           nexary experiments [--json]\n"
     );
 }
 
@@ -1206,5 +1212,121 @@ fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
         lowered.len()
     );
     emit_ok("ui-ir", json_mode, lowered, &summary);
+    0
+}
+
+fn cmd_experiments(json_mode: bool) -> u8 {
+    use std::time::Instant;
+
+    let e04 = run_e04_experiment(512, 16, 1000);
+    let e07_64 = run_e07_experiment(64 * 64);
+    let e07_512 = run_e07_experiment(512 * 512);
+    let e07_1024 = run_e07_experiment(1024 * 1024);
+
+    let e10_100 = match run_e10_scaling(100) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_err("experiments", json_mode, vec![], e);
+            return 2;
+        }
+    };
+    let e10_1000 = match run_e10_scaling(1000) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_err("experiments", json_mode, vec![], e);
+            return 2;
+        }
+    };
+
+    // E11: Cranelift direct native machine code vs MIR reference evaluator
+    let e11_src = r#"
+fn sum_squares(n: i64) -> i64 {
+    let mut acc = 0;
+    let mut i = 1;
+    while i <= n {
+        acc = acc + i * i;
+        i = i + 1;
+    }
+    return acc;
+}
+print(sum_squares(1000));
+"#;
+    let ast = match parse(e11_src) {
+        Ok(a) => a,
+        Err(d) => {
+            emit_err("experiments", json_mode, vec![d.clone()], d.to_string());
+            return 2;
+        }
+    };
+    let hir = match analyze(&ast) {
+        Ok(h) => h,
+        Err(d) => {
+            emit_err("experiments", json_mode, vec![d.clone()], d.to_string());
+            return 2;
+        }
+    };
+    let mir = match lower_and_check(&hir) {
+        Ok(m) => m,
+        Err(d) => {
+            emit_err("experiments", json_mode, vec![d.clone()], d.to_string());
+            return 2;
+        }
+    };
+
+    let t_mir = Instant::now();
+    let mir_val: i64 = match evaluate(&mir) {
+        Ok(lines) => lines.first().and_then(|s| s.parse().ok()).unwrap_or(0),
+        Err(d) => {
+            emit_err("experiments", json_mode, vec![d.clone()], d.to_string());
+            return 2;
+        }
+    };
+    let mir_eval_us = t_mir.elapsed().as_secs_f64() * 1_000_000.0;
+
+    let compiled = match compile_unary_i64_fn(&mir, "sum_squares") {
+        Ok(c) => c,
+        Err(e) => {
+            emit_err("experiments", json_mode, vec![], e.to_string());
+            return 2;
+        }
+    };
+    let t_clif = Instant::now();
+    let clif_val = match compiled.call(1000) {
+        Ok(v) => v,
+        Err(e) => {
+            emit_err("experiments", json_mode, vec![], e.to_string());
+            return 2;
+        }
+    };
+    let cranelift_exec_us = t_clif.elapsed().as_secs_f64() * 1_000_000.0;
+
+    let e11 = E11BackendReport {
+        cranelift_compile_us: compiled.compile_us,
+        cranelift_exec_us,
+        mir_eval_us,
+        result_value: clif_val,
+        differential_match: clif_val == mir_val,
+    };
+
+    #[derive(Serialize)]
+    struct ExperimentsBundle {
+        e04_perceus_arenas: E04Report,
+        e07_gpu_parity: Vec<E07ParityResult>,
+        e10_incremental_cache: Vec<E10ScalingReport>,
+        e11_cranelift_native: E11BackendReport,
+    }
+
+    let bundle = ExperimentsBundle {
+        e04_perceus_arenas: e04,
+        e07_gpu_parity: vec![e07_64, e07_512, e07_1024],
+        e10_incremental_cache: vec![e10_100, e10_1000],
+        e11_cranelift_native: e11,
+    };
+    emit_ok(
+        "experiments",
+        json_mode,
+        bundle,
+        "Experimentos E04/E07/E10/E11 completados (usa --json para métricas crudas)",
+    );
     0
 }

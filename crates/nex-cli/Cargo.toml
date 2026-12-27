@@ -18,6 +18,10 @@ nex-shield = { workspace = true }
 nex-platform = { workspace = true }
 nex-bench = { workspace = true }
 nex-ui-ir = { workspace = true }
+nex-arena = { workspace = true }
+nex-query = { workspace = true }
+nex-gpu = { workspace = true }
+nex-cranelift = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -55,6 +55,10 @@ nex-ui-ir = { path = "crates/nex-ui-ir" }
 nex-ui = { path = "crates/nex-ui" }
 nex-platform = { path = "crates/nex-platform" }
 nex-bench = { path = "crates/nex-bench" }
+nex-arena = { path = "crates/nex-arena" }
+nex-query = { path = "crates/nex-query" }
+nex-gpu = { path = "crates/nex-gpu" }
+nex-cranelift = { path = "crates/nex-cranelift" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1194,10 +1194,14 @@ dependencies = [
 name = "nex-cli"
 version = "0.1.0"
 dependencies = [
+ "nex-arena",
  "nex-bench",
  "nex-codegen-rust",
+ "nex-cranelift",
+ "nex-gpu",
  "nex-mir",
  "nex-platform",
+ "nex-query",
  "nex-sema",
  "nex-shield",
  "nex-syntax",
