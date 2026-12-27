@@ -155,5 +155,16 @@
       "cancel(${1:root});"
     ],
     "description": "Concurrencia estructurada con CancelToken jerárquico y Channel<String>"
+  },
+  "NEXARY Generic Impl Block": {
+    "prefix": "gimpl",
+    "body": [
+      "impl<${1:T}> ${2:Boxed}<${1:T}> {",
+      "    fn ${3:get}(self) -> ${1:T} {",
+      "        return self.${4:value};",
+      "    }",
+      "}"
+    ],
+    "description": "Bloque de métodos genérico monomorfizado impl<T> Type<T>"
   }
 }

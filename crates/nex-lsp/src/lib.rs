@@ -272,12 +272,16 @@ impl LspServer {
                 14,
                 "Declaración de estructura tipada (soporta genéricos <T>)",
             ),
-            ("enum", 14, "Tipo suma algebraico con match exhaustivo"),
+            (
+                "enum",
+                14,
+                "Tipo suma algebraico con match exhaustivo (soporta genéricos <T>)",
+            ),
             ("trait", 14, "Interfaz estática con despacho cero-overhead"),
             (
                 "impl",
                 14,
-                "Bloque de métodos estáticos impl [Trait for] Type",
+                "Bloque de métodos estáticos impl[<T>] [Trait for] Type[<T>]",
             ),
             ("self", 14, "Receptor actual dentro de método impl"),
             (
