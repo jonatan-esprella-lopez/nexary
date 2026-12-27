@@ -32,6 +32,13 @@ pub fn format_program(prog: &Program) -> String {
         }
         out.push_str("}\n\n");
     }
+    for en in &prog.enums {
+        out.push_str(&format!("enum {} {{\n", en.name));
+        for v in &en.variants {
+            out.push_str(&format!("    {v},\n"));
+        }
+        out.push_str("}\n\n");
+    }
     for (i, func) in prog.functions.iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -300,6 +307,14 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        StmtKind::Break => {
+            out.push_str(&pad);
+            out.push_str("break;\n");
+        }
+        StmtKind::Continue => {
+            out.push_str(&pad);
+            out.push_str("continue;\n");
+        }
         StmtKind::Match { scrutinee, arms } => {
             out.push_str(&pad);
             out.push_str("match ");
@@ -314,6 +329,9 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
                     Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
                     Pattern::Err(b) => out.push_str(&format!("Err({b})")),
                     Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+                    Pattern::EnumVariant { enum_name, variant } => {
+                        out.push_str(&format!("{enum_name}::{variant}"));
+                    }
                     Pattern::Wildcard => out.push('_'),
                 }
                 out.push_str(" => {\n");
@@ -513,6 +531,11 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(target, out);
             out.push('.');
             out.push_str(field);
+        }
+        ExprKind::EnumVariant { enum_name, variant } => {
+            out.push_str(enum_name);
+            out.push_str("::");
+            out.push_str(variant);
         }
     }
 }

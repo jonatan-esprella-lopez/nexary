@@ -33,6 +33,9 @@ pub struct FnId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct StructId(pub u32);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EnumId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TypeId {
     I64,
@@ -45,6 +48,7 @@ pub enum TypeId {
     ListString,
     MapStringI64,
     Struct(StructId),
+    Enum(EnumId),
     Unit,
 }
 
@@ -52,7 +56,12 @@ impl TypeId {
     pub fn is_copy(self) -> bool {
         matches!(
             self,
-            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::OptionI64 | TypeId::Unit
+            TypeId::I64
+                | TypeId::F64
+                | TypeId::Bool
+                | TypeId::OptionI64
+                | TypeId::Enum(_)
+                | TypeId::Unit
         )
     }
 
@@ -68,6 +77,7 @@ impl TypeId {
             TypeId::ListString => "Vec<String>".to_string(),
             TypeId::MapStringI64 => "std::collections::BTreeMap<String, i64>".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
+            TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
             TypeId::Unit => "()".to_string(),
         }
     }
@@ -84,6 +94,7 @@ impl TypeId {
             TypeId::ListString => "List<String>",
             TypeId::MapStringI64 => "Map<String, i64>",
             TypeId::Struct(_) => "struct",
+            TypeId::Enum(_) => "enum",
             TypeId::Unit => "()",
         }
     }
@@ -206,6 +217,14 @@ pub struct SymbolInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirEnum {
+    pub id: EnumId,
+    pub name: String,
+    pub variants: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirStruct {
     pub id: StructId,
     pub name: String,
@@ -250,6 +269,7 @@ pub struct HirProgram {
     pub inferred_effects: EffectSet,
     pub symbols: Vec<SymbolInfo>,
     pub structs: Vec<HirStruct>,
+    pub enums: Vec<HirEnum>,
     pub functions: Vec<HirFn>,
     pub views: Vec<HirView>,
     pub apps: Vec<HirApp>,
@@ -313,6 +333,8 @@ pub enum HirStmtKind {
         iter: HirExpr,
         body: Vec<HirStmt>,
     },
+    Break,
+    Continue,
     Match {
         scrutinee: HirExpr,
         arms: Vec<HirMatchArm>,
@@ -335,6 +357,7 @@ pub enum HirPattern {
     Ok(SymbolId),
     Err(SymbolId),
     Bool(bool),
+    EnumVariant { enum_id: EnumId, variant_idx: u32 },
     Wildcard,
 }
 
@@ -392,6 +415,10 @@ pub enum HirExprKind {
         target: Box<HirExpr>,
         struct_id: StructId,
         field: String,
+    },
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: u32,
     },
 }
 
@@ -459,19 +486,58 @@ pub fn analyze_with_policy(
         symbols: Vec::new(),
         structs: Vec::new(),
         struct_names: HashMap::new(),
+        enums: Vec::new(),
+        enum_names: HashMap::new(),
         fn_sigs: HashMap::new(),
         scopes: vec![HashMap::new()],
+        loop_depth: 0,
         policy,
         inferred_effects: EffectSet::default(),
     };
 
+    // 2a. Pre-register enum names and variants
+    for (idx, en) in program.enums.iter().enumerate() {
+        if ctx.enum_names.contains_key(&en.name) {
+            return Err(Diagnostic::error(
+                "NX300",
+                en.span,
+                format!("enum duplicado: '{}'", en.name),
+            ));
+        }
+        if en.variants.is_empty() {
+            return Err(Diagnostic::error(
+                "NX300",
+                en.span,
+                format!("enum '{}' debe declarar al menos una variante", en.name),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for v in &en.variants {
+            if !seen.insert(v.clone()) {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    en.span,
+                    format!("variante duplicada '{v}' en enum '{}'", en.name),
+                ));
+            }
+        }
+        let id = EnumId(idx as u32);
+        ctx.enum_names.insert(en.name.clone(), id);
+        ctx.enums.push(HirEnum {
+            id,
+            name: en.name.clone(),
+            variants: en.variants.clone(),
+            span: en.span,
+        });
+    }
+
     // 2b. Pre-register struct names and resolve fields
     for (idx, st) in program.structs.iter().enumerate() {
-        if ctx.struct_names.contains_key(&st.name) {
+        if ctx.struct_names.contains_key(&st.name) || ctx.enum_names.contains_key(&st.name) {
             return Err(Diagnostic::error(
                 "NX300",
                 st.span,
-                format!("struct duplicado: '{}'", st.name),
+                format!("tipo duplicado: '{}'", st.name),
             ));
         }
         ctx.struct_names
@@ -488,7 +554,7 @@ pub fn analyze_with_policy(
                     format!("campo duplicado '{}' en struct '{}'", f.name, st.name),
                 ));
             }
-            let fty = resolve_type_ref(&f.ty, &ctx.struct_names)?;
+            let fty = resolve_type_ref(&f.ty, &ctx.struct_names, &ctx.enum_names)?;
             fields.push((f.name.clone(), fty));
         }
         ctx.structs.push(HirStruct {
@@ -510,10 +576,10 @@ pub fn analyze_with_policy(
         }
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
-            params.push(resolve_type_ref(&p.ty, &ctx.struct_names)?);
+            params.push(resolve_type_ref(&p.ty, &ctx.struct_names, &ctx.enum_names)?);
         }
         let return_type = match &f.return_type {
-            Some(t) => resolve_type_ref(t, &ctx.struct_names)?,
+            Some(t) => resolve_type_ref(t, &ctx.struct_names, &ctx.enum_names)?,
             None => TypeId::Unit,
         };
         let mut effects = EffectSet::default();
@@ -603,6 +669,7 @@ pub fn analyze_with_policy(
         inferred_effects: ctx.inferred_effects,
         symbols: ctx.symbols,
         structs: ctx.structs,
+        enums: ctx.enums,
         functions: hir_functions,
         views: hir_views,
         apps: hir_apps,
@@ -633,6 +700,7 @@ fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
 fn resolve_type_ref(
     t: &TypeRef,
     structs: &HashMap<String, StructId>,
+    enums: &HashMap<String, EnumId>,
 ) -> Result<TypeId, Diagnostic> {
     match (t.name.as_str(), t.args.as_slice()) {
         ("i64" | "Int", []) => Ok(TypeId::I64),
@@ -641,7 +709,7 @@ fn resolve_type_ref(
         ("String", []) => Ok(TypeId::String),
         ("Unit", []) => Ok(TypeId::Unit),
         ("Option", [inner]) => {
-            if resolve_type_ref(inner, structs)? == TypeId::I64 {
+            if resolve_type_ref(inner, structs, enums)? == TypeId::I64 {
                 Ok(TypeId::OptionI64)
             } else {
                 Err(Diagnostic::error(
@@ -652,8 +720,8 @@ fn resolve_type_ref(
             }
         }
         ("Result", [ok_t, err_t]) => {
-            if resolve_type_ref(ok_t, structs)? == TypeId::I64
-                && resolve_type_ref(err_t, structs)? == TypeId::String
+            if resolve_type_ref(ok_t, structs, enums)? == TypeId::I64
+                && resolve_type_ref(err_t, structs, enums)? == TypeId::String
             {
                 Ok(TypeId::ResultI64)
             } else {
@@ -664,7 +732,7 @@ fn resolve_type_ref(
                 ))
             }
         }
-        ("List", [inner]) => match resolve_type_ref(inner, structs)? {
+        ("List", [inner]) => match resolve_type_ref(inner, structs, enums)? {
             TypeId::I64 => Ok(TypeId::ListI64),
             TypeId::String => Ok(TypeId::ListString),
             _ => Err(Diagnostic::error(
@@ -674,8 +742,8 @@ fn resolve_type_ref(
             )),
         },
         ("Map", [k_t, v_t]) => {
-            if resolve_type_ref(k_t, structs)? == TypeId::String
-                && resolve_type_ref(v_t, structs)? == TypeId::I64
+            if resolve_type_ref(k_t, structs, enums)? == TypeId::String
+                && resolve_type_ref(v_t, structs, enums)? == TypeId::I64
             {
                 Ok(TypeId::MapStringI64)
             } else {
@@ -687,6 +755,7 @@ fn resolve_type_ref(
             }
         }
         (name, []) if structs.contains_key(name) => Ok(TypeId::Struct(structs[name])),
+        (name, []) if enums.contains_key(name) => Ok(TypeId::Enum(enums[name])),
         _ => Err(Diagnostic::error(
             "NX300",
             t.span,
@@ -702,8 +771,11 @@ struct SemaCtx<'a> {
     symbols: Vec<SymbolInfo>,
     structs: Vec<HirStruct>,
     struct_names: HashMap<String, StructId>,
+    enums: Vec<HirEnum>,
+    enum_names: HashMap<String, EnumId>,
     fn_sigs: HashMap<String, FnSig>,
     scopes: Vec<HashMap<String, SymbolId>>,
+    loop_depth: usize,
     policy: &'a CompilePolicy,
     inferred_effects: EffectSet,
 }
@@ -815,7 +887,7 @@ impl<'a> SemaCtx<'a> {
         self.push_scope();
         let mut states = Vec::with_capacity(a.states.len());
         for s in &a.states {
-            let expected_ty = resolve_type_ref(&s.ty, &self.struct_names)?;
+            let expected_ty = resolve_type_ref(&s.ty, &self.struct_names, &self.enum_names)?;
             let init = self.analyze_expr(&s.init)?;
             if init.ty != expected_ty {
                 self.pop_scope();
@@ -1023,7 +1095,7 @@ impl<'a> SemaCtx<'a> {
                 let mut hir_expr = self.analyze_expr(expr)?;
                 let declared_ty = match ty {
                     Some(t) => {
-                        let resolved = resolve_type_ref(t, &self.struct_names)?;
+                        let resolved = resolve_type_ref(t, &self.struct_names, &self.enum_names)?;
                         if resolved == TypeId::ListString
                             && matches!(&hir_expr.kind, HirExprKind::ListLit(v) if v.is_empty())
                         {
@@ -1215,7 +1287,10 @@ impl<'a> SemaCtx<'a> {
                         "la condición de 'while' debe ser bool",
                     ));
                 }
-                let body_stmts = self.analyze_block(body, expected_ret)?;
+                self.loop_depth += 1;
+                let res = self.analyze_block(body, expected_ret);
+                self.loop_depth -= 1;
+                let body_stmts = res?;
                 HirStmtKind::While {
                     cond: hir_cond,
                     body: body_stmts,
@@ -1239,11 +1314,23 @@ impl<'a> SemaCtx<'a> {
                 };
                 self.push_scope();
                 let var_sid = self.define_symbol(var.clone(), var_ty, false, stmt.span)?;
+                self.loop_depth += 1;
                 let mut body_stmts = Vec::with_capacity(body.statements.len());
+                let mut err = None;
                 for s in &body.statements {
-                    body_stmts.push(self.analyze_stmt(s, expected_ret)?);
+                    match self.analyze_stmt(s, expected_ret) {
+                        Ok(hs) => body_stmts.push(hs),
+                        Err(d) => {
+                            err = Some(d);
+                            break;
+                        }
+                    }
                 }
+                self.loop_depth -= 1;
                 self.pop_scope();
+                if let Some(d) = err {
+                    return Err(d);
+                }
                 HirStmtKind::For {
                     var: var_sid,
                     var_ty,
@@ -1251,14 +1338,37 @@ impl<'a> SemaCtx<'a> {
                     body: body_stmts,
                 }
             }
+            StmtKind::Break => {
+                if self.loop_depth == 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        "'break' solo es válido dentro de un bucle 'while' o 'for'",
+                    ));
+                }
+                HirStmtKind::Break
+            }
+            StmtKind::Continue => {
+                if self.loop_depth == 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        "'continue' solo es válido dentro de un bucle 'while' o 'for'",
+                    ));
+                }
+                HirStmtKind::Continue
+            }
             StmtKind::Match { scrutinee, arms } => {
                 let hs = self.analyze_expr(scrutinee)?;
-                if !matches!(hs.ty, TypeId::OptionI64 | TypeId::ResultI64 | TypeId::Bool) {
+                if !matches!(
+                    hs.ty,
+                    TypeId::OptionI64 | TypeId::ResultI64 | TypeId::Bool | TypeId::Enum(_)
+                ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         scrutinee.span,
                         format!(
-                            "match requiere Option<i64>, Result<i64, String> o bool (recibido '{}')",
+                            "match requiere Option<i64>, Result<i64, String>, bool o enum (recibido '{}')",
                             hs.ty.display_name()
                         ),
                     ));
@@ -1269,6 +1379,7 @@ impl<'a> SemaCtx<'a> {
                 let mut seen_err = false;
                 let mut seen_true = false;
                 let mut seen_false = false;
+                let mut seen_enum_variants: BTreeSet<u32> = BTreeSet::new();
                 let mut seen_wild = false;
                 let mut hir_arms = Vec::with_capacity(arms.len());
 
@@ -1353,6 +1464,44 @@ impl<'a> SemaCtx<'a> {
                             seen_false = true;
                             HirPattern::Bool(false)
                         }
+                        (TypeId::Enum(eid), Pattern::EnumVariant { enum_name, variant }) => {
+                            let en_name = self.enums[eid.0 as usize].name.clone();
+                            if en_name != *enum_name {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!(
+                                        "patrón '{enum_name}::{variant}' no coincide con enum '{en_name}'"
+                                    ),
+                                ));
+                            }
+                            let vidx_opt = self.enums[eid.0 as usize]
+                                .variants
+                                .iter()
+                                .position(|v| v == variant);
+                            let Some(vidx) = vidx_opt else {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("variante desconocida '{variant}' en enum '{en_name}'"),
+                                ));
+                            };
+                            let vidx = vidx as u32;
+                            if !seen_enum_variants.insert(vidx) {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("rama duplicada '{enum_name}::{variant}' en match"),
+                                ));
+                            }
+                            HirPattern::EnumVariant {
+                                enum_id: *eid,
+                                variant_idx: vidx,
+                            }
+                        }
                         (_, Pattern::Wildcard) => {
                             seen_wild = true;
                             HirPattern::Wildcard
@@ -1384,6 +1533,9 @@ impl<'a> SemaCtx<'a> {
                         TypeId::OptionI64 => seen_some && seen_none,
                         TypeId::ResultI64 => seen_ok && seen_err,
                         TypeId::Bool => seen_true && seen_false,
+                        TypeId::Enum(eid) => {
+                            seen_enum_variants.len() == self.enums[eid.0 as usize].variants.len()
+                        }
                         _ => false,
                     };
                 if !exhaustive {
@@ -1818,13 +1970,13 @@ impl<'a> SemaCtx<'a> {
                 let hi = self.analyze_expr(inner)?;
                 if !matches!(
                     hi.ty,
-                    TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String
+                    TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String | TypeId::Enum(_)
                 ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
                         format!(
-                            "to_string(...) requiere i64, f64, bool o String (recibido '{}')",
+                            "to_string(...) requiere i64, f64, bool, String o enum (recibido '{}')",
                             hi.ty.display_name()
                         ),
                     ));
@@ -1991,6 +2143,30 @@ impl<'a> SemaCtx<'a> {
                         field: field.clone(),
                     },
                     *fty,
+                )
+            }
+            ExprKind::EnumVariant { enum_name, variant } => {
+                let Some(&eid) = self.enum_names.get(enum_name) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!("enum no definido: '{enum_name}'"),
+                    ));
+                };
+                let en = &self.enums[eid.0 as usize];
+                let Some(vidx) = en.variants.iter().position(|v| v == variant) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!("el enum '{enum_name}' no tiene variante '{variant}'"),
+                    ));
+                };
+                (
+                    HirExprKind::EnumVariant {
+                        enum_id: eid,
+                        variant_idx: vidx as u32,
+                    },
+                    TypeId::Enum(eid),
                 )
             }
         };

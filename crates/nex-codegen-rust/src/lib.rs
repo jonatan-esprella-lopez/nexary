@@ -60,6 +60,28 @@ fn emit_structs_and_fns(mir: &MirProgram, out: &mut String) {
         );
     }
     let empty_ctx = EmitCtx::default();
+    for en in &mir.hir.enums {
+        out.push_str(&format!(
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\nenum NexEnum{} {{\n",
+            en.id.0
+        ));
+        for (vidx, _) in en.variants.iter().enumerate() {
+            out.push_str(&format!("    V{vidx},\n"));
+        }
+        out.push_str("}\n");
+        out.push_str(&format!(
+            "impl std::fmt::Display for NexEnum{} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        match self {{\n",
+            en.id.0
+        ));
+        for (vidx, vname) in en.variants.iter().enumerate() {
+            out.push_str(&format!(
+                "            Self::V{vidx} => write!(f, \"{}::{vname}\"),\n",
+                en.name
+            ));
+        }
+        out.push_str("        }\n    }\n}\n\n");
+    }
+
     for st in &mir.hir.structs {
         out.push_str(&format!(
             "{}\nstruct NexStruct{} {{\n",
@@ -444,6 +466,10 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                     HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
                     HirPattern::Err(sid) => format!("Err(v{})", sid.0),
                     HirPattern::Bool(b) => b.to_string(),
+                    HirPattern::EnumVariant {
+                        enum_id,
+                        variant_idx,
+                    } => format!("NexEnum{}::V{variant_idx}", enum_id.0),
                     HirPattern::Wildcard => "_".to_string(),
                 };
                 out.push_str(&format!("{arm_pad}{pat} => {{\n"));
@@ -453,6 +479,12 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 out.push_str(&format!("{arm_pad}}}\n"));
             }
             out.push_str(&format!("{pad}}}\n"));
+        }
+        HirStmtKind::Break => {
+            out.push_str(&format!("{pad}break;\n"));
+        }
+        HirStmtKind::Continue => {
+            out.push_str(&format!("{pad}continue;\n"));
         }
         HirStmtKind::Return(opt) => match opt {
             Some(e) => {
@@ -653,6 +685,10 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 base
             }
         }
+        HirExprKind::EnumVariant {
+            enum_id,
+            variant_idx,
+        } => format!("NexEnum{}::V{variant_idx}", enum_id.0),
     }
 }
 

@@ -95,7 +95,9 @@ impl OptCtx {
                     self.opt_expr(e);
                     out.push(stmt);
                 }
-                HirStmtKind::Return(None) => out.push(stmt),
+                HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {
+                    out.push(stmt)
+                }
                 HirStmtKind::While { cond, body } => {
                     self.opt_expr(cond);
                     self.opt_stmts(body);

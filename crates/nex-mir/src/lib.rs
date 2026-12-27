@@ -6,8 +6,8 @@
 pub mod opt;
 
 use nex_sema::{
-    FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind,
-    HirViewItem, StructId, SymbolId, TypeId,
+    EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
+    HirStmtKind, HirViewItem, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
@@ -77,6 +77,11 @@ pub enum Value {
         id: StructId,
         fields: BTreeMap<String, Value>,
     },
+    Enum {
+        id: EnumId,
+        variant_idx: u32,
+        display: String,
+    },
     Unit,
 }
 
@@ -101,6 +106,7 @@ impl Value {
                     .collect();
                 format!("{{ {} }}", parts.join(", "))
             }
+            Value::Enum { display, .. } => display.clone(),
             Value::Unit => "()".to_string(),
         }
     }
@@ -392,7 +398,10 @@ impl<'a> MoveState<'a> {
                                 ty: TypeId::String,
                             });
                         }
-                        HirPattern::None | HirPattern::Bool(_) | HirPattern::Wildcard => {}
+                        HirPattern::None
+                        | HirPattern::Bool(_)
+                        | HirPattern::EnumVariant { .. }
+                        | HirPattern::Wildcard => {}
                     }
                     self.check_stmts(&arm.body)?;
                     self.blocks[self.current.0].terminator = Terminator::Goto(join_bb);
@@ -401,6 +410,7 @@ impl<'a> MoveState<'a> {
                 self.moved = merged_moved;
                 self.current = join_bb;
             }
+            HirStmtKind::Break | HirStmtKind::Continue => {}
             HirStmtKind::Return(opt_expr) => {
                 if let Some(e) = opt_expr {
                     self.check_expr(e, UseMode::MoveOrCopy)?;
@@ -420,6 +430,7 @@ impl<'a> MoveState<'a> {
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
+            | HirExprKind::EnumVariant { .. }
             | HirExprKind::NoneLit => Ok(()),
             HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
                 self.check_expr(inner, UseMode::MoveOrCopy)
@@ -800,6 +811,13 @@ struct Runtime<'a> {
     net: &'a dyn NetClient,
 }
 
+enum ExecFlow {
+    Next,
+    Return(Value),
+    Break,
+    Continue,
+}
+
 impl<'a> Runtime<'a> {
     fn tick(&mut self, span: Span) -> Result<(), Diagnostic> {
         self.steps += 1;
@@ -817,7 +835,7 @@ impl<'a> Runtime<'a> {
         &mut self,
         stmts: &[HirStmt],
         env: &mut HashMap<SymbolId, Value>,
-    ) -> Result<Option<Value>, Diagnostic> {
+    ) -> Result<ExecFlow, Diagnostic> {
         for stmt in stmts {
             self.tick(stmt.span)?;
             match &stmt.kind {
@@ -914,8 +932,9 @@ impl<'a> Runtime<'a> {
                         return Err(Diagnostic::error("NX300", cond.span, "condición no bool"));
                     };
                     let branch = if c { then_stmts } else { else_stmts };
-                    if let Some(ret) = self.exec_stmts(branch, env)? {
-                        return Ok(Some(ret));
+                    match self.exec_stmts(branch, env)? {
+                        ExecFlow::Next => {}
+                        other => return Ok(other),
                     }
                 }
                 HirStmtKind::While { cond, body } => loop {
@@ -926,8 +945,10 @@ impl<'a> Runtime<'a> {
                     if !c {
                         break;
                     }
-                    if let Some(ret) = self.exec_stmts(body, env)? {
-                        return Ok(Some(ret));
+                    match self.exec_stmts(body, env)? {
+                        ExecFlow::Next | ExecFlow::Continue => {}
+                        ExecFlow::Break => break,
+                        ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
                     }
                 },
                 HirStmtKind::For {
@@ -947,11 +968,15 @@ impl<'a> Runtime<'a> {
                     for item in items {
                         self.tick(stmt.span)?;
                         env.insert(*var, item);
-                        if let Some(ret) = self.exec_stmts(body, env)? {
-                            return Ok(Some(ret));
+                        match self.exec_stmts(body, env)? {
+                            ExecFlow::Next | ExecFlow::Continue => {}
+                            ExecFlow::Break => break,
+                            ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
                         }
                     }
                 }
+                HirStmtKind::Break => return Ok(ExecFlow::Break),
+                HirStmtKind::Continue => return Ok(ExecFlow::Continue),
                 HirStmtKind::Match { scrutinee, arms } => {
                     let val = self.eval_expr(scrutinee, env)?;
                     for arm in arms {
@@ -970,12 +995,24 @@ impl<'a> Runtime<'a> {
                                 true
                             }
                             (Value::Bool(b), HirPattern::Bool(p)) => b == p,
+                            (
+                                Value::Enum {
+                                    id: vid,
+                                    variant_idx: vv,
+                                    ..
+                                },
+                                HirPattern::EnumVariant {
+                                    enum_id: pid,
+                                    variant_idx: pv,
+                                },
+                            ) => vid == pid && vv == pv,
                             (_, HirPattern::Wildcard) => true,
                             _ => false,
                         };
                         if matched {
-                            if let Some(ret) = self.exec_stmts(&arm.body, env)? {
-                                return Ok(Some(ret));
+                            match self.exec_stmts(&arm.body, env)? {
+                                ExecFlow::Next => {}
+                                other => return Ok(other),
                             }
                             break;
                         }
@@ -986,14 +1023,14 @@ impl<'a> Runtime<'a> {
                         Some(e) => self.eval_expr(e, env)?,
                         None => Value::Unit,
                     };
-                    return Ok(Some(val));
+                    return Ok(ExecFlow::Return(val));
                 }
                 HirStmtKind::Expr(expr) => {
                     let _ = self.eval_expr(expr, env)?;
                 }
             }
         }
-        Ok(None)
+        Ok(ExecFlow::Next)
     }
 
     fn eval_expr(
@@ -1184,6 +1221,18 @@ impl<'a> Runtime<'a> {
                     Diagnostic::error("NX300", expr.span, format!("campo '{field}' inexistente"))
                 })
             }
+            HirExprKind::EnumVariant {
+                enum_id,
+                variant_idx,
+            } => {
+                let en = &self.hir.enums[enum_id.0 as usize];
+                let vname = &en.variants[*variant_idx as usize];
+                Ok(Value::Enum {
+                    id: *enum_id,
+                    variant_idx: *variant_idx,
+                    display: format!("{}::{vname}", en.name),
+                })
+            }
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),
@@ -1308,8 +1357,11 @@ impl<'a> Runtime<'a> {
                     let val = self.eval_expr(arg_expr, env)?;
                     fn_env.insert(*param_id, val);
                 }
-                let ret = self.exec_stmts(&func.body, &mut fn_env)?;
-                Ok(ret.unwrap_or(Value::Unit))
+                let ret = match self.exec_stmts(&func.body, &mut fn_env)? {
+                    ExecFlow::Return(v) => v,
+                    _ => Value::Unit,
+                };
+                Ok(ret)
             }
         }
     }

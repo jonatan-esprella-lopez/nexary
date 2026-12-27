@@ -1,0 +1,16 @@
+// Non-exhaustive match over user-defined enum must fail with NX300
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+let c = Color::Red;
+match c {
+    Color::Red => {
+        print("r");
+    }
+    Color::Green => {
+        print("g");
+    }
+}

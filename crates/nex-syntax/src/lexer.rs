@@ -28,6 +28,8 @@ pub enum TokenKind {
     While,
     For,
     In,
+    Break,
+    Continue,
     MapKw,
     Match,
     Return,
@@ -48,6 +50,7 @@ pub enum TokenKind {
     View,
     Import,
     Struct,
+    Enum,
     App,
     StateKw,
     OnKw,
@@ -63,9 +66,13 @@ pub enum TokenKind {
 
     // Punctuation & operators
     Assign,
+    PlusEq,
+    MinusEq,
+    StarEq,
     Semi,
     Comma,
     Colon,
+    ColonColon,
     Dot,
     Arrow,
     FatArrow,
@@ -192,6 +199,8 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "while" => TokenKind::While,
                     "for" => TokenKind::For,
                     "in" => TokenKind::In,
+                    "break" => TokenKind::Break,
+                    "continue" => TokenKind::Continue,
                     "map" => TokenKind::MapKw,
                     "match" => TokenKind::Match,
                     "return" => TokenKind::Return,
@@ -212,6 +221,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "view" => TokenKind::View,
                     "import" => TokenKind::Import,
                     "struct" => TokenKind::Struct,
+                    "enum" => TokenKind::Enum,
                     "app" => TokenKind::App,
                     "state" => TokenKind::StateKw,
                     "on" => TokenKind::OnKw,
@@ -284,6 +294,10 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     pos += 2;
                     col += 2;
                     TokenKind::Arrow
+                } else if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::MinusEq
                 } else {
                     pos += 1;
                     col += 1;
@@ -291,14 +305,26 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
             }
             b'+' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Plus
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::PlusEq
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Plus
+                }
             }
             b'*' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Star
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::StarEq
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Star
+                }
             }
             b'/' => {
                 pos += 1;
@@ -321,9 +347,15 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 TokenKind::Comma
             }
             b':' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Colon
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b':' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::ColonColon
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Colon
+                }
             }
             b'.' => {
                 pos += 1;

@@ -8,6 +8,7 @@ pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub capabilities: Vec<CapabilityDecl>,
     pub structs: Vec<StructDecl>,
+    pub enums: Vec<EnumDecl>,
     pub functions: Vec<FnDecl>,
     pub views: Vec<ViewDecl>,
     pub apps: Vec<AppDecl>,
@@ -32,6 +33,13 @@ pub struct ImportDecl {
 pub struct StructFieldDecl {
     pub name: String,
     pub ty: TypeRef,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumDecl {
+    pub name: String,
+    pub variants: Vec<String>,
     pub span: Span,
 }
 
@@ -173,6 +181,8 @@ pub enum StmtKind {
         iter: Expr,
         body: Block,
     },
+    Break,
+    Continue,
     Match {
         scrutinee: Expr,
         arms: Vec<MatchArm>,
@@ -195,6 +205,7 @@ pub enum Pattern {
     Ok(String),
     Err(String),
     Bool(bool),
+    EnumVariant { enum_name: String, variant: String },
     Wildcard,
 }
 
@@ -249,6 +260,10 @@ pub enum ExprKind {
     FieldAccess {
         target: Box<Expr>,
         field: String,
+    },
+    EnumVariant {
+        enum_name: String,
+        variant: String,
     },
 }
 

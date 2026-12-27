@@ -18,6 +18,7 @@ pub fn load_program_with_imports(entry: &Path) -> Result<Program, Diagnostic> {
         imports: Vec::new(),
         capabilities: Vec::new(),
         structs: Vec::new(),
+        enums: Vec::new(),
         functions: Vec::new(),
         views: Vec::new(),
         apps: Vec::new(),
@@ -82,6 +83,7 @@ fn load_recursive(
 
     merged.capabilities.extend(prog.capabilities);
     merged.structs.extend(prog.structs);
+    merged.enums.extend(prog.enums);
     merged.functions.extend(prog.functions);
     merged.views.extend(prog.views);
     merged.apps.extend(prog.apps);

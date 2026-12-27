@@ -187,6 +187,7 @@ impl LspServer {
             ("mut", 14, "Modificador mutable"),
             ("fn", 14, "Declaración de función"),
             ("struct", 14, "Declaración de estructura tipada"),
+            ("enum", 14, "Tipo suma algebraico con match exhaustivo"),
             ("import", 14, "Importación segura de módulo .nex"),
             (
                 "app",
@@ -196,8 +197,13 @@ impl LspServer {
             ("state", 14, "Estado reactivo dentro de bloque app"),
             ("on", 14, "Manejador de acción dentro de bloque app"),
             ("struct", 14, "Declaración de estructura tipada"),
+            ("enum", 14, "Tipo suma algebraico con match exhaustivo"),
             ("import", 14, "Importación segura de módulo .nex"),
-            ("app", 14, "Aplicación reactiva declarativa (state + on + view)"),
+            (
+                "app",
+                14,
+                "Aplicación reactiva declarativa (state + on + view)",
+            ),
             ("state", 14, "Estado reactivo dentro de bloque app"),
             ("on", 14, "Manejador de acción dentro de bloque app"),
             ("view", 14, "Vista UI declarativa pura (FR-03)"),
@@ -208,6 +214,8 @@ impl LspServer {
             ("while", 14, "Bucle condicional"),
             ("for", 14, "Iteración acotada for x in coleccion"),
             ("in", 14, "Cláusula de iteración en for"),
+            ("break", 14, "Finaliza el bucle actual"),
+            ("continue", 14, "Salta a la siguiente iteración del bucle"),
             (
                 "map",
                 14,

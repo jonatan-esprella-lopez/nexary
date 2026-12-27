@@ -35,11 +35,11 @@
       "patterns": [
         {
           "name": "keyword.control.nex",
-          "match": "\\b(if|else|while|for|in|match|return)\\b"
+          "match": "\\b(if|else|while|for|in|break|continue|match|return)\\b"
         },
         {
           "name": "keyword.other.nex",
-          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|map|test|capability|effects)\\b"
+          "match": "\\b(let|mut|fn|struct|enum|import|app|state|on|view|map|test|capability|effects)\\b"
         },
         {
           "name": "support.function.builtin.nex",
