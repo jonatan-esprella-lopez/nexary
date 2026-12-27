@@ -128,5 +128,32 @@
       "}"
     ],
     "description": "Tarjeta Canvas accesible con badge, separador y barra de progreso"
+  },
+  "NEXARY Generic ADT Enum": {
+    "prefix": "genum",
+    "body": [
+      "enum ${1:Maybe}<${2:T}> {",
+      "    ${3:Just}(${2:T}),",
+      "    ${4:Nothing},",
+      "}"
+    ],
+    "description": "Enum ADT genérico monomorfizado con parámetros de tipo"
+  },
+  "NEXARY Cancellable Scope": {
+    "prefix": "cancelscope",
+    "body": [
+      "let ${1:root}: CancelToken = cancel_token();",
+      "let ${2:child} = cancel_child(${1:root});",
+      "let ${3:ch}: Channel<String> = channel_str(${4:8});",
+      "scope {",
+      "    spawn {",
+      "        if !is_cancelled(${2:child}) {",
+      "            chan_send(${3:ch}, \"${5:ok}\");",
+      "        }",
+      "    }",
+      "}",
+      "cancel(${1:root});"
+    ],
+    "description": "Concurrencia estructurada con CancelToken jerárquico y Channel<String>"
   }
 }
