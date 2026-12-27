@@ -248,8 +248,10 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
                 BuiltinOp::ChannelNew
                     | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
+                    | BuiltinOp::ChanTrySend
                     | BuiltinOp::ChanRecv
                     | BuiltinOp::ChanTryRecv
+                    | BuiltinOp::ChanSelectRecv
                     | BuiltinOp::ChanLen
                     | BuiltinOp::ChanIsClosed
                     | BuiltinOp::ChanClose
@@ -727,6 +729,37 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
              \x20       state.0.push_back(val);\n\
              \x20       not_empty.notify_one();\n\
              \x20       true\n\
+             \x20   }\n\
+             \x20   fn try_send(&self, val: T) -> bool {\n\
+             \x20       let (lock, _, not_empty) = &*self.inner;\n\
+             \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
+             \x20       if state.1 || state.0.len() >= self.cap {\n\
+             \x20           return false;\n\
+             \x20       }\n\
+             \x20       state.0.push_back(val);\n\
+             \x20       not_empty.notify_one();\n\
+             \x20       true\n\
+             \x20   }\n\
+             \x20   fn select_recv(a: &Self, b: &Self) -> Option<T> {\n\
+             \x20       loop {\n\
+             \x20           if let Some(v) = a.try_recv() {\n\
+             \x20               return Some(v);\n\
+             \x20           }\n\
+             \x20           if let Some(v) = b.try_recv() {\n\
+             \x20               return Some(v);\n\
+             \x20           }\n\
+             \x20           if a.is_closed() && b.is_closed() {\n\
+             \x20               if let Some(v) = a.try_recv() {\n\
+             \x20                   return Some(v);\n\
+             \x20               }\n\
+             \x20               if let Some(v) = b.try_recv() {\n\
+             \x20                   return Some(v);\n\
+             \x20               }\n\
+             \x20               return None;\n\
+             \x20           }\n\
+             \x20           std::thread::yield_now();\n\
+             \x20           std::thread::sleep(std::time::Duration::from_micros(50));\n\
+             \x20       }\n\
              \x20   }\n\
              \x20   fn recv(&self) -> Option<T> {\n\
              \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
@@ -1982,6 +2015,21 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     let val = emit_expr(&args[1], false, ctx);
                     format!("({ch}).send({val})")
                 }
+            }
+            BuiltinOp::ChanTrySend => {
+                let ch = emit_expr(&args[0], true, ctx);
+                if args[1].ty == TypeId::String {
+                    let val = emit_expr(&args[1], true, ctx);
+                    format!("({ch}).try_send(({val}).to_string())")
+                } else {
+                    let val = emit_expr(&args[1], false, ctx);
+                    format!("({ch}).try_send({val})")
+                }
+            }
+            BuiltinOp::ChanSelectRecv => {
+                let a = emit_expr(&args[0], true, ctx);
+                let b = emit_expr(&args[1], true, ctx);
+                format!("NexChannel::select_recv({a}, {b})")
             }
             BuiltinOp::ChanRecv => {
                 let ch = emit_expr(&args[0], true, ctx);

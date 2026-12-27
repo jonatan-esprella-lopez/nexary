@@ -1,0 +1,50 @@
+// Conformance 30: Non-blocking `chan_try_send` & fair deterministic `chan_select_recv`
+// Verified in differential parity between MIR and multi-threaded Rust AOT (`std::thread::scope`).
+
+let high: Channel<i64> = channel(2);
+let low: Channel<i64> = channel(2);
+
+// Non-blocking try_send fills capacity 2 and cleanly returns false when full (no blocking/trap)
+print(chan_try_send(high, 100));
+print(chan_try_send(high, 200));
+print(chan_try_send(high, 300));
+print(chan_len(high));
+
+scope {
+    spawn {
+        chan_send(low, 7);
+        chan_close(low);
+    }
+}
+chan_close(high);
+
+// Drain both channels deterministically via chan_select_recv (priority to `high`, then `low`)
+let mut sum = 0;
+let mut count = 0;
+let mut open = true;
+while open {
+    let msg = chan_select_recv(high, low);
+    match msg {
+        Some(v) => {
+            sum += v;
+            count += 1;
+        }
+        None => {
+            open = false;
+        }
+    }
+}
+print(count);
+print(sum);
+
+// Closed channel rejects try_send cleanly with false
+print(chan_try_send(high, 999));
+
+// String channel multiplexing
+let sa: Channel<String> = channel_str(2);
+let sb: Channel<String> = channel_str(2);
+print(chan_try_send(sb, "from-b"));
+chan_close(sa);
+chan_close(sb);
+print(chan_select_recv(sa, sb));
+print(chan_select_recv(sa, sb));

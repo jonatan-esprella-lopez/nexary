@@ -1,0 +1,4 @@
+let a: Channel<i64> = channel(2);
+let b: Channel<String> = channel_str(2);
+let x = chan_select_recv(a, b);
+print(x);

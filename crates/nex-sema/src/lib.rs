@@ -494,8 +494,10 @@ pub enum BuiltinOp {
     ChannelNew,
     ChannelStrNew,
     ChanSend,
+    ChanTrySend,
     ChanRecv,
     ChanTryRecv,
+    ChanSelectRecv,
     ChanLen,
     ChanIsClosed,
     ChanClose,
@@ -2655,8 +2657,10 @@ impl<'a> SemaCtx<'a> {
                     BuiltinOp::ChannelNew
                         | BuiltinOp::ChannelStrNew
                         | BuiltinOp::ChanSend
+                        | BuiltinOp::ChanTrySend
                         | BuiltinOp::ChanRecv
                         | BuiltinOp::ChanTryRecv
+                        | BuiltinOp::ChanSelectRecv
                         | BuiltinOp::ChanLen
                         | BuiltinOp::ChanIsClosed
                         | BuiltinOp::ChanClose
@@ -5545,19 +5549,19 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ChannelString,
                 ))
             }
-            "chan_send" => {
+            "chan_send" | "chan_try_send" => {
                 if self.in_app_view {
                     return Err(Diagnostic::error(
                         "NX500",
                         span,
-                        "chan_send no está permitido dentro de 'view' pura (FR-03)",
+                        format!("{callee} no está permitido dentro de 'view' pura (FR-03)"),
                     ));
                 }
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_send espera 2 argumentos (Channel<T>, T)",
+                        format!("{callee} espera 2 argumentos (Channel<T>, T)"),
                     ));
                 }
                 let ch = self.analyze_expr(&args[0])?;
@@ -5571,18 +5575,63 @@ impl<'a> SemaCtx<'a> {
                         "NX300",
                         span,
                         format!(
-                            "chan_send requiere (Channel<i64>, i64) o (Channel<String>, String), se encontró ('{}', '{}')",
+                            "{callee} requiere (Channel<i64>, i64) o (Channel<String>, String), se encontró ('{}', '{}')",
                             ch.ty.display_name(),
                             val.ty.display_name()
                         ),
                     ));
                 }
+                let op = if callee == "chan_try_send" {
+                    BuiltinOp::ChanTrySend
+                } else {
+                    BuiltinOp::ChanSend
+                };
                 Ok((
                     HirExprKind::Builtin {
-                        op: BuiltinOp::ChanSend,
+                        op,
                         args: vec![ch, val],
                     },
                     TypeId::Bool,
+                ))
+            }
+            "chan_select_recv" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "chan_select_recv no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "chan_select_recv espera 2 argumentos (Channel<T>, Channel<T>)",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                let out_ty = match (a.ty, b.ty) {
+                    (TypeId::ChannelI64, TypeId::ChannelI64) => TypeId::OptionI64,
+                    (TypeId::ChannelString, TypeId::ChannelString) => TypeId::OptionString,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!(
+                                "chan_select_recv requiere dos canales homogéneos del mismo tipo (recibido '{}' y '{}')",
+                                a.ty.display_name(),
+                                b.ty.display_name()
+                            ),
+                        ));
+                    }
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChanSelectRecv,
+                        args: vec![a, b],
+                    },
+                    out_ty,
                 ))
             }
             "chan_recv" | "chan_try_recv" => {

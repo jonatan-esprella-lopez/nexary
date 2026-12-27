@@ -570,8 +570,10 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ChannelNew
                     | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
+                    | BuiltinOp::ChanTrySend
                     | BuiltinOp::ChanRecv
                     | BuiltinOp::ChanTryRecv
+                    | BuiltinOp::ChanSelectRecv
                     | BuiltinOp::ChanLen
                     | BuiltinOp::ChanIsClosed
                     | BuiltinOp::ChanClose
@@ -3061,6 +3063,92 @@ impl<'a> Runtime<'a> {
                 }
                 ch.queue.push_back(item);
                 Ok(Value::Bool(true))
+            }
+            BuiltinOp::ChanTrySend => {
+                let ch_val = self.eval_expr(&args[0], env)?;
+                let item = self.eval_expr(&args[1], env)?;
+                let id = match (&ch_val, &item) {
+                    (Value::ChannelI64(id), Value::I64(_))
+                    | (Value::ChannelString(id), Value::String(_)) => *id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_try_send requiere (Channel<T>, T) homogéneo",
+                        ));
+                    }
+                };
+                let Some(ch) = self.channels.get_mut(id) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "identificador de canal inválido",
+                    ));
+                };
+                if ch.closed || ch.queue.len() >= ch.capacity {
+                    return Ok(Value::Bool(false));
+                }
+                ch.queue.push_back(item);
+                Ok(Value::Bool(true))
+            }
+            BuiltinOp::ChanSelectRecv => {
+                let (id_a, is_str) = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) => (id, false),
+                    Value::ChannelString(id) => (id, true),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_select_recv espera Channel<i64> o Channel<String>",
+                        ));
+                    }
+                };
+                let id_b = match (self.eval_expr(&args[1], env)?, is_str) {
+                    (Value::ChannelI64(id), false) | (Value::ChannelString(id), true) => id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_select_recv requiere canales homogéneos del mismo tipo",
+                        ));
+                    }
+                };
+                let popped = self
+                    .channels
+                    .get_mut(id_a)
+                    .and_then(|ch| ch.queue.pop_front())
+                    .or_else(|| {
+                        self.channels
+                            .get_mut(id_b)
+                            .and_then(|ch| ch.queue.pop_front())
+                    });
+                if let Some(v) = popped {
+                    match (is_str, v) {
+                        (false, Value::I64(n)) => Ok(Value::OptionI64(Some(n))),
+                        (true, Value::String(s)) => Ok(Value::OptionString(Some(s))),
+                        _ => Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "tipo interno inesperado en canal",
+                        )),
+                    }
+                } else {
+                    let both_closed = self.channels.get(id_a).is_some_and(|c| c.closed)
+                        && self.channels.get(id_b).is_some_and(|c| c.closed);
+                    if both_closed {
+                        if is_str {
+                            Ok(Value::OptionString(None))
+                        } else {
+                            Ok(Value::OptionI64(None))
+                        }
+                    } else {
+                        Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "deadlock detectado: chan_select_recv sobre canales vacíos con canal abierto",
+                        ))
+                    }
+                }
             }
             BuiltinOp::ChanRecv => {
                 let (id, is_str) = match self.eval_expr(&args[0], env)? {
