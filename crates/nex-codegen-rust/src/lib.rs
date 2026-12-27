@@ -373,7 +373,13 @@ fn emit_app_view_items(
                 items,
             } => {
                 let it = emit_expr(iter, true, ctx);
-                if *var_ty == TypeId::String {
+                if iter.ty == TypeId::MapStringI64 {
+                    out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
+                    out.push_str(&format!(
+                        "{pad}    let v{}: String = v{}_ref.clone();\n",
+                        var.0, var.0
+                    ));
+                } else if *var_ty == TypeId::String {
                     out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                     out.push_str(&format!(
                         "{pad}    let v{}: String = v{}_ref.clone();\n",
@@ -561,7 +567,13 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             body,
         } => {
             let it = emit_expr(iter, true, ctx);
-            if *var_ty == TypeId::String {
+            if iter.ty == TypeId::MapStringI64 {
+                out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
+                out.push_str(&format!(
+                    "{pad}    let v{}: String = v{}_ref.clone();\n",
+                    var.0, var.0
+                ));
+            } else if *var_ty == TypeId::String {
                 out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
                 out.push_str(&format!(
                     "{pad}    let v{}: String = v{}_ref.clone();\n",
@@ -738,47 +750,77 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let rendered: Vec<String> = args.iter().map(|a| emit_expr(a, false, ctx)).collect();
             format!("nex_fn_{}({})", callee.0, rendered.join(", "))
         }
-        HirExprKind::Builtin { op, args } => match op {
-            BuiltinOp::Abs => {
-                let a = emit_expr(&args[0], false, ctx);
-                if args[0].ty == TypeId::F64 {
-                    format!("({a}).abs()")
-                } else {
-                    format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
+        HirExprKind::Builtin { op, args } => {
+            match op {
+                BuiltinOp::Abs => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    if args[0].ty == TypeId::F64 {
+                        format!("({a}).abs()")
+                    } else {
+                        format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
+                    }
+                }
+                BuiltinOp::Min => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let b = emit_expr(&args[1], false, ctx);
+                    format!("({a}).min({b})")
+                }
+                BuiltinOp::Max => {
+                    let a = emit_expr(&args[0], false, ctx);
+                    let b = emit_expr(&args[1], false, ctx);
+                    format!("({a}).max({b})")
+                }
+                BuiltinOp::Contains => {
+                    let t = emit_expr(&args[0], true, ctx);
+                    let n = emit_expr(&args[1], true, ctx);
+                    if args[0].ty == TypeId::MapStringI64 {
+                        format!("({t}).contains_key(({n}).as_str())")
+                    } else {
+                        format!("({t}).contains(({n}).as_str())")
+                    }
+                }
+                BuiltinOp::Trim => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    format!("({s}).trim().to_string()")
+                }
+                BuiltinOp::ToUpper => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    format!("({s}).to_uppercase()")
+                }
+                BuiltinOp::ToLower => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    format!("({s}).to_lowercase()")
+                }
+                BuiltinOp::Split => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    let sep = emit_expr(&args[1], true, ctx);
+                    format!(
+                    "({s}).split(({sep}).as_str()).map(|__p| __p.to_string()).collect::<Vec<String>>()"
+                )
+                }
+                BuiltinOp::Join => {
+                    let xs = emit_expr(&args[0], true, ctx);
+                    let sep = emit_expr(&args[1], true, ctx);
+                    format!("({xs}).join(({sep}).as_str())")
+                }
+                BuiltinOp::Replace => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    let from = emit_expr(&args[1], true, ctx);
+                    let to = emit_expr(&args[2], true, ctx);
+                    format!("({s}).replace(({from}).as_str(), ({to}).as_str())")
+                }
+                BuiltinOp::Append => {
+                    let xs = emit_expr(&args[0], true, ctx);
+                    if args[1].ty == TypeId::String {
+                        let elem = emit_expr(&args[1], true, ctx);
+                        format!("{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).to_string()); __v }}")
+                    } else {
+                        let elem = emit_expr(&args[1], false, ctx);
+                        format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
+                    }
                 }
             }
-            BuiltinOp::Min => {
-                let a = emit_expr(&args[0], false, ctx);
-                let b = emit_expr(&args[1], false, ctx);
-                format!("({a}).min({b})")
-            }
-            BuiltinOp::Max => {
-                let a = emit_expr(&args[0], false, ctx);
-                let b = emit_expr(&args[1], false, ctx);
-                format!("({a}).max({b})")
-            }
-            BuiltinOp::Contains => {
-                let t = emit_expr(&args[0], true, ctx);
-                let n = emit_expr(&args[1], true, ctx);
-                if args[0].ty == TypeId::MapStringI64 {
-                    format!("({t}).contains_key(({n}).as_str())")
-                } else {
-                    format!("({t}).contains(({n}).as_str())")
-                }
-            }
-            BuiltinOp::Trim => {
-                let s = emit_expr(&args[0], true, ctx);
-                format!("({s}).trim().to_string()")
-            }
-            BuiltinOp::ToUpper => {
-                let s = emit_expr(&args[0], true, ctx);
-                format!("({s}).to_uppercase()")
-            }
-            BuiltinOp::ToLower => {
-                let s = emit_expr(&args[0], true, ctx);
-                format!("({s}).to_lowercase()")
-            }
-        },
+        }
         HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false, ctx)),
         HirExprKind::NoneLit => "None::<i64>".to_string(),
         HirExprKind::Ok(inner) => format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx)),

@@ -1,0 +1,34 @@
+// Dynamic To-Do & Tags app in 100% .nex using append, split, join, replace, for..in, and Flexbox row
+app TodoBoard {
+    state next_id: i64 = 3;
+    state tasks: List<String> = ["Auditar TCB", "Publicar SBOM"];
+
+    on "add" {
+        tasks = append(tasks, "Tarea #" + to_string(next_id));
+        next_id += 1;
+    }
+
+    on "reset" {
+        next_id = 3;
+        tasks = ["Auditar TCB", "Publicar SBOM"];
+    }
+
+    view {
+        heading("NEXARY TodoBoard (" + to_string(len(tasks)) + ")");
+        text("Resumen: " + replace(join(tasks, " / "), "Tarea", "Item"));
+        for t in tasks {
+            text("- " + t);
+        }
+        row {
+            button("Agregar Tarea", "add");
+            button("Restablecer", "reset");
+        }
+    }
+}
+
+test "todo_helpers_split_join_replace_append" {
+    let tags = split("rust,nexary,gpu", ",");
+    assert_eq(len(tags), 3);
+    let extended = append(tags, "wasm");
+    assert_eq(replace(join(extended, "-"), "gpu", "wgpu"), "rust-nexary-wgpu-wasm");
+}

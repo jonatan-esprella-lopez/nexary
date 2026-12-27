@@ -1,0 +1,26 @@
+// Conformance 14: split, join, replace, append, and deterministic for-in over Map<String, i64>
+let raw = "alpha, beta, gamma";
+let parts = split(raw, ",");
+let mut cleaned: List<String> = ["start"];
+for p in parts {
+    cleaned = append(cleaned, to_upper(trim(p)));
+}
+let joined = join(cleaned, " | ");
+print(replace(joined, "start", "INIT"));
+
+let mut nums = [10, 20];
+nums = append(nums, 30);
+print(len(nums));
+
+let scores = map { "zeta": 3, "alpha": 1, "mid": 2 };
+let mut total = 0;
+for k in scores {
+    match scores[k] {
+        Some(v) => {
+            total += v;
+            print(k + "=" + to_string(v));
+        }
+        None => {}
+    }
+}
+print(total);

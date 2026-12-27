@@ -463,7 +463,11 @@ impl<'a> MoveState<'a> {
                     BuiltinOp::Contains
                     | BuiltinOp::Trim
                     | BuiltinOp::ToUpper
-                    | BuiltinOp::ToLower => UseMode::BorrowRead,
+                    | BuiltinOp::ToLower
+                    | BuiltinOp::Split
+                    | BuiltinOp::Join
+                    | BuiltinOp::Replace
+                    | BuiltinOp::Append => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
                 for a in args {
@@ -765,6 +769,7 @@ fn eval_view_items_into(
                 let elems: Vec<Value> = match rt.eval_expr(iter, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -1080,6 +1085,7 @@ impl<'a> Runtime<'a> {
                     let items: Vec<Value> = match self.eval_expr(iter, env)? {
                         Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                         Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                        Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
                         _ => {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -1439,6 +1445,76 @@ impl<'a> Runtime<'a> {
                         ));
                     };
                     Ok(Value::String(s.to_lowercase()))
+                }
+                BuiltinOp::Split => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error("NX300", expr.span, "split espera String"));
+                    };
+                    let Value::String(sep) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "separador split espera String",
+                        ));
+                    };
+                    let parts: Vec<String> = s.split(&sep).map(ToString::to_string).collect();
+                    Ok(Value::ListString(parts))
+                }
+                BuiltinOp::Join => {
+                    let Value::ListString(xs) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "join espera List<String>",
+                        ));
+                    };
+                    let Value::String(sep) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "separador join espera String",
+                        ));
+                    };
+                    Ok(Value::String(xs.join(&sep)))
+                }
+                BuiltinOp::Replace => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "replace espera String",
+                        ));
+                    };
+                    let Value::String(from) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "replace patrón espera String",
+                        ));
+                    };
+                    let Value::String(to) = self.eval_expr(&args[2], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "replace reemplazo espera String",
+                        ));
+                    };
+                    Ok(Value::String(s.replace(&from, &to)))
+                }
+                BuiltinOp::Append => {
+                    let list = self.eval_expr(&args[0], env)?;
+                    let elem = self.eval_expr(&args[1], env)?;
+                    match (list, elem) {
+                        (Value::ListI64(mut xs), Value::I64(v)) => {
+                            xs.push(v);
+                            Ok(Value::ListI64(xs))
+                        }
+                        (Value::ListString(mut xs), Value::String(v)) => {
+                            xs.push(v);
+                            Ok(Value::ListString(xs))
+                        }
+                        _ => Err(Diagnostic::error("NX300", expr.span, "append inválido")),
+                    }
                 }
             },
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {

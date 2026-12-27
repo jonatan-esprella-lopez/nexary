@@ -405,6 +405,10 @@ pub enum BuiltinOp {
     Trim,
     ToUpper,
     ToLower,
+    Split,
+    Join,
+    Replace,
+    Append,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1062,13 +1066,13 @@ impl<'a> SemaCtx<'a> {
                     }
                     let var_ty = match hi.ty {
                         TypeId::ListI64 => TypeId::I64,
-                        TypeId::ListString => TypeId::String,
+                        TypeId::ListString | TypeId::MapStringI64 => TypeId::String,
                         other => {
                             return Err(Diagnostic::error(
                                 "NX300",
                                 iter.span,
                                 format!(
-                                    "'for ... in' en vista requiere List<i64> o List<String> (recibido '{}')",
+                                    "'for ... in' en vista requiere List<i64>, List<String> o Map<String, i64> (recibido '{}')",
                                     other.display_name()
                                 ),
                             ));
@@ -1450,13 +1454,13 @@ impl<'a> SemaCtx<'a> {
                 let hir_iter = self.analyze_expr(iter)?;
                 let var_ty = match hir_iter.ty {
                     TypeId::ListI64 => TypeId::I64,
-                    TypeId::ListString => TypeId::String,
+                    TypeId::ListString | TypeId::MapStringI64 => TypeId::String,
                     other => {
                         return Err(Diagnostic::error(
                             "NX300",
                             iter.span,
                             format!(
-                                "'for ... in' requiere List<i64> o List<String> (recibido '{}')",
+                                "'for ... in' requiere List<i64>, List<String> o Map<String, i64> (recibido '{}')",
                                 other.display_name()
                             ),
                         ));
@@ -2515,6 +2519,115 @@ impl<'a> SemaCtx<'a> {
                     _ => BuiltinOp::ToLower,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![s] }, TypeId::String))
+            }
+            "split" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "split espera 2 argumentos (String, String)",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let sep = self.analyze_expr(&args[1])?;
+                if s.ty != TypeId::String || sep.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "split requiere (String, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Split,
+                        args: vec![s, sep],
+                    },
+                    TypeId::ListString,
+                ))
+            }
+            "join" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "join espera 2 argumentos (List<String>, String)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let sep = self.analyze_expr(&args[1])?;
+                if list.ty != TypeId::ListString || sep.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "join requiere (List<String>, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Join,
+                        args: vec![list, sep],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "replace" => {
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "replace espera 3 argumentos (String, String, String)",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let from = self.analyze_expr(&args[1])?;
+                let to = self.analyze_expr(&args[2])?;
+                if s.ty != TypeId::String || from.ty != TypeId::String || to.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "replace requiere (String, String, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Replace,
+                        args: vec![s, from, to],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "append" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "append espera 2 argumentos (List<T>, T)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let elem = self.analyze_expr(&args[1])?;
+                let out_ty = match (list.ty, elem.ty) {
+                    (TypeId::ListI64, TypeId::I64) => TypeId::ListI64,
+                    (TypeId::ListString, TypeId::String) => TypeId::ListString,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!(
+                                "append requiere (List<i64>, i64) o (List<String>, String), se encontró ('{}', '{}')",
+                                list.ty.display_name(),
+                                elem.ty.display_name()
+                            ),
+                        ));
+                    }
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Append,
+                        args: vec![list, elem],
+                    },
+                    out_ty,
+                ))
             }
             _ => Err(Diagnostic::error(
                 "NX300",
