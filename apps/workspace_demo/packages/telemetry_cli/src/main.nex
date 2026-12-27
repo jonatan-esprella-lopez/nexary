@@ -1,4 +1,5 @@
 import "metrics.nex";
+import "@math_cli/src/lib_math.nex";
 
 let latencies: List<f64> = [12.5, 4.0, 8.25];
 let sorted = sort(latencies);
@@ -11,13 +12,19 @@ let mut labels: Map<String, String> = map {
 };
 labels["region"] = "us-east";
 
+let health_score = clamp_score(120);
+
 print(reading_or(p50, 0.0));
 print(reading_or(missing, -1.0));
 print(labels["service"]);
+print(health_score);
 
-test "telemetry reading_or and map" {
+test "telemetry reading_or, map, and @math_cli cross-package import" {
     assert_eq(reading_or(Sample::Reading(42), 0), 42);
     assert_eq(reading_or(Sample::<i64>::Missing, 7), 7);
+    assert_eq(clamp_score(150), 100);
+    assert_eq(clamp_score(-12), 0);
+    assert_eq(sum_range(5), 15);
     let m: Map<String, String> = map { "k": "v" };
     assert(contains(m, "k"));
 }

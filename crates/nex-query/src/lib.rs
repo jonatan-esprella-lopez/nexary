@@ -8,16 +8,16 @@
 pub mod project;
 
 pub use project::{
-    check_workspace_incremental, parse_nexary_toml, project_compile_policy,
-    resolve_project_or_file, MemberCheckReport, NexaryProject, NexaryWorkspace, ResolvedTarget,
-    WorkspaceCheckReport,
+    check_workspace_incremental, discover_package_roots_for_file, parse_nexary_toml,
+    project_compile_policy, project_package_roots, resolve_project_or_file, MemberCheckReport,
+    NexaryProject, NexaryWorkspace, ResolvedTarget, WorkspaceCheckReport,
 };
 
 use nex_codegen_rust::emit_rust;
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::sha256_hex;
-use nex_syntax::{load_program_with_imports, parse};
+use nex_syntax::{load_program_with_package_imports, parse, resolve_import_path, Diagnostic};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -264,11 +264,29 @@ pub fn check_file_dag_incremental(
     policy: &CompilePolicy,
     policy_fingerprint: &str,
     cache_path: &Path,
-) -> Result<IncrementalCheckReport, (Vec<nex_syntax::Diagnostic>, String)> {
+) -> Result<IncrementalCheckReport, (Vec<Diagnostic>, String)> {
+    check_file_dag_incremental_with_packages(
+        entry,
+        policy,
+        policy_fingerprint,
+        cache_path,
+        &BTreeMap::new(),
+    )
+}
+
+/// Discovers the full transitive `.nex` import DAG rooted at `entry`, resolving both relative
+/// and inter-package `@pkg/file.nex` imports via `pkg_roots`, and validates against a persistent
+/// content-addressed DAG cache on disk (`cache_path`).
+pub fn check_file_dag_incremental_with_packages(
+    entry: &Path,
+    policy: &CompilePolicy,
+    policy_fingerprint: &str,
+    cache_path: &Path,
+    pkg_roots: &BTreeMap<String, PathBuf>,
+) -> Result<IncrementalCheckReport, (Vec<Diagnostic>, String)> {
     let mut modules: BTreeMap<String, (PathBuf, String, Vec<String>)> = BTreeMap::new();
     let mut stack = BTreeSet::new();
-    let root_id =
-        discover_import_dag(entry, &mut modules, &mut stack).map_err(|msg| (Vec::new(), msg))?;
+    let root_id = discover_import_dag(entry, pkg_roots, &mut modules, &mut stack)?;
 
     let target = policy.target.as_deref().unwrap_or("default");
     let mut disk_cache: BTreeMap<String, CachedCheckMeta> = fs::read_to_string(cache_path)
@@ -283,6 +301,7 @@ pub fn check_file_dag_incremental(
     topo_sort_discovered(&root_id, &modules, &mut temp, &mut perm, &mut order)
         .map_err(|msg| (Vec::new(), msg))?;
 
+    let cache_key_for = |id: &str| format!("{target}|{policy_fingerprint}|{id}");
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     let mut cache_hits = 0usize;
     let mut recompiled = 0usize;
@@ -305,7 +324,7 @@ pub fn check_file_dag_incremental(
         }
         let digest = sha256_hex(key_mat.as_bytes());
         let is_hit = disk_cache
-            .get(id)
+            .get(&cache_key_for(id))
             .is_some_and(|entry_meta| entry_meta.input_digest == digest);
         if is_hit {
             cache_hits += 1;
@@ -316,12 +335,13 @@ pub fn check_file_dag_incremental(
     }
 
     let root_digest = digests.get(&root_id).cloned().unwrap_or_default();
+    let root_cache_key = cache_key_for(&root_id);
     let root_hit = disk_cache
-        .get(&root_id)
+        .get(&root_cache_key)
         .is_some_and(|m| m.input_digest == root_digest);
 
     if root_hit {
-        let meta = &disk_cache[&root_id];
+        let meta = &disk_cache[&root_cache_key];
         return Ok(IncrementalCheckReport {
             entry_module: root_id,
             functions: meta.functions,
@@ -338,7 +358,8 @@ pub fn check_file_dag_incremental(
     }
 
     // Cache miss on root or one of its transitive dependencies -> compile full program
-    let ast = load_program_with_imports(entry).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let ast = load_program_with_package_imports(entry, pkg_roots)
+        .map_err(|d| (vec![d.clone()], d.to_string()))?;
     let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
     let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
 
@@ -356,7 +377,7 @@ pub fn check_file_dag_incremental(
     for id in &order {
         let d = digests.get(id).cloned().unwrap_or_default();
         disk_cache.insert(
-            id.clone(),
+            cache_key_for(id),
             CachedCheckMeta {
                 input_digest: d,
                 functions: mir.functions.len(),
@@ -393,24 +414,30 @@ fn canonical_module_id(path: &Path) -> String {
 
 fn discover_import_dag(
     path: &Path,
+    pkg_roots: &BTreeMap<String, PathBuf>,
     modules: &mut BTreeMap<String, (PathBuf, String, Vec<String>)>,
     stack: &mut BTreeSet<String>,
-) -> Result<String, String> {
+) -> Result<String, (Vec<Diagnostic>, String)> {
     let id = canonical_module_id(path);
     if modules.contains_key(&id) {
         return Ok(id);
     }
     if !stack.insert(id.clone()) {
-        return Err(format!("ciclo de imports detectado en '{id}'"));
+        return Err((Vec::new(), format!("ciclo de imports detectado en '{id}'")));
     }
-    let src =
-        fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    let src = fs::read_to_string(path).map_err(|e| {
+        (
+            Vec::new(),
+            format!("no se pudo leer {}: {e}", path.display()),
+        )
+    })?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut deps = Vec::new();
     if let Ok(ast) = parse(&src) {
         for imp in &ast.imports {
-            let dep_path = base_dir.join(&imp.path);
-            let dep_id = discover_import_dag(&dep_path, modules, stack)?;
+            let dep_path = resolve_import_path(&imp.path, base_dir, imp.span, pkg_roots)
+                .map_err(|d| (vec![d.clone()], d.to_string()))?;
+            let dep_id = discover_import_dag(&dep_path, pkg_roots, modules, stack)?;
             deps.push(dep_id);
         }
     }

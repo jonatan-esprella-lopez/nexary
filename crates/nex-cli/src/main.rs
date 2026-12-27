@@ -25,8 +25,9 @@ use nex_mir::{
 };
 use nex_platform::TargetOs;
 use nex_query::{
-    check_file_dag_incremental, check_workspace_incremental, project_compile_policy,
-    resolve_project_or_file, run_e10_scaling, BuildStats, E10ScalingReport, ResolvedTarget,
+    check_file_dag_incremental_with_packages, check_workspace_incremental,
+    discover_package_roots_for_file, project_compile_policy, resolve_project_or_file,
+    run_e10_scaling, BuildStats, E10ScalingReport, ResolvedTarget,
 };
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64, run_signed_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
@@ -35,7 +36,7 @@ use nex_shield::{
     BundleSignature, CapabilityBroker, NetworkGrant, PluginSignature, ProvenanceAttestation,
     SbomComponent,
 };
-use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
+use nex_syntax::{format_program, load_program_with_package_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
@@ -316,7 +317,9 @@ fn compile_file(
     path: &Path,
     policy: &CompilePolicy,
 ) -> Result<MirProgram, (Vec<Diagnostic>, String)> {
-    let ast = load_program_with_imports(path).map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let pkg_roots = discover_package_roots_for_file(path).map_err(|msg| (Vec::new(), msg))?;
+    let ast = load_program_with_package_imports(path, &pkg_roots)
+        .map_err(|d| (vec![d.clone()], d.to_string()))?;
     let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
     let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
     Ok(mir)
@@ -559,7 +562,20 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     }
 
     if incremental {
-        return match check_file_dag_incremental(&file_path, &policy, &pfp, &cache_path) {
+        let pkg_roots = match discover_package_roots_for_file(&file_path) {
+            Ok(r) => r,
+            Err(msg) => {
+                emit_err("check", json_mode, vec![], msg);
+                return 1;
+            }
+        };
+        return match check_file_dag_incremental_with_packages(
+            &file_path,
+            &policy,
+            &pfp,
+            &cache_path,
+            &pkg_roots,
+        ) {
             Ok(rep) => {
                 let tag = if rep.cache_hit {
                     "OK (DAG cache hit)"

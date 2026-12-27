@@ -14,5 +14,7 @@ pub use ast::*;
 pub use diagnostic::{Diagnostic, Severity, Span};
 pub use fmt::format_program;
 pub use lexer::{lex, LexLimits, Token, TokenKind};
-pub use loader::load_program_with_imports;
+pub use loader::{
+    load_program_with_imports, load_program_with_package_imports, resolve_import_path,
+};
 pub use parser::{parse, parse_with_limits, ParseLimits};
