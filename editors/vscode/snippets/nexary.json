@@ -86,5 +86,27 @@
       "}"
     ],
     "description": "Trait estático con implementación para un tipo"
+  },
+  "NEXARY Structured Concurrency Scope": {
+    "prefix": "scope",
+    "body": [
+      "let ${1:ch}: Channel<i64> = channel(${2:8});",
+      "scope {",
+      "    spawn {",
+      "        chan_send(${1:ch}, ${3:42});",
+      "    }",
+      "}",
+      "chan_close(${1:ch});"
+    ],
+    "description": "Bloque de concurrencia estructurada scope/spawn con canal acotado Channel<i64>"
+  },
+  "NEXARY Inout MVS Function": {
+    "prefix": "fninout",
+    "body": [
+      "fn ${1:update}(inout ${2:target}: ${3:i64}, ${4:delta}: i64) {",
+      "    ${2:target} += ${4:delta};",
+      "}"
+    ],
+    "description": "Función con parámetro mutable exclusivo inout (MVS sin lifetimes)"
   }
 }

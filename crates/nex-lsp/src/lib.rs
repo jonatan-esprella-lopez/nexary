@@ -261,6 +261,11 @@ impl LspServer {
         let mut items: Vec<Value> = [
             ("let", 14, "Declaración inmutable"),
             ("mut", 14, "Modificador mutable"),
+            (
+                "inout",
+                14,
+                "Parámetro mutable exclusivo sin anotaciones de lifetime (MVS)",
+            ),
             ("fn", 14, "Declaración de función"),
             (
                 "struct",
@@ -340,6 +345,16 @@ impl LspServer {
                 "Literal de mapa ordenado determinista map { k: v }",
             ),
             ("match", 14, "Coincidencia de patrones exhaustiva"),
+            (
+                "scope",
+                14,
+                "Bloque de concurrencia estructurada (join garantizado al salir)",
+            ),
+            (
+                "spawn",
+                14,
+                "Tarea concurrente dentro de scope sin carreras de datos (NX400)",
+            ),
             ("return", 14, "Retorno de función"),
             (
                 "test",
@@ -425,6 +440,26 @@ impl LspServer {
                 3,
                 "Consulta HTTP/TLS 1.3 -> Result<i64, String> bajo capability net",
             ),
+            (
+                "channel",
+                3,
+                "Crea un canal acotado tipado Channel<i64> con backpressure",
+            ),
+            (
+                "chan_send",
+                3,
+                "Envía un i64 al canal acotado Channel<i64> -> bool",
+            ),
+            (
+                "chan_recv",
+                3,
+                "Recibe Option<i64> desde Channel<i64> (None al cerrar y vaciar)",
+            ),
+            (
+                "chan_close",
+                3,
+                "Cierra un Channel<i64> despertando receptores pendientes",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -441,6 +476,11 @@ impl LspServer {
                 "Map",
                 25,
                 "Mapa ordenado determinista Map<String, i64> con consultas Option<i64>",
+            ),
+            (
+                "Channel",
+                25,
+                "Canal concurrente acotado Channel<i64> para paso de mensajes seguro",
             ),
         ]
         .into_iter()
@@ -818,6 +858,13 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "starts_with" => Some("```nex\nfn starts_with(s: String, prefix: String) -> bool [pure]\n```\nComprueba si `s` comienza con `prefix`."),
         "ends_with" => Some("```nex\nfn ends_with(s: String, suffix: String) -> bool [pure]\n```\nComprueba si `s` termina con `suffix`."),
         "parse_i64" => Some("```nex\nfn parse_i64(s: String) -> Result<i64, String> [pure]\n```\nParsea un entero decimal de 64 bits con error tipado (compatible con `?`)."),
+        "inout" => Some("```nex\nfn mutate(inout target: T) { ... } // llamada: mutate(inout x)\n```\nSemántica de valores mutables (MVS): préstamo mutable exclusivo sin anotaciones de lifetime, con verificación estática anti-alias `NX400`."),
+        "scope" => Some("```nex\nscope { spawn { ... } }\n```\nConcurrencia estructurada: todas las tareas `spawn` finalizan (`std::thread::scope`) antes de salir del bloque."),
+        "spawn" => Some("```nex\nspawn { ... }\n```\nLanza una tarea concurrente dentro de `scope { ... }`; impide estáticamente mutar variables externas (`NX400`)."),
+        "channel" => Some("```nex\nfn channel(capacity: i64) -> Channel<i64>\n```\nCrea un canal acotado con backpressure real entre tareas concurrentes (`capacity` en `1..=1_000_000`)."),
+        "chan_send" => Some("```nex\nfn chan_send(ch: Channel<i64>, value: i64) -> bool\n```\nEnvía un entero al canal acotado; devuelve `false` si el canal ya fue cerrado."),
+        "chan_recv" => Some("```nex\nfn chan_recv(ch: Channel<i64>) -> Option<i64>\n```\nRecibe el siguiente entero en orden FIFO o `None` cuando el canal está cerrado y vacío."),
+        "chan_close" => Some("```nex\nfn chan_close(ch: Channel<i64>)\n```\nCierra el canal acotado indicando que no habrá más envíos."),
         _ => None,
     }
 }
