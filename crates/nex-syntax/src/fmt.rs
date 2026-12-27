@@ -467,10 +467,19 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             }
             out.push('\n');
         }
-        StmtKind::While { cond, body } => {
+        StmtKind::While {
+            cond,
+            invariants,
+            body,
+        } => {
             out.push_str(&pad);
             out.push_str("while ");
             format_expr(cond, out);
+            for inv in invariants {
+                out.push_str(" invariant(");
+                format_expr(inv, out);
+                out.push(')');
+            }
             out.push_str(" {\n");
             for s in &body.statements {
                 format_stmt(s, indent + 1, out);

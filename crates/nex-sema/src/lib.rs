@@ -404,6 +404,7 @@ pub enum HirStmtKind {
     },
     While {
         cond: HirExpr,
+        invariants: Vec<HirExpr>,
         body: Vec<HirStmt>,
     },
     For {
@@ -2972,7 +2973,11 @@ impl<'a> SemaCtx<'a> {
                     else_stmts,
                 }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 let hir_cond = self.analyze_expr(cond)?;
                 if hir_cond.ty != TypeId::Bool {
                     return Err(Diagnostic::error(
@@ -2981,12 +2986,35 @@ impl<'a> SemaCtx<'a> {
                         "la condición de 'while' debe ser bool",
                     ));
                 }
+                let mut hir_invariants = Vec::with_capacity(invariants.len());
+                for inv in invariants {
+                    let hinv = self.analyze_expr(inv)?;
+                    if hinv.ty != TypeId::Bool {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            inv.span,
+                            "la cláusula 'invariant(...)' debe evaluar a bool",
+                        ));
+                    }
+                    if let Some(impure) = self.find_impure_effect(&hinv) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            inv.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'invariant(...)'",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    hir_invariants.push(hinv);
+                }
                 self.loop_depth += 1;
                 let res = self.analyze_block(body, expected_ret);
                 self.loop_depth -= 1;
                 let body_stmts = res?;
                 HirStmtKind::While {
                     cond: hir_cond,
+                    invariants: hir_invariants,
                     body: body_stmts,
                 }
             }

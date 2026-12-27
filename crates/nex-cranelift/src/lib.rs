@@ -689,13 +689,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(merge_bb);
                 self.terminated = then_term && else_term;
             }
-            HirStmtKind::While { cond, body } => {
+            HirStmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 let header_bb = self.builder.create_block();
                 let body_bb = self.builder.create_block();
                 let exit_bb = self.builder.create_block();
 
                 self.builder.ins().jump(header_bb, &[]);
                 self.builder.switch_to_block(header_bb);
+                for inv in invariants {
+                    let iv = self.lower_expr(inv)?;
+                    let inv_ok_bb = self.builder.create_block();
+                    self.builder
+                        .ins()
+                        .brif(iv, inv_ok_bb, &[], self.overflow_bb, &[]);
+                    self.builder.switch_to_block(inv_ok_bb);
+                    self.builder.seal_block(inv_ok_bb);
+                }
                 let c = self.lower_expr(cond)?;
                 self.builder.ins().brif(c, body_bb, &[], exit_bb, &[]);
 

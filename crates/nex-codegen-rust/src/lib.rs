@@ -106,7 +106,15 @@ fn stmts_use_sha256(stmts: &[HirStmt]) -> bool {
             then_stmts,
             else_stmts,
         } => expr_uses_sha256(cond) || stmts_use_sha256(then_stmts) || stmts_use_sha256(else_stmts),
-        HirStmtKind::While { cond, body } => expr_uses_sha256(cond) || stmts_use_sha256(body),
+        HirStmtKind::While {
+            cond,
+            invariants,
+            body,
+        } => {
+            expr_uses_sha256(cond)
+                || invariants.iter().any(expr_uses_sha256)
+                || stmts_use_sha256(body)
+        }
         HirStmtKind::For { iter, body, .. } => expr_uses_sha256(iter) || stmts_use_sha256(body),
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_sha256(scrutinee) || arms.iter().any(|a| stmts_use_sha256(&a.body))
@@ -203,7 +211,15 @@ fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
                 || stmts_use_channel(then_stmts)
                 || stmts_use_channel(else_stmts)
         }
-        HirStmtKind::While { cond, body } => expr_uses_channel(cond) || stmts_use_channel(body),
+        HirStmtKind::While {
+            cond,
+            invariants,
+            body,
+        } => {
+            expr_uses_channel(cond)
+                || invariants.iter().any(expr_uses_channel)
+                || stmts_use_channel(body)
+        }
         HirStmtKind::For { iter, body, .. } => expr_uses_channel(iter) || stmts_use_channel(body),
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_channel(scrutinee) || arms.iter().any(|a| stmts_use_channel(&a.body))
@@ -318,8 +334,14 @@ fn stmts_use_cancel_token(stmts: &[HirStmt]) -> bool {
                 || stmts_use_cancel_token(then_stmts)
                 || stmts_use_cancel_token(else_stmts)
         }
-        HirStmtKind::While { cond, body } => {
-            expr_uses_cancel_token(cond) || stmts_use_cancel_token(body)
+        HirStmtKind::While {
+            cond,
+            invariants,
+            body,
+        } => {
+            expr_uses_cancel_token(cond)
+                || invariants.iter().any(expr_uses_cancel_token)
+                || stmts_use_cancel_token(body)
         }
         HirStmtKind::For { iter, body, .. } => {
             expr_uses_cancel_token(iter) || stmts_use_cancel_token(body)
@@ -450,8 +472,15 @@ fn collect_stmts_vars(
                 let mut else_def = defined.clone();
                 collect_stmts_vars(else_stmts, &mut else_def, used);
             }
-            HirStmtKind::While { cond, body } => {
+            HirStmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 collect_expr_vars(cond, defined, used);
+                for inv in invariants {
+                    collect_expr_vars(inv, defined, used);
+                }
                 let mut body_def = defined.clone();
                 collect_stmts_vars(body, &mut body_def, used);
             }
@@ -1461,13 +1490,35 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             }
             out.push('\n');
         }
-        HirStmtKind::While { cond, body } => {
+        HirStmtKind::While {
+            cond,
+            invariants,
+            body,
+        } => {
             let c = emit_expr(cond, false, ctx);
-            out.push_str(&format!("{pad}while {c} {{\n"));
-            for s in body {
-                emit_stmt(s, indent + 1, ctx, out);
+            if invariants.is_empty() {
+                out.push_str(&format!("{pad}while {c} {{\n"));
+                for s in body {
+                    emit_stmt(s, indent + 1, ctx, out);
+                }
+                out.push_str(&format!("{pad}}}\n"));
+            } else {
+                out.push_str(&format!("{pad}loop {{\n"));
+                let inner_pad = "    ".repeat(indent + 1);
+                for inv in invariants {
+                    let ie = emit_expr(inv, false, ctx);
+                    out.push_str(&format!(
+                        "{inner_pad}assert!({ie}, \"violación de contrato invariant en while\");\n"
+                    ));
+                }
+                out.push_str(&format!(
+                    "{inner_pad}if !({c}) {{\n{inner_pad}    break;\n{inner_pad}}}\n"
+                ));
+                for s in body {
+                    emit_stmt(s, indent + 1, ctx, out);
+                }
+                out.push_str(&format!("{pad}}}\n"));
             }
-            out.push_str(&format!("{pad}}}\n"));
         }
         HirStmtKind::For {
             var,

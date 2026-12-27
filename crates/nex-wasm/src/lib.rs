@@ -506,7 +506,11 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end
                     self.control_depth -= 1;
                 }
-                HirStmtKind::While { cond, body } => {
+                HirStmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                } => {
                     self.code.push(0x02); // block (break target)
                     self.code.push(WASM_EMPTY);
                     self.control_depth += 1;
@@ -516,6 +520,15 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(WASM_EMPTY);
                     self.control_depth += 1;
                     let cont_depth = self.control_depth;
+
+                    for inv in invariants {
+                        self.emit_expr(inv)?;
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable (invariant violation trap)
+                        self.code.push(0x0B); // end if
+                    }
 
                     self.emit_expr(cond)?;
                     self.code.push(0x45); // i32.eqz

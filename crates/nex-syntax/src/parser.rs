@@ -970,10 +970,23 @@ impl Parser {
             TokenKind::While => {
                 let start = self.bump().span;
                 let cond = self.parse_expr(0, depth + 1)?;
+                let mut invariants = Vec::new();
+                while matches!(&self.peek().kind, TokenKind::Ident(kw_name) if kw_name == "invariant")
+                {
+                    self.bump();
+                    self.expect(TokenKind::LParen, "'('")?;
+                    let inv = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::RParen, "')'")?;
+                    invariants.push(inv);
+                }
                 let body = self.parse_block(depth + 1)?;
                 let span = start.merge(body.span);
                 Ok(Stmt {
-                    kind: StmtKind::While { cond, body },
+                    kind: StmtKind::While {
+                        cond,
+                        invariants,
+                        body,
+                    },
                     span,
                 })
             }

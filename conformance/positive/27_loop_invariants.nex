@@ -1,0 +1,37 @@
+// Conformance 27: Inductive while-loop invariants (`while cond invariant(...) { ... }`)
+// Verified at compile time via SSA relational DBM + induction AND enforced identically at runtime
+// across MIR, Rust AOT, Cranelift native, and WebAssembly.
+
+fn count_up(n: i64) -> i64
+    requires(n >= 0 && n <= 1000000)
+    ensures(result == n)
+{
+    let mut i = 0;
+    while i < n
+        invariant(i >= 0 && i <= n)
+    {
+        i += 1;
+    }
+    return i;
+}
+
+fn sum_range(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut i = 1;
+    let mut acc = 0;
+    while i <= n
+        invariant(i >= 1 && i <= n + 1 && acc >= 0 && acc <= (i - 1) * 1000)
+    {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
+
+print(count_up(0));
+print(count_up(42));
+print(sum_range(0));
+print(sum_range(10));
+print(sum_range(100));

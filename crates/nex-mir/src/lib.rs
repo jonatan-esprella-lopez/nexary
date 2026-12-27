@@ -356,13 +356,20 @@ impl<'a> MoveState<'a> {
                 self.moved = then_moved.union(&else_moved).copied().collect();
                 self.current = join_bb;
             }
-            HirStmtKind::While { cond, body } => {
+            HirStmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
                 let cond_bb = self.new_block();
                 let body_bb = self.new_block();
                 let exit_bb = self.new_block();
                 self.blocks[self.current.0].terminator = Terminator::Goto(cond_bb);
 
                 self.current = cond_bb;
+                for inv in invariants {
+                    self.check_expr(inv, UseMode::BorrowRead)?;
+                }
                 self.check_expr(cond, UseMode::MoveOrCopy)?;
                 self.blocks[self.current.0].terminator = Terminator::Branch {
                     then_bb: body_bb,
@@ -1605,8 +1612,24 @@ impl<'a> Runtime<'a> {
                         other => return Ok(other),
                     }
                 }
-                HirStmtKind::While { cond, body } => loop {
+                HirStmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                } => loop {
                     self.tick(stmt.span)?;
+                    for inv in invariants {
+                        let Value::Bool(ok) = self.eval_expr(inv, env)? else {
+                            return Err(Diagnostic::error("NX300", inv.span, "invariant no bool"));
+                        };
+                        if !ok {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                inv.span,
+                                "violación de contrato 'invariant' en bucle while",
+                            ));
+                        }
+                    }
                     let Value::Bool(c) = self.eval_expr(cond, env)? else {
                         return Err(Diagnostic::error("NX300", cond.span, "condición no bool"));
                     };

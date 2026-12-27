@@ -19,7 +19,7 @@ use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
 use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
@@ -558,11 +558,16 @@ impl Interval {
     }
 }
 
-/// Exact affine linear expression over function parameters: `constant + sum(coeff_i * sym_i)` in `i128`.
+/// Immutable symbolic SSA key inside `RelState` so variable reassignments never invalidate
+/// relational constraints referencing earlier loop-header or parameter values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct SymKey(u32);
+
+/// Exact affine linear expression over immutable `SymKey`s: `constant + sum(coeff_i * key_i)` in `i128`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LinearExpr {
     constant: i128,
-    coeffs: BTreeMap<SymbolId, i128>,
+    coeffs: BTreeMap<SymKey, i128>,
 }
 
 impl LinearExpr {
@@ -573,9 +578,9 @@ impl LinearExpr {
         }
     }
 
-    fn from_var(sid: SymbolId) -> Self {
+    fn from_key(key: SymKey) -> Self {
         let mut coeffs = BTreeMap::new();
-        coeffs.insert(sid, 1);
+        coeffs.insert(key, 1);
         Self {
             constant: 0,
             coeffs,
@@ -593,12 +598,12 @@ impl LinearExpr {
     fn add(&self, other: &Self) -> Option<Self> {
         let constant = self.constant.checked_add(other.constant)?;
         let mut coeffs = self.coeffs.clone();
-        for (&sid, &c) in &other.coeffs {
-            let next = coeffs.get(&sid).copied().unwrap_or(0).checked_add(c)?;
+        for (&key, &c) in &other.coeffs {
+            let next = coeffs.get(&key).copied().unwrap_or(0).checked_add(c)?;
             if next == 0 {
-                coeffs.remove(&sid);
+                coeffs.remove(&key);
             } else {
-                coeffs.insert(sid, next);
+                coeffs.insert(key, next);
             }
         }
         Some(Self { constant, coeffs })
@@ -607,8 +612,8 @@ impl LinearExpr {
     fn neg(&self) -> Option<Self> {
         let constant = self.constant.checked_neg()?;
         let mut coeffs = BTreeMap::new();
-        for (&sid, &c) in &self.coeffs {
-            coeffs.insert(sid, c.checked_neg()?);
+        for (&key, &c) in &self.coeffs {
+            coeffs.insert(key, c.checked_neg()?);
         }
         Some(Self { constant, coeffs })
     }
@@ -623,25 +628,27 @@ impl LinearExpr {
         }
         let constant = self.constant.checked_mul(factor)?;
         let mut coeffs = BTreeMap::new();
-        for (&sid, &c) in &self.coeffs {
-            coeffs.insert(sid, c.checked_mul(factor)?);
+        for (&key, &c) in &self.coeffs {
+            coeffs.insert(key, c.checked_mul(factor)?);
         }
         Some(Self { constant, coeffs })
     }
 
-    /// Computes a sound `i128` interval for this affine expression combining unary intervals
-    /// and relational difference bounds (`x - y <= k`).
-    fn bound_in(&self, state: &RelState) -> Option<Interval> {
+    fn raw_interval(&self, sym_intervals: &HashMap<SymKey, Interval>) -> Option<Interval> {
         let mut lo = self.constant;
         let mut hi = self.constant;
-        for (&sid, &c) in &self.coeffs {
-            let iv = *state.intervals.get(&sid)?;
+        for (&key, &c) in &self.coeffs {
+            let iv = *sym_intervals.get(&key)?;
             let t1 = c.checked_mul(iv.lo)?;
             let t2 = c.checked_mul(iv.hi)?;
             lo = lo.checked_add(t1.min(t2))?;
             hi = hi.checked_add(t1.max(t2))?;
         }
-        let mut base = Interval { lo, hi };
+        Some(Interval { lo, hi })
+    }
+
+    fn base_bound_in(&self, state: &RelState) -> Option<Interval> {
+        let mut base = self.raw_interval(&state.sym_intervals)?;
 
         // Relational difference-bound tightening for `constant + k*x - k*y` (k > 0)
         if self.coeffs.len() == 2 {
@@ -672,51 +679,86 @@ impl LinearExpr {
         }
         Some(base)
     }
+
+    /// Computes a sound `i128` interval for this affine expression combining unary intervals,
+    /// difference bounds (`x - y <= k`), and assumed general linear inequalities (`e <= 0`).
+    fn bound_in(&self, state: &RelState) -> Option<Interval> {
+        let mut base = self.base_bound_in(state)?;
+        for extra in &state.extra_le_zero {
+            // Since extra <= 0: self = (self - extra) + extra <= (self - extra).hi
+            if let Some(rem) = self.sub(extra) {
+                if let Some(rb) = rem.base_bound_in(state) {
+                    base.hi = base.hi.min(rb.hi);
+                }
+            }
+            // Since -extra >= 0: self = (self + extra) - extra >= (self + extra).lo
+            if let Some(sum) = self.add(extra) {
+                if let Some(sb) = sum.base_bound_in(state) {
+                    base.lo = base.lo.max(sb.lo);
+                }
+            }
+        }
+        Some(base)
+    }
 }
 
-/// Sound relational abstract state:
-/// - `intervals`: closed `i128` bounds for every variable
-/// - `linear`: exact affine expressions in terms of immutable parameters
-/// - `diff_upper`: Difference-Bound Matrix entries `(x, y) -> k` encoding `x - y <= k`
+/// Sound SSA relational abstract state:
+/// - `sym_intervals` & `diff_upper` & `extra_le_zero`: constraints on immutable `SymKey`s
+/// - `var_iv` & `var_lin`: current abstract values of mutable program `SymbolId`s
 #[derive(Debug, Clone)]
 struct RelState {
-    intervals: HashMap<SymbolId, Interval>,
-    linear: HashMap<SymbolId, LinearExpr>,
-    diff_upper: BTreeMap<(SymbolId, SymbolId), i128>,
+    next_key: u32,
+    sym_intervals: HashMap<SymKey, Interval>,
+    diff_upper: BTreeMap<(SymKey, SymKey), i128>,
+    extra_le_zero: Vec<LinearExpr>,
+    var_iv: HashMap<SymbolId, Interval>,
+    var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
 }
 
 impl RelState {
     fn from_params(params: &[(SymbolId, TypeId)]) -> Self {
-        let mut intervals = HashMap::new();
-        let mut linear = HashMap::new();
-        for &(sid, _) in params {
-            intervals.insert(sid, Interval::full_i64());
-            linear.insert(sid, LinearExpr::from_var(sid));
-        }
-        Self {
-            intervals,
-            linear,
+        let mut st = Self {
+            next_key: 0,
+            sym_intervals: HashMap::new(),
             diff_upper: BTreeMap::new(),
+            extra_le_zero: Vec::new(),
+            var_iv: HashMap::new(),
+            var_lin: HashMap::new(),
             feasible: true,
+        };
+        for &(sid, _) in params {
+            let k = st.fresh_key(Interval::full_i64());
+            st.var_iv.insert(sid, Interval::full_i64());
+            st.var_lin.insert(sid, LinearExpr::from_key(k));
         }
+        st
+    }
+
+    fn fresh_key(&mut self, bound: Interval) -> SymKey {
+        let k = SymKey(self.next_key);
+        self.next_key += 1;
+        self.sym_intervals.insert(k, bound);
+        k
     }
 
     fn is_feasible(&self) -> bool {
-        self.feasible && !self.intervals.values().any(|iv| iv.is_empty())
+        self.feasible
+            && !self.sym_intervals.values().any(|iv| iv.is_empty())
+            && !self.var_iv.values().any(|iv| iv.is_empty())
     }
 
-    fn intersect_interval(&mut self, sid: SymbolId, bound: Interval) {
-        if let Some(cur) = self.intervals.get(&sid).copied() {
+    fn intersect_sym_interval(&mut self, key: SymKey, bound: Interval) {
+        if let Some(cur) = self.sym_intervals.get(&key).copied() {
             let next = cur.intersect(bound);
             if next.is_empty() {
                 self.feasible = false;
             }
-            self.intervals.insert(sid, next);
+            self.sym_intervals.insert(key, next);
         }
     }
 
-    fn add_diff_upper(&mut self, x: SymbolId, y: SymbolId, k: i128) {
+    fn add_diff_upper(&mut self, x: SymKey, y: SymKey, k: i128) {
         if x == y {
             if k < 0 {
                 self.feasible = false;
@@ -728,52 +770,51 @@ impl RelState {
             return;
         }
         self.diff_upper.insert((x, y), k);
-        self.propagate_diff_bounds();
+        self.propagate();
     }
 
-    fn propagate_diff_bounds(&mut self) {
+    fn propagate(&mut self) {
         if !self.feasible {
             return;
         }
-        let vars: Vec<SymbolId> = self.intervals.keys().copied().collect();
-        if vars.len() > 16 {
-            return;
-        }
-        // Transitive Floyd-Warshall closure on `x - y <= k`
-        for &m in &vars {
-            for &i in &vars {
-                let Some(&d_im) = self.diff_upper.get(&(i, m)) else {
-                    continue;
-                };
-                for &j in &vars {
-                    let Some(&d_mj) = self.diff_upper.get(&(m, j)) else {
+        let keys: Vec<SymKey> = self.sym_intervals.keys().copied().collect();
+        if keys.len() <= 20 {
+            // Transitive Floyd-Warshall closure on `x - y <= k`
+            for &m in &keys {
+                for &i in &keys {
+                    let Some(&d_im) = self.diff_upper.get(&(i, m)) else {
                         continue;
                     };
-                    let Some(sum) = d_im.checked_add(d_mj) else {
-                        continue;
-                    };
-                    if i == j {
-                        if sum < 0 {
-                            self.feasible = false;
-                            return;
+                    for &j in &keys {
+                        let Some(&d_mj) = self.diff_upper.get(&(m, j)) else {
+                            continue;
+                        };
+                        let Some(sum) = d_im.checked_add(d_mj) else {
+                            continue;
+                        };
+                        if i == j {
+                            if sum < 0 {
+                                self.feasible = false;
+                                return;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    let cur = self.diff_upper.get(&(i, j)).copied();
-                    if cur.is_none_or(|c| sum < c) {
-                        self.diff_upper.insert((i, j), sum);
+                        let cur = self.diff_upper.get(&(i, j)).copied();
+                        if cur.is_none_or(|c| sum < c) {
+                            self.diff_upper.insert((i, j), sum);
+                        }
                     }
                 }
             }
         }
-        // Tighten unary intervals from difference bounds (2 passes for chains)
-        for _ in 0..2 {
-            let snapshot: Vec<((SymbolId, SymbolId), i128)> =
+        // Tighten unary `sym_intervals` from difference bounds and `extra_le_zero` (3 passes)
+        for _ in 0..3 {
+            let snapshot: Vec<((SymKey, SymKey), i128)> =
                 self.diff_upper.iter().map(|(&k, &v)| (k, v)).collect();
             for ((x, y), k) in snapshot {
                 if let (Some(ix), Some(iy)) = (
-                    self.intervals.get(&x).copied(),
-                    self.intervals.get(&y).copied(),
+                    self.sym_intervals.get(&x).copied(),
+                    self.sym_intervals.get(&y).copied(),
                 ) {
                     let nx = Interval {
                         lo: ix.lo,
@@ -787,8 +828,67 @@ impl RelState {
                         self.feasible = false;
                         return;
                     }
-                    self.intervals.insert(x, nx);
-                    self.intervals.insert(y, ny);
+                    self.sym_intervals.insert(x, nx);
+                    self.sym_intervals.insert(y, ny);
+                }
+            }
+            let extras = self.extra_le_zero.clone();
+            for extra in &extras {
+                for (&k, &a) in &extra.coeffs {
+                    let mut rest_coeffs = extra.coeffs.clone();
+                    rest_coeffs.remove(&k);
+                    let rest = LinearExpr {
+                        constant: extra.constant,
+                        coeffs: rest_coeffs,
+                    };
+                    let Some(rest_iv) = rest.raw_interval(&self.sym_intervals) else {
+                        continue;
+                    };
+                    if a > 0 {
+                        // a * k + rest <= 0 => a * k <= -rest <= -rest.lo => k <= floor(-rest.lo / a)
+                        if let Some(neg_lo) = rest_iv.lo.checked_neg() {
+                            let hi = neg_lo.div_euclid(a);
+                            self.intersect_sym_interval(
+                                k,
+                                Interval {
+                                    lo: Interval::I64_MIN,
+                                    hi,
+                                },
+                            );
+                        }
+                    } else if a < 0 {
+                        // -b * k + rest <= 0 (b = -a > 0) => b * k >= rest >= rest.lo => k >= ceil(rest.lo / b)
+                        if let Some(b) = a.checked_neg() {
+                            if let Some(neg_lo) = rest_iv.lo.checked_neg() {
+                                let lo = neg_lo.div_euclid(b).saturating_neg();
+                                self.intersect_sym_interval(
+                                    k,
+                                    Interval {
+                                        lo,
+                                        hi: Interval::I64_MAX,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    if !self.feasible {
+                        return;
+                    }
+                }
+            }
+        }
+        // Re-sync `var_iv` from tightened symbolic linear expressions
+        let var_lins: Vec<(SymbolId, LinearExpr)> =
+            self.var_lin.iter().map(|(&s, l)| (s, l.clone())).collect();
+        for (sid, lin) in var_lins {
+            if let Some(rb) = lin.bound_in(self) {
+                if let Some(cur) = self.var_iv.get(&sid).copied() {
+                    let next = cur.intersect(rb);
+                    if next.is_empty() {
+                        self.feasible = false;
+                        return;
+                    }
+                    self.var_iv.insert(sid, next);
                 }
             }
         }
@@ -806,13 +906,13 @@ impl RelState {
             return;
         }
         if expr.coeffs.len() == 1 {
-            if let Some((&sid, &a)) = expr.coeffs.iter().next() {
+            if let Some((&key, &a)) = expr.coeffs.iter().next() {
                 if a > 0 {
                     // a * x + c <= 0  =>  x <= floor(-c / a)
                     if let Some(neg_c) = expr.constant.checked_neg() {
                         let hi = neg_c.div_euclid(a);
-                        self.intersect_interval(
-                            sid,
+                        self.intersect_sym_interval(
+                            key,
                             Interval {
                                 lo: Interval::I64_MIN,
                                 hi,
@@ -824,8 +924,8 @@ impl RelState {
                     if let Some(b) = a.checked_neg() {
                         if let Some(neg_c) = expr.constant.checked_neg() {
                             let lo = neg_c.div_euclid(b).saturating_neg();
-                            self.intersect_interval(
-                                sid,
+                            self.intersect_sym_interval(
+                                key,
                                 Interval {
                                     lo,
                                     hi: Interval::I64_MAX,
@@ -835,7 +935,7 @@ impl RelState {
                     }
                 }
             }
-            self.propagate_diff_bounds();
+            self.propagate();
             return;
         }
         if expr.coeffs.len() == 2 {
@@ -848,9 +948,14 @@ impl RelState {
                             let bound = neg_c.div_euclid(k);
                             self.add_diff_upper(pos, neg, bound);
                         }
+                        return;
                     }
                 }
             }
+        }
+        if self.extra_le_zero.len() < 16 && !self.extra_le_zero.contains(expr) {
+            self.extra_le_zero.push(expr.clone());
+            self.propagate();
         }
     }
 
@@ -861,16 +966,10 @@ impl RelState {
         if !other.is_feasible() {
             return self.clone();
         }
-        let mut intervals = HashMap::new();
-        for (&k, &va) in &self.intervals {
-            if let Some(&vb) = other.intervals.get(&k) {
-                intervals.insert(k, va.join(vb));
-            }
-        }
-        let mut linear = HashMap::new();
-        for (&k, la) in &self.linear {
-            if other.linear.get(&k) == Some(la) {
-                linear.insert(k, la.clone());
+        let mut sym_intervals = HashMap::new();
+        for (&k, &va) in &self.sym_intervals {
+            if let Some(&vb) = other.sym_intervals.get(&k) {
+                sym_intervals.insert(k, va.join(vb));
             }
         }
         let mut diff_upper = BTreeMap::new();
@@ -879,10 +978,31 @@ impl RelState {
                 diff_upper.insert(pair, ua.max(ub));
             }
         }
+        let extra_le_zero: Vec<LinearExpr> = self
+            .extra_le_zero
+            .iter()
+            .filter(|e| other.extra_le_zero.contains(e))
+            .cloned()
+            .collect();
+        let mut var_iv = HashMap::new();
+        for (&k, &va) in &self.var_iv {
+            if let Some(&vb) = other.var_iv.get(&k) {
+                var_iv.insert(k, va.join(vb));
+            }
+        }
+        let mut var_lin = HashMap::new();
+        for (&k, la) in &self.var_lin {
+            if other.var_lin.get(&k) == Some(la) {
+                var_lin.insert(k, la.clone());
+            }
+        }
         Self {
-            intervals,
-            linear,
+            next_key: self.next_key.max(other.next_key),
+            sym_intervals,
             diff_upper,
+            extra_le_zero,
+            var_iv,
+            var_lin,
             feasible: true,
         }
     }
@@ -891,7 +1011,7 @@ impl RelState {
 fn eval_linear_expr(expr: &HirExpr, state: &RelState) -> Option<LinearExpr> {
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(LinearExpr::from_const(*v as i128)),
-        HirExprKind::Var(sid) => state.linear.get(sid).cloned(),
+        HirExprKind::Var(sid) => state.var_lin.get(sid).cloned(),
         HirExprKind::Unary {
             op: UnaryOp::Neg,
             operand,
@@ -924,7 +1044,7 @@ fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<L
     let lin = eval_linear_expr(expr, state);
     let mut iv = match &expr.kind {
         HirExprKind::IntLit(v) => Interval::point(*v),
-        HirExprKind::Var(sid) => *state.intervals.get(sid)?,
+        HirExprKind::Var(sid) => *state.var_iv.get(sid)?,
         HirExprKind::Unary {
             op: UnaryOp::Neg,
             operand,
@@ -997,6 +1117,62 @@ fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<L
         }
     }
     iv.fits_i64().then_some((iv, lin))
+}
+
+/// Checks that evaluating boolean predicate `expr` cannot overflow or trap under `state`.
+fn eval_rel_pred_safe(expr: &HirExpr, state: &RelState) -> bool {
+    match &expr.kind {
+        HirExprKind::BoolLit(_) => true,
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => eval_rel_pred_safe(operand, state),
+        HirExprKind::Binary {
+            op: BinaryOp::And | BinaryOp::Or,
+            left,
+            right,
+        } => eval_rel_pred_safe(left, state) && eval_rel_pred_safe(right, state),
+        HirExprKind::Binary {
+            op:
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne,
+            left,
+            right,
+        } => eval_rel_expr(left, state).is_some() && eval_rel_expr(right, state).is_some(),
+        _ => false,
+    }
+}
+
+fn collect_assigned_vars(stmts: &[HirStmt], out: &mut BTreeSet<SymbolId>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            HirStmtKind::Let { symbol, .. } | HirStmtKind::Assign { symbol, .. } => {
+                out.insert(*symbol);
+            }
+            HirStmtKind::If {
+                then_stmts,
+                else_stmts,
+                ..
+            } => {
+                collect_assigned_vars(then_stmts, out);
+                collect_assigned_vars(else_stmts, out);
+            }
+            HirStmtKind::While { body, .. } => collect_assigned_vars(body, out),
+            _ => {}
+        }
+    }
+}
+
+fn stmts_have_break_or_continue(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        HirStmtKind::Break | HirStmtKind::Continue => true,
+        HirStmtKind::If {
+            then_stmts,
+            else_stmts,
+            ..
+        } => stmts_have_break_or_continue(then_stmts) || stmts_have_break_or_continue(else_stmts),
+        HirStmtKind::While { body, .. } => stmts_have_break_or_continue(body),
+        _ => false,
+    })
 }
 
 fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
@@ -1176,11 +1352,11 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
         match &stmt.kind {
             HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
                 let (iv, lin) = eval_rel_expr(expr, &state)?;
-                state.intervals.insert(*symbol, iv);
+                state.var_iv.insert(*symbol, iv);
                 if let Some(le) = lin {
-                    state.linear.insert(*symbol, le);
+                    state.var_lin.insert(*symbol, le);
                 } else {
-                    state.linear.remove(symbol);
+                    state.var_lin.remove(symbol);
                 }
             }
             HirStmtKind::Return(Some(expr)) => {
@@ -1193,6 +1369,9 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
                 then_stmts,
                 else_stmts,
             } => {
+                if !eval_rel_pred_safe(cond, &state) {
+                    return None;
+                }
                 let then_state = refine_rel_state(&state, cond, true);
                 let else_state = refine_rel_state(&state, cond, false);
                 let (then_fall, then_rets) = if then_state.is_feasible() {
@@ -1225,6 +1404,60 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
                     (None, Some(e)) => state = e,
                     (None, None) => return Some((None, returns)),
                 }
+            }
+            HirStmtKind::While {
+                cond,
+                invariants,
+                body,
+            } => {
+                if invariants.is_empty() || stmts_have_break_or_continue(body) {
+                    return None;
+                }
+                // 1. Base case: prove every invariant is overflow-free and holds at loop entry
+                for inv in invariants {
+                    if !eval_rel_pred_safe(inv, &state) || !eval_rel_pred_holds(inv, &state) {
+                        return None;
+                    }
+                }
+                // 2. Havoc all loop-modified variables with fresh immutable SSA keys
+                let mut modified = BTreeSet::new();
+                collect_assigned_vars(body, &mut modified);
+                let mut inv_state = state.clone();
+                for &m in &modified {
+                    let fk = inv_state.fresh_key(Interval::full_i64());
+                    inv_state.var_iv.insert(m, Interval::full_i64());
+                    inv_state.var_lin.insert(m, LinearExpr::from_key(fk));
+                }
+                for inv in invariants {
+                    inv_state = refine_rel_state(&inv_state, inv, true);
+                }
+                if !inv_state.is_feasible() {
+                    return Some((None, returns));
+                }
+                if !eval_rel_pred_safe(cond, &inv_state) {
+                    return None;
+                }
+                // 3. Inductive step: assume `inv && cond`, execute body, prove `inv` preserved
+                let body_in = refine_rel_state(&inv_state, cond, true);
+                if body_in.is_feasible() {
+                    let (body_fall, body_rets) = abs_exec_stmts_rel(body, body_in)?;
+                    returns.extend(body_rets);
+                    if let Some(after_body) = body_fall {
+                        for inv in invariants {
+                            if !eval_rel_pred_safe(inv, &after_body)
+                                || !eval_rel_pred_holds(inv, &after_body)
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                // 4. Loop exit: `inv && !cond` holds upon exiting the loop
+                let exit_state = refine_rel_state(&inv_state, cond, false);
+                if !exit_state.is_feasible() {
+                    return Some((None, returns));
+                }
+                state = exit_state;
             }
             _ => return None,
         }
@@ -1260,11 +1493,11 @@ fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
     let all_ensures = return_paths.iter().all(|(path_state, ret_iv, ret_lin)| {
         let mut post = path_state.clone();
         if let Some(rsid) = func.result_symbol {
-            post.intervals.insert(rsid, *ret_iv);
+            post.var_iv.insert(rsid, *ret_iv);
             if let Some(ref le) = ret_lin {
-                post.linear.insert(rsid, le.clone());
+                post.var_lin.insert(rsid, le.clone());
             } else {
-                post.linear.remove(&rsid);
+                post.var_lin.remove(&rsid);
             }
         }
         func.ensures
@@ -1386,17 +1619,32 @@ fn bounded_add(a: i64, b: i64) -> i64
 {
     return a + b;
 }
+
+fn sum_range_proven(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut i = 1;
+    let mut acc = 0;
+    while i <= n
+        invariant(i >= 1 && i <= n + 1 && acc >= 0 && acc <= (i - 1) * 1000)
+    {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 3
+    if rep.functions_checked != 4
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 3
+        || rep.universally_proven_functions != 4
     {
         return Err(
-            "verificador relacional de contratos no probó universalmente las 3 funciones de referencia"
+            "verificador relacional inductivo no probó universalmente las 4 funciones de referencia"
                 .to_string(),
         );
     }
@@ -1438,7 +1686,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 3);
+        assert_eq!(rep.contracts_universally_proven, 4);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -1535,6 +1783,70 @@ fn risky_add(a: i64, b: i64) -> i64
         let (ov_free, univ) = prove_fn_intervals_universally(&ov_mir.hir.functions[0]);
         assert!(!ov_free, "risky_add MUST NOT be marked overflow-free");
         assert!(!univ, "risky_add MUST NOT be marked universally proven");
+    }
+
+    #[test]
+    fn inductive_loop_prover_verifies_count_up_sum_range_and_rejects_broken_invariant() {
+        let src = r#"
+fn count_up(n: i64) -> i64
+    requires(n >= 0 && n <= 1000000)
+    ensures(result == n)
+{
+    let mut i = 0;
+    while i < n
+        invariant(i >= 0 && i <= n)
+    {
+        i += 1;
+    }
+    return i;
+}
+
+fn sum_range(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut i = 1;
+    let mut acc = 0;
+    while i <= n
+        invariant(i >= 1 && i <= n + 1 && acc >= 0 && acc <= (i - 1) * 1000)
+    {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("inductive loops must verify");
+        assert_eq!(rep.functions_checked, 2);
+        assert_eq!(rep.universally_proven_functions, 2);
+        for f in &rep.functions {
+            assert!(f.overflow_free_proven, "{} must be overflow-free", f.name);
+            assert_eq!(f.proof_level, "universally_proven");
+        }
+
+        // Broken invariant (fails inductive step when i increments to n) -> catches counterexample!
+        let bad_inv = r#"
+fn broken_loop(n: i64) -> i64
+    requires(n >= 1 && n <= 10)
+    ensures(result >= 0)
+{
+    let mut i = 0;
+    while i < n
+        invariant(i < n)
+    {
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_inv).expect("p")).expect("s")).expect("m");
+        let (ov, univ) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(!ov && !univ, "broken invariant MUST NOT be proven");
+        let err = verify_contracts_bounded(&bad_mir)
+            .expect_err("broken invariant must produce runtime counterexample");
+        assert!(err.contains("CONTRAEJEMPLO"));
     }
 
     #[test]

@@ -108,10 +108,20 @@ impl OptCtx {
                 HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {
                     out.push(stmt)
                 }
-                HirStmtKind::While { cond, body } => {
+                HirStmtKind::While {
+                    cond,
+                    invariants,
+                    body,
+                } => {
                     self.opt_expr(cond);
+                    for inv in invariants.iter_mut() {
+                        self.opt_expr(inv);
+                    }
                     self.opt_stmts(body);
-                    if matches!(cond.kind, HirExprKind::BoolLit(false)) && self.consume_fuel() {
+                    if invariants.is_empty()
+                        && matches!(cond.kind, HirExprKind::BoolLit(false))
+                        && self.consume_fuel()
+                    {
                         self.dead_branches += 1;
                     } else {
                         out.push(stmt);
