@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
 //! `nex-lsp`: Servidor Language Server Protocol (JSON-RPC 2.0 sobre stdio, NX-023).
-//! Provee diagnósticos en vivo (`NX100`–`NX600`), hover de tipos/efectos, autocompletado,
-//! go-to-definition y formateo canónico.
+//! Provee diagnósticos en vivo (`NX100`–`NX600`), hover de tipos/efectos/stdlib, autocompletado,
+//! go-to-definition, símbolos de documento (`documentSymbol`), acciones rápidas (`codeAction`)
+//! y formateo canónico.
 
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, HirProgram};
@@ -56,6 +57,8 @@ impl LspServer {
                         "textDocumentSync": 1,
                         "hoverProvider": true,
                         "definitionProvider": true,
+                        "documentSymbolProvider": true,
+                        "codeActionProvider": true,
                         "documentFormattingProvider": true,
                         "completionProvider": {
                             "triggerCharacters": [".", ":"]
@@ -118,6 +121,14 @@ impl LspServer {
                 let res = self.compute_definition(&params).unwrap_or(Value::Null);
                 vec![json_response(id, res)]
             }
+            "textDocument/documentSymbol" => {
+                let res = self.compute_document_symbols(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/codeAction" => {
+                let res = self.compute_code_actions(&params);
+                vec![json_response(id, res)]
+            }
             "textDocument/formatting" => {
                 let res = self.compute_formatting(&params).unwrap_or(Value::Null);
                 vec![json_response(id, res)]
@@ -147,6 +158,13 @@ impl LspServer {
 
     fn compute_hover(&self, params: &Value) -> Option<Value> {
         let (_uri, src, word) = self.doc_and_word(params)?;
+
+        if let Some(doc) = builtin_hover_doc(&word) {
+            return Some(json!({
+                "contents": { "kind": "markdown", "value": doc }
+            }));
+        }
+
         let hir = compile_hir(&src).ok()?;
 
         for f in &hir.functions {
@@ -164,6 +182,64 @@ impl LspServer {
                 );
                 return Some(json!({
                     "contents": { "kind": "markdown", "value": format!("```nex\n{sig}\n```") }
+                }));
+            }
+        }
+        for st in &hir.structs {
+            if st.name == word {
+                let fields: Vec<String> = st
+                    .fields
+                    .iter()
+                    .map(|(n, t)| format!("  {n}: {}", t.display_name()))
+                    .collect();
+                return Some(json!({
+                    "contents": {
+                        "kind": "markdown",
+                        "value": format!("```nex\nstruct {} {{\n{}\n}}\n```", st.name, fields.join(",\n"))
+                    }
+                }));
+            }
+        }
+        for en in &hir.enums {
+            if en.name == word {
+                let vars: Vec<String> = en
+                    .variants
+                    .iter()
+                    .map(|v| match v.payload {
+                        Some(p) => format!("  {}({})", v.name, p.display_name()),
+                        None => format!("  {}", v.name),
+                    })
+                    .collect();
+                return Some(json!({
+                    "contents": {
+                        "kind": "markdown",
+                        "value": format!("```nex\nenum {} {{\n{}\n}}\n```", en.name, vars.join(",\n"))
+                    }
+                }));
+            }
+        }
+        for app in &hir.apps {
+            if app.name == word {
+                let states: Vec<String> = app
+                    .states
+                    .iter()
+                    .map(|s| format!("  state {}: {}", s.name, s.ty.display_name()))
+                    .collect();
+                let actions: Vec<String> = app
+                    .handlers
+                    .iter()
+                    .map(|h| format!("\"{}\"", h.action_id))
+                    .collect();
+                return Some(json!({
+                    "contents": {
+                        "kind": "markdown",
+                        "value": format!(
+                            "```nex\napp {} {{\n{}\n}}\n```\nAcciones: {}",
+                            app.name,
+                            states.join(";\n"),
+                            if actions.is_empty() { "(ninguna)".to_string() } else { actions.join(", ") }
+                        )
+                    }
                 }));
             }
         }
@@ -197,6 +273,27 @@ impl LspServer {
             ("state", 14, "Estado reactivo dentro de bloque app"),
             ("on", 14, "Manejador de acción dentro de bloque app"),
             ("view", 14, "Vista UI declarativa pura (FR-03)"),
+            (
+                "row",
+                14,
+                "Contenedor horizontal Flexbox dentro de bloque view",
+            ),
+            (
+                "heading",
+                3,
+                "Encabezado declarativo heading(texto) dentro de view",
+            ),
+            ("text", 3, "Etiqueta declarativa text(valor) dentro de view"),
+            (
+                "button",
+                3,
+                "Botón declarativo button(etiqueta, accion_id) dentro de view",
+            ),
+            (
+                "input",
+                3,
+                "Campo de entrada IME input(etiqueta, placeholder, id) en view",
+            ),
             ("capability", 14, "Declaración de capacidad Shield"),
             ("effects", 14, "Efectos estáticos de función"),
             ("if", 14, "Condicional"),
@@ -242,6 +339,18 @@ impl LspServer {
             ("trim", 3, "Elimina espacios iniciales y finales de String"),
             ("to_upper", 3, "Convierte String a mayúsculas UTF-8"),
             ("to_lower", 3, "Convierte String a minúsculas UTF-8"),
+            ("split", 3, "Divide String por separador -> List<String>"),
+            ("join", 3, "Une List<String> con separador -> String"),
+            (
+                "replace",
+                3,
+                "Reemplaza todas las ocurrencias en String -> String",
+            ),
+            (
+                "append",
+                3,
+                "Devuelve una nueva List<i64> o List<String> con el elemento añadido",
+            ),
             (
                 "db_put",
                 3,
@@ -282,6 +391,27 @@ impl LspServer {
         if let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) {
             if let Some(src) = self.docs.get(uri) {
                 if let Ok(hir) = compile_hir(src) {
+                    for st in &hir.structs {
+                        items.push(json!({
+                            "label": st.name,
+                            "kind": 22,
+                            "detail": "struct"
+                        }));
+                    }
+                    for en in &hir.enums {
+                        items.push(json!({
+                            "label": en.name,
+                            "kind": 13,
+                            "detail": "enum"
+                        }));
+                    }
+                    for app in &hir.apps {
+                        items.push(json!({
+                            "label": app.name,
+                            "kind": 7,
+                            "detail": "app"
+                        }));
+                    }
                     for f in &hir.functions {
                         items.push(json!({
                             "label": f.name,
@@ -306,6 +436,38 @@ impl LspServer {
         let (uri, src, word) = self.doc_and_word(params)?;
         let hir = compile_hir(&src).ok()?;
 
+        for st in &hir.structs {
+            if st.name == word {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(st.span)
+                }));
+            }
+        }
+        for en in &hir.enums {
+            if en.name == word {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(en.span)
+                }));
+            }
+        }
+        for app in &hir.apps {
+            if app.name == word {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(app.span)
+                }));
+            }
+        }
+        for v in &hir.views {
+            if v.name == word {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(v.span)
+                }));
+            }
+        }
         for f in &hir.functions {
             if f.name == word {
                 return Some(json!({
@@ -325,6 +487,175 @@ impl LspServer {
         None
     }
 
+    fn compute_document_symbols(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return Value::Array(Vec::new());
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return Value::Array(Vec::new());
+        };
+        let Ok(ast) = parse(src) else {
+            return Value::Array(Vec::new());
+        };
+
+        let mut symbols = Vec::new();
+        for st in &ast.structs {
+            let r = span_to_lsp_range(st.span);
+            symbols.push(json!({
+                "name": st.name,
+                "kind": 23,
+                "range": r,
+                "selectionRange": r
+            }));
+        }
+        for en in &ast.enums {
+            let r = span_to_lsp_range(en.span);
+            let children: Vec<Value> = en
+                .variants
+                .iter()
+                .map(|v| {
+                    let vr = span_to_lsp_range(v.span);
+                    json!({
+                        "name": v.name,
+                        "kind": 22,
+                        "range": vr,
+                        "selectionRange": vr
+                    })
+                })
+                .collect();
+            symbols.push(json!({
+                "name": en.name,
+                "kind": 10,
+                "range": r,
+                "selectionRange": r,
+                "children": children
+            }));
+        }
+        for f in &ast.functions {
+            let r = span_to_lsp_range(f.span);
+            symbols.push(json!({
+                "name": f.name,
+                "kind": 12,
+                "range": r,
+                "selectionRange": r
+            }));
+        }
+        for v in &ast.views {
+            let r = span_to_lsp_range(v.span);
+            symbols.push(json!({
+                "name": format!("view {}", v.name),
+                "kind": 5,
+                "range": r,
+                "selectionRange": r
+            }));
+        }
+        for app in &ast.apps {
+            let r = span_to_lsp_range(app.span);
+            let mut children = Vec::new();
+            for st in &app.states {
+                let sr = span_to_lsp_range(st.span);
+                children.push(json!({
+                    "name": format!("state {}", st.name),
+                    "kind": 8,
+                    "range": sr,
+                    "selectionRange": sr
+                }));
+            }
+            for h in &app.handlers {
+                let hr = span_to_lsp_range(h.span);
+                children.push(json!({
+                    "name": format!("on \"{}\"", h.action_id),
+                    "kind": 6,
+                    "range": hr,
+                    "selectionRange": hr
+                }));
+            }
+            symbols.push(json!({
+                "name": app.name,
+                "kind": 5,
+                "range": r,
+                "selectionRange": r,
+                "children": children
+            }));
+        }
+        for t in &ast.tests {
+            let r = span_to_lsp_range(t.span);
+            symbols.push(json!({
+                "name": format!("test \"{}\"", t.name),
+                "kind": 12,
+                "range": r,
+                "selectionRange": r
+            }));
+        }
+        Value::Array(symbols)
+    }
+
+    fn compute_code_actions(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return Value::Array(Vec::new());
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return Value::Array(Vec::new());
+        };
+
+        let mut actions = Vec::new();
+        let diags = check_diagnostics(src);
+        let insert_top = json!({
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 0, "character": 0 }
+        });
+
+        for d in &diags {
+            if d.code == "NX500" && d.message.contains("'fs'") && !src.contains("capability fs;") {
+                actions.push(json!({
+                    "title": "Declarar 'capability fs;' en el encabezado",
+                    "kind": "quickfix",
+                    "edit": {
+                        "changes": {
+                            uri: [{ "range": insert_top, "newText": "capability fs;\n" }]
+                        }
+                    }
+                }));
+            }
+            if d.code == "NX500" && d.message.contains("'net'") && !src.contains("capability net;")
+            {
+                actions.push(json!({
+                    "title": "Declarar 'capability net;' en el encabezado",
+                    "kind": "quickfix",
+                    "edit": {
+                        "changes": {
+                            uri: [{ "range": insert_top, "newText": "capability net;\n" }]
+                        }
+                    }
+                }));
+            }
+        }
+
+        if let Ok(ast) = parse(src) {
+            let formatted = format_program(&ast);
+            if formatted != *src {
+                let line_count = src.lines().count() as u32;
+                actions.push(json!({
+                    "title": "Formatear documento NEXARY",
+                    "kind": "source.formatDocument",
+                    "edit": {
+                        "changes": {
+                            uri: [{
+                                "range": {
+                                    "start": { "line": 0, "character": 0 },
+                                    "end": { "line": line_count + 1, "character": 0 }
+                                },
+                                "newText": formatted
+                            }]
+                        }
+                    }
+                }));
+            }
+        }
+
+        Value::Array(actions)
+    }
+
     fn compute_formatting(&self, params: &Value) -> Option<Value> {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let src = self.docs.get(uri)?;
@@ -338,6 +669,33 @@ impl LspServer {
             },
             "newText": formatted
         }]))
+    }
+}
+
+fn builtin_hover_doc(word: &str) -> Option<&'static str> {
+    match word {
+        "split" => Some("```nex\nfn split(s: String, sep: String) -> List<String> [pure]\n```\nDivide una cadena UTF-8 usando el separador exacto."),
+        "join" => Some("```nex\nfn join(xs: List<String>, sep: String) -> String [pure]\n```\nUne los elementos de una lista con el separador indicado."),
+        "replace" => Some("```nex\nfn replace(s: String, from: String, to: String) -> String [pure]\n```\nReemplaza todas las ocurrencias de `from` por `to`."),
+        "append" => Some("```nex\nfn append(xs: List<T>, elem: T) -> List<T> [pure]\n```\nDevuelve una nueva lista (`List<i64>` o `List<String>`) con `elem` añadido al final."),
+        "contains" => Some("```nex\nfn contains(target: String | Map<String, i64>, needle: String) -> bool [pure]\n```\nVerifica si existe una subcadena en `String` o una clave en `Map<String, i64>`."),
+        "trim" => Some("```nex\nfn trim(s: String) -> String [pure]\n```\nElimina espacios en blanco iniciales y finales."),
+        "to_upper" => Some("```nex\nfn to_upper(s: String) -> String [pure]\n```\nConvierte la cadena a mayúsculas UTF-8."),
+        "to_lower" => Some("```nex\nfn to_lower(s: String) -> String [pure]\n```\nConvierte la cadena a minúsculas UTF-8."),
+        "to_string" => Some("```nex\nfn to_string(value: i64 | f64 | bool | String | enum) -> String [pure]\n```\nConvierte valores primitivos o enums a representación textual determinista."),
+        "abs" => Some("```nex\nfn abs(n: i64 | f64) -> i64 | f64 [pure]\n```\nValor absoluto checked para `i64` o IEEE-754 para `f64`."),
+        "min" => Some("```nex\nfn min(a: T, b: T) -> T [pure]\n```\nMínimo entre dos valores homogéneos `i64` o `f64`."),
+        "max" => Some("```nex\nfn max(a: T, b: T) -> T [pure]\n```\nMáximo entre dos valores homogéneos `i64` o `f64`."),
+        "len" => Some("```nex\nfn len(col: List<T> | Map<String, i64> | String) -> i64 [pure]\n```\nDevuelve la longitud de la colección o cadena en `i64`."),
+        "db_put" => Some("```nex\nfn db_put(key: String, value: i64) -> i64 [effects: fs]\n```\nPersiste `(key, value)` en SQLite bajo `capability fs` y `FileGrant` de Shield."),
+        "db_get" => Some("```nex\nfn db_get(key: String) -> Option<i64> [effects: fs]\n```\nLee `Option<i64>` desde SQLite bajo `capability fs`."),
+        "http_status" => Some("```nex\nfn http_status(url: String) -> Result<i64, String> [effects: net]\n```\nEjecuta solicitud HTTPS/TLS 1.3 bajo `capability net` y `NetworkGrant`."),
+        "row" => Some("```nex\nrow { ... }\n```\nContenedor Flexbox horizontal declarativo dentro de bloques `view` (layout `taffy`)."),
+        "heading" => Some("```nex\nheading(expr);\n```\nNodo UI declarativo de encabezado accesible (`Role::Heading`)."),
+        "text" => Some("```nex\ntext(expr);\n```\nNodo UI declarativo de texto accesible (`Role::Label`)."),
+        "button" => Some("```nex\nbutton(label, action_id);\n```\nBotón interactivo accesible que dispara `on \"<action_id>\"`."),
+        "input" => Some("```nex\ninput(label, placeholder, input_id);\n```\nCampo de texto con soporte IME UTF-8 y foco por teclado."),
+        _ => None,
     }
 }
 
@@ -558,5 +916,90 @@ mod tests {
             .contains("let total = add(1, 2);"));
         // 7. didChange with type error emits NX300 diagnostic
         assert_eq!(messages[6]["params"]["diagnostics"][0]["code"], "NX300");
+    }
+
+    #[test]
+    fn lsp_document_symbols_builtin_hover_and_code_actions() {
+        let uri = "file:///app.nex";
+        let app_src = "\
+enum Mode {
+    Idle,
+    Active(i64),
+}
+app Board {
+    state items: List<String> = [\"a\"];
+    on \"add\" {
+        items = append(items, \"b\");
+    }
+    view {
+        row {
+            button(\"Add\", \"add\");
+        }
+    }
+}
+test \"smoke\" {
+    assert_eq(len(split(\"a,b\", \",\")), 2);
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["documentSymbolProvider"],
+            true
+        );
+        assert_eq!(
+            init[0]["result"]["capabilities"]["codeActionProvider"],
+            true
+        );
+
+        let open = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":app_src}}
+        }));
+        assert_eq!(
+            open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+            Some(0)
+        );
+
+        // documentSymbol returns Mode (with variants), Board (with state & on), and test
+        let syms = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let arr = syms[0]["result"].as_array().expect("symbols");
+        assert!(arr.iter().any(|s| s["name"] == "Mode"));
+        let board = arr.iter().find(|s| s["name"] == "Board").expect("Board");
+        let children = board["children"].as_array().expect("children");
+        assert!(children.iter().any(|c| c["name"] == "state items"));
+        assert!(children.iter().any(|c| c["name"] == "on \"add\""));
+        assert!(arr.iter().any(|s| s["name"] == "test \"smoke\""));
+
+        // Builtin hover on `append` (line 7, col 17)
+        let hover = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":17}}
+        }));
+        assert!(hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fn append"));
+
+        // Quick-fix codeAction on NX500 missing capability fs
+        let fs_uri = "file:///missing_fs.nex";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":fs_uri,"languageId":"nexary","version":1,"text":"let x = db_put(\"k\", 1);\n"}}
+        }));
+        let actions = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":fs_uri},"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":10}},"context":{"diagnostics":[]}}
+        }));
+        let act_arr = actions[0]["result"].as_array().expect("code actions");
+        assert!(act_arr
+            .iter()
+            .any(|a| a["title"] == "Declarar 'capability fs;' en el encabezado"));
     }
 }
