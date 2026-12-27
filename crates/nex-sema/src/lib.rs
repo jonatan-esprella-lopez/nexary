@@ -610,6 +610,25 @@ pub fn analyze_with_policy(
     })
 }
 
+fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::Return(_) => true,
+        HirStmtKind::If {
+            then_stmts,
+            else_stmts,
+            ..
+        } => {
+            !else_stmts.is_empty()
+                && stmts_definitely_return(then_stmts)
+                && stmts_definitely_return(else_stmts)
+        }
+        HirStmtKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| stmts_definitely_return(&a.body))
+        }
+        _ => false,
+    })
+}
+
 fn resolve_type_ref(
     t: &TypeRef,
     structs: &HashMap<String, StructId>,
@@ -751,16 +770,12 @@ impl<'a> SemaCtx<'a> {
         }
 
         let mut body = Vec::with_capacity(f.body.statements.len());
-        let mut has_return = false;
         for stmt in &f.body.statements {
-            if matches!(stmt.kind, StmtKind::Return(_)) {
-                has_return = true;
-            }
             body.push(self.analyze_stmt(stmt, Some(sig.return_type))?);
         }
         self.pop_scope();
 
-        if sig.return_type != TypeId::Unit && !has_return {
+        if sig.return_type != TypeId::Unit && !stmts_definitely_return(&body) {
             return Err(Diagnostic::error(
                 "NX300",
                 f.span,

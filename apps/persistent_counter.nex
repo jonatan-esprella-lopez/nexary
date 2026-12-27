@@ -1,0 +1,32 @@
+// Persistent 100% .nex reactive desktop app backed by Shield-scoped SQLite KV (`capability fs`)
+capability fs;
+
+fn load_count() -> i64 effects(fs) {
+    match db_get("count") {
+        Some(v) => {
+            return v;
+        }
+        None => {
+            return 0;
+        }
+    }
+}
+
+app PersistentCounter {
+    state count: i64 = load_count();
+
+    on "inc" {
+        count = db_put("count", count + 1);
+    }
+
+    on "reset" {
+        count = db_put("count", 0);
+    }
+
+    view {
+        heading("NEXARY Persistent SQLite App");
+        text("Contador persistente: " + to_string(count));
+        button("+1 Guardar", "inc");
+        button("Reiniciar", "reset");
+    }
+}

@@ -100,7 +100,7 @@ fn print_help() {
            nexary verify [--conformance dir] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
-           nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--json]\n\
+           nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
            nexary experiments [--json]\n"
     );
 }
@@ -193,6 +193,42 @@ fn load_policy(args: &[String]) -> Result<CompilePolicy, String> {
             ..Default::default()
         })
     }
+}
+
+#[derive(Debug)]
+struct CliSqliteKv(SqliteKvStore);
+
+impl KvStore for CliSqliteKv {
+    fn put(&mut self, key: &str, value: i64) -> Result<(), String> {
+        self.0.put(key, value).map_err(|e| e.to_string())
+    }
+
+    fn get(&self, key: &str) -> Result<Option<i64>, String> {
+        self.0.get(key).map_err(|e| e.to_string())
+    }
+}
+
+fn open_cli_sqlite_kv(args: &[String]) -> Result<Option<CliSqliteKv>, String> {
+    let Some(db_rel) = flag_value(args, "--db") else {
+        return Ok(None);
+    };
+    let Some(mpath) = flag_value(args, "--manifest") else {
+        return Err("--db requiere --manifest con capacidad filesystem autorizada".to_string());
+    };
+    let raw = fs::read_to_string(mpath).map_err(|e| e.to_string())?;
+    let manifest = AppManifest::parse_json(&raw).map_err(|e| e.to_string())?;
+    let broker = CapabilityBroker::new(manifest).map_err(|e| e.to_string())?;
+    let base_root = Path::new(mpath)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .join(".nexary_data");
+    let grant = broker
+        .grant_filesystem(base_root)
+        .map_err(|e| e.to_string())?;
+    let sqlite =
+        SqliteKvStore::open_with_grant(&grant, Path::new(db_rel)).map_err(|e| e.to_string())?;
+    Ok(Some(CliSqliteKv(sqlite)))
 }
 
 fn compile_file(
@@ -598,70 +634,13 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
             }
         }
     } else {
-        let eval_res = if let Some(db_rel) = flag_value(args, "--db") {
-            let Some(mpath) = flag_value(args, "--manifest") else {
-                emit_err(
-                    "run",
-                    json_mode,
-                    vec![],
-                    "--db requiere --manifest con capacidad filesystem autorizada".to_string(),
-                );
+        let eval_res = match open_cli_sqlite_kv(args) {
+            Ok(Some(mut kv)) => evaluate_with_store(&mir, &mut kv),
+            Ok(None) => evaluate(&mir),
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e);
                 return 1;
-            };
-            let raw = match fs::read_to_string(mpath) {
-                Ok(s) => s,
-                Err(e) => {
-                    emit_err("run", json_mode, vec![], e.to_string());
-                    return 1;
-                }
-            };
-            let manifest = match AppManifest::parse_json(&raw) {
-                Ok(m) => m,
-                Err(e) => {
-                    emit_err("run", json_mode, vec![], e.to_string());
-                    return 1;
-                }
-            };
-            let broker = match CapabilityBroker::new(manifest) {
-                Ok(b) => b,
-                Err(e) => {
-                    emit_err("run", json_mode, vec![], e.to_string());
-                    return 1;
-                }
-            };
-            let base_root = Path::new(mpath)
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-                .join(".nexary_data");
-            let grant = match broker.grant_filesystem(base_root) {
-                Ok(g) => g,
-                Err(e) => {
-                    emit_err("run", json_mode, vec![], e.to_string());
-                    return 1;
-                }
-            };
-            let sqlite = match SqliteKvStore::open_with_grant(&grant, Path::new(db_rel)) {
-                Ok(s) => s,
-                Err(e) => {
-                    emit_err("run", json_mode, vec![], e.to_string());
-                    return 1;
-                }
-            };
-            #[derive(Debug)]
-            struct CliSqliteKv(SqliteKvStore);
-            impl KvStore for CliSqliteKv {
-                fn put(&mut self, key: &str, value: i64) -> Result<(), String> {
-                    self.0.put(key, value).map_err(|e| e.to_string())
-                }
-                fn get(&self, key: &str) -> Result<Option<i64>, String> {
-                    self.0.get(key).map_err(|e| e.to_string())
-                }
             }
-            let mut kv = CliSqliteKv(sqlite);
-            evaluate_with_store(&mir, &mut kv)
-        } else {
-            evaluate(&mir)
         };
         match eval_res {
             Ok(lines) => {
@@ -1702,7 +1681,15 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
         }
     };
     let (view_name, app) = if !mir.hir.apps.is_empty() {
-        let rt = match AppRuntime::new(mir, 0) {
+        let rt_res = match open_cli_sqlite_kv(args) {
+            Ok(Some(kv)) => AppRuntime::with_store(mir, 0, Box::new(kv)),
+            Ok(None) => AppRuntime::new(mir, 0),
+            Err(e) => {
+                emit_err("preview", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let rt = match rt_res {
             Ok(r) => r,
             Err(d) => {
                 emit_err("preview", json_mode, vec![d.clone()], d.to_string());
