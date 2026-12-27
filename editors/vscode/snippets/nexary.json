@@ -1,0 +1,63 @@
+{
+  "NEXARY Reactive App": {
+    "prefix": "app",
+    "body": [
+      "app ${1:MyApp} {",
+      "    state ${2:count}: ${3:i64} = ${4:0};",
+      "",
+      "    on \"${5:inc}\" {",
+      "        ${2:count} += 1;",
+      "    }",
+      "",
+      "    view {",
+      "        heading(\"${1:MyApp}\");",
+      "        text(to_string(${2:count}));",
+      "        row {",
+      "            button(\"${6:+1}\", \"${5:inc}\");",
+      "        }",
+      "    }",
+      "}"
+    ],
+    "description": "Bloque reactivo declarativo NEXARY app (state + on + view)"
+  },
+  "NEXARY Impl Block": {
+    "prefix": "impl",
+    "body": [
+      "impl ${1:TypeName} {",
+      "    fn ${2:method}(self${3:, arg: i64}) -> ${4:i64} {",
+      "        return ${5:0};",
+      "    }",
+      "}"
+    ],
+    "description": "Bloque de métodos estáticos impl para struct o enum"
+  },
+  "NEXARY ADT Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Status} {",
+      "    ${2:Idle},",
+      "    ${3:Active}(${4:i64}),",
+      "}"
+    ],
+    "description": "Tipo suma algebraico enum con variantes opcionales con payload"
+  },
+  "NEXARY Unit Test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:test_name}\" {",
+      "    assert_eq(${2:actual}, ${3:expected});",
+      "}"
+    ],
+    "description": "Prueba unitaria integrada de NEXARY"
+  },
+  "NEXARY Flexbox Row": {
+    "prefix": "row",
+    "body": [
+      "row {",
+      "    button(\"${1:Acción 1}\", \"${2:act1}\");",
+      "    button(\"${3:Acción 2}\", \"${4:act2}\");",
+      "}"
+    ],
+    "description": "Contenedor horizontal Flexbox dentro de view"
+  }
+}

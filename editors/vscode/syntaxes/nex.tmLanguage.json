@@ -39,11 +39,11 @@
         },
         {
           "name": "keyword.other.nex",
-          "match": "\\b(let|mut|fn|struct|enum|import|app|state|on|view|map|test|capability|effects)\\b"
+          "match": "\\b(let|mut|fn|struct|enum|impl|self|import|app|state|on|view|map|test|capability|effects)\\b"
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|len|to_string|abs|min|max|contains|trim|to_upper|to_lower|assert|assert_eq|db_put|db_get|http_status|heading|text|button|input|row)\\b"
+          "match": "\\b(print|len|to_string|abs|min|max|contains|trim|to_upper|to_lower|split|join|replace|append|input_value|clear_input|assert|assert_eq|db_put|db_get|http_status|heading|text|button|input|row)\\b"
         }
       ]
     },

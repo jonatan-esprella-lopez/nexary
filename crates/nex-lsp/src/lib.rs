@@ -264,6 +264,8 @@ impl LspServer {
             ("fn", 14, "Declaración de función"),
             ("struct", 14, "Declaración de estructura tipada"),
             ("enum", 14, "Tipo suma algebraico con match exhaustivo"),
+            ("impl", 14, "Bloque de métodos estáticos para struct o enum"),
+            ("self", 14, "Receptor actual dentro de método impl"),
             ("import", 14, "Importación segura de módulo .nex"),
             (
                 "app",
@@ -293,6 +295,16 @@ impl LspServer {
                 "input",
                 3,
                 "Campo de entrada IME input(etiqueta, placeholder, id) en view",
+            ),
+            (
+                "input_value",
+                3,
+                "Lee el texto actual de un campo input(id) dentro de un bloque app",
+            ),
+            (
+                "clear_input",
+                3,
+                "Limpia el texto de un campo input(id) dentro de un manejador on",
             ),
             ("capability", 14, "Declaración de capacidad Shield"),
             ("effects", 14, "Efectos estáticos de función"),
@@ -531,6 +543,29 @@ impl LspServer {
                 "children": children
             }));
         }
+        for imp in &ast.impls {
+            let r = span_to_lsp_range(imp.span);
+            let children: Vec<Value> = imp
+                .methods
+                .iter()
+                .map(|m| {
+                    let mr = span_to_lsp_range(m.span);
+                    json!({
+                        "name": m.name,
+                        "kind": 6,
+                        "range": mr,
+                        "selectionRange": mr
+                    })
+                })
+                .collect();
+            symbols.push(json!({
+                "name": format!("impl {}", imp.target_type),
+                "kind": 5,
+                "range": r,
+                "selectionRange": r,
+                "children": children
+            }));
+        }
         for f in &ast.functions {
             let r = span_to_lsp_range(f.span);
             symbols.push(json!({
@@ -695,6 +730,9 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "text" => Some("```nex\ntext(expr);\n```\nNodo UI declarativo de texto accesible (`Role::Label`)."),
         "button" => Some("```nex\nbutton(label, action_id);\n```\nBotón interactivo accesible que dispara `on \"<action_id>\"`."),
         "input" => Some("```nex\ninput(label, placeholder, input_id);\n```\nCampo de texto con soporte IME UTF-8 y foco por teclado."),
+        "input_value" => Some("```nex\nfn input_value(input_id: String) -> String [pure in app]\n```\nLee el texto actual del campo `input` identificado por `input_id` dentro de un bloque `app`."),
+        "clear_input" => Some("```nex\nfn clear_input(input_id: String) [handler-only]\n```\nLimpia el contenido del campo `input` tras procesarlo en un manejador `on`."),
+        "impl" => Some("```nex\nimpl TypeName { fn method(self, ...) -> Ret { ... } }\n```\nDefine métodos con despacho estático cero-overhead para `struct` o `enum`."),
         _ => None,
     }
 }
@@ -926,12 +964,23 @@ enum Mode {
     Idle,
     Active(i64),
 }
+impl Mode {
+    fn code(self) -> i64 {
+        match self {
+            Mode::Idle => { return 0; }
+            Mode::Active(n) => { return n; }
+        }
+    }
+}
 app Board {
     state items: List<String> = [\"a\"];
     on \"add\" {
-        items = append(items, \"b\");
+        let draft = trim(input_value(\"draft\"));
+        items = append(items, draft);
+        clear_input(\"draft\");
     }
     view {
+        input(\"Item\", \"...\", \"draft\");
         row {
             button(\"Add\", \"add\");
         }
@@ -963,28 +1012,37 @@ test \"smoke\" {
             Some(0)
         );
 
-        // documentSymbol returns Mode (with variants), Board (with state & on), and test
+        // documentSymbol returns Mode (with variants), impl Mode (with code), Board (with state & on), and test
         let syms = server.handle_message(&json!({
             "jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol",
             "params":{"textDocument":{"uri":uri}}
         }));
         let arr = syms[0]["result"].as_array().expect("symbols");
         assert!(arr.iter().any(|s| s["name"] == "Mode"));
+        let impl_sym = arr
+            .iter()
+            .find(|s| s["name"] == "impl Mode")
+            .expect("impl Mode");
+        assert!(impl_sym["children"]
+            .as_array()
+            .expect("impl children")
+            .iter()
+            .any(|c| c["name"] == "code"));
         let board = arr.iter().find(|s| s["name"] == "Board").expect("Board");
         let children = board["children"].as_array().expect("children");
         assert!(children.iter().any(|c| c["name"] == "state items"));
         assert!(children.iter().any(|c| c["name"] == "on \"add\""));
         assert!(arr.iter().any(|s| s["name"] == "test \"smoke\""));
 
-        // Builtin hover on `append` (line 7, col 17)
+        // Builtin hover on `input_value` (line 15, col 28)
         let hover = server.handle_message(&json!({
             "jsonrpc":"2.0","id":3,"method":"textDocument/hover",
-            "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":17}}
+            "params":{"textDocument":{"uri":uri},"position":{"line":15,"character":28}}
         }));
         assert!(hover[0]["result"]["contents"]["value"]
             .as_str()
             .unwrap_or("")
-            .contains("fn append"));
+            .contains("fn input_value"));
 
         // Quick-fix codeAction on NX500 missing capability fs
         let fs_uri = "file:///missing_fs.nex";

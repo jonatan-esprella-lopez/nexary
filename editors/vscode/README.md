@@ -3,11 +3,11 @@
 Extensión ligera (cero dependencias `npm`) para archivos `.nex` conectada directamente a `nexary-lsp` por JSON-RPC 2.0 sobre `stdio`.
 
 ## Funcionalidades
-- Resaltado de sintaxis TextMate (`fn`, `view`, `match`, `capability`, `effects`, `Option`, `Result`, `List`, `len`, comentarios, escapes Unicode).
-- Diagnósticos en vivo (`NX100`–`NX600`) con rangos exactos.
-- `Hover` con tipos e información de efectos estáticos.
-- `Completion` de palabras clave, tipos y símbolos locales.
-- `Go to Definition` y formateo canónico (`Format Document`).
+- Resaltado de sintaxis TextMate (`fn`, `struct`, `enum`, `impl`, `self`, `app`, `state`, `on`, `view`, `row`, `for..in`, `map`, `match`, `test`, `capability`, `effects`, stdlib completa, escapes Unicode).
+- Snippets listos (`app`, `impl`, `enum`, `test`, `row`).
+- Diagnósticos en vivo (`NX100`–`NX600`) con rangos exactos y acciones rápidas (`codeAction` para `NX500` y formateo).
+- `Hover` con tipos, efectos estáticos y documentación de la biblioteca estándar y primitivas UI.
+- `Completion`, `Go to Definition`, `Document Symbols` (outline) y formateo canónico (`Format Document`).
 
 ## Uso local
 1. Compila el servidor LSP en modo release desde la raíz de `nexary/`:

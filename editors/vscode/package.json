@@ -36,6 +36,12 @@
         "path": "./syntaxes/nex.tmLanguage.json"
       }
     ],
+    "snippets": [
+      {
+        "language": "nexary",
+        "path": "./snippets/nexary.json"
+      }
+    ],
     "configuration": {
       "title": "NEXARY",
       "properties": {
