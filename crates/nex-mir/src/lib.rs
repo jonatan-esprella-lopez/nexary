@@ -761,6 +761,101 @@ pub fn evaluate_with_store(
     evaluate_with_host(mir, store, &net)
 }
 
+/// Evaluates a single function's contracts (`requires` / `ensures`) on concrete `Value` arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractEvalOutcome {
+    /// Precondition `requires(...)` did not hold for these inputs (admissibility filter).
+    PreconditionNotMet,
+    /// Precondition held, body returned without trap, and all `ensures(...)` held.
+    Verified(Value),
+    /// Precondition held, but execution trapped or violated an `ensures(...)` postcondition.
+    Violated(String),
+}
+
+/// Evaluates `mir.hir.functions[fn_id]` on concrete `args` for bounded formal contract checking.
+pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> ContractEvalOutcome {
+    let Some(func) = mir.hir.functions.get(fn_id.0 as usize) else {
+        return ContractEvalOutcome::Violated(format!("función FnId({}) no encontrada", fn_id.0));
+    };
+    if func.params.len() != args.len() {
+        return ContractEvalOutcome::Violated(format!(
+            "aridad inválida para '{}': esperaba {}, recibió {}",
+            func.name,
+            func.params.len(),
+            args.len()
+        ));
+    }
+
+    let mut store = MemoryKvStore::default();
+    let net = OfflineNetClient;
+    let mut inputs = HashMap::new();
+    let mut rt = Runtime {
+        hir: &mir.hir,
+        output: Vec::new(),
+        steps: 0,
+        max_steps: 50_000,
+        store: &mut store,
+        net: &net,
+        inputs: &mut inputs,
+        channels: Vec::new(),
+        pending_return: None,
+    };
+
+    let mut fn_env = HashMap::new();
+    for ((param_id, _), val) in func.params.iter().zip(args.iter()) {
+        fn_env.insert(*param_id, val.clone());
+    }
+
+    for req in &func.requires {
+        match rt.eval_expr(req, &mut fn_env) {
+            Ok(Value::Bool(true)) => {}
+            Ok(Value::Bool(false)) | Err(_) => return ContractEvalOutcome::PreconditionNotMet,
+            Ok(_) => {
+                return ContractEvalOutcome::Violated(
+                    "precondición 'requires' no devolvió bool".to_string(),
+                );
+            }
+        }
+    }
+
+    let ret = match rt.exec_stmts(&func.body, &mut fn_env) {
+        Ok(ExecFlow::Return(v)) => v,
+        Ok(_) => Value::Unit,
+        Err(d) => {
+            return ContractEvalOutcome::Violated(format!("trap/error en cuerpo: {d}"));
+        }
+    };
+
+    if !func.ensures.is_empty() {
+        if let Some(rsid) = func.result_symbol {
+            fn_env.insert(rsid, ret.clone());
+        }
+        for ens in &func.ensures {
+            match rt.eval_expr(ens, &mut fn_env) {
+                Ok(Value::Bool(true)) => {}
+                Ok(Value::Bool(false)) => {
+                    return ContractEvalOutcome::Violated(format!(
+                        "postcondición 'ensures' violada (result={})",
+                        ret.format_output()
+                    ));
+                }
+                Ok(_) => {
+                    return ContractEvalOutcome::Violated(
+                        "postcondición 'ensures' no devolvió bool".to_string(),
+                    );
+                }
+                Err(d) => {
+                    return ContractEvalOutcome::Violated(format!(
+                        "error evaluando postcondición 'ensures': {d}"
+                    ));
+                }
+            }
+        }
+    }
+
+    ContractEvalOutcome::Verified(ret)
+}
+
 /// Evaluates `mir` against capability-scoped `KvStore` (fs) and `NetClient` (net/TLS).
 pub fn evaluate_with_host(
     mir: &MirProgram,
@@ -1056,6 +1151,63 @@ impl AppRuntime {
 
     pub fn inputs(&self) -> &HashMap<String, String> {
         &self.inputs
+    }
+
+    /// Hot-reloads the compiled `MirProgram` for this app while preserving the live values
+    /// of every `state` variable whose `(name, ty)` matches in the reloaded app.
+    /// Returns the number of preserved state fields.
+    pub fn reload_preserving_state(&mut self, new_mir: MirProgram) -> Result<usize, Diagnostic> {
+        let old_app = &self.mir.hir.apps[self.app_index];
+        let mut saved_by_name: HashMap<(String, TypeId), Value> = HashMap::new();
+        for st in &old_app.states {
+            if let Some(val) = self.env.get(&st.symbol) {
+                saved_by_name.insert((st.name.clone(), st.ty), val.clone());
+            }
+        }
+
+        let new_app_index = new_mir
+            .hir
+            .apps
+            .iter()
+            .position(|a| a.name == old_app.name)
+            .unwrap_or(0);
+        let new_app = new_mir.hir.apps.get(new_app_index).ok_or_else(|| {
+            Diagnostic::error(
+                "NX300",
+                Span::zero(),
+                "bloque 'app' no encontrado tras hot reload",
+            )
+        })?;
+
+        let mut new_env = HashMap::new();
+        let mut preserved = 0usize;
+        {
+            let mut rt = Runtime {
+                hir: &new_mir.hir,
+                output: Vec::new(),
+                steps: 0,
+                max_steps: 50_000,
+                store: self.store.as_mut(),
+                net: self.net.as_ref(),
+                inputs: &mut self.inputs,
+                channels: Vec::new(),
+                pending_return: None,
+            };
+            for st in &new_app.states {
+                if let Some(old_val) = saved_by_name.remove(&(st.name.clone(), st.ty)) {
+                    new_env.insert(st.symbol, old_val);
+                    preserved += 1;
+                } else {
+                    let val = rt.eval_expr(&st.init, &mut new_env)?;
+                    new_env.insert(st.symbol, val);
+                }
+            }
+        }
+
+        self.mir = new_mir;
+        self.app_index = new_app_index;
+        self.env = new_env;
+        Ok(preserved)
     }
 
     /// Executes the `.nex` `on "<action_id>"` handler, updating reactive state deterministically.
@@ -2379,5 +2531,67 @@ print(sum);
         let dl_mir = lower_and_check(&analyze(&parse(deadlock_src).expect("parse")).expect("sema"))
             .expect("mir");
         assert_eq!(evaluate(&dl_mir).expect_err("deadlock").code, "NX300");
+    }
+
+    #[test]
+    fn app_runtime_hot_reload_preserves_matching_state_and_initializes_new_fields() {
+        let v1 = r#"
+app Counter {
+    state count: i64 = 0;
+    state label: String = "v1";
+    on "inc" {
+        count += 1;
+    }
+    view {
+        heading(label);
+        text(count);
+        button("+", "inc");
+    }
+}
+"#;
+        let mir1 = lower_and_check(&analyze(&parse(v1).expect("p1")).expect("s1")).expect("m1");
+        let mut rt = AppRuntime::new(mir1, 0).expect("rt");
+        for _ in 0..7 {
+            assert!(rt.dispatch("inc").expect("inc"));
+        }
+        assert_eq!(
+            rt.render_view().expect("v1 view")[1],
+            RenderedViewItem::Text("7".to_string())
+        );
+
+        let v2 = r#"
+app Counter {
+    state count: i64 = 0;
+    state label: String = "v2";
+    state step: i64 = 10;
+    on "inc" {
+        count += step;
+    }
+    view {
+        heading("Hot Reloaded UI");
+        text(count);
+        text(step);
+        button("+10", "inc");
+    }
+}
+"#;
+        let mir2 = lower_and_check(&analyze(&parse(v2).expect("p2")).expect("s2")).expect("m2");
+        let preserved = rt.reload_preserving_state(mir2).expect("hot reload");
+        assert_eq!(preserved, 2); // `count` (= 7) and `label` (= "v1") preserved; `step` (= 10) newly initialized
+
+        let rendered_after = rt.render_view().expect("v2 view");
+        assert_eq!(
+            rendered_after[0],
+            RenderedViewItem::Heading("Hot Reloaded UI".to_string())
+        );
+        assert_eq!(rendered_after[1], RenderedViewItem::Text("7".to_string()));
+        assert_eq!(rendered_after[2], RenderedViewItem::Text("10".to_string()));
+
+        // New handler logic runs immediately against the preserved state!
+        assert!(rt.dispatch("inc").expect("inc v2"));
+        assert_eq!(
+            rt.render_view().expect("v2 view after inc")[1],
+            RenderedViewItem::Text("17".to_string())
+        );
     }
 }

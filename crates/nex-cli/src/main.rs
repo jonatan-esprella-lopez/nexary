@@ -30,7 +30,7 @@ use nex_shield::{
 use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
-use nex_verify::{run_all_invariants, VerifyReport};
+use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
 use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -109,10 +109,10 @@ fn print_help() {
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
            nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
-           nexary verify [--conformance dir] [--json]\n\
+           nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
-           nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
+           nexary preview <file.nex> [--headless] [--gpu] [--watch] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
            nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--json]\n\
            nexary repl [-e <code...>] [--json]\n\
            nexary experiments [--json]\n"
@@ -148,6 +148,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
+                | "--contracts"
                 | "--out"
         ) {
             skip_next = true;
@@ -1432,6 +1433,39 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
 }
 
 fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
+    if let Some(contract_file) = flag_value(args, "--contracts") {
+        let policy = match load_policy(args) {
+            Ok(p) => p,
+            Err(e) => {
+                emit_err("verify", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let mir = match compile_file(Path::new(contract_file), &policy) {
+            Ok(m) => m,
+            Err((diags, msg)) => {
+                emit_err("verify", json_mode, diags, msg);
+                return 1;
+            }
+        };
+        match verify_contracts_bounded(&mir) {
+            Ok(report) => {
+                let human = format!(
+                    "CONTRACTS OK ({contract_file}): {} función(es), {} casos admisibles verificados ({} en grilla)",
+                    report.functions_checked,
+                    report.total_admissible_verified,
+                    report.total_grid_cases
+                );
+                emit_ok("verify", json_mode, report, &human);
+                return 0;
+            }
+            Err(e) => {
+                emit_err("verify", json_mode, vec![], e);
+                return 1;
+            }
+        }
+    }
+
     let dir = PathBuf::from(flag_value(args, "--conformance").unwrap_or("conformance"));
     let deep = args.iter().any(|a| a == "--deep");
     let deep_report = if deep {
@@ -1858,17 +1892,92 @@ print(sum_squares(1000));
     0
 }
 
+struct WatchState {
+    path: PathBuf,
+    policy: CompilePolicy,
+    last_modified: Option<std::time::SystemTime>,
+    reload_count: usize,
+    last_preserved: usize,
+    last_error: Option<String>,
+}
+
 struct NexPreviewApp {
     title: String,
     runtime: Option<AppRuntime>,
     base_children: Vec<UiNode>,
     inputs: HashMap<String, String>,
     action_log: Vec<String>,
+    watch: Option<WatchState>,
 }
 
 impl CanvasApp for NexPreviewApp {
     fn title(&self) -> &str {
         &self.title
+    }
+
+    fn wants_watch_poll(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    fn poll_reload(&mut self) -> bool {
+        let Some(w) = &mut self.watch else {
+            return false;
+        };
+        let Ok(meta) = fs::metadata(&w.path) else {
+            return false;
+        };
+        let Ok(mtime) = meta.modified() else {
+            return false;
+        };
+        if w.last_modified == Some(mtime) {
+            return false;
+        }
+        w.last_modified = Some(mtime);
+        match compile_file(&w.path, &w.policy) {
+            Ok(mir) => {
+                if let Some(rt) = &mut self.runtime {
+                    if !mir.hir.apps.is_empty() {
+                        match rt.reload_preserving_state(mir) {
+                            Ok(preserved) => {
+                                w.reload_count += 1;
+                                w.last_preserved = preserved;
+                                w.last_error = None;
+                                return true;
+                            }
+                            Err(d) => {
+                                w.last_error = Some(d.to_string());
+                                return true;
+                            }
+                        }
+                    }
+                } else if let Some(first_view) = mir.hir.views.first() {
+                    match eval_pure_view(&mir, &first_view.items) {
+                        Ok(rendered) => {
+                            let empty_inputs = HashMap::new();
+                            self.base_children = rendered
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, item)| {
+                                    rendered_to_ui_node(&first_view.name, idx, item, &empty_inputs)
+                                })
+                                .collect();
+                            w.reload_count += 1;
+                            w.last_error = None;
+                            return true;
+                        }
+                        Err(d) => {
+                            w.last_error = Some(d.to_string());
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            Err((_, msg)) => {
+                w.last_error = Some(msg);
+                true
+            }
+        }
     }
 
     fn view(&self) -> UiNode {
@@ -1902,7 +2011,26 @@ impl CanvasApp for NexPreviewApp {
                 children.push(updated);
             }
         }
-        let status_text = if self.action_log.is_empty() {
+        let status_text = if let Some(w) = &self.watch {
+            if let Some(err) = &w.last_error {
+                format!("HOT RELOAD ERROR (estado preservado): {err}")
+            } else if w.reload_count > 0 {
+                format!(
+                    "HOT RELOAD #{} OK ({} estado(s) preservados) | ACCIONES: {}",
+                    w.reload_count,
+                    w.last_preserved,
+                    self.action_log.len()
+                )
+            } else if self.action_log.is_empty() {
+                "NEXARY PREVIEW --watch | TAB=FOCO | ENTER=ACCION".to_string()
+            } else {
+                format!(
+                    "WATCH | ACCIONES ({}): {}",
+                    self.action_log.len(),
+                    self.action_log.last().map(String::as_str).unwrap_or("")
+                )
+            }
+        } else if self.action_log.is_empty() {
             "NEXARY PREVIEW | TAB=FOCO | ENTER=ACCION".to_string()
         } else {
             format!(
@@ -1963,12 +2091,25 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
     };
     let headless = args.iter().any(|a| a == "--headless");
     let use_gpu = args.iter().any(|a| a == "--gpu");
+    let watch_mode = args.iter().any(|a| a == "--watch");
     let policy = match load_policy(args) {
         Ok(p) => p,
         Err(e) => {
             emit_err("preview", json_mode, vec![], e);
             return 1;
         }
+    };
+    let watch_state = if watch_mode {
+        Some(WatchState {
+            path: PathBuf::from(file),
+            policy: policy.clone(),
+            last_modified: fs::metadata(file).and_then(|m| m.modified()).ok(),
+            reload_count: 0,
+            last_preserved: 0,
+            last_error: None,
+        })
+    } else {
+        None
     };
     let mir = match compile_file(Path::new(file), &policy) {
         Ok(m) => m,
@@ -2009,6 +2150,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 base_children: Vec::new(),
                 inputs: HashMap::new(),
                 action_log: Vec::new(),
+                watch: watch_state,
             },
         )
     } else if let Some(first_view) = mir.hir.views.first() {
@@ -2033,6 +2175,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 base_children,
                 inputs: HashMap::new(),
                 action_log: Vec::new(),
+                watch: watch_state,
             },
         )
     } else {

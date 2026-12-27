@@ -22,6 +22,14 @@ pub trait CanvasApp {
     fn theme(&self) -> Theme {
         Theme::default()
     }
+    /// Returns `true` if this app wants periodic background polling (e.g. `--watch` hot reload).
+    fn wants_watch_poll(&self) -> bool {
+        false
+    }
+    /// Called periodically when `wants_watch_poll()` is `true`; return `true` to trigger a redraw.
+    fn poll_reload(&mut self) -> bool {
+        false
+    }
 }
 
 /// Deterministic headless driver for automated UI, keyboard focus, IME, and accessibility tests.

@@ -7,8 +7,11 @@
 //! 4. Fuzz determinista de 500 entradas adversarias sobre `nex-syntax` sin panics.
 
 use nex_cranelift::{compile_unary_f64_fn, compile_unary_i64_fn, CraneliftError};
-use nex_mir::{evaluate, lower_and_check_with_fuel};
-use nex_sema::{analyze, analyze_with_policy};
+use nex_mir::{
+    eval_fn_contract_case, evaluate, lower_and_check, lower_and_check_with_fuel,
+    ContractEvalOutcome, MirProgram, Value,
+};
+use nex_sema::{analyze, analyze_with_policy, TypeId};
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::parse;
 use nex_wasm::emit_wasm_bytes;
@@ -17,10 +20,29 @@ use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractFnSummary {
+    pub name: String,
+    pub grid_cases_tested: usize,
+    pub admissible_cases_verified: usize,
+    pub requires_count: usize,
+    pub ensures_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContractCheckReport {
+    pub functions_checked: usize,
+    pub total_grid_cases: usize,
+    pub total_admissible_verified: usize,
+    pub functions: Vec<ContractFnSummary>,
+    pub all_contracts_hold: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyReport {
     pub three_way_programs_checked: usize,
     pub three_way_f64_programs_checked: usize,
     pub wasm_programs_checked: usize,
+    pub contracts_cases_verified: usize,
     pub capability_matrix_checked: usize,
     pub path_traversal_cases_blocked: usize,
     pub parser_fuzz_cases_survived: usize,
@@ -403,9 +425,169 @@ pub fn verify_parser_fuzz_no_panic(cases: usize) -> usize {
     cases
 }
 
+const CONTRACT_I64_GRID_FULL: &[i64] = &[
+    i64::MIN,
+    -1000,
+    -100,
+    -10,
+    -1,
+    0,
+    1,
+    2,
+    10,
+    100,
+    1000,
+    i64::MAX,
+];
+
+const CONTRACT_I64_GRID_COMPACT: &[i64] = &[i64::MIN, -100, -1, 0, 1, 100, i64::MAX];
+
+fn param_domain(ty: TypeId, compact: bool) -> Option<Vec<Value>> {
+    match ty {
+        TypeId::I64 => {
+            let slice = if compact {
+                CONTRACT_I64_GRID_COMPACT
+            } else {
+                CONTRACT_I64_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::I64).collect())
+        }
+        TypeId::Bool => Some(vec![Value::Bool(false), Value::Bool(true)]),
+        _ => None,
+    }
+}
+
+fn build_cartesian_cases(domains: &[Vec<Value>]) -> Vec<Vec<Value>> {
+    let mut acc: Vec<Vec<Value>> = vec![Vec::new()];
+    for dom in domains {
+        let mut next = Vec::with_capacity(acc.len() * dom.len());
+        for prefix in &acc {
+            for val in dom {
+                let mut row = prefix.clone();
+                row.push(val.clone());
+                next.push(row);
+            }
+        }
+        acc = next;
+    }
+    acc
+}
+
+/// Bounded formal contract verifier (`nexary verify --contracts <file.nex>`).
+/// Exhaustively evaluates every function declaring `requires(...)` or `ensures(...)` over
+/// an adversarial boundary grid (`i64::MIN`, `-1000`, `-100`, `-10`, `-1`, `0`, `1`, `2`, `10`,
+/// `100`, `1000`, `i64::MAX`, and `bool` domain) for up to 3 parameters, reporting an exact
+/// counterexample if any admissible input traps or violates a postcondition.
+pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport, String> {
+    let mut summaries = Vec::new();
+    let mut total_grid = 0usize;
+    let mut total_admissible = 0usize;
+
+    for func in &mir.hir.functions {
+        if func.requires.is_empty() && func.ensures.is_empty() {
+            continue;
+        }
+        if func.param_inouts.iter().any(|&b| b) {
+            continue;
+        }
+        if func.params.is_empty() || func.params.len() > 3 {
+            continue;
+        }
+        let compact = func.params.len() >= 3;
+        let mut domains = Vec::with_capacity(func.params.len());
+        let mut supported = true;
+        for &(_, pty) in &func.params {
+            if let Some(dom) = param_domain(pty, compact) {
+                domains.push(dom);
+            } else {
+                supported = false;
+                break;
+            }
+        }
+        if !supported {
+            continue;
+        }
+
+        let cases = build_cartesian_cases(&domains);
+        let mut admissible = 0usize;
+        for case in &cases {
+            match eval_fn_contract_case(mir, func.id, case) {
+                ContractEvalOutcome::PreconditionNotMet => {}
+                ContractEvalOutcome::Verified(_) => {
+                    admissible += 1;
+                }
+                ContractEvalOutcome::Violated(reason) => {
+                    let arg_list: Vec<String> = case.iter().map(Value::format_output).collect();
+                    return Err(format!(
+                        "CONTRAEJEMPLO en '{}({})': {reason}",
+                        func.name,
+                        arg_list.join(", ")
+                    ));
+                }
+            }
+        }
+        total_grid += cases.len();
+        total_admissible += admissible;
+        summaries.push(ContractFnSummary {
+            name: func.name.clone(),
+            grid_cases_tested: cases.len(),
+            admissible_cases_verified: admissible,
+            requires_count: func.requires.len(),
+            ensures_count: func.ensures.len(),
+        });
+    }
+
+    Ok(ContractCheckReport {
+        functions_checked: summaries.len(),
+        total_grid_cases: total_grid,
+        total_admissible_verified: total_admissible,
+        functions: summaries,
+        all_contracts_hold: true,
+    })
+}
+
+fn verify_reference_contracts() -> Result<usize, String> {
+    let src = r#"
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn clamp_percent(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+fn bounded_add(a: i64, b: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000)
+    ensures(result >= -2000 && result <= 2000)
+{
+    return a + b;
+}
+"#;
+    let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
+    let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
+    let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
+    let rep = verify_contracts_bounded(&mir)?;
+    if rep.functions_checked != 3 || rep.total_admissible_verified == 0 {
+        return Err("verificador de contratos no cubrió las funciones de referencia".to_string());
+    }
+    Ok(rep.total_admissible_verified)
+}
+
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
+    let contracts = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
     let fuzz = verify_parser_fuzz_no_panic(500);
@@ -413,6 +595,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
         three_way_programs_checked: three_way,
         three_way_f64_programs_checked: three_way_f64,
         wasm_programs_checked: three_way + three_way_f64,
+        contracts_cases_verified: contracts,
         capability_matrix_checked: cap_matrix,
         path_traversal_cases_blocked: traversal,
         parser_fuzz_cases_survived: fuzz,
@@ -431,8 +614,38 @@ mod tests {
         assert_eq!(rep.three_way_programs_checked, 200);
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
+        assert!(rep.contracts_cases_verified >= 100);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
+    }
+
+    #[test]
+    fn bounded_contract_prover_verifies_sound_and_catches_counterexample() {
+        let sound = r#"
+fn safe_double(x: i64) -> i64
+    requires(x >= -1000 && x <= 1000)
+    ensures(result == x + x && result >= -2000 && result <= 2000)
+{
+    return x * 2;
+}
+"#;
+        let mir_ok = lower_and_check(&analyze(&parse(sound).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir_ok).expect("sound contract must verify");
+        assert_eq!(rep.functions_checked, 1);
+        assert!(rep.total_admissible_verified >= 9);
+
+        let buggy = r#"
+fn broken(x: i64) -> i64
+    requires(x >= 0)
+    ensures(result > 0)
+{
+    return x;
+}
+"#;
+        let mir_bad = lower_and_check(&analyze(&parse(buggy).expect("p")).expect("s")).expect("m");
+        let err = verify_contracts_bounded(&mir_bad).expect_err("must find counterexample");
+        assert!(err.contains("CONTRAEJEMPLO"));
+        assert!(err.contains("broken(0)"));
     }
 }

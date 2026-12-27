@@ -440,4 +440,17 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for GpuWindowRunner<A> {
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.app.wants_watch_poll() {
+            if self.app.poll_reload() {
+                if let Some(st) = &self.state {
+                    st.window.request_redraw();
+                }
+            }
+            event_loop.set_control_flow(ControlFlow::wait_duration(
+                std::time::Duration::from_millis(250),
+            ));
+        }
+    }
 }
