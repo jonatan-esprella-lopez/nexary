@@ -38,11 +38,12 @@ jobs:
         working-directory: nexary
         run: cargo test --workspace --locked
 
-      - name: Conformance + Differential verification (MIR vs rustc) + UI IR
+      - name: Conformance + 3-way Differential verification + UI IR + Preview
         working-directory: nexary
         run: |
-          cargo run --locked -p nex-cli -- verify --json
+          cargo run --locked -p nex-cli -- verify --deep --json
           cargo run --locked -p nex-cli -- ui-ir conformance/positive/04_declarative_view.nex --json
+          cargo run --locked -p nex-cli -- preview conformance/positive/04_declarative_view.nex --headless --json
 
       - name: Security & supply-chain audit
         working-directory: nexary

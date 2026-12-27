@@ -17,6 +17,7 @@ use nex_shield::{build_sbom, sha256_hex, AppManifest, ProvenanceAttestation, Sbo
 use nex_syntax::{format_program, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
+use nex_verify::{run_all_invariants, VerifyReport};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
@@ -894,6 +895,24 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
 
 fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
     let dir = PathBuf::from(flag_value(args, "--conformance").unwrap_or("conformance"));
+    let deep = args.iter().any(|a| a == "--deep");
+    let deep_report = if deep {
+        match run_all_invariants() {
+            Ok(rep) => Some(rep),
+            Err(e) => {
+                emit_err(
+                    "verify",
+                    json_mode,
+                    vec![],
+                    format!("deep verify failed: {e}"),
+                );
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+
     match run_conformance_suite(&dir, true) {
         Ok((pos, neg)) => {
             #[derive(Serialize)]
@@ -901,6 +920,8 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                 differential_positive_passed: usize,
                 negative_passed: usize,
                 rustc_verified: bool,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                deep_invariants: Option<VerifyReport>,
             }
             emit_ok(
                 "verify",
@@ -909,8 +930,16 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                     differential_positive_passed: pos,
                     negative_passed: neg,
                     rustc_verified: true,
+                    deep_invariants: deep_report,
                 },
-                &format!("VERIFY OK: {pos} positivos (diferencial MIR==rustc), {neg} negativos"),
+                &format!(
+                    "VERIFY OK: {pos} positivos (diferencial MIR==rustc), {neg} negativos{}",
+                    if deep {
+                        " + 3-way Cranelift/E12/fuzz invariants OK"
+                    } else {
+                        ""
+                    }
+                ),
             );
             0
         }

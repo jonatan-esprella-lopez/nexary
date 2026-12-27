@@ -60,6 +60,7 @@ nex-arena = { path = "crates/nex-arena" }
 nex-query = { path = "crates/nex-query" }
 nex-gpu = { path = "crates/nex-gpu" }
 nex-cranelift = { path = "crates/nex-cranelift" }
+nex-verify = { path = "crates/nex-verify" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
