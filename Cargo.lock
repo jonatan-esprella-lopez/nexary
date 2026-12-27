@@ -1889,8 +1889,10 @@ name = "nexary-app-aot-demo"
 version = "0.1.0"
 dependencies = [
  "nex-codegen-rust",
+ "nex-core",
  "nex-mir",
  "nex-sema",
+ "nex-shield",
  "nex-syntax",
  "nex-ui",
  "nex-ui-ir",

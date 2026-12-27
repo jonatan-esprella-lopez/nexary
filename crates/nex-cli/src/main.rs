@@ -614,31 +614,90 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
         emit_rust(&mir)
     };
     let rust_sha256 = sha256_hex(rust_code.as_bytes());
-    let out_rs = flag_value(args, "-o")
+    let out_arg = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--output"))
         .map(PathBuf::from);
     let do_compile = args.iter().any(|a| a == "--compile");
+    let has_fs = mir
+        .hir
+        .inferred_effects
+        .effects
+        .contains(&nex_sema::Effect::Fs);
 
-    let written_rs = if let Some(ref p) = out_rs {
+    let (written_rs, explicit_bin_out) = if app_mode && do_compile {
+        match out_arg {
+            Some(p) if p.extension().and_then(|e| e.to_str()) == Some("rs") => {
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if let Err(e) = fs::write(&p, &rust_code) {
+                    emit_err("build", json_mode, vec![], e.to_string());
+                    return 2;
+                }
+                let bin = p.with_extension(if cfg!(windows) { "exe" } else { "out" });
+                (Some(p), Some(bin))
+            }
+            Some(p) => {
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let rs_path = p.with_extension("generated.rs");
+                if let Err(e) = fs::write(&rs_path, &rust_code) {
+                    emit_err("build", json_mode, vec![], e.to_string());
+                    return 2;
+                }
+                (Some(rs_path), Some(p))
+            }
+            None => {
+                let rs_path = Path::new(file).with_extension("generated.rs");
+                if let Err(e) = fs::write(&rs_path, &rust_code) {
+                    emit_err("build", json_mode, vec![], e.to_string());
+                    return 2;
+                }
+                let bin = rs_path.with_extension(if cfg!(windows) { "exe" } else { "out" });
+                (Some(rs_path), Some(bin))
+            }
+        }
+    } else if let Some(ref p) = out_arg {
+        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
         if let Err(e) = fs::write(p, &rust_code) {
             emit_err("build", json_mode, vec![], e.to_string());
             return 2;
         }
-        Some(p.clone())
+        (Some(p.clone()), None)
     } else if do_compile {
         let p = Path::new(file).with_extension("generated.rs");
         if let Err(e) = fs::write(&p, &rust_code) {
             emit_err("build", json_mode, vec![], e.to_string());
             return 2;
         }
-        Some(p)
+        (Some(p), None)
     } else {
-        None
+        (None, None)
     };
 
     let mut binary_path = None;
     if do_compile {
-        if let Some(ref rs_path) = written_rs {
+        if app_mode {
+            let Some(bin_dest) = explicit_bin_out else {
+                emit_err(
+                    "build",
+                    json_mode,
+                    vec![],
+                    "ruta de binario AOT no resuelta".to_string(),
+                );
+                return 2;
+            };
+            match compile_aot_app_binary(&rust_code, &rust_sha256, has_fs, &bin_dest) {
+                Ok(dest) => binary_path = Some(dest.display().to_string()),
+                Err(e) => {
+                    emit_err("build", json_mode, vec![], e);
+                    return 2;
+                }
+            }
+        } else if let Some(ref rs_path) = written_rs {
             let bin = rs_path.with_extension(if cfg!(windows) { "exe" } else { "out" });
             let status = Command::new("rustc")
                 .args(["--edition=2021", "-C", "opt-level=2"])
@@ -699,6 +758,102 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
         &human,
     );
     0
+}
+
+fn find_nexary_workspace_root() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(dir) = cur {
+            candidates.push(dir.to_path_buf());
+            cur = dir.parent();
+        }
+    }
+    if let Some(manifest_root) = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+    {
+        candidates.push(manifest_root.to_path_buf());
+    }
+    candidates.into_iter().find(|dir| {
+        dir.join("crates")
+            .join("nex-ui")
+            .join("Cargo.toml")
+            .is_file()
+    })
+}
+
+fn compile_aot_app_binary(
+    rust_code: &str,
+    rust_sha256: &str,
+    has_fs: bool,
+    bin_dest: &Path,
+) -> Result<PathBuf, String> {
+    let ws_root = find_nexary_workspace_root().ok_or_else(|| {
+        "no se encontró el workspace de NEXARY (crates/nex-ui/Cargo.toml) para enlazar la app AOT"
+            .to_string()
+    })?;
+    let ws_norm = ws_root.to_string_lossy().replace('\\', "/");
+    let stage_dir = env::temp_dir().join(format!("nexary_aot_app_{}", &rust_sha256[..12]));
+    let src_dir = stage_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| format!("staging dir error: {e}"))?;
+
+    let mut manifest = format!(
+        "[workspace]\n\n\
+         [package]\n\
+         name = \"nexary_aot_app\"\n\
+         version = \"0.1.0\"\n\
+         edition = \"2021\"\n\n\
+         [dependencies]\n\
+         nex-ui = {{ path = \"{ws_norm}/crates/nex-ui\" }}\n\
+         nex-ui-ir = {{ path = \"{ws_norm}/crates/nex-ui-ir\" }}\n"
+    );
+    if has_fs {
+        manifest.push_str(&format!(
+            "nex-core = {{ path = \"{ws_norm}/crates/nex-core\" }}\n\
+             nex-shield = {{ path = \"{ws_norm}/crates/nex-shield\" }}\n"
+        ));
+    }
+
+    let manifest_path = stage_dir.join("Cargo.toml");
+    fs::write(&manifest_path, manifest).map_err(|e| format!("Cargo.toml write error: {e}"))?;
+    fs::write(src_dir.join("main.rs"), rust_code)
+        .map_err(|e| format!("main.rs write error: {e}"))?;
+
+    let target_dir = ws_root.join("target");
+    let out = Command::new("cargo")
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(&manifest_path)
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .args(["-j", "2"])
+        .output()
+        .map_err(|e| format!("no se pudo ejecutar cargo build: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("cargo build AOT falló: {stderr}"));
+    }
+
+    let exe_name = if cfg!(windows) {
+        "nexary_aot_app.exe"
+    } else {
+        "nexary_aot_app"
+    };
+    let built_bin = target_dir.join("debug").join(exe_name);
+    if let Some(parent) = bin_dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("dest dir error: {e}"))?;
+    }
+    fs::copy(&built_bin, bin_dest).map_err(|e| {
+        format!(
+            "no se pudo copiar binario AOT a {}: {e}",
+            bin_dest.display()
+        )
+    })?;
+    Ok(bin_dest.to_path_buf())
 }
 
 fn cmd_run(args: &[String], json_mode: bool) -> u8 {

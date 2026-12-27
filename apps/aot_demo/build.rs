@@ -2,25 +2,39 @@
 
 use nex_codegen_rust::emit_rust_app_module;
 use nex_mir::lower_and_check;
-use nex_sema::analyze;
+use nex_sema::{analyze_with_policy, CompilePolicy};
+use nex_shield::AppManifest;
 use nex_syntax::parse;
 use std::env;
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn compile_nex_app(
-    manifest_dir: &std::path::Path,
-    out_dir: &std::path::Path,
+    manifest_dir: &Path,
+    out_dir: &Path,
     rel_nex: &str,
+    rel_manifest: Option<&str>,
     out_file: &str,
 ) -> Result<(), Box<dyn Error>> {
     let src_path = manifest_dir.join(rel_nex);
     println!("cargo:rerun-if-changed={}", src_path.display());
 
+    let policy = match rel_manifest {
+        Some(mrel) => {
+            let mpath = manifest_dir.join(mrel);
+            println!("cargo:rerun-if-changed={}", mpath.display());
+            let raw = fs::read_to_string(&mpath)?;
+            let manifest = AppManifest::parse_json(&raw)?;
+            manifest.to_compile_policy(None)
+        }
+        None => CompilePolicy::default(),
+    };
+
     let src = fs::read_to_string(&src_path)?;
     let ast = parse(&src).map_err(|diags| format!("{rel_nex} parse error: {diags:?}"))?;
-    let hir = analyze(&ast).map_err(|diags| format!("{rel_nex} sema error: {diags:?}"))?;
+    let hir = analyze_with_policy(&ast, &policy)
+        .map_err(|diags| format!("{rel_nex} sema error: {diags:?}"))?;
     let mir = lower_and_check(&hir).map_err(|diags| format!("{rel_nex} mir error: {diags:?}"))?;
     let code = emit_rust_app_module(&mir)?;
 
@@ -36,19 +50,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         &manifest_dir,
         &out_dir,
         "../task_state.nex",
+        None,
         "task_monitor.rs",
     )?;
     compile_nex_app(
         &manifest_dir,
         &out_dir,
         "../release_checklist.nex",
+        None,
         "release_checklist.rs",
     )?;
     compile_nex_app(
         &manifest_dir,
         &out_dir,
         "../reactive_counter.nex",
+        None,
         "reactive_counter.rs",
+    )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../todo_list.nex",
+        None,
+        "todo_board.rs",
+    )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../persistent_counter.nex",
+        Some("../persistent_counter_manifest.json"),
+        "persistent_counter.rs",
     )?;
     Ok(())
 }

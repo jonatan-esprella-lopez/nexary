@@ -51,6 +51,36 @@ pub mod reactive_counter {
     include!(concat!(env!("OUT_DIR"), "/reactive_counter.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod todo_board {
+    include!(concat!(env!("OUT_DIR"), "/todo_board.rs"));
+}
+
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod persistent_counter {
+    include!(concat!(env!("OUT_DIR"), "/persistent_counter.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -197,5 +227,126 @@ mod tests {
             .iter()
             .any(|n| n.key == "note" && n.value.as_deref() == Some("AOT OK")));
         assert!(session.accesskit_tree().nodes.len() >= 6);
+    }
+
+    #[test]
+    fn aot_todo_board_dynamic_append_and_row_layout() {
+        let mut session = HeadlessSession::new(todo_board::TodoBoardApp::default(), 640, 480);
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "NEXARY TodoBoard (2)"));
+
+        session.app.on_action("add");
+        session.render_frame();
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY TodoBoard (3)"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Resumen: Auditar TCB / Publicar SBOM / Item #3"));
+        assert!(labels.iter().any(|l| l == "- Tarea #3"));
+
+        let add_btn = session
+            .last_scene
+            .hit_regions
+            .iter()
+            .find(|r| r.action_id.as_deref() == Some("add"))
+            .expect("add button");
+        let reset_btn = session
+            .last_scene
+            .hit_regions
+            .iter()
+            .find(|r| r.action_id.as_deref() == Some("reset"))
+            .expect("reset button");
+        assert!((add_btn.rect.y - reset_btn.rect.y).abs() < 1.0);
+        assert!(reset_btn.rect.x > add_btn.rect.x);
+    }
+
+    #[test]
+    fn aot_persistent_counter_survives_restart_via_real_sqlite() {
+        use nex_core::storage::SqliteKvStore;
+        use nex_shield::{
+            AppManifest, ApplicationMeta, CapabilitiesConfig, CapabilityBroker, FilesystemCap,
+            FilesystemScope, PluginsConfig, ResourcesConfig,
+        };
+        use std::path::Path;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexary_aot_sqlite_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let manifest = AppManifest {
+            schema_version: 1,
+            application: ApplicationMeta {
+                id: "org.nexary.aot.test".to_string(),
+                version: "0.1.0".to_string(),
+            },
+            targets: vec!["windows".to_string()],
+            capabilities: CapabilitiesConfig {
+                filesystem: Some(FilesystemCap {
+                    scope: FilesystemScope::AppData,
+                }),
+                ..Default::default()
+            },
+            plugins: PluginsConfig {
+                default_policy: "deny".to_string(),
+                allow: Vec::new(),
+            },
+            resources: ResourcesConfig {
+                cache_budget_bytes: 1_048_576,
+            },
+        };
+        let broker = CapabilityBroker::new(manifest).expect("broker");
+        let grant = broker
+            .grant_filesystem(temp_root.clone())
+            .expect("fs grant");
+
+        // Run #1: increment twice and close app + SQLite store
+        {
+            let store =
+                SqliteKvStore::open_with_grant(&grant, Path::new("counter.db")).expect("open #1");
+            persistent_counter::set_sqlite_store(store);
+            let mut session = HeadlessSession::new(
+                persistent_counter::PersistentCounterApp::default(),
+                640,
+                480,
+            );
+            assert!(semantic_labels(&session)
+                .iter()
+                .any(|l| l == "Contador persistente: 0"));
+            session.app.on_action("inc");
+            session.app.on_action("inc");
+            session.render_frame();
+            assert!(semantic_labels(&session)
+                .iter()
+                .any(|l| l == "Contador persistente: 2"));
+            persistent_counter::clear_sqlite_store();
+        }
+
+        // Run #2: fresh app instance reopens same SQLite DB from disk and restores count == 2
+        {
+            let store =
+                SqliteKvStore::open_with_grant(&grant, Path::new("counter.db")).expect("open #2");
+            persistent_counter::set_sqlite_store(store);
+            let mut session = HeadlessSession::new(
+                persistent_counter::PersistentCounterApp::default(),
+                640,
+                480,
+            );
+            assert!(semantic_labels(&session)
+                .iter()
+                .any(|l| l == "Contador persistente: 2"));
+            session.app.on_action("inc");
+            session.render_frame();
+            assert!(semantic_labels(&session)
+                .iter()
+                .any(|l| l == "Contador persistente: 3"));
+            session.app.on_action("reset");
+            session.render_frame();
+            assert!(semantic_labels(&session)
+                .iter()
+                .any(|l| l == "Contador persistente: 0"));
+            persistent_counter::clear_sqlite_store();
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
