@@ -13,6 +13,7 @@ cranelift-codegen = { workspace = true }
 cranelift-frontend = { workspace = true }
 cranelift-module = { workspace = true }
 cranelift-jit = { workspace = true }
+cranelift-object = { workspace = true }
 cranelift-native = { workspace = true }
 serde = { workspace = true }
 

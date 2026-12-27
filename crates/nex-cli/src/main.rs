@@ -6,7 +6,7 @@
 use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
-use nex_cranelift::{compile_unary_i64_fn, E11BackendReport};
+use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
@@ -86,7 +86,7 @@ fn print_help() {
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native] [--manifest manifest.json]\n\
            nexary test [conformance_dir] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
@@ -121,6 +121,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--target"
                 | "-o"
                 | "--output"
+                | "--emit-obj"
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
@@ -356,6 +357,58 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
+
+    // Direct Cranelift AOT native object emission (COFF .obj / ELF .o, zero rustc dependency)
+    if let Some(obj_path) = flag_value(args, "--emit-obj") {
+        let mod_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexary_module");
+        let emitted = match emit_object_bytes(&mir, mod_name) {
+            Ok(e) => e,
+            Err(e) => {
+                emit_err("build", json_mode, vec![], e.to_string());
+                return 1;
+            }
+        };
+        if let Err(e) = fs::write(obj_path, &emitted.bytes) {
+            emit_err("build", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        let obj_sha256 = sha256_hex(&emitted.bytes);
+        #[derive(Serialize)]
+        struct ObjBuildOut {
+            source: String,
+            object_output: String,
+            object_bytes: usize,
+            object_sha256: String,
+            exported_symbols: Vec<String>,
+            target_triple: String,
+            compile_us: f64,
+        }
+        let human = format!(
+            "Built native object {file} -> {obj_path} ({} bytes, target={}, symbols={:?}, {:.1} us)",
+            emitted.bytes.len(),
+            emitted.target_triple,
+            emitted.exported_symbols,
+            emitted.compile_us
+        );
+        emit_ok(
+            "build",
+            json_mode,
+            ObjBuildOut {
+                source: file.to_string(),
+                object_output: obj_path.to_string(),
+                object_bytes: emitted.bytes.len(),
+                object_sha256: obj_sha256,
+                exported_symbols: emitted.exported_symbols,
+                target_triple: emitted.target_triple,
+                compile_us: emitted.compile_us,
+            },
+            &human,
+        );
+        return 0;
+    }
 
     let app_mode = args.iter().any(|a| a == "--app");
     let rust_code = if app_mode {

@@ -17,6 +17,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_object::{ObjectBuilder, ObjectModule};
 use nex_mir::MirProgram;
 use nex_sema::{FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId};
 use nex_syntax::{BinaryOp, UnaryOp};
@@ -165,47 +166,34 @@ fn is_numeric_fn(f: &HirFn) -> bool {
         && matches!(f.return_type, TypeId::I64 | TypeId::F64 | TypeId::Bool)
 }
 
-fn compile_target_fn(
-    mir: &MirProgram,
-    fn_name: &str,
-    expected_params: &[TypeId],
-    expected_ret: TypeId,
-) -> Result<(JITModule, *const u8, f64), CraneliftError> {
-    let t0 = Instant::now();
-    let target_hir = mir
-        .hir
-        .functions
-        .iter()
-        .find(|f| f.name == fn_name)
-        .ok_or_else(|| {
-            CraneliftError::UnsupportedFeature(format!("función '{fn_name}' no encontrada"))
-        })?;
-
-    let actual_params: Vec<TypeId> = target_hir.params.iter().map(|(_, t)| *t).collect();
-    if actual_params != expected_params || target_hir.return_type != expected_ret {
-        return Err(CraneliftError::UnsupportedFeature(format!(
-            "firma de '{}' ({:?} -> {:?}) no coincide con ({:?} -> {:?})",
-            fn_name, actual_params, target_hir.return_type, expected_params, expected_ret
-        )));
-    }
-
+fn build_host_isa() -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CraneliftError>
+{
     let mut flag_builder = settings::builder();
     flag_builder
         .set("opt_level", "speed")
         .map_err(|e| CraneliftError::Backend(e.to_string()))?;
     let isa_builder =
         cranelift_native::builder().map_err(|e| CraneliftError::Backend(e.to_string()))?;
-    let isa = isa_builder
+    isa_builder
         .finish(settings::Flags::new(flag_builder))
-        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        .map_err(|e| CraneliftError::Backend(e.to_string()))
+}
 
-    let jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    let mut module = JITModule::new(jit_builder);
+type DeclaredFns = HashMap<FnId, (FuncId, TypeId)>;
+
+fn declare_and_define_numeric_module<M: Module>(
+    module: &mut M,
+    mir: &MirProgram,
+    export_all: bool,
+    export_target: Option<FnId>,
+) -> Result<(DeclaredFns, Vec<String>), CraneliftError> {
     let ptr_type = module.target_config().pointer_type();
 
     // 1. Declare all numeric functions in the program so calls & recursion work seamlessly.
     let mut declared: HashMap<FnId, (FuncId, TypeId)> = HashMap::new();
     let mut numeric_fns: Vec<&HirFn> = Vec::new();
+    let mut exported_symbols: Vec<String> = Vec::new();
+
     for f in &mir.hir.functions {
         if !is_numeric_fn(f) {
             continue;
@@ -217,19 +205,28 @@ fn compile_target_fn(
         sig.params.push(AbiParam::new(ptr_type));
         sig.returns.push(AbiParam::new(types::I64));
 
-        let linkage = if f.id == target_hir.id {
+        let is_export = export_all || export_target == Some(f.id);
+        let linkage = if is_export {
             Linkage::Export
         } else {
             Linkage::Local
         };
+        let sym_name = if export_all {
+            format!("nex_{}", f.name)
+        } else {
+            format!("nex_clif_{}", f.id.0)
+        };
         let fid = module
-            .declare_function(&format!("nex_clif_{}", f.id.0), linkage, &sig)
+            .declare_function(&sym_name, linkage, &sig)
             .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        if is_export {
+            exported_symbols.push(sym_name);
+        }
         declared.insert(f.id, (fid, f.return_type));
         numeric_fns.push(f);
     }
 
-    // 2. Define every numeric function in the JITModule.
+    // 2. Define every numeric function in the module.
     let mut ctx = module.make_context();
     for f in numeric_fns {
         let (fid, ret_ty) = declared[&f.id];
@@ -319,6 +316,85 @@ fn compile_target_fn(
         module.clear_context(&mut ctx);
     }
 
+    Ok((declared, exported_symbols))
+}
+
+/// Native AOT relocatable object file (COFF `.obj` on Windows, ELF `.o` on Linux, Mach-O `.o` on macOS)
+/// emitted directly by `nex-cranelift` without invoking `rustc`.
+#[derive(Debug, Clone)]
+pub struct EmittedObject {
+    pub bytes: Vec<u8>,
+    pub exported_symbols: Vec<String>,
+    pub target_triple: String,
+    pub compile_us: f64,
+}
+
+/// Compiles all numeric functions in `mir` directly to a native host object file (`.obj`/`.o`).
+pub fn emit_object_bytes(
+    mir: &MirProgram,
+    module_name: &str,
+) -> Result<EmittedObject, CraneliftError> {
+    let t0 = Instant::now();
+    let isa = build_host_isa()?;
+    let target_triple = isa.triple().to_string();
+
+    let obj_builder =
+        ObjectBuilder::new(isa, module_name, cranelift_module::default_libcall_names())
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    let mut module = ObjectModule::new(obj_builder);
+
+    let (_, exported_symbols) = declare_and_define_numeric_module(&mut module, mir, true, None)?;
+    if exported_symbols.is_empty() {
+        return Err(CraneliftError::UnsupportedFeature(
+            "el programa no contiene funciones numéricas (i64/f64/bool) exportables a objeto nativo"
+                .to_string(),
+        ));
+    }
+
+    let product = module.finish();
+    let bytes = product
+        .emit()
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    let compile_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+
+    Ok(EmittedObject {
+        bytes,
+        exported_symbols,
+        target_triple,
+        compile_us,
+    })
+}
+
+fn compile_target_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+    expected_params: &[TypeId],
+    expected_ret: TypeId,
+) -> Result<(JITModule, *const u8, f64), CraneliftError> {
+    let t0 = Instant::now();
+    let target_hir = mir
+        .hir
+        .functions
+        .iter()
+        .find(|f| f.name == fn_name)
+        .ok_or_else(|| {
+            CraneliftError::UnsupportedFeature(format!("función '{fn_name}' no encontrada"))
+        })?;
+
+    let actual_params: Vec<TypeId> = target_hir.params.iter().map(|(_, t)| *t).collect();
+    if actual_params != expected_params || target_hir.return_type != expected_ret {
+        return Err(CraneliftError::UnsupportedFeature(format!(
+            "firma de '{}' ({:?} -> {:?}) no coincide con ({:?} -> {:?})",
+            fn_name, actual_params, target_hir.return_type, expected_params, expected_ret
+        )));
+    }
+
+    let isa = build_host_isa()?;
+    let jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    let mut module = JITModule::new(jit_builder);
+
+    let (declared, _) =
+        declare_and_define_numeric_module(&mut module, mir, false, Some(target_hir.id))?;
     module
         .finalize_definitions()
         .map_err(|e| CraneliftError::Backend(e.to_string()))?;
@@ -802,5 +878,35 @@ print(poly(0.0));
             poly_native.call(0.0).expect("poly(0)").to_bits(),
             0.625_f64.to_bits()
         );
+    }
+
+    #[test]
+    fn emits_valid_native_aot_object_file_without_rustc() {
+        let src = r#"
+fn add_pair(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+fn scale_f64(x: f64) -> f64 {
+    return x * 2.5 + 1.0;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let obj = emit_object_bytes(&mir, "nexary_math_aot").expect("emit native object");
+        assert!(
+            obj.bytes.len() > 64,
+            "object file must contain machine code"
+        );
+        assert_eq!(obj.exported_symbols, vec!["nex_add_pair", "nex_scale_f64"]);
+        assert!(!obj.target_triple.is_empty());
+
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        assert_eq!(
+            &obj.bytes[0..2],
+            &[0x64, 0x86],
+            "expected x86_64 COFF magic"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(&obj.bytes[0..4], b"\x7FELF", "expected ELF object magic");
     }
 }
