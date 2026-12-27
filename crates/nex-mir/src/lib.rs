@@ -467,7 +467,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::Split
                     | BuiltinOp::Join
                     | BuiltinOp::Replace
-                    | BuiltinOp::Append => UseMode::BorrowRead,
+                    | BuiltinOp::Append
+                    | BuiltinOp::InputValue
+                    | BuiltinOp::ClearInput => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
                 for a in args {
@@ -630,6 +632,7 @@ pub fn evaluate_with_host(
     store: &mut dyn KvStore,
     net: &dyn NetClient,
 ) -> Result<Vec<String>, Diagnostic> {
+    let mut inputs = HashMap::new();
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
@@ -637,6 +640,7 @@ pub fn evaluate_with_host(
         max_steps: 100_000,
         store,
         net,
+        inputs: &mut inputs,
     };
     let mut env = HashMap::new();
     let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
@@ -660,6 +664,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
         let t0 = std::time::Instant::now();
         let mut store = MemoryKvStore::default();
         let net = OfflineNetClient;
+        let mut inputs = HashMap::new();
         let mut rt = Runtime {
             hir: &mir.hir,
             output: Vec::new(),
@@ -667,6 +672,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             max_steps: 100_000,
             store: &mut store,
             net: &net,
+            inputs: &mut inputs,
         };
         let mut env = HashMap::new();
         let res = rt.exec_stmts(&t.body, &mut env);
@@ -696,6 +702,7 @@ pub fn eval_pure_view(
 ) -> Result<Vec<RenderedViewItem>, Diagnostic> {
     let mut store = MemoryKvStore::default();
     let net = OfflineNetClient;
+    let mut inputs = HashMap::new();
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
@@ -703,6 +710,7 @@ pub fn eval_pure_view(
         max_steps: 50_000,
         store: &mut store,
         net: &net,
+        inputs: &mut inputs,
     };
     let mut env = HashMap::new();
     let mut out = Vec::new();
@@ -798,6 +806,7 @@ fn eval_view_items_into(
 pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
     let mut store = MemoryKvStore::default();
     let net = OfflineNetClient;
+    let mut inputs = HashMap::new();
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
@@ -805,6 +814,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         max_steps: 10_000,
         store: &mut store,
         net: &net,
+        inputs: &mut inputs,
     };
     let mut env = HashMap::new();
     Ok(rt.eval_expr(expr, &mut env)?.format_output())
@@ -834,6 +844,7 @@ pub struct AppRuntime {
     env: HashMap<SymbolId, Value>,
     store: Box<dyn KvStore>,
     net: Box<dyn NetClient>,
+    inputs: HashMap<String, String>,
 }
 
 impl AppRuntime {
@@ -864,6 +875,7 @@ impl AppRuntime {
             Diagnostic::error("NX300", Span::zero(), "bloque 'app' no encontrado")
         })?;
         let mut env = HashMap::new();
+        let mut inputs = HashMap::new();
         {
             let mut rt = Runtime {
                 hir: &mir.hir,
@@ -872,6 +884,7 @@ impl AppRuntime {
                 max_steps: 50_000,
                 store: store.as_mut(),
                 net: net.as_ref(),
+                inputs: &mut inputs,
             };
             for st in &app.states {
                 let val = rt.eval_expr(&st.init, &mut env)?;
@@ -884,11 +897,20 @@ impl AppRuntime {
             env,
             store,
             net,
+            inputs,
         })
     }
 
     pub fn app_name(&self) -> &str {
         &self.mir.hir.apps[self.app_index].name
+    }
+
+    pub fn set_input(&mut self, input_id: &str, value: String) {
+        self.inputs.insert(input_id.to_string(), value);
+    }
+
+    pub fn inputs(&self) -> &HashMap<String, String> {
+        &self.inputs
     }
 
     /// Executes the `.nex` `on "<action_id>"` handler, updating reactive state deterministically.
@@ -904,6 +926,7 @@ impl AppRuntime {
             max_steps: 50_000,
             store: self.store.as_mut(),
             net: self.net.as_ref(),
+            inputs: &mut self.inputs,
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
         Ok(true)
@@ -915,6 +938,7 @@ impl AppRuntime {
         // Pure views cannot call db_put/db_get/http_status (enforced by sema FR-03)
         let mut dummy_store = MemoryKvStore::default();
         let dummy_net = OfflineNetClient;
+        let mut view_inputs = self.inputs.clone();
         let mut rt = Runtime {
             hir: &self.mir.hir,
             output: Vec::new(),
@@ -922,6 +946,7 @@ impl AppRuntime {
             max_steps: 50_000,
             store: &mut dummy_store,
             net: &dummy_net,
+            inputs: &mut view_inputs,
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
@@ -937,6 +962,7 @@ struct Runtime<'a> {
     max_steps: usize,
     store: &'a mut dyn KvStore,
     net: &'a dyn NetClient,
+    inputs: &'a mut HashMap<String, String>,
 }
 
 enum ExecFlow {
@@ -1515,6 +1541,29 @@ impl<'a> Runtime<'a> {
                         }
                         _ => Err(Diagnostic::error("NX300", expr.span, "append inválido")),
                     }
+                }
+                BuiltinOp::InputValue => {
+                    let Value::String(id) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "input_value espera String",
+                        ));
+                    };
+                    Ok(Value::String(
+                        self.inputs.get(&id).cloned().unwrap_or_default(),
+                    ))
+                }
+                BuiltinOp::ClearInput => {
+                    let Value::String(id) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "clear_input espera String",
+                        ));
+                    };
+                    self.inputs.remove(&id);
+                    Ok(Value::Unit)
                 }
             },
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {

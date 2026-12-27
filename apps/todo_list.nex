@@ -1,16 +1,23 @@
-// Dynamic To-Do & Tags app in 100% .nex using append, split, join, replace, for..in, and Flexbox row
+// Dynamic To-Do & Tags app in 100% .nex using input_value, clear_input, append, split, join, replace, for..in, and Flexbox row
 app TodoBoard {
     state next_id: i64 = 3;
     state tasks: List<String> = ["Auditar TCB", "Publicar SBOM"];
 
     on "add" {
-        tasks = append(tasks, "Tarea #" + to_string(next_id));
-        next_id += 1;
+        let custom = trim(input_value("draft"));
+        if len(custom) > 0 {
+            tasks = append(tasks, custom);
+            clear_input("draft");
+        } else {
+            tasks = append(tasks, "Tarea #" + to_string(next_id));
+            next_id += 1;
+        }
     }
 
     on "reset" {
         next_id = 3;
         tasks = ["Auditar TCB", "Publicar SBOM"];
+        clear_input("draft");
     }
 
     view {
@@ -19,6 +26,7 @@ app TodoBoard {
         for t in tasks {
             text("- " + t);
         }
+        input("Nueva tarea", "Escribe y pulsa Agregar...", "draft");
         row {
             button("Agregar Tarea", "add");
             button("Restablecer", "reset");

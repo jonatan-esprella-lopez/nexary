@@ -259,6 +259,27 @@ mod tests {
             .expect("reset button");
         assert!((add_btn.rect.y - reset_btn.rect.y).abs() < 1.0);
         assert!(reset_btn.rect.x > add_btn.rect.x);
+
+        // Type custom UTF-8 text into `draft` via IME, submit via `add`, verify task added & draft cleared!
+        let mut focused_draft = false;
+        for _ in 0..8 {
+            if session.focus_next().as_deref() == Some("draft") {
+                focused_draft = true;
+                break;
+            }
+        }
+        assert!(focused_draft, "expected Tab focus to reach 'draft' input");
+        assert!(session.type_text("  Desplegar v0.2  "));
+        session.app.on_action("add");
+        session.render_frame();
+        let after_custom = semantic_labels(&session);
+        assert!(after_custom.iter().any(|l| l == "NEXARY TodoBoard (4)"));
+        assert!(after_custom.iter().any(|l| l == "- Desplegar v0.2"));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.key == "draft" && n.value.as_deref() == Some("")));
     }
 
     #[test]

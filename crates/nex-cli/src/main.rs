@@ -1875,6 +1875,7 @@ impl CanvasApp for NexPreviewApp {
     fn on_action(&mut self, action_id: &str) {
         if let Some(rt) = &mut self.runtime {
             let _ = rt.dispatch(action_id);
+            self.inputs = rt.inputs().clone();
         }
         self.action_log.push(action_id.to_string());
     }
@@ -1885,6 +1886,9 @@ impl CanvasApp for NexPreviewApp {
             entry.pop();
         } else {
             entry.push_str(text);
+        }
+        if let Some(rt) = &mut self.runtime {
+            rt.set_input(input_id, entry.clone());
         }
     }
 

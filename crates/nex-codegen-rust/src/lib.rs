@@ -313,7 +313,12 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
     out.push_str("    }\n\n");
 
     out.push_str("    fn on_text_input(&mut self, input_id: &str, text: &str) {\n");
-    out.push_str("        self.inputs.insert(input_id.to_string(), text.to_string());\n");
+    out.push_str("        let entry = self.inputs.entry(input_id.to_string()).or_default();\n");
+    out.push_str("        if text == \"\\x08\" {\n");
+    out.push_str("            entry.pop();\n");
+    out.push_str("        } else {\n");
+    out.push_str("            entry.push_str(text);\n");
+    out.push_str("        }\n");
     out.push_str("    }\n\n");
 
     out.push_str("    fn on_scroll(&mut self, _delta_y: f32) {}\n");
@@ -898,6 +903,14 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         let elem = emit_expr(&args[1], false, ctx);
                         format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
                     }
+                }
+                BuiltinOp::InputValue => {
+                    let id = emit_expr(&args[0], true, ctx);
+                    format!("self.inputs.get(({id}).as_str()).cloned().unwrap_or_default()")
+                }
+                BuiltinOp::ClearInput => {
+                    let id = emit_expr(&args[0], true, ctx);
+                    format!("{{ self.inputs.remove(({id}).as_str()); }}")
                 }
             }
         }

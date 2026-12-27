@@ -409,6 +409,8 @@ pub enum BuiltinOp {
     Join,
     Replace,
     Append,
+    InputValue,
+    ClearInput,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,6 +541,8 @@ pub fn analyze_with_policy(
         fn_sigs: HashMap::new(),
         scopes: vec![HashMap::new()],
         loop_depth: 0,
+        in_app_handler: false,
+        in_app_view: false,
         policy,
         inferred_effects: EffectSet::default(),
     };
@@ -847,6 +851,8 @@ struct SemaCtx<'a> {
     fn_sigs: HashMap<String, FnSig>,
     scopes: Vec<HashMap<String, SymbolId>>,
     loop_depth: usize,
+    in_app_handler: bool,
+    in_app_view: bool,
     policy: &'a CompilePolicy,
     inferred_effects: EffectSet,
 }
@@ -983,16 +989,34 @@ impl<'a> SemaCtx<'a> {
         }
 
         let mut handlers = Vec::with_capacity(a.handlers.len());
+        self.in_app_handler = true;
         for h in &a.handlers {
-            let body = self.analyze_block(&h.body, None)?;
+            let body = match self.analyze_block(&h.body, None) {
+                Ok(b) => b,
+                Err(d) => {
+                    self.in_app_handler = false;
+                    self.pop_scope();
+                    return Err(d);
+                }
+            };
             handlers.push(HirAppHandler {
                 action_id: h.action_id.clone(),
                 body,
                 span: h.span,
             });
         }
+        self.in_app_handler = false;
 
-        let view_items = self.analyze_view_items(&a.view_items)?;
+        self.in_app_view = true;
+        let view_res = self.analyze_view_items(&a.view_items);
+        self.in_app_view = false;
+        let view_items = match view_res {
+            Ok(v) => v,
+            Err(d) => {
+                self.pop_scope();
+                return Err(d);
+            }
+        };
         self.pop_scope();
 
         Ok(HirApp {
@@ -2627,6 +2651,75 @@ impl<'a> SemaCtx<'a> {
                         args: vec![list, elem],
                     },
                     out_ty,
+                ))
+            }
+            "input_value" => {
+                if !self.in_app_handler && !self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "input_value solo puede usarse dentro de un bloque 'app'",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "input_value espera 1 argumento String (input_id)",
+                    ));
+                }
+                let id = self.analyze_expr(&args[0])?;
+                if id.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "input_value requiere identificador String",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::InputValue,
+                        args: vec![id],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "clear_input" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "clear_input no está permitido dentro de 'view' (FR-03: render determinista puro)",
+                    ));
+                }
+                if !self.in_app_handler {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "clear_input solo puede usarse dentro de un manejador 'on' en un bloque 'app'",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "clear_input espera 1 argumento String (input_id)",
+                    ));
+                }
+                let id = self.analyze_expr(&args[0])?;
+                if id.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "clear_input requiere identificador String",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ClearInput,
+                        args: vec![id],
+                    },
+                    TypeId::Unit,
                 ))
             }
             _ => Err(Diagnostic::error(
