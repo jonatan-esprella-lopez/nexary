@@ -24,17 +24,18 @@ use nex_mir::{
 };
 use nex_platform::TargetOs;
 use nex_query::{check_file_dag_incremental, run_e10_scaling, BuildStats, E10ScalingReport};
-use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64};
+use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64, run_signed_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
-    build_sbom, sha256_hex, sign_bundle, verify_bundle_signature, AppManifest, BundleSignature,
-    CapabilityBroker, NetworkGrant, ProvenanceAttestation, SbomComponent,
+    build_sbom, sha256_hex, sign_bundle, sign_plugin, verify_bundle_signature, AppManifest,
+    BundleSignature, CapabilityBroker, NetworkGrant, PluginSignature, ProvenanceAttestation,
+    SbomComponent,
 };
 use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
-use nex_wasm::emit_wasm_bytes;
+use nex_wasm::{emit_wasm_bytes, emit_wit_interface};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
@@ -104,7 +105,7 @@ fn print_help() {
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
-           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
@@ -116,7 +117,7 @@ fn print_help() {
            nexary package <app_dir> [--out dist] [--target windows] [--sign-key key] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--watch] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
-           nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--json]\n\
+           nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--sig sig.json --sign-key key | --write-sig sig.json --sign-key key] [--json]\n\
            nexary repl [-e <code...>] [--json]\n\
            nexary experiments [--json]\n"
     );
@@ -144,6 +145,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--output"
                 | "--emit-obj"
                 | "--emit-wasm"
+                | "--emit-wit"
                 | "--db"
                 | "--id"
                 | "--fn"
@@ -155,6 +157,8 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--contracts"
                 | "--reproducible"
                 | "--sign-key"
+                | "--sig"
+                | "--write-sig"
                 | "--verify-bundle"
                 | "--out"
         ) {
@@ -529,51 +533,127 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
         }
     };
 
-    // Direct W3C WebAssembly 1.0 binary emission (zero rustc dependency, #![forbid(unsafe_code)])
-    if let Some(wasm_path) = flag_value(args, "--emit-wasm") {
-        let emitted = match emit_wasm_bytes(&mir) {
-            Ok(e) => e,
-            Err(e) => {
-                emit_err("build", json_mode, vec![], e.to_string());
-                return 1;
+    // Direct W3C WebAssembly 1.0 binary and/or WASI 0.2 Component Model WIT emission
+    let emit_wasm_arg = flag_value(args, "--emit-wasm");
+    let emit_wit_arg = flag_value(args, "--emit-wit");
+    if emit_wasm_arg.is_some() || emit_wit_arg.is_some() {
+        let mod_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexary_module");
+
+        let mut wasm_output: Option<String> = None;
+        let mut wasm_bytes: Option<usize> = None;
+        let mut wasm_sha256: Option<String> = None;
+        let mut exported_functions: Vec<String> = Vec::new();
+        let mut compile_us: f64 = 0.0;
+
+        if let Some(wasm_path) = emit_wasm_arg {
+            let emitted = match emit_wasm_bytes(&mir) {
+                Ok(e) => e,
+                Err(e) => {
+                    emit_err("build", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            if let Some(parent) = Path::new(wasm_path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                let _ = fs::create_dir_all(parent);
             }
-        };
-        if let Some(parent) = Path::new(wasm_path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            let _ = fs::create_dir_all(parent);
+            if let Err(e) = fs::write(wasm_path, &emitted.bytes) {
+                emit_err("build", json_mode, vec![], e.to_string());
+                return 2;
+            }
+            wasm_output = Some(wasm_path.to_string());
+            wasm_bytes = Some(emitted.bytes.len());
+            wasm_sha256 = Some(sha256_hex(&emitted.bytes));
+            exported_functions = emitted.exported_functions;
+            compile_us = emitted.compile_us;
         }
-        if let Err(e) = fs::write(wasm_path, &emitted.bytes) {
-            emit_err("build", json_mode, vec![], e.to_string());
-            return 2;
+
+        let mut wit_output: Option<String> = None;
+        let mut wit_package: Option<String> = None;
+        let mut wit_sha256: Option<String> = None;
+        let mut wit_types: Vec<String> = Vec::new();
+
+        if let Some(wit_path) = emit_wit_arg {
+            let emitted_wit = match emit_wit_interface(&mir, mod_name, "api") {
+                Ok(w) => w,
+                Err(e) => {
+                    emit_err("build", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            if let Some(parent) = Path::new(wit_path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::write(wit_path, &emitted_wit.wit) {
+                emit_err("build", json_mode, vec![], e.to_string());
+                return 2;
+            }
+            wit_output = Some(wit_path.to_string());
+            wit_package = Some(emitted_wit.package);
+            wit_sha256 = Some(sha256_hex(emitted_wit.wit.as_bytes()));
+            wit_types = emitted_wit.exported_types;
+            if exported_functions.is_empty() {
+                exported_functions = emitted_wit.exported_functions;
+            }
         }
-        let wasm_sha256 = sha256_hex(&emitted.bytes);
+
         #[derive(Serialize)]
-        struct WasmBuildOut {
+        struct WasmWitBuildOut {
             source: String,
-            wasm_output: String,
-            wasm_bytes: usize,
-            wasm_sha256: String,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wasm_output: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wasm_bytes: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wasm_sha256: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wit_output: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wit_package: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            wit_sha256: Option<String>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            wit_types: Vec<String>,
             exported_functions: Vec<String>,
             compile_us: f64,
         }
-        let human = format!(
-            "Built W3C WebAssembly {file} -> {wasm_path} ({} bytes, exports={:?}, {:.1} us)",
-            emitted.bytes.len(),
-            emitted.exported_functions,
-            emitted.compile_us
-        );
+        let human = match (&wasm_output, &wit_output) {
+            (Some(wp), Some(wtp)) => format!(
+                "Built W3C Wasm ({wp}, {} bytes) + WASI 0.2 WIT ({wtp}) exports={exported_functions:?}",
+                wasm_bytes.unwrap_or(0)
+            ),
+            (Some(wp), None) => format!(
+                "Built W3C WebAssembly {file} -> {wp} ({} bytes, exports={exported_functions:?}, {compile_us:.1} us)",
+                wasm_bytes.unwrap_or(0)
+            ),
+            (None, Some(wtp)) => format!(
+                "Emitted WASI 0.2 WIT {file} -> {wtp} (package={}, types={wit_types:?}, exports={exported_functions:?})",
+                wit_package.as_deref().unwrap_or("")
+            ),
+            (None, None) => unreachable!(),
+        };
         emit_ok(
             "build",
             json_mode,
-            WasmBuildOut {
+            WasmWitBuildOut {
                 source: file.to_string(),
-                wasm_output: wasm_path.to_string(),
-                wasm_bytes: emitted.bytes.len(),
+                wasm_output,
+                wasm_bytes,
                 wasm_sha256,
-                exported_functions: emitted.exported_functions,
-                compile_us: emitted.compile_us,
+                wit_output,
+                wit_package,
+                wit_sha256,
+                wit_types,
+                exported_functions,
+                compile_us,
             },
             &human,
         );
@@ -2682,7 +2762,86 @@ fn cmd_plugin(args: &[String], json_mode: bool) -> u8 {
         }
     };
 
-    match run_sandboxed_i64(&manifest, plugin_id, &wasm_bytes, export_fn, arg_val) {
+    if let Some(write_sig_path) = flag_value(args, "--write-sig") {
+        let Some(key) = flag_value(args, "--sign-key") else {
+            emit_err(
+                "plugin",
+                json_mode,
+                vec![],
+                "--write-sig requiere --sign-key <clave>".to_string(),
+            );
+            return 1;
+        };
+        let sig = sign_plugin(key.as_bytes(), plugin_id, &wasm_bytes);
+        let sig_json = match serde_json::to_string_pretty(&sig) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_err("plugin", json_mode, vec![], e.to_string());
+                return 2;
+            }
+        };
+        if let Err(e) = fs::write(write_sig_path, sig_json) {
+            emit_err("plugin", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        emit_ok(
+            "plugin",
+            json_mode,
+            sig,
+            &format!("Firma HMAC-SHA256 escrita para plugin '{plugin_id}' -> {write_sig_path}"),
+        );
+        return 0;
+    }
+
+    let (run_res, signature_verified) = if let Some(sig_path) = flag_value(args, "--sig") {
+        let Some(key) = flag_value(args, "--sign-key") else {
+            emit_err(
+                "plugin",
+                json_mode,
+                vec![],
+                "--sig requiere --sign-key <clave>".to_string(),
+            );
+            return 1;
+        };
+        let raw_sig = match fs::read_to_string(sig_path) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_err("plugin", json_mode, vec![], e.to_string());
+                return 1;
+            }
+        };
+        let sig: PluginSignature = match serde_json::from_str(&raw_sig) {
+            Ok(s) => s,
+            Err(e) => {
+                emit_err(
+                    "plugin",
+                    json_mode,
+                    vec![],
+                    format!("firma de plugin JSON inválida: {e}"),
+                );
+                return 1;
+            }
+        };
+        (
+            run_signed_sandboxed_i64(
+                &manifest,
+                plugin_id,
+                &wasm_bytes,
+                export_fn,
+                arg_val,
+                &sig,
+                key.as_bytes(),
+            ),
+            true,
+        )
+    } else {
+        (
+            run_sandboxed_i64(&manifest, plugin_id, &wasm_bytes, export_fn, arg_val),
+            false,
+        )
+    };
+
+    match run_res {
         Ok(out) => {
             #[derive(Serialize)]
             struct PluginRunOut {
@@ -2693,10 +2852,11 @@ fn cmd_plugin(args: &[String], json_mode: bool) -> u8 {
                 fuel_consumed: u64,
                 host_logs: Vec<i64>,
                 sha256: String,
+                signature_verified: bool,
             }
             let sha = sha256_hex(&wasm_bytes);
             let human = format!(
-                "Plugin '{plugin_id}'::{export_fn}({arg_val}) = {} (fuel={}, logs={:?})",
+                "Plugin '{plugin_id}'::{export_fn}({arg_val}) = {} (fuel={}, sig_verified={signature_verified}, logs={:?})",
                 out.return_value, out.fuel_consumed, out.host_logs
             );
             emit_ok(
@@ -2710,6 +2870,7 @@ fn cmd_plugin(args: &[String], json_mode: bool) -> u8 {
                     fuel_consumed: out.fuel_consumed,
                     host_logs: out.host_logs,
                     sha256: sha,
+                    signature_verified,
                 },
                 &human,
             );

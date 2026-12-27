@@ -11,10 +11,11 @@
 
 use nex_mir::MirProgram;
 use nex_sema::{
-    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId,
+    BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, StructId, SymbolId,
+    TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Instant;
 
@@ -47,6 +48,273 @@ pub struct EmittedWasm {
     pub bytes: Vec<u8>,
     pub exported_functions: Vec<String>,
     pub compile_us: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EmittedWit {
+    pub wit: String,
+    pub package: String,
+    pub interface: String,
+    pub exported_functions: Vec<String>,
+    pub exported_types: Vec<String>,
+}
+
+fn is_wit_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "use"
+            | "type"
+            | "func"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "s8"
+            | "s16"
+            | "s32"
+            | "s64"
+            | "f32"
+            | "f64"
+            | "char"
+            | "record"
+            | "flags"
+            | "variant"
+            | "enum"
+            | "option"
+            | "result"
+            | "list"
+            | "tuple"
+            | "string"
+            | "bool"
+            | "own"
+            | "borrow"
+            | "resource"
+            | "static"
+            | "interface"
+            | "world"
+            | "package"
+            | "import"
+            | "export"
+            | "include"
+            | "with"
+            | "as"
+            | "from"
+    )
+}
+
+fn to_wit_ident(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = true;
+    let mut prev_lower_or_digit = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_lower_or_digit && !prev_sep {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        } else if !prev_sep {
+            out.push('-');
+            prev_sep = true;
+            prev_lower_or_digit = false;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() || out.as_bytes()[0].is_ascii_digit() {
+        out.insert_str(0, "n-");
+    }
+    if is_wit_keyword(&out) {
+        format!("%{out}")
+    } else {
+        out
+    }
+}
+
+fn wit_type_name(
+    ty: TypeId,
+    struct_names: &HashMap<StructId, String>,
+    enum_names: &HashMap<EnumId, String>,
+) -> Result<String, WasmError> {
+    match ty {
+        TypeId::I64 => Ok("s64".to_string()),
+        TypeId::F64 => Ok("f64".to_string()),
+        TypeId::Bool => Ok("bool".to_string()),
+        TypeId::String => Ok("string".to_string()),
+        TypeId::Bytes => Ok("list<u8>".to_string()),
+        TypeId::OptionI64 => Ok("option<s64>".to_string()),
+        TypeId::OptionF64 => Ok("option<f64>".to_string()),
+        TypeId::OptionString => Ok("option<string>".to_string()),
+        TypeId::ResultI64 => Ok("result<s64, string>".to_string()),
+        TypeId::ResultString => Ok("result<string, string>".to_string()),
+        TypeId::ListI64 => Ok("list<s64>".to_string()),
+        TypeId::ListF64 => Ok("list<f64>".to_string()),
+        TypeId::ListString => Ok("list<string>".to_string()),
+        TypeId::MapStringI64 => Ok("list<tuple<string, s64>>".to_string()),
+        TypeId::MapStringString => Ok("list<tuple<string, string>>".to_string()),
+        TypeId::Struct(sid) => struct_names.get(&sid).cloned().ok_or_else(|| {
+            WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
+        }),
+        TypeId::Enum(eid) => enum_names
+            .get(&eid)
+            .cloned()
+            .ok_or_else(|| WasmError::Unsupported(format!("enum {:?} no registrado en WIT", eid))),
+        other => Err(WasmError::Unsupported(format!(
+            "tipo '{}' no exportable en interfaz WASI 0.2 WIT",
+            other.display_name()
+        ))),
+    }
+}
+
+/// Emits a deterministic WASI 0.2 Component Model (`.wit`) interface describing all
+/// records, enums/variants, exported functions, declared capabilities, and contracts in `mir`.
+pub fn emit_wit_interface(
+    mir: &MirProgram,
+    package_name: &str,
+    interface_name: &str,
+) -> Result<EmittedWit, WasmError> {
+    if mir.hir.functions.is_empty() && mir.hir.structs.is_empty() && mir.hir.enums.is_empty() {
+        return Err(WasmError::NoExportableFunctions);
+    }
+
+    let pkg = to_wit_ident(package_name)
+        .trim_start_matches('%')
+        .to_string();
+    let iface = to_wit_ident(interface_name)
+        .trim_start_matches('%')
+        .to_string();
+
+    let mut used_type_names: HashSet<String> = HashSet::new();
+    let mut struct_names: HashMap<StructId, String> = HashMap::new();
+    let mut enum_names: HashMap<EnumId, String> = HashMap::new();
+    let mut exported_types = Vec::new();
+
+    for st in &mir.hir.structs {
+        let mut candidate = to_wit_ident(&st.name);
+        if !used_type_names.insert(candidate.clone()) {
+            candidate = format!("{}-{}", candidate.trim_start_matches('%'), st.id.0);
+            used_type_names.insert(candidate.clone());
+        }
+        struct_names.insert(st.id, candidate.clone());
+        exported_types.push(candidate);
+    }
+    for en in &mir.hir.enums {
+        let mut candidate = to_wit_ident(&en.name);
+        if !used_type_names.insert(candidate.clone()) {
+            candidate = format!("{}-{}", candidate.trim_start_matches('%'), en.id.0);
+            used_type_names.insert(candidate.clone());
+        }
+        enum_names.insert(en.id, candidate.clone());
+        exported_types.push(candidate);
+    }
+
+    let mut wit = String::new();
+    wit.push_str("// Generated by NEXARY Forge (WASI 0.2 Component Model WIT)\n");
+    let caps: Vec<&str> = mir
+        .hir
+        .declared_capabilities
+        .iter()
+        .map(|e| e.as_str())
+        .collect();
+    wit.push_str(&format!("// capabilities: [{}]\n", caps.join(", ")));
+    wit.push_str(&format!("package nexary:{pkg}@0.1.0;\n\n"));
+    wit.push_str(&format!("interface {iface} {{\n"));
+
+    for st in &mir.hir.structs {
+        let sname = &struct_names[&st.id];
+        wit.push_str(&format!("    record {sname} {{\n"));
+        for (fname, fty) in &st.fields {
+            let wt = wit_type_name(*fty, &struct_names, &enum_names)?;
+            wit.push_str(&format!("        {}: {wt},\n", to_wit_ident(fname)));
+        }
+        wit.push_str("    }\n\n");
+    }
+
+    for en in &mir.hir.enums {
+        let ename = &enum_names[&en.id];
+        if en.is_unit_only() {
+            wit.push_str(&format!("    enum {ename} {{\n"));
+            for v in &en.variants {
+                wit.push_str(&format!("        {},\n", to_wit_ident(&v.name)));
+            }
+            wit.push_str("    }\n\n");
+        } else {
+            wit.push_str(&format!("    variant {ename} {{\n"));
+            for v in &en.variants {
+                match v.payload {
+                    Some(pty) => {
+                        let wt = wit_type_name(pty, &struct_names, &enum_names)?;
+                        wit.push_str(&format!("        {}({wt}),\n", to_wit_ident(&v.name)));
+                    }
+                    None => {
+                        wit.push_str(&format!("        {},\n", to_wit_ident(&v.name)));
+                    }
+                }
+            }
+            wit.push_str("    }\n\n");
+        }
+    }
+
+    let mut exported_functions = Vec::new();
+    let mut used_fn_names: HashSet<String> = HashSet::new();
+    for func in &mir.hir.functions {
+        if func.param_inouts.iter().any(|&b| b) {
+            return Err(WasmError::Unsupported(format!(
+                "parámetros 'inout' en '{}' no son exportables en límite WASI 0.2 WIT",
+                func.name
+            )));
+        }
+        let mut fname = to_wit_ident(&func.name);
+        if !used_fn_names.insert(fname.clone()) {
+            fname = format!("{}-{}", fname.trim_start_matches('%'), func.id.0);
+            used_fn_names.insert(fname.clone());
+        }
+        if !func.effects.effects.is_empty() || !func.requires.is_empty() || !func.ensures.is_empty()
+        {
+            let effs: Vec<&str> = func.effects.effects.iter().map(|e| e.as_str()).collect();
+            wit.push_str(&format!(
+                "    /// effects: [{}], requires: {}, ensures: {}\n",
+                effs.join(", "),
+                func.requires.len(),
+                func.ensures.len()
+            ));
+        }
+        let mut params = Vec::with_capacity(func.params.len());
+        for (idx, (sid, pty)) in func.params.iter().enumerate() {
+            let pname = mir
+                .hir
+                .symbols
+                .get(sid.0 as usize)
+                .map(|s| to_wit_ident(&s.name))
+                .unwrap_or_else(|| format!("p{idx}"));
+            let wt = wit_type_name(*pty, &struct_names, &enum_names)?;
+            params.push(format!("{pname}: {wt}"));
+        }
+        let ret_part = if func.return_type == TypeId::Unit {
+            String::new()
+        } else {
+            let wt = wit_type_name(func.return_type, &struct_names, &enum_names)?;
+            format!(" -> {wt}")
+        };
+        wit.push_str(&format!(
+            "    {fname}: func({}){ret_part};\n",
+            params.join(", ")
+        ));
+        exported_functions.push(fname);
+    }
+
+    wit.push_str("}\n\n");
+    wit.push_str(&format!("world {pkg}-world {{\n    export {iface};\n}}\n"));
+
+    Ok(EmittedWit {
+        wit,
+        package: format!("nexary:{pkg}@0.1.0"),
+        interface: iface,
+        exported_functions,
+        exported_types,
+    })
 }
 
 fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
@@ -946,5 +1214,60 @@ fn buggy_post(x: i64) -> i64
             buggy.call(&mut store, 10).is_err(),
             "ensures violation must trap in Wasm"
         );
+    }
+
+    #[test]
+    fn emits_wasi02_wit_with_records_variants_and_contracts() {
+        let src = r#"
+struct MetricPoint {
+    label: String,
+    value: f64,
+}
+
+enum Status {
+    Healthy,
+    Degraded,
+}
+
+enum Maybe<T> {
+    Just(T),
+    Nothing,
+}
+
+fn summarize(pt: MetricPoint, st: Status, extra: Maybe<i64>, raw: Bytes) -> Result<String, String>
+    requires(len(raw) >= 0)
+{
+    match st {
+        Status::Healthy => {
+            match extra {
+                Maybe::Just(v) => { return Ok(pt.label + ":" + to_string(v)); }
+                Maybe::Nothing => { return Ok(pt.label); }
+            }
+        }
+        Status::Degraded => {
+            return Err("degraded");
+        }
+    }
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wit_interface(&mir, "telemetry_pkg", "metrics_api").expect("emit wit");
+        assert_eq!(emitted.package, "nexary:telemetry-pkg@0.1.0");
+        assert!(emitted.wit.contains("package nexary:telemetry-pkg@0.1.0;"));
+        assert!(emitted.wit.contains("interface metrics-api {"));
+        assert!(emitted.wit.contains("record metric-point {"));
+        assert!(emitted.wit.contains("enum status {"));
+        assert!(emitted.wit.contains("variant maybe {"));
+        assert!(emitted.wit.contains("just(s64),"));
+        assert!(emitted
+            .wit
+            .contains("/// effects: [], requires: 1, ensures: 0"));
+        assert!(emitted.wit.contains(
+            "summarize: func(pt: metric-point, st: status, extra: maybe, raw: list<u8>) -> result<string, string>;"
+        ));
+        assert!(emitted
+            .wit
+            .contains("world telemetry-pkg-world {\n    export metrics-api;\n}"));
     }
 }

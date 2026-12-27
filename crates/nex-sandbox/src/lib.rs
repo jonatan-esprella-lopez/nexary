@@ -5,7 +5,9 @@
 //! - Inspección y allowlist estricta de imports (sin acceso ambiental a archivos/red/SO).
 //! - Cuotas deterministas de CPU (`fuel`) y memoria (`ResourceLimiter`).
 
-use nex_shield::{sha256_hex, AllowedPlugin, AppManifest};
+use nex_shield::{
+    sha256_hex, verify_plugin_signature, AllowedPlugin, AppManifest, PluginSignature,
+};
 use std::collections::HashSet;
 use std::fmt;
 use wasmi::{Caller, Config, Engine, Linker, Module, ResourceLimiter, Store};
@@ -17,6 +19,7 @@ const MAX_TABLE_ELEMENTS: usize = 1024;
 pub enum SandboxError {
     PluginDenied(String),
     DigestMismatch { expected: String, actual: String },
+    SignatureInvalid(String),
     PayloadTooLarge(usize),
     ImportDenied(String),
     InvalidModule(String),
@@ -34,6 +37,7 @@ impl fmt::Display for SandboxError {
                     "NX500 SHA-256 inválido: esperado {expected}, real {actual}"
                 )
             }
+            Self::SignatureInvalid(m) => write!(f, "NX500 firma de plugin inválida: {m}"),
             Self::PayloadTooLarge(n) => {
                 write!(f, "NX500 payload Wasm demasiado grande: {n} bytes")
             }
@@ -100,6 +104,22 @@ pub struct SandboxOutput {
     pub return_value: i64,
     pub fuel_consumed: u64,
     pub host_logs: Vec<i64>,
+}
+
+/// Verifies a cryptographic RFC 2104 HMAC-SHA256 `PluginSignature` BEFORE validating
+/// manifest policy, SHA-256, imports, and executing the sandboxed Wasm plugin.
+pub fn run_signed_sandboxed_i64(
+    manifest: &AppManifest,
+    plugin_id: &str,
+    wasm_bytes: &[u8],
+    export_fn: &str,
+    arg: i64,
+    signature: &PluginSignature,
+    sign_key: &[u8],
+) -> Result<SandboxOutput, SandboxError> {
+    verify_plugin_signature(signature, sign_key, plugin_id, wasm_bytes)
+        .map_err(|e| SandboxError::SignatureInvalid(e.to_string()))?;
+    run_sandboxed_i64(manifest, plugin_id, wasm_bytes, export_fn, arg)
 }
 
 /// Validates manifest policy + SHA-256 + imports, then executes exported `fn(i64) -> i64`
@@ -406,5 +426,34 @@ mod tests {
         let out = run_sandboxed_i64(&mm, "membomb", mbytes, "grow", 0).expect("returns -1");
         // WebAssembly spec: failed memory.grow returns -1 instead of allocating memory!
         assert_eq!(out.return_value, -1);
+    }
+
+    #[test]
+    fn signed_plugin_verifies_hmac_and_rejects_wrong_key_or_tamper() {
+        let wat = r#"
+            (module
+              (func (export "triple") (param $x i64) (result i64)
+                (i64.mul (local.get $x) (i64.const 3))
+              )
+            )
+        "#;
+        let bytes = wat.as_bytes();
+        let m = manifest_for_plugin("tripler", bytes, &[], 65536, 10_000);
+        let key = b"nexary-ci-plugin-signing-key";
+        let sig = nex_shield::sign_plugin(key, "tripler", bytes);
+
+        let out = run_signed_sandboxed_i64(&m, "tripler", bytes, "triple", 14, &sig, key)
+            .expect("valid signed plugin");
+        assert_eq!(out.return_value, 42);
+
+        let bad_key_err =
+            run_signed_sandboxed_i64(&m, "tripler", bytes, "triple", 14, &sig, b"wrong-key")
+                .expect_err("wrong key must fail");
+        assert!(matches!(bad_key_err, SandboxError::SignatureInvalid(_)));
+
+        let tamper_err =
+            run_signed_sandboxed_i64(&m, "tripler", b"(module)", "triple", 14, &sig, key)
+                .expect_err("tampered wasm must fail");
+        assert!(matches!(tamper_err, SandboxError::SignatureInvalid(_)));
     }
 }

@@ -463,6 +463,69 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSignature {
+    pub algorithm: String,
+    pub key_id: String,
+    pub plugin_id: String,
+    pub wasm_sha256: String,
+    pub signature_hex: String,
+}
+
+fn plugin_canonical_payload(plugin_id: &str, wasm_sha256: &str) -> String {
+    format!("nexary-plugin-v1\nplugin_id={plugin_id}\nwasm_sha256={wasm_sha256}\n")
+}
+
+/// Signs a Wasm/WAT plugin payload with RFC 2104 HMAC-SHA256 bound to `plugin_id` and SHA-256.
+pub fn sign_plugin(key: &[u8], plugin_id: &str, wasm_bytes: &[u8]) -> PluginSignature {
+    let wasm_sha256 = sha256_hex(wasm_bytes);
+    let payload = plugin_canonical_payload(plugin_id, &wasm_sha256);
+    let signature_hex = hmac_sha256_hex(key, payload.as_bytes());
+    let key_id = format!("hmac-key-{}", &sha256_hex(key)[..12]);
+    PluginSignature {
+        algorithm: "HMAC-SHA256-RFC2104".to_string(),
+        key_id,
+        plugin_id: plugin_id.to_string(),
+        wasm_sha256,
+        signature_hex,
+    }
+}
+
+/// Verifies a `PluginSignature` in constant time against `plugin_id`, `wasm_bytes`, and `key`.
+pub fn verify_plugin_signature(
+    sig: &PluginSignature,
+    key: &[u8],
+    plugin_id: &str,
+    wasm_bytes: &[u8],
+) -> Result<(), ShieldError> {
+    if sig.algorithm != "HMAC-SHA256-RFC2104" {
+        return Err(ShieldError::InvalidManifest(format!(
+            "algoritmo de firma de plugin no soportado: '{}'",
+            sig.algorithm
+        )));
+    }
+    if sig.plugin_id != plugin_id {
+        return Err(ShieldError::PermissionDenied(format!(
+            "plugin_id en firma '{}' no coincide con '{}'",
+            sig.plugin_id, plugin_id
+        )));
+    }
+    let actual_sha = sha256_hex(wasm_bytes);
+    if !constant_time_eq(actual_sha.as_bytes(), sig.wasm_sha256.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 del plugin alterado respecto a la firma".to_string(),
+        ));
+    }
+    let payload = plugin_canonical_payload(plugin_id, &actual_sha);
+    let expected_mac = hmac_sha256_hex(key, payload.as_bytes());
+    if !constant_time_eq(expected_mac.as_bytes(), sig.signature_hex.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "firma HMAC-SHA256 del plugin inválida".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleSignature {
     pub algorithm: String,
