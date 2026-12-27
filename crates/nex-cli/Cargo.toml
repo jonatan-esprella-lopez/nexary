@@ -22,6 +22,7 @@ nex-ui-ir = { workspace = true }
 nex-ui = { workspace = true }
 nex-arena = { workspace = true }
 nex-query = { workspace = true }
+nex-hub = { workspace = true }
 nex-gpu = { workspace = true }
 nex-cranelift = { workspace = true }
 nex-wasm = { workspace = true }

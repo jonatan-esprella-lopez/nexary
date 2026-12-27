@@ -7,6 +7,8 @@ use nex_shield::sha256_hex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SemVer {
@@ -73,6 +75,7 @@ pub enum HubError {
     NotFound(String),
     QuotaExceeded(String),
     TrustViolation(String),
+    Io(String),
 }
 
 impl fmt::Display for HubError {
@@ -84,6 +87,7 @@ impl fmt::Display for HubError {
             Self::NotFound(m) => write!(f, "no encontrado: {m}"),
             Self::QuotaExceeded(m) => write!(f, "cuota de tenant excedida: {m}"),
             Self::TrustViolation(m) => write!(f, "violación de nivel de confianza: {m}"),
+            Self::Io(m) => write!(f, "error de I/O en registro: {m}"),
         }
     }
 }
@@ -165,6 +169,48 @@ impl PackageRegistry {
             .and_then(|v| v.get(&version))
             .is_some_and(|r| r.sha256.eq_ignore_ascii_case(digest))
     }
+
+    /// Returns all published releases ordered deterministically by `(name, version)`.
+    pub fn list_releases(&self) -> Vec<&PackageRelease> {
+        self.packages
+            .values()
+            .flat_map(|versions| versions.values())
+            .collect()
+    }
+
+    /// Loads a persisted JSON registry index from disk (returns empty registry if file does not exist).
+    pub fn load_from_file(path: &Path) -> Result<Self, HubError> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path).map_err(|e| HubError::Io(e.to_string()))?;
+        let snap: RegistrySnapshot =
+            serde_json::from_str(&raw).map_err(|e| HubError::Io(format!("JSON inválido: {e}")))?;
+        let mut reg = Self::default();
+        for rel in snap.releases {
+            reg.publish(rel)?;
+        }
+        Ok(reg)
+    }
+
+    /// Persists the immutable package registry deterministically to JSON on disk.
+    pub fn save_to_file(&self, path: &Path) -> Result<(), HubError> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| HubError::Io(e.to_string()))?;
+        }
+        let snap = RegistrySnapshot {
+            schema_version: 1,
+            releases: self.list_releases().into_iter().cloned().collect(),
+        };
+        let raw = serde_json::to_string_pretty(&snap).map_err(|e| HubError::Io(e.to_string()))?;
+        fs::write(path, raw).map_err(|e| HubError::Io(e.to_string()))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RegistrySnapshot {
+    schema_version: u32,
+    releases: Vec<PackageRelease>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -436,5 +482,42 @@ mod tests {
         assert!(coord
             .read_cache("tenant-b", TrustLevel::TrustedRelease, "windows", &src0)
             .is_none());
+    }
+
+    #[test]
+    fn registry_persists_to_disk_and_enforces_immutability_across_reloads() {
+        let tmp = std::env::temp_dir().join("nexary_hub_persist_test.json");
+        let _ = fs::remove_file(&tmp);
+
+        let mut reg = PackageRegistry::load_from_file(&tmp).expect("empty load");
+        let d = sha256_hex(b"math-0.1.0");
+        reg.publish(PackageRelease {
+            name: "math_cli".to_string(),
+            version: SemVer::new(0, 1, 0),
+            publisher_id: "ci".to_string(),
+            sha256: d.clone(),
+            yanked: false,
+            deps: BTreeMap::new(),
+        })
+        .expect("publish");
+        reg.save_to_file(&tmp).expect("save");
+
+        let mut reloaded = PackageRegistry::load_from_file(&tmp).expect("reload");
+        assert_eq!(reloaded.list_releases().len(), 1);
+        assert!(reloaded.verify_pinned("math_cli", SemVer::new(0, 1, 0), &d));
+        // Duplicate version after reload MUST fail immutability check
+        assert!(matches!(
+            reloaded.publish(PackageRelease {
+                name: "math_cli".to_string(),
+                version: SemVer::new(0, 1, 0),
+                publisher_id: "evil".to_string(),
+                sha256: sha256_hex(b"tampered"),
+                yanked: false,
+                deps: BTreeMap::new(),
+            }),
+            Err(HubError::ImmutableViolation(_))
+        ));
+
+        let _ = fs::remove_file(&tmp);
     }
 }

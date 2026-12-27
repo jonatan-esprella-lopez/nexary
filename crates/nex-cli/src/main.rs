@@ -17,6 +17,7 @@ use nex_cranelift::{
 };
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
+use nex_hub::{PackageRegistry, PackageRelease, SemVer};
 use nex_mir::{
     eval_pure_view, evaluate, evaluate_with_host, lower_and_check, run_unit_tests, AppRuntime,
     KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
@@ -82,6 +83,7 @@ fn main() -> ExitCode {
         "compliance" => cmd_compliance(rest, json_mode),
         "verify" => cmd_verify(rest, json_mode),
         "package" => cmd_package(rest, json_mode),
+        "pkg" => cmd_pkg(rest, json_mode),
         "ui-ir" => cmd_ui_ir(rest, json_mode),
         "preview" => cmd_preview(rest, json_mode),
         "plugin" => cmd_plugin(rest, json_mode),
@@ -118,6 +120,7 @@ fn print_help() {
            nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
            nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--reproducible <file.nex>] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--sign-key key] [--json]\n\
+           nexary pkg <publish|resolve|yank|list> [project_dir | name@ver] --registry reg.json [--publisher id] [--lockfile lock.json] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--watch] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
            nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--sig sig.json --sign-key key | --write-sig sig.json --sign-key key] [--json]\n\
@@ -165,6 +168,9 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--sig"
                 | "--write-sig"
                 | "--verify-bundle"
+                | "--registry"
+                | "--publisher"
+                | "--lockfile"
                 | "--out"
         ) {
             skip_next = true;
@@ -3170,5 +3176,323 @@ fn cmd_compliance(args: &[String], json_mode: bool) -> u8 {
     } else {
         emit_err("compliance", json_mode, vec![], human);
         1
+    }
+}
+
+fn parse_dep_semver(req: &str) -> Result<SemVer, String> {
+    let bare = req.strip_prefix('^').unwrap_or(req);
+    SemVer::parse(bare).map_err(|e| e.to_string())
+}
+
+fn hash_project_sources(proj: &nex_query::NexaryProject) -> Result<String, String> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    fn collect_nex(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                collect_nex(&path, out)?;
+            } else if path.extension().is_some_and(|e| e == "nex")
+                || path.file_name().and_then(|n| n.to_str()) == Some("nexary.toml")
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    collect_nex(&proj.root, &mut files)?;
+    files.sort();
+    let mut payload = Vec::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(&proj.root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        payload.extend_from_slice(rel.as_bytes());
+        payload.push(0);
+        let bytes = fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        payload.extend_from_slice(&bytes);
+        payload.push(0);
+    }
+    Ok(sha256_hex(&payload))
+}
+
+fn cmd_pkg(args: &[String], json_mode: bool) -> u8 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        emit_err(
+            "pkg",
+            json_mode,
+            vec![],
+            "especifica subcomando: publish | resolve | yank | list".to_string(),
+        );
+        return 1;
+    };
+    let rest = &args[1..];
+    let reg_path = PathBuf::from(flag_value(rest, "--registry").unwrap_or("nexary_registry.json"));
+
+    match sub {
+        "list" => {
+            let reg = match PackageRegistry::load_from_file(&reg_path) {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let releases: Vec<PackageRelease> = reg.list_releases().into_iter().cloned().collect();
+            let human = format!(
+                "Registry {} ({} releases)",
+                reg_path.display(),
+                releases.len()
+            );
+            emit_ok("pkg", json_mode, releases, &human);
+            0
+        }
+        "publish" => {
+            let target = PathBuf::from(first_positional(rest).unwrap_or("."));
+            let proj = match resolve_project_or_file(&target) {
+                Ok(ResolvedTarget::Project(p)) => p,
+                Ok(_) => {
+                    emit_err(
+                        "pkg",
+                        json_mode,
+                        vec![],
+                        "pkg publish requiere un directorio con [package] en nexary.toml"
+                            .to_string(),
+                    );
+                    return 1;
+                }
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            let (policy, _) = match project_compile_policy(&proj, None, None) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            // Refuse publishing if the package fails compilation/verification!
+            if let Err((diags, msg)) = compile_file(&proj.entry, &policy) {
+                emit_err("pkg", json_mode, diags, msg);
+                return 1;
+            }
+            let version = match SemVer::parse(&proj.version) {
+                Ok(v) => v,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let mut deps = std::collections::BTreeMap::new();
+            for (k, v) in &proj.dependencies {
+                match parse_dep_semver(v) {
+                    Ok(sv) => {
+                        deps.insert(k.clone(), sv);
+                    }
+                    Err(e) => {
+                        emit_err("pkg", json_mode, vec![], e);
+                        return 1;
+                    }
+                }
+            }
+            let digest = match hash_project_sources(&proj) {
+                Ok(d) => d,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            let publisher_id = flag_value(rest, "--publisher")
+                .unwrap_or("local-dev")
+                .to_string();
+            let release = PackageRelease {
+                name: proj.name.clone(),
+                version,
+                publisher_id,
+                sha256: digest,
+                yanked: false,
+                deps,
+            };
+            let mut reg = match PackageRegistry::load_from_file(&reg_path) {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            if let Err(e) = reg.publish(release.clone()) {
+                emit_err("pkg", json_mode, vec![], e.to_string());
+                return 1;
+            }
+            if let Err(e) = reg.save_to_file(&reg_path) {
+                emit_err("pkg", json_mode, vec![], e.to_string());
+                return 2;
+            }
+            let human = format!(
+                "Published {}@{} (sha256={}) -> {}",
+                release.name,
+                release.version,
+                &release.sha256[..16],
+                reg_path.display()
+            );
+            emit_ok("pkg", json_mode, release, &human);
+            0
+        }
+        "resolve" => {
+            let target = PathBuf::from(first_positional(rest).unwrap_or("."));
+            let proj = match resolve_project_or_file(&target) {
+                Ok(ResolvedTarget::Project(p)) => p,
+                Ok(_) => {
+                    emit_err(
+                        "pkg",
+                        json_mode,
+                        vec![],
+                        "pkg resolve requiere un directorio con [package] en nexary.toml"
+                            .to_string(),
+                    );
+                    return 1;
+                }
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            let mut reqs = std::collections::BTreeMap::new();
+            for (k, v) in &proj.dependencies {
+                match parse_dep_semver(v) {
+                    Ok(sv) => {
+                        reqs.insert(k.clone(), sv);
+                    }
+                    Err(e) => {
+                        emit_err("pkg", json_mode, vec![], e);
+                        return 1;
+                    }
+                }
+            }
+            let reg = match PackageRegistry::load_from_file(&reg_path) {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let locked = match reg.resolve_lockfile(&reqs) {
+                Ok(l) => l,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            #[derive(Serialize)]
+            struct LockfileOut {
+                package: String,
+                registry: String,
+                resolved_count: usize,
+                locked: std::collections::BTreeMap<String, PackageRelease>,
+            }
+            let out = LockfileOut {
+                package: proj.name.clone(),
+                registry: reg_path.display().to_string(),
+                resolved_count: locked.len(),
+                locked,
+            };
+            if let Some(lock_path) = flag_value(rest, "--lockfile") {
+                match serde_json::to_string_pretty(&out) {
+                    Ok(s) => {
+                        if let Err(e) = fs::write(lock_path, s) {
+                            emit_err("pkg", json_mode, vec![], e.to_string());
+                            return 2;
+                        }
+                    }
+                    Err(e) => {
+                        emit_err("pkg", json_mode, vec![], e.to_string());
+                        return 2;
+                    }
+                }
+            }
+            let human = format!(
+                "Resolved {} dependencies for '{}' against {}",
+                out.resolved_count,
+                proj.name,
+                reg_path.display()
+            );
+            emit_ok("pkg", json_mode, out, &human);
+            0
+        }
+        "yank" => {
+            let Some(spec) = first_positional(rest) else {
+                emit_err(
+                    "pkg",
+                    json_mode,
+                    vec![],
+                    "especifica paquete como <nombre>@<version>".to_string(),
+                );
+                return 1;
+            };
+            let Some((name, ver_str)) = spec.split_once('@') else {
+                emit_err(
+                    "pkg",
+                    json_mode,
+                    vec![],
+                    format!("formato inválido '{spec}'; usa <nombre>@<version>"),
+                );
+                return 1;
+            };
+            let version = match SemVer::parse(ver_str) {
+                Ok(v) => v,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let mut reg = match PackageRegistry::load_from_file(&reg_path) {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_err("pkg", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            if let Err(e) = reg.yank(name, version) {
+                emit_err("pkg", json_mode, vec![], e.to_string());
+                return 1;
+            }
+            if let Err(e) = reg.save_to_file(&reg_path) {
+                emit_err("pkg", json_mode, vec![], e.to_string());
+                return 2;
+            }
+            #[derive(Serialize)]
+            struct YankOut {
+                name: String,
+                version: String,
+                yanked: bool,
+                history_preserved: bool,
+            }
+            emit_ok(
+                "pkg",
+                json_mode,
+                YankOut {
+                    name: name.to_string(),
+                    version: version.to_string(),
+                    yanked: true,
+                    history_preserved: true,
+                },
+                &format!("Yanked {name}@{version} (historial preservado)"),
+            );
+            0
+        }
+        other => {
+            emit_err(
+                "pkg",
+                json_mode,
+                vec![],
+                format!("subcomando pkg desconocido: '{other}' (usa publish|resolve|yank|list)"),
+            );
+            1
+        }
     }
 }

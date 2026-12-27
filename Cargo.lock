@@ -1697,6 +1697,7 @@ dependencies = [
  "nex-core",
  "nex-cranelift",
  "nex-gpu",
+ "nex-hub",
  "nex-mir",
  "nex-platform",
  "nex-query",

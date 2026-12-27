@@ -7,3 +7,6 @@ manifest = "manifest.json"
 [build]
 targets = ["windows", "linux"]
 incremental = true
+
+[dependencies]
+math_cli = "^0.1.0"

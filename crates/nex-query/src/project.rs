@@ -9,6 +9,7 @@ use nex_sema::CompilePolicy;
 use nex_shield::{sha256_hex, AppManifest};
 use nex_syntax::Diagnostic;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -21,6 +22,7 @@ pub struct NexaryProject {
     pub manifest: Option<PathBuf>,
     pub targets: Vec<String>,
     pub incremental: bool,
+    pub dependencies: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +173,7 @@ pub fn parse_nexary_toml(raw: &str, root: &Path) -> Result<ResolvedTarget, Strin
     let mut build_targets: Vec<String> = Vec::new();
     let mut build_incremental = true;
     let mut ws_members: Vec<String> = Vec::new();
+    let mut dependencies: BTreeMap<String, String> = BTreeMap::new();
 
     for (lineno, raw_line) in raw.lines().enumerate() {
         let line = strip_toml_comment(raw_line).trim();
@@ -182,7 +185,7 @@ pub fn parse_nexary_toml(raw: &str, root: &Path) -> Result<ResolvedTarget, Strin
             match section.as_str() {
                 "package" => has_package = true,
                 "workspace" => has_workspace = true,
-                "build" => {}
+                "build" | "dependencies" => {}
                 other => {
                     return Err(format!(
                         "sección desconocida '[{other}]' en nexary.toml línea {}",
@@ -224,6 +227,17 @@ pub fn parse_nexary_toml(raw: &str, root: &Path) -> Result<ResolvedTarget, Strin
             },
             ("workspace", "members") => {
                 ws_members = parse_toml_string_array(val, "workspace.members")?;
+            }
+            ("dependencies", dep_name) => {
+                let req = parse_toml_string(val, &format!("dependencies.{dep_name}"))?;
+                let bare = req.strip_prefix('^').unwrap_or(&req);
+                let parts: Vec<&str> = bare.split('.').collect();
+                if parts.len() != 3 || !parts.iter().all(|p| p.parse::<u32>().is_ok()) {
+                    return Err(format!(
+                        "versión SemVer inválida en [dependencies] para '{dep_name}': '{req}' (usa 'X.Y.Z' o '^X.Y.Z')"
+                    ));
+                }
+                dependencies.insert(dep_name.to_string(), req);
             }
             _ => {
                 return Err(format!(
@@ -293,6 +307,7 @@ pub fn parse_nexary_toml(raw: &str, root: &Path) -> Result<ResolvedTarget, Strin
         manifest: manifest_path,
         targets: build_targets,
         incremental: build_incremental,
+        dependencies,
     }))
 }
 
@@ -408,6 +423,9 @@ manifest = "manifest.json"
 [build]
 targets = ["windows", "linux"]
 incremental = true
+
+[dependencies]
+math_cli = "^0.1.0"
 "#;
         let resolved = parse_nexary_toml(valid, Path::new("proj")).expect("parse valid");
         let ResolvedTarget::Project(p) = resolved else {
@@ -418,6 +436,13 @@ incremental = true
         assert_eq!(p.entry, PathBuf::from("proj").join("src/main.nex"));
         assert_eq!(p.targets, vec!["windows", "linux"]);
         assert!(p.incremental);
+        assert_eq!(
+            p.dependencies.get("math_cli").map(String::as_str),
+            Some("^0.1.0")
+        );
+
+        let bad_dep = "[package]\nname = \"x\"\n[dependencies]\nfoo = \"not-semver\"\n";
+        assert!(parse_nexary_toml(bad_dep, Path::new("proj")).is_err());
 
         let hostile = r#"
 [package]

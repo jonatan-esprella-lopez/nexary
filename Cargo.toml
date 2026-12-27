@@ -66,6 +66,7 @@ nex-platform = { path = "crates/nex-platform" }
 nex-bench = { path = "crates/nex-bench" }
 nex-arena = { path = "crates/nex-arena" }
 nex-query = { path = "crates/nex-query" }
+nex-hub = { path = "crates/nex-hub" }
 nex-gpu = { path = "crates/nex-gpu" }
 nex-cranelift = { path = "crates/nex-cranelift" }
 nex-wasm = { path = "crates/nex-wasm" }
