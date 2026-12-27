@@ -1,0 +1,14 @@
+[package]
+name = "nex-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY Canvas wgpu compute/render backend spike and E07 CPU vs GPU parity benchmark (NX-024, B06, E07)"
+
+[dependencies]
+wgpu = { workspace = true }
+pollster = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true
