@@ -1,0 +1,50 @@
+{
+  "name": "nexary-lang",
+  "displayName": "NEXARY Language Support",
+  "description": "Syntax highlighting, snippets, and LSP integration (nexary-lsp) for .nex source files",
+  "version": "0.1.0",
+  "publisher": "nexary",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:nexary"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "nexary",
+        "aliases": [
+          "NEXARY",
+          "nexary"
+        ],
+        "extensions": [
+          ".nex"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "nexary",
+        "scopeName": "source.nex",
+        "path": "./syntaxes/nex.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "NEXARY",
+      "properties": {
+        "nexary.lsp.path": {
+          "type": "string",
+          "default": "nexary-lsp",
+          "description": "Path to the nexary-lsp binary"
+        }
+      }
+    }
+  }
+}
