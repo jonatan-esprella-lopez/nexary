@@ -1,0 +1,822 @@
+#![forbid(unsafe_code)]
+
+//! `nex-wasm`: Emisor binario directo W3C WebAssembly 1.0 (`.wasm`) desde `MirProgram`,
+//! sin `rustc` ni dependencias externas y 100% en Rust seguro (`#![forbid(unsafe_code)]`).
+//!
+//! Garantías semánticas preservadas:
+//! - Aritmética `i64` checked con trap (`unreachable`) en overflow, división por cero y `i64::MIN / -1` / `% -1`.
+//! - Flotante `f64` IEEE-754 binary64 bit-exacto (sin fast-math).
+//! - Lógica cortocircuito (`&&`, `||`), control de flujo estructurado (`if`/`else`, `while`, `break`, `continue`),
+//!   recursión y llamadas entre funciones exportadas.
+
+use nex_mir::MirProgram;
+use nex_sema::{
+    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId,
+};
+use nex_syntax::{BinaryOp, UnaryOp};
+use std::collections::HashMap;
+use std::fmt;
+use std::time::Instant;
+
+const WASM_I32: u8 = 0x7F;
+const WASM_I64: u8 = 0x7E;
+const WASM_F64: u8 = 0x7C;
+const WASM_EMPTY: u8 = 0x40;
+
+#[derive(Debug, Clone)]
+pub enum WasmError {
+    Unsupported(String),
+    NoExportableFunctions,
+}
+
+impl fmt::Display for WasmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WasmError::Unsupported(s) => write!(f, "no soportado por backend nex-wasm: {s}"),
+            WasmError::NoExportableFunctions => {
+                write!(f, "el programa no contiene funciones exportables a Wasm")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WasmError {}
+
+#[derive(Debug, Clone)]
+pub struct EmittedWasm {
+    pub bytes: Vec<u8>,
+    pub exported_functions: Vec<String>,
+    pub compile_us: f64,
+}
+
+fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
+    match ty {
+        TypeId::I64 => Ok(Some(WASM_I64)),
+        TypeId::F64 => Ok(Some(WASM_F64)),
+        TypeId::Bool => Ok(Some(WASM_I32)),
+        TypeId::Unit => Ok(None),
+        other => Err(WasmError::Unsupported(format!(
+            "tipo '{}' aún no soportado en emisión directa Wasm",
+            other.display_name()
+        ))),
+    }
+}
+
+/// Compiles all functions in `mir` directly into a standalone W3C WebAssembly 1.0 binary module.
+pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
+    let t0 = Instant::now();
+    if mir.hir.functions.is_empty() {
+        return Err(WasmError::NoExportableFunctions);
+    }
+
+    let mut fn_indices: HashMap<FnId, u32> = HashMap::new();
+    let mut exported_functions = Vec::with_capacity(mir.hir.functions.len());
+
+    let mut type_sec = Vec::new();
+    let mut func_sec = Vec::new();
+    let mut export_sec = Vec::new();
+    let mut code_sec = Vec::new();
+
+    write_uleb128(&mut type_sec, mir.hir.functions.len() as u64);
+    write_uleb128(&mut func_sec, mir.hir.functions.len() as u64);
+    write_uleb128(&mut export_sec, mir.hir.functions.len() as u64);
+    write_uleb128(&mut code_sec, mir.hir.functions.len() as u64);
+
+    for (idx, func) in mir.hir.functions.iter().enumerate() {
+        let fidx = idx as u32;
+        fn_indices.insert(func.id, fidx);
+        exported_functions.push(func.name.clone());
+
+        // Type entry: 0x60 <params> <results>
+        type_sec.push(0x60);
+        let mut param_types = Vec::with_capacity(func.params.len());
+        for (_, pty) in &func.params {
+            let Some(wt) = wasm_val_type(*pty)? else {
+                return Err(WasmError::Unsupported(
+                    "parámetro Unit no soportado en Wasm".to_string(),
+                ));
+            };
+            param_types.push(wt);
+        }
+        write_uleb128(&mut type_sec, param_types.len() as u64);
+        type_sec.extend_from_slice(&param_types);
+
+        match wasm_val_type(func.return_type)? {
+            Some(rt) => {
+                write_uleb128(&mut type_sec, 1);
+                type_sec.push(rt);
+            }
+            None => write_uleb128(&mut type_sec, 0),
+        }
+
+        // Function entry -> type index
+        write_uleb128(&mut func_sec, u64::from(fidx));
+
+        // Export entry -> (name, kind=0x00 func, func_idx)
+        write_string(&mut export_sec, &func.name);
+        export_sec.push(0x00);
+        write_uleb128(&mut export_sec, u64::from(fidx));
+    }
+
+    for func in &mir.hir.functions {
+        let body = compile_fn_body(func, &fn_indices)?;
+        write_uleb128(&mut code_sec, body.len() as u64);
+        code_sec.extend_from_slice(&body);
+    }
+
+    let mut wasm = Vec::new();
+    // Magic + version 1
+    wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
+    write_section(&mut wasm, 0x01, &type_sec);
+    write_section(&mut wasm, 0x03, &func_sec);
+    write_section(&mut wasm, 0x07, &export_sec);
+    write_section(&mut wasm, 0x0A, &code_sec);
+
+    Ok(EmittedWasm {
+        bytes: wasm,
+        exported_functions,
+        compile_us: t0.elapsed().as_secs_f64() * 1_000_000.0,
+    })
+}
+
+struct FnEmitter<'a> {
+    fn_indices: &'a HashMap<FnId, u32>,
+    locals: HashMap<SymbolId, u32>,
+    extra_locals: Vec<u8>,
+    param_count: u32,
+    tmp_i64_a: u32,
+    tmp_i64_b: u32,
+    tmp_i64_r: u32,
+    code: Vec<u8>,
+    control_depth: u32,
+    loop_stack: Vec<(u32, u32)>,
+}
+
+impl<'a> FnEmitter<'a> {
+    fn alloc_local(&mut self, wasm_ty: u8) -> u32 {
+        let idx = self.param_count + self.extra_locals.len() as u32;
+        self.extra_locals.push(wasm_ty);
+        idx
+    }
+
+    fn collect_locals(&mut self, stmts: &[HirStmt]) -> Result<(), WasmError> {
+        for stmt in stmts {
+            match &stmt.kind {
+                HirStmtKind::Let { symbol, ty, .. } => {
+                    let Some(wt) = wasm_val_type(*ty)? else {
+                        return Err(WasmError::Unsupported(
+                            "variable local Unit no soportada".to_string(),
+                        ));
+                    };
+                    let idx = self.alloc_local(wt);
+                    self.locals.insert(*symbol, idx);
+                }
+                HirStmtKind::If {
+                    then_stmts,
+                    else_stmts,
+                    ..
+                } => {
+                    self.collect_locals(then_stmts)?;
+                    self.collect_locals(else_stmts)?;
+                }
+                HirStmtKind::While { body, .. } => {
+                    self.collect_locals(body)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_stmts(&mut self, stmts: &[HirStmt]) -> Result<(), WasmError> {
+        for stmt in stmts {
+            match &stmt.kind {
+                HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
+                    self.emit_expr(expr)?;
+                    let Some(&idx) = self.locals.get(symbol) else {
+                        return Err(WasmError::Unsupported(
+                            "símbolo local no asignado".to_string(),
+                        ));
+                    };
+                    self.code.push(0x21); // local.set
+                    write_uleb128(&mut self.code, u64::from(idx));
+                }
+                HirStmtKind::If {
+                    cond,
+                    then_stmts,
+                    else_stmts,
+                } => {
+                    self.emit_expr(cond)?;
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    self.emit_stmts(then_stmts)?;
+                    if !else_stmts.is_empty() {
+                        self.code.push(0x05); // else
+                        self.emit_stmts(else_stmts)?;
+                    }
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
+                }
+                HirStmtKind::While { cond, body } => {
+                    self.code.push(0x02); // block (break target)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let break_depth = self.control_depth;
+
+                    self.code.push(0x03); // loop (continue target)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let cont_depth = self.control_depth;
+
+                    self.emit_expr(cond)?;
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x0D); // br_if 1 (exit block)
+                    write_uleb128(&mut self.code, 1);
+
+                    self.loop_stack.push((break_depth, cont_depth));
+                    self.emit_stmts(body)?;
+                    self.loop_stack.pop();
+
+                    self.code.push(0x0C); // br 0 (repeat loop)
+                    write_uleb128(&mut self.code, 0);
+
+                    self.code.push(0x0B); // end loop
+                    self.control_depth -= 1;
+                    self.code.push(0x0B); // end block
+                    self.control_depth -= 1;
+                }
+                HirStmtKind::Break => {
+                    let Some(&(break_abs, _)) = self.loop_stack.last() else {
+                        return Err(WasmError::Unsupported("break fuera de bucle".to_string()));
+                    };
+                    self.code.push(0x0C); // br
+                    write_uleb128(&mut self.code, u64::from(self.control_depth - break_abs));
+                }
+                HirStmtKind::Continue => {
+                    let Some(&(_, cont_abs)) = self.loop_stack.last() else {
+                        return Err(WasmError::Unsupported(
+                            "continue fuera de bucle".to_string(),
+                        ));
+                    };
+                    self.code.push(0x0C); // br
+                    write_uleb128(&mut self.code, u64::from(self.control_depth - cont_abs));
+                }
+                HirStmtKind::Return(opt) => {
+                    if let Some(e) = opt {
+                        self.emit_expr(e)?;
+                    }
+                    self.code.push(0x0F); // return
+                }
+                HirStmtKind::Expr(e) => {
+                    self.emit_expr(e)?;
+                    if e.ty != TypeId::Unit {
+                        self.code.push(0x1A); // drop
+                    }
+                }
+                HirStmtKind::Assert(cond) => {
+                    self.emit_expr(cond)?;
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                }
+                other => {
+                    return Err(WasmError::Unsupported(format!(
+                        "sentencia aún no soportada en nex-wasm: {other:?}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &HirExpr) -> Result<(), WasmError> {
+        match &expr.kind {
+            HirExprKind::IntLit(v) => {
+                self.code.push(0x42); // i64.const
+                write_sleb128_i64(&mut self.code, *v);
+            }
+            HirExprKind::FloatLit(bits) => {
+                self.code.push(0x44); // f64.const
+                self.code.extend_from_slice(&bits.to_le_bytes());
+            }
+            HirExprKind::BoolLit(b) => {
+                self.code.push(0x41); // i32.const
+                write_sleb128_i32(&mut self.code, if *b { 1 } else { 0 });
+            }
+            HirExprKind::Var(sid) => {
+                let Some(&idx) = self.locals.get(sid) else {
+                    return Err(WasmError::Unsupported(
+                        "variable no encontrada en Wasm".to_string(),
+                    ));
+                };
+                self.code.push(0x20); // local.get
+                write_uleb128(&mut self.code, u64::from(idx));
+            }
+            HirExprKind::Unary { op, operand } => {
+                self.emit_expr(operand)?;
+                match (op, expr.ty) {
+                    (UnaryOp::Neg, TypeId::I64) => self.emit_checked_i64_neg(),
+                    (UnaryOp::Neg, TypeId::F64) => self.code.push(0x9A), // f64.neg
+                    (UnaryOp::Not, TypeId::Bool) => self.code.push(0x45), // i32.eqz
+                    _ => {
+                        return Err(WasmError::Unsupported(
+                            "operador unario no soportado en nex-wasm".to_string(),
+                        ));
+                    }
+                }
+            }
+            HirExprKind::Binary { op, left, right } => match op {
+                BinaryOp::And => {
+                    // Short-circuit: if left { right } else { 0 }
+                    self.emit_expr(left)?;
+                    self.code.push(0x04); // if (result i32)
+                    self.code.push(WASM_I32);
+                    self.control_depth += 1;
+                    self.emit_expr(right)?;
+                    self.code.push(0x05); // else
+                    self.code.push(0x41); // i32.const 0
+                    self.code.push(0x00);
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
+                }
+                BinaryOp::Or => {
+                    // Short-circuit: if left { 1 } else { right }
+                    self.emit_expr(left)?;
+                    self.code.push(0x04); // if (result i32)
+                    self.code.push(WASM_I32);
+                    self.control_depth += 1;
+                    self.code.push(0x41); // i32.const 1
+                    self.code.push(0x01);
+                    self.code.push(0x05); // else
+                    self.emit_expr(right)?;
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
+                }
+                _ => {
+                    self.emit_expr(left)?;
+                    self.emit_expr(right)?;
+                    match (left.ty, op) {
+                        (TypeId::I64, BinaryOp::Add) => self.emit_checked_i64_add(),
+                        (TypeId::I64, BinaryOp::Sub) => self.emit_checked_i64_sub(),
+                        (TypeId::I64, BinaryOp::Mul) => self.emit_checked_i64_mul(),
+                        // Wasm `i64.div_s` traps on div-by-zero and i64::MIN / -1 per W3C spec
+                        (TypeId::I64, BinaryOp::Div) => self.code.push(0x7F),
+                        (TypeId::I64, BinaryOp::Rem) => self.emit_checked_i64_rem(),
+                        (TypeId::I64, BinaryOp::Eq) => self.code.push(0x51),
+                        (TypeId::I64, BinaryOp::Ne) => self.code.push(0x52),
+                        (TypeId::I64, BinaryOp::Lt) => self.code.push(0x53),
+                        (TypeId::I64, BinaryOp::Gt) => self.code.push(0x55),
+                        (TypeId::I64, BinaryOp::Le) => self.code.push(0x57),
+                        (TypeId::I64, BinaryOp::Ge) => self.code.push(0x59),
+
+                        (TypeId::F64, BinaryOp::Add) => self.code.push(0xA0),
+                        (TypeId::F64, BinaryOp::Sub) => self.code.push(0xA1),
+                        (TypeId::F64, BinaryOp::Mul) => self.code.push(0xA2),
+                        (TypeId::F64, BinaryOp::Div) => self.code.push(0xA3),
+                        (TypeId::F64, BinaryOp::Eq) => self.code.push(0x61),
+                        (TypeId::F64, BinaryOp::Ne) => self.code.push(0x62),
+                        (TypeId::F64, BinaryOp::Lt) => self.code.push(0x63),
+                        (TypeId::F64, BinaryOp::Gt) => self.code.push(0x64),
+                        (TypeId::F64, BinaryOp::Le) => self.code.push(0x65),
+                        (TypeId::F64, BinaryOp::Ge) => self.code.push(0x66),
+
+                        (TypeId::Bool, BinaryOp::Eq) => self.code.push(0x46),
+                        (TypeId::Bool, BinaryOp::Ne) => self.code.push(0x47),
+                        _ => {
+                            return Err(WasmError::Unsupported(format!(
+                                "operación binaria {:?} sobre '{}'",
+                                op,
+                                left.ty.display_name()
+                            )));
+                        }
+                    }
+                }
+            },
+            HirExprKind::Call { callee, args } => {
+                for a in args {
+                    self.emit_expr(a)?;
+                }
+                let Some(&fidx) = self.fn_indices.get(callee) else {
+                    return Err(WasmError::Unsupported(
+                        "función destino desconocida".to_string(),
+                    ));
+                };
+                self.code.push(0x10); // call
+                write_uleb128(&mut self.code, u64::from(fidx));
+            }
+            HirExprKind::Builtin { op, args } => match (op, args[0].ty) {
+                (BuiltinOp::Abs, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x99); // f64.abs
+                }
+                (BuiltinOp::Abs, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_checked_i64_abs();
+                }
+                (BuiltinOp::Min, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0xA4); // f64.min
+                }
+                (BuiltinOp::Max, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0xA5); // f64.max
+                }
+                (BuiltinOp::Min | BuiltinOp::Max, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(self.tmp_i64_b);
+                    self.emit_local_set(self.tmp_i64_a);
+                    self.emit_local_get(self.tmp_i64_a);
+                    self.emit_local_get(self.tmp_i64_b);
+                    self.emit_local_get(self.tmp_i64_a);
+                    self.emit_local_get(self.tmp_i64_b);
+                    self.code
+                        .push(if *op == BuiltinOp::Min { 0x53 } else { 0x55 }); // lt_s / gt_s
+                    self.code.push(0x1B); // select
+                }
+                _ => {
+                    return Err(WasmError::Unsupported(format!(
+                        "builtin {:?} aún no soportado en nex-wasm",
+                        op
+                    )));
+                }
+            },
+            other => {
+                return Err(WasmError::Unsupported(format!(
+                    "expresión aún no soportada en nex-wasm: {other:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_local_get(&mut self, idx: u32) {
+        self.code.push(0x20);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_local_set(&mut self, idx: u32) {
+        self.code.push(0x21);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_i64_const(&mut self, v: i64) {
+        self.code.push(0x42);
+        write_sleb128_i64(&mut self.code, v);
+    }
+
+    fn emit_checked_i64_neg(&mut self) {
+        // stack: [a]
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_i64_const(i64::MIN);
+        self.code.push(0x51); // i64.eq
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.emit_i64_const(0);
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x7D); // i64.sub
+    }
+
+    fn emit_checked_i64_abs(&mut self) {
+        // stack: [a]
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_i64_const(i64::MIN);
+        self.code.push(0x51); // i64.eq
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+                              // if a < 0 { 0 - a } else { a }
+        self.emit_i64_const(0);
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x7D); // 0 - a
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_i64_const(0);
+        self.code.push(0x53); // a < 0
+        self.code.push(0x1B); // select
+    }
+
+    fn emit_checked_i64_add(&mut self) {
+        // stack: [a, b] -> r = a + b; overflow iff ((r ^ a) & (r ^ b)) < 0
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7C); // i64.add
+        self.emit_local_set(self.tmp_i64_r);
+
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x85); // xor
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x85); // xor
+        self.code.push(0x83); // and
+        self.emit_i64_const(0);
+        self.code.push(0x53); // lt_s
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_r);
+    }
+
+    fn emit_checked_i64_sub(&mut self) {
+        // stack: [a, b] -> r = a - b; overflow iff ((a ^ b) & (a ^ r)) < 0
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7D); // i64.sub
+        self.emit_local_set(self.tmp_i64_r);
+
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x85); // xor
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_r);
+        self.code.push(0x85); // xor
+        self.code.push(0x83); // and
+        self.emit_i64_const(0);
+        self.code.push(0x53); // lt_s
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_r);
+    }
+
+    fn emit_checked_i64_mul(&mut self) {
+        // stack: [a, b] -> r = a * b; if b != 0 { if (a == MIN && b == -1) || (r / b != a) { trap } }
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7E); // i64.mul
+        self.emit_local_set(self.tmp_i64_r);
+
+        self.emit_local_get(self.tmp_i64_b);
+        self.emit_i64_const(0);
+        self.code.push(0x52); // b != 0
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+
+        // Guard MIN * -1 before dividing
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_i64_const(i64::MIN);
+        self.code.push(0x51); // a == MIN
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.emit_local_get(self.tmp_i64_b);
+        self.emit_i64_const(-1);
+        self.code.push(0x51); // b == -1
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.code.push(0x0B); // end
+
+        // Check (r / b) != a
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7F); // i64.div_s
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x52); // i64.ne
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+
+        self.code.push(0x0B); // end (b != 0)
+        self.emit_local_get(self.tmp_i64_r);
+    }
+
+    fn emit_checked_i64_rem(&mut self) {
+        // stack: [a, b] -> trap if a == MIN && b == -1 (Wasm traps on b == 0 natively)
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_i64_const(i64::MIN);
+        self.code.push(0x51); // a == MIN
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.emit_local_get(self.tmp_i64_b);
+        self.emit_i64_const(-1);
+        self.code.push(0x51); // b == -1
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x81); // i64.rem_s
+    }
+}
+
+fn compile_fn_body(func: &HirFn, fn_indices: &HashMap<FnId, u32>) -> Result<Vec<u8>, WasmError> {
+    let mut locals = HashMap::new();
+    for (i, (sid, _)) in func.params.iter().enumerate() {
+        locals.insert(*sid, i as u32);
+    }
+    let param_count = func.params.len() as u32;
+    let mut emitter = FnEmitter {
+        fn_indices,
+        locals,
+        extra_locals: vec![WASM_I64, WASM_I64, WASM_I64],
+        param_count,
+        tmp_i64_a: param_count,
+        tmp_i64_b: param_count + 1,
+        tmp_i64_r: param_count + 2,
+        code: Vec::new(),
+        control_depth: 0,
+        loop_stack: Vec::new(),
+    };
+    emitter.collect_locals(&func.body)?;
+    emitter.emit_stmts(&func.body)?;
+    if func.return_type != TypeId::Unit {
+        // Explicit trap if control ever falls off non-Unit function (sema guarantees return)
+        emitter.code.push(0x00); // unreachable
+    }
+    emitter.code.push(0x0B); // end fn
+
+    // Compress consecutive locals of the same type into Wasm local declaration groups
+    let mut groups: Vec<(u32, u8)> = Vec::new();
+    for &ty in &emitter.extra_locals {
+        if let Some(last) = groups.last_mut() {
+            if last.1 == ty {
+                last.0 += 1;
+                continue;
+            }
+        }
+        groups.push((1, ty));
+    }
+
+    let mut body = Vec::new();
+    write_uleb128(&mut body, groups.len() as u64);
+    for (count, ty) in groups {
+        write_uleb128(&mut body, u64::from(count));
+        body.push(ty);
+    }
+    body.extend_from_slice(&emitter.code);
+    Ok(body)
+}
+
+fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+    out.push(id);
+    write_uleb128(out, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+fn write_string(out: &mut Vec<u8>, s: &str) {
+    write_uleb128(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn write_uleb128(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut byte = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn write_sleb128_i32(out: &mut Vec<u8>, mut v: i32) {
+    loop {
+        let byte = (v as u8) & 0x7F;
+        v >>= 7;
+        let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+        if done {
+            out.push(byte);
+            break;
+        } else {
+            out.push(byte | 0x80);
+        }
+    }
+}
+
+fn write_sleb128_i64(out: &mut Vec<u8>, mut v: i64) {
+    loop {
+        let byte = (v as u8) & 0x7F;
+        v >>= 7;
+        let done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+        if done {
+            out.push(byte);
+            break;
+        } else {
+            out.push(byte | 0x80);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nex_mir::lower_and_check;
+    use nex_sema::analyze;
+    use nex_syntax::parse;
+    use wasmi::{Engine, Linker, Module, Store};
+
+    #[test]
+    fn emits_and_executes_valid_wasm_with_loops_recursion_f64_and_traps() {
+        let src = r#"
+fn fib(n: i64) -> i64 {
+    if n <= 1 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn sum_even_up_to(n: i64) -> i64 {
+    let mut i = 0;
+    let mut acc = 0;
+    while i <= n {
+        i += 1;
+        if i % 2 != 0 {
+            continue;
+        }
+        if i > n {
+            break;
+        }
+        acc += i;
+    }
+    return acc;
+}
+
+fn safe_add(a: i64, b: i64) -> i64 {
+    return a + b;
+}
+
+fn scale_f64(x: f64, k: f64) -> f64 {
+    return max(abs(x * k), 1.5);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        assert_eq!(&emitted.bytes[..8], &[0, b'a', b's', b'm', 1, 0, 0, 0]);
+        assert_eq!(emitted.exported_functions.len(), 4);
+
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fib = instance
+            .get_typed_func::<i64, i64>(&store, "fib")
+            .expect("fib");
+        assert_eq!(fib.call(&mut store, 10).expect("fib(10)"), 55);
+
+        let sum_even = instance
+            .get_typed_func::<i64, i64>(&store, "sum_even_up_to")
+            .expect("sum_even");
+        assert_eq!(sum_even.call(&mut store, 10).expect("sum_even(10)"), 30);
+
+        let safe_add = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "safe_add")
+            .expect("safe_add");
+        assert_eq!(safe_add.call(&mut store, (20, 22)).expect("add"), 42);
+        // Overflow must trap deterministically!
+        assert!(safe_add.call(&mut store, (i64::MAX, 1)).is_err());
+
+        let scale = instance
+            .get_typed_func::<(f64, f64), f64>(&store, "scale_f64")
+            .expect("scale_f64");
+        assert_eq!(
+            scale
+                .call(&mut store, (-2.5, 3.0))
+                .expect("scale")
+                .to_bits(),
+            7.5_f64.to_bits()
+        );
+        assert_eq!(
+            scale
+                .call(&mut store, (0.2, 1.0))
+                .expect("scale min")
+                .to_bits(),
+            1.5_f64.to_bits()
+        );
+    }
+}

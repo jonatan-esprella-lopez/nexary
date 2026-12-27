@@ -10,7 +10,9 @@ nex-syntax = { workspace = true }
 nex-sema = { workspace = true }
 nex-mir = { workspace = true }
 nex-cranelift = { workspace = true }
+nex-wasm = { workspace = true }
 nex-shield = { workspace = true }
+wasmi = { workspace = true }
 serde = { workspace = true }
 
 [lints]

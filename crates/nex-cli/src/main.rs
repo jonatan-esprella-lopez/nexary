@@ -30,6 +30,7 @@ use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, VerifyReport};
+use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
@@ -98,7 +99,7 @@ fn print_help() {
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
-           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
@@ -136,6 +137,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "-o"
                 | "--output"
                 | "--emit-obj"
+                | "--emit-wasm"
                 | "--db"
                 | "--id"
                 | "--fn"
@@ -548,6 +550,57 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
+
+    // Direct W3C WebAssembly 1.0 binary emission (zero rustc dependency, #![forbid(unsafe_code)])
+    if let Some(wasm_path) = flag_value(args, "--emit-wasm") {
+        let emitted = match emit_wasm_bytes(&mir) {
+            Ok(e) => e,
+            Err(e) => {
+                emit_err("build", json_mode, vec![], e.to_string());
+                return 1;
+            }
+        };
+        if let Some(parent) = Path::new(wasm_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(e) = fs::write(wasm_path, &emitted.bytes) {
+            emit_err("build", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        let wasm_sha256 = sha256_hex(&emitted.bytes);
+        #[derive(Serialize)]
+        struct WasmBuildOut {
+            source: String,
+            wasm_output: String,
+            wasm_bytes: usize,
+            wasm_sha256: String,
+            exported_functions: Vec<String>,
+            compile_us: f64,
+        }
+        let human = format!(
+            "Built W3C WebAssembly {file} -> {wasm_path} ({} bytes, exports={:?}, {:.1} us)",
+            emitted.bytes.len(),
+            emitted.exported_functions,
+            emitted.compile_us
+        );
+        emit_ok(
+            "build",
+            json_mode,
+            WasmBuildOut {
+                source: file.to_string(),
+                wasm_output: wasm_path.to_string(),
+                wasm_bytes: emitted.bytes.len(),
+                wasm_sha256,
+                exported_functions: emitted.exported_functions,
+                compile_us: emitted.compile_us,
+            },
+            &human,
+        );
+        return 0;
+    }
 
     // Direct Cranelift AOT native object emission (COFF .obj / ELF .o, zero rustc dependency)
     if let Some(obj_path) = flag_value(args, "--emit-obj") {

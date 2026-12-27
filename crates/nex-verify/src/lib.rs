@@ -11,13 +11,16 @@ use nex_mir::{evaluate, lower_and_check_with_fuel};
 use nex_sema::{analyze, analyze_with_policy};
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::parse;
+use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use wasmi::{Engine, Linker, Module, Store};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyReport {
     pub three_way_programs_checked: usize,
     pub three_way_f64_programs_checked: usize,
+    pub wasm_programs_checked: usize,
     pub capability_matrix_checked: usize,
     pub path_traversal_cases_blocked: usize,
     pub parser_fuzz_cases_survived: usize,
@@ -117,13 +120,49 @@ pub fn verify_three_way_differential(count: usize) -> Result<usize, String> {
             Err(other) => return Err(format!("case {idx} unexpected cranelift err: {other}")),
         };
 
-        if out_unopt != out_opt || out_opt != out_clif {
+        let wasm_emitted =
+            emit_wasm_bytes(&mir_opt).map_err(|e| format!("case {idx} wasm emit failed: {e}"))?;
+        let out_wasm = eval_wasm_unary_i64(&wasm_emitted.bytes, "kernel", arg)
+            .map_err(|e| format!("case {idx} wasm setup failed: {e}"))?;
+
+        if out_unopt != out_opt || out_opt != out_clif || out_opt != out_wasm {
             return Err(format!(
-                "3-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}"
+                "4-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}, wasm={out_wasm:?}"
             ));
         }
     }
     Ok(count)
+}
+
+fn eval_wasm_unary_i64(bytes: &[u8], fn_name: &str, arg: i64) -> Result<Outcome, String> {
+    let engine = Engine::default();
+    let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .map_err(|e| e.to_string())?;
+    let func = instance
+        .get_typed_func::<i64, i64>(&store, fn_name)
+        .map_err(|e| e.to_string())?;
+    match func.call(&mut store, arg) {
+        Ok(v) => Ok(Outcome::Ok(v)),
+        Err(_) => Ok(Outcome::Trap),
+    }
+}
+
+fn eval_wasm_unary_f64(bytes: &[u8], fn_name: &str, arg: f64) -> Result<f64, String> {
+    let engine = Engine::default();
+    let module = Module::new(&engine, bytes).map_err(|e| e.to_string())?;
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .map_err(|e| e.to_string())?;
+    let func = instance
+        .get_typed_func::<f64, f64>(&store, fn_name)
+        .map_err(|e| e.to_string())?;
+    func.call(&mut store, arg).map_err(|e| e.to_string())
 }
 
 fn gen_f64_expr(rng: &mut Lcg, depth: usize) -> String {
@@ -176,9 +215,15 @@ pub fn verify_three_way_f64_differential(count: usize) -> Result<usize, String> 
             .map_err(|e| format!("f64 case {idx} cranelift exec failed: {e}"))?;
         let clif_str = out_clif.to_string();
 
-        if out_unopt != out_opt || out_opt[0] != clif_str {
+        let wasm_emitted = emit_wasm_bytes(&mir_opt)
+            .map_err(|e| format!("f64 case {idx} wasm emit failed: {e}"))?;
+        let out_wasm = eval_wasm_unary_f64(&wasm_emitted.bytes, "fkernel", arg)
+            .map_err(|e| format!("f64 case {idx} wasm exec failed: {e}"))?;
+        let wasm_str = out_wasm.to_string();
+
+        if out_unopt != out_opt || out_opt[0] != clif_str || out_opt[0] != wasm_str {
             return Err(format!(
-                "f64 3-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={clif_str}"
+                "f64 4-way mismatch on case {idx} (arg={arg}, expr={expr}): unopt={out_unopt:?}, opt={out_opt:?}, clif={clif_str}, wasm={wasm_str}"
             ));
         }
     }
@@ -367,6 +412,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     Ok(VerifyReport {
         three_way_programs_checked: three_way,
         three_way_f64_programs_checked: three_way_f64,
+        wasm_programs_checked: three_way + three_way_f64,
         capability_matrix_checked: cap_matrix,
         path_traversal_cases_blocked: traversal,
         parser_fuzz_cases_survived: fuzz,
@@ -384,6 +430,7 @@ mod tests {
         assert!(rep.all_invariants_hold);
         assert_eq!(rep.three_way_programs_checked, 200);
         assert_eq!(rep.three_way_f64_programs_checked, 50);
+        assert_eq!(rep.wasm_programs_checked, 250);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);

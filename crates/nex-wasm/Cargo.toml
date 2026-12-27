@@ -1,0 +1,17 @@
+[package]
+name = "nex-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NEXARY direct W3C WebAssembly 1.0 binary backend (#![forbid(unsafe_code)], zero rustc dependency)"
+
+[dependencies]
+nex-syntax = { workspace = true }
+nex-sema = { workspace = true }
+nex-mir = { workspace = true }
+
+[dev-dependencies]
+wasmi = { workspace = true }
+
+[lints]
+workspace = true

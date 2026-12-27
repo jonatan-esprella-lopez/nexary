@@ -1707,6 +1707,7 @@ dependencies = [
  "nex-ui",
  "nex-ui-ir",
  "nex-verify",
+ "nex-wasm",
  "serde",
  "serde_json",
 ]
@@ -1881,7 +1882,19 @@ dependencies = [
  "nex-sema",
  "nex-shield",
  "nex-syntax",
+ "nex-wasm",
  "serde",
+ "wasmi",
+]
+
+[[package]]
+name = "nex-wasm"
+version = "0.1.0"
+dependencies = [
+ "nex-mir",
+ "nex-sema",
+ "nex-syntax",
+ "wasmi",
 ]
 
 [[package]]
