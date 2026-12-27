@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "application": { "id": "org.example.nexary.telemetry_cli", "version": "0.1.0" },
+  "targets": ["windows", "linux"],
+  "capabilities": {
+    "camera": false,
+    "microphone": false,
+    "location": false
+  },
+  "plugins": { "default_policy": "deny", "allow": [] },
+  "resources": { "cache_budget_bytes": 4194304 }
+}

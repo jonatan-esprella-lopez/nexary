@@ -1,0 +1,3 @@
+# Multi-member NEXARY workspace demonstration
+[workspace]
+members = ["packages/math_cli", "packages/telemetry_cli"]

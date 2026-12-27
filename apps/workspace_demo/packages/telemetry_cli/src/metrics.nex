@@ -1,0 +1,16 @@
+// Módulo de telemetría con enums genéricos y colecciones f64/String
+enum Sample<T> {
+    Reading(T),
+    Missing,
+}
+
+fn reading_or<T>(s: Sample<T>, fallback: T) -> T {
+    match s {
+        Sample::Reading(v) => {
+            return v;
+        }
+        Sample::Missing => {
+            return fallback;
+        }
+    }
+}

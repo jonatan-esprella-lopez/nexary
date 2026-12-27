@@ -23,7 +23,10 @@ use nex_mir::{
     UnitTestResult,
 };
 use nex_platform::TargetOs;
-use nex_query::{check_file_dag_incremental, run_e10_scaling, BuildStats, E10ScalingReport};
+use nex_query::{
+    check_file_dag_incremental, check_workspace_incremental, project_compile_policy,
+    resolve_project_or_file, run_e10_scaling, BuildStats, E10ScalingReport, ResolvedTarget,
+};
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64, run_signed_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
@@ -104,10 +107,10 @@ fn print_help() {
          \n\
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
-           nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
-           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary run <file.nex> [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--manifest manifest.json] [--db rel_name.db]\n\
-           nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
+           nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
+           nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--manifest manifest.json] [--db rel_name.db]\n\
+           nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
@@ -373,6 +376,24 @@ fn cmd_new(args: &[String], json_mode: bool) -> u8 {
         emit_err("new", json_mode, vec![], e.to_string());
         return 2;
     }
+    let pkg_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("nexary_app");
+    let nexary_toml = format!(
+        "[package]\n\
+         name = \"{pkg_name}\"\n\
+         version = \"0.1.0\"\n\
+         entry = \"src/main.nex\"\n\
+         manifest = \"manifest.json\"\n\n\
+         [build]\n\
+         targets = [\"windows\", \"linux\"]\n\
+         incremental = true\n"
+    );
+    if let Err(e) = fs::write(root.join("nexary.toml"), nexary_toml) {
+        emit_err("new", json_mode, vec![], e.to_string());
+        return 2;
+    }
 
     #[derive(Serialize)]
     struct NewOut {
@@ -405,24 +426,116 @@ fn policy_fingerprint(args: &[String]) -> String {
     sha256_hex(&mat)
 }
 
+fn resolve_single_entry_and_policy(
+    args: &[String],
+    cmd: &str,
+) -> Result<(PathBuf, CompilePolicy), String> {
+    let raw_target = first_positional(args)
+        .map(PathBuf::from)
+        .or_else(|| {
+            Path::new("nexary.toml")
+                .is_file()
+                .then(|| PathBuf::from("."))
+        })
+        .ok_or_else(|| {
+            format!("especifica archivo .nex o directorio con nexary.toml para '{cmd}'")
+        })?;
+
+    let target_flag = flag_value(args, "--target").map(ToString::to_string);
+    let override_manifest = flag_value(args, "--manifest").map(Path::new);
+
+    match resolve_project_or_file(&raw_target)? {
+        ResolvedTarget::SingleFile(p) => {
+            let policy = load_policy(args)?;
+            Ok((p, policy))
+        }
+        ResolvedTarget::Project(proj) => {
+            let (policy, _) = project_compile_policy(&proj, override_manifest, target_flag)?;
+            Ok((proj.entry, policy))
+        }
+        ResolvedTarget::Workspace(_) => Err(format!(
+            "'{cmd}' requiere un archivo .nex o paquete concreto (usa 'nexary check' o 'nexary test' para workspaces completos)"
+        )),
+    }
+}
+
 fn cmd_check(args: &[String], json_mode: bool) -> u8 {
-    let Some(file) = first_positional(args) else {
+    let raw_target = first_positional(args).map(PathBuf::from).or_else(|| {
+        Path::new("nexary.toml")
+            .is_file()
+            .then(|| PathBuf::from("."))
+    });
+    let Some(target_path) = raw_target else {
         emit_err(
             "check",
             json_mode,
             vec![],
-            "especifica archivo .nex".to_string(),
+            "especifica archivo .nex o directorio con nexary.toml".to_string(),
         );
         return 1;
     };
-    let incremental = args.iter().any(|a| a == "--incremental");
-    let policy = match load_policy(args) {
-        Ok(p) => p,
+    let resolved = match resolve_project_or_file(&target_path) {
+        Ok(r) => r,
         Err(e) => {
             emit_err("check", json_mode, vec![], e);
             return 1;
         }
     };
+    let target_flag = flag_value(args, "--target").map(ToString::to_string);
+    let cache_path = env::temp_dir().join("nexary_dag_incremental_cache_v2.json");
+
+    if let ResolvedTarget::Workspace(ws) = resolved {
+        return match check_workspace_incremental(&ws, target_flag, &cache_path) {
+            Ok(rep) => {
+                let human = format!(
+                    "Workspace OK: {} (members={}, modules={}, hits={}, recompiled={})",
+                    rep.workspace_root,
+                    rep.total_members,
+                    rep.total_modules,
+                    rep.cache_hits,
+                    rep.recompiled
+                );
+                emit_ok("check", json_mode, rep, &human);
+                0
+            }
+            Err((diags, msg)) => {
+                emit_err("check", json_mode, diags, msg);
+                1
+            }
+        };
+    }
+
+    let (file_path, policy, pfp, incremental) = match resolved {
+        ResolvedTarget::SingleFile(p) => {
+            let policy = match load_policy(args) {
+                Ok(p) => p,
+                Err(e) => {
+                    emit_err("check", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            (
+                p,
+                policy,
+                policy_fingerprint(args),
+                args.iter().any(|a| a == "--incremental"),
+            )
+        }
+        ResolvedTarget::Project(proj) => {
+            let override_m = flag_value(args, "--manifest").map(Path::new);
+            let (policy, fp) = match project_compile_policy(&proj, override_m, target_flag) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    emit_err("check", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            let inc = proj.incremental || args.iter().any(|a| a == "--incremental");
+            (proj.entry, policy, fp, inc)
+        }
+        ResolvedTarget::Workspace(_) => unreachable!(),
+    };
+    let file = file_path.display().to_string();
 
     #[derive(Serialize)]
     struct CheckOut {
@@ -438,9 +551,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     }
 
     if incremental {
-        let cache_path = env::temp_dir().join("nexary_dag_incremental_cache_v2.json");
-        let pfp = policy_fingerprint(args);
-        return match check_file_dag_incremental(Path::new(file), &policy, &pfp, &cache_path) {
+        return match check_file_dag_incremental(&file_path, &policy, &pfp, &cache_path) {
             Ok(rep) => {
                 let tag = if rep.cache_hit {
                     "OK (DAG cache hit)"
@@ -451,7 +562,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                     "check",
                     json_mode,
                     CheckOut {
-                        file: file.to_string(),
+                        file: file.clone(),
                         functions: rep.functions,
                         symbols: rep.symbols,
                         effects: rep.effects.clone(),
@@ -476,7 +587,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         };
     }
 
-    match compile_file(Path::new(file), &policy) {
+    match compile_file(&file_path, &policy) {
         Ok(mir) => {
             let effects: Vec<String> = mir
                 .hir
@@ -489,7 +600,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 "check",
                 json_mode,
                 CheckOut {
-                    file: file.to_string(),
+                    file: file.clone(),
                     functions: mir.functions.len(),
                     symbols: mir.hir.symbols.len(),
                     effects: effects.clone(),
@@ -509,23 +620,16 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
 }
 
 fn cmd_build(args: &[String], json_mode: bool) -> u8 {
-    let Some(file) = first_positional(args) else {
-        emit_err(
-            "build",
-            json_mode,
-            vec![],
-            "especifica archivo .nex".to_string(),
-        );
-        return 1;
-    };
-    let policy = match load_policy(args) {
-        Ok(p) => p,
+    let (file_path, policy) = match resolve_single_entry_and_policy(args, "build") {
+        Ok(pair) => pair,
         Err(e) => {
             emit_err("build", json_mode, vec![], e);
             return 1;
         }
     };
-    let mir = match compile_file(Path::new(file), &policy) {
+    let file_owned = file_path.display().to_string();
+    let file = file_owned.as_str();
+    let mir = match compile_file(&file_path, &policy) {
         Ok(m) => m,
         Err((diags, msg)) => {
             emit_err("build", json_mode, diags, msg);
@@ -968,23 +1072,14 @@ fn compile_aot_app_binary(
 }
 
 fn cmd_run(args: &[String], json_mode: bool) -> u8 {
-    let Some(file) = first_positional(args) else {
-        emit_err(
-            "run",
-            json_mode,
-            vec![],
-            "especifica archivo .nex".to_string(),
-        );
-        return 1;
-    };
-    let policy = match load_policy(args) {
-        Ok(p) => p,
+    let (file_path, policy) = match resolve_single_entry_and_policy(args, "run") {
+        Ok(pair) => pair,
         Err(e) => {
             emit_err("run", json_mode, vec![], e);
             return 1;
         }
     };
-    let mir = match compile_file(Path::new(file), &policy) {
+    let mir = match compile_file(&file_path, &policy) {
         Ok(m) => m,
         Err((diags, msg)) => {
             emit_err("run", json_mode, diags, msg);
@@ -1650,6 +1745,75 @@ fn run_conformance_suite(dir: &Path, differential: bool) -> Result<(usize, usize
 
 fn cmd_test(args: &[String], json_mode: bool) -> u8 {
     let target = PathBuf::from(first_positional(args).unwrap_or("conformance"));
+    if (target.is_dir() && target.join("nexary.toml").is_file())
+        || target.file_name().and_then(|n| n.to_str()) == Some("nexary.toml")
+    {
+        let resolved = match resolve_project_or_file(&target) {
+            Ok(r) => r,
+            Err(e) => {
+                emit_err("test", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let target_flag = flag_value(args, "--target").map(ToString::to_string);
+        let override_m = flag_value(args, "--manifest").map(Path::new);
+        let projects = match resolved {
+            ResolvedTarget::Project(p) => vec![p],
+            ResolvedTarget::Workspace(ws) => ws.members,
+            ResolvedTarget::SingleFile(_) => Vec::new(),
+        };
+        let mut all_results: Vec<UnitTestResult> = Vec::new();
+        for proj in &projects {
+            let (policy, _) = match project_compile_policy(proj, override_m, target_flag.clone()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    emit_err("test", json_mode, vec![], e);
+                    return 1;
+                }
+            };
+            let mir = match compile_file(&proj.entry, &policy) {
+                Ok(m) => m,
+                Err((diags, msg)) => {
+                    emit_err("test", json_mode, diags, msg);
+                    return 1;
+                }
+            };
+            for mut r in run_unit_tests(&mir) {
+                r.name = format!("{}::{}", proj.name, r.name);
+                all_results.push(r);
+            }
+        }
+        let passed = all_results.iter().filter(|r| r.passed).count();
+        let failed = all_results.len() - passed;
+        #[derive(Serialize)]
+        struct ProjectTestOut {
+            target: String,
+            packages_tested: usize,
+            total: usize,
+            passed: usize,
+            failed: usize,
+            tests: Vec<UnitTestResult>,
+        }
+        let human = format!(
+            "Project tests ({}): {passed}/{} passed, {failed} failed",
+            target.display(),
+            all_results.len()
+        );
+        emit_ok(
+            "test",
+            json_mode,
+            ProjectTestOut {
+                target: target.display().to_string(),
+                packages_tested: projects.len(),
+                total: all_results.len(),
+                passed,
+                failed,
+                tests: all_results,
+            },
+            &human,
+        );
+        return if failed == 0 { 0 } else { 1 };
+    }
     if target.is_file() && target.extension().is_some_and(|e| e == "nex") {
         let policy = match load_policy(args) {
             Ok(p) => p,

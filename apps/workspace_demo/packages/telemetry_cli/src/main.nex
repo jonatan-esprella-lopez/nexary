@@ -1,0 +1,23 @@
+import "metrics.nex";
+
+let latencies: List<f64> = [12.5, 4.0, 8.25];
+let sorted = sort(latencies);
+let p50 = Sample::Reading(sorted[1]);
+let missing: Sample<f64> = Sample::Missing;
+
+let mut labels: Map<String, String> = map {
+    "service": "nexary-edge",
+    "env": "prod",
+};
+labels["region"] = "us-east";
+
+print(reading_or(p50, 0.0));
+print(reading_or(missing, -1.0));
+print(labels["service"]);
+
+test "telemetry reading_or and map" {
+    assert_eq(reading_or(Sample::Reading(42), 0), 42);
+    assert_eq(reading_or(Sample::<i64>::Missing, 7), 7);
+    let m: Map<String, String> = map { "k": "v" };
+    assert(contains(m, "k"));
+}

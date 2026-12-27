@@ -1,0 +1,25 @@
+// Módulo de aritmética verificada con contratos
+fn clamp_score(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+fn sum_range(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0)
+{
+    let mut i = 1;
+    let mut acc = 0;
+    while i <= n {
+        acc += i;
+        i += 1;
+    }
+    return acc;
+}

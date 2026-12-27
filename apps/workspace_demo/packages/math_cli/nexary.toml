@@ -1,0 +1,9 @@
+[package]
+name = "math_cli"
+version = "0.1.0"
+entry = "src/main.nex"
+manifest = "manifest.json"
+
+[build]
+targets = ["windows", "linux"]
+incremental = true

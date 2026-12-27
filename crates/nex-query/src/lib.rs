@@ -1,8 +1,17 @@
 #![forbid(unsafe_code)]
 
 //! `nex-query`: Motor de compilación incremental por DAG de dependencias explícitas
-//! y hashes content-addressed (`E10`, `arquitectura/06_escalabilidad.md`).
+//! y hashes content-addressed (`E10`, `arquitectura/06_escalabilidad.md`), junto con
+//! resolución de proyectos y workspaces `nexary.toml`.
 //! Nunca reutiliza artefactos de otro target ni deja artefactos obsoletos (*stale*).
+
+pub mod project;
+
+pub use project::{
+    check_workspace_incremental, parse_nexary_toml, project_compile_policy,
+    resolve_project_or_file, MemberCheckReport, NexaryProject, NexaryWorkspace, ResolvedTarget,
+    WorkspaceCheckReport,
+};
 
 use nex_codegen_rust::emit_rust;
 use nex_mir::lower_and_check;
