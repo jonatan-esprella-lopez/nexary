@@ -38,6 +38,7 @@ fn is_trap_free_pure(expr: &HirExpr) -> bool {
     matches!(
         expr.kind,
         HirExprKind::IntLit(_)
+            | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::Var(_)
@@ -164,6 +165,11 @@ impl OptCtx {
         let replacement: Option<HirExprKind> = match &expr.kind {
             HirExprKind::Unary { op, operand } => match (op, &operand.kind) {
                 (UnaryOp::Neg, HirExprKind::IntLit(v)) => v.checked_neg().map(HirExprKind::IntLit),
+                (UnaryOp::Neg, HirExprKind::FloatLit(bits)) => {
+                    let res = -f64::from_bits(*bits);
+                    res.is_finite()
+                        .then_some(HirExprKind::FloatLit(res.to_bits()))
+                }
                 (UnaryOp::Not, HirExprKind::BoolLit(b)) => Some(HirExprKind::BoolLit(!b)),
                 // !!b -> b
                 (
@@ -210,6 +216,41 @@ impl OptCtx {
                 (BinaryOp::Ge, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
                     Some(HirExprKind::BoolLit(a >= b))
                 }
+                // IEEE-754 exact finite constant folding (never fast-math, no reassociation)
+                (BinaryOp::Add, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => {
+                    let r = f64::from_bits(*a) + f64::from_bits(*b);
+                    r.is_finite().then_some(HirExprKind::FloatLit(r.to_bits()))
+                }
+                (BinaryOp::Sub, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => {
+                    let r = f64::from_bits(*a) - f64::from_bits(*b);
+                    r.is_finite().then_some(HirExprKind::FloatLit(r.to_bits()))
+                }
+                (BinaryOp::Mul, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => {
+                    let r = f64::from_bits(*a) * f64::from_bits(*b);
+                    r.is_finite().then_some(HirExprKind::FloatLit(r.to_bits()))
+                }
+                (BinaryOp::Div, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => {
+                    let r = f64::from_bits(*a) / f64::from_bits(*b);
+                    r.is_finite().then_some(HirExprKind::FloatLit(r.to_bits()))
+                }
+                (BinaryOp::Eq, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) == f64::from_bits(*b)),
+                ),
+                (BinaryOp::Ne, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) != f64::from_bits(*b)),
+                ),
+                (BinaryOp::Lt, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) < f64::from_bits(*b)),
+                ),
+                (BinaryOp::Le, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) <= f64::from_bits(*b)),
+                ),
+                (BinaryOp::Gt, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) > f64::from_bits(*b)),
+                ),
+                (BinaryOp::Ge, HirExprKind::FloatLit(a), HirExprKind::FloatLit(b)) => Some(
+                    HirExprKind::BoolLit(f64::from_bits(*a) >= f64::from_bits(*b)),
+                ),
                 (BinaryOp::And, HirExprKind::BoolLit(a), HirExprKind::BoolLit(b)) => {
                     Some(HirExprKind::BoolLit(*a && *b))
                 }

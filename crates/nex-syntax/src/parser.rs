@@ -666,6 +666,10 @@ impl Parser {
                 kind: ExprKind::IntLit(raw),
                 span: tok.span,
             },
+            TokenKind::Float(raw) => Expr {
+                kind: ExprKind::FloatLit(raw),
+                span: tok.span,
+            },
             TokenKind::True => Expr {
                 kind: ExprKind::BoolLit(true),
                 span: tok.span,

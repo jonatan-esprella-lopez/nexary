@@ -1,0 +1,17 @@
+// IEEE-754 binary64 (f64 / Float) without fast-math or implicit conversions
+fn area_rect(w: f64, h: Float) -> f64 {
+    return w * h;
+}
+
+let a: f64 = 1.5;
+let b: Float = 2.5;
+let sum = a + b;
+let diff = b - a;
+let prod = area_rect(3.5, 2.0);
+let neg = -a;
+print(sum);
+print(diff);
+print(prod);
+print(neg);
+print(a < b);
+print(sum == 4.0);

@@ -51,7 +51,7 @@
       "patterns": [
         {
           "name": "storage.type.nex",
-          "match": "\\b(i64|Int|bool|Bool|String|Unit|Option|Result|List)\\b"
+          "match": "\\b(i64|Int|f64|Float|bool|Bool|String|Unit|Option|Result|List)\\b"
         },
         {
           "name": "entity.name.type.variant.nex",
@@ -69,6 +69,10 @@
     },
     "numbers": {
       "patterns": [
+        {
+          "name": "constant.numeric.float.nex",
+          "match": "\\b[0-9]+\\.[0-9]+\\b"
+        },
         {
           "name": "constant.numeric.integer.nex",
           "match": "\\b[0-9]+\\b"

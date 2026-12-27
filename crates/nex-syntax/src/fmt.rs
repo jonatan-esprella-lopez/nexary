@@ -303,6 +303,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
 fn format_expr(expr: &Expr, out: &mut String) {
     match &expr.kind {
         ExprKind::IntLit(raw) => out.push_str(raw),
+        ExprKind::FloatLit(raw) => out.push_str(raw),
         ExprKind::BoolLit(b) => out.push_str(if *b { "true" } else { "false" }),
         ExprKind::StringLit(s) => {
             out.push('"');

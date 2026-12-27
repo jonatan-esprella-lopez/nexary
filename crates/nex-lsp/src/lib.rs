@@ -197,6 +197,8 @@ impl LspServer {
             ("print", 3, "Salida estándar (efecto io)"),
             ("len", 3, "Longitud en i64 de List<i64> o String"),
             ("i64", 25, "Entero checked de 64 bits"),
+            ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
+            ("Float", 25, "Alias de f64 IEEE-754 binary64"),
             ("bool", 25, "Booleano"),
             ("String", 25, "Cadena UTF-8 con ownership afín"),
             ("Option", 25, "Valor opcional algebraico Option<i64>"),

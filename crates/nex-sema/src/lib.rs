@@ -36,6 +36,7 @@ pub struct StructId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TypeId {
     I64,
+    F64,
     Bool,
     String,
     OptionI64,
@@ -49,13 +50,14 @@ impl TypeId {
     pub fn is_copy(self) -> bool {
         matches!(
             self,
-            TypeId::I64 | TypeId::Bool | TypeId::OptionI64 | TypeId::Unit
+            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::OptionI64 | TypeId::Unit
         )
     }
 
     pub fn rust_name(self) -> String {
         match self {
             TypeId::I64 => "i64".to_string(),
+            TypeId::F64 => "f64".to_string(),
             TypeId::Bool => "bool".to_string(),
             TypeId::String => "String".to_string(),
             TypeId::OptionI64 => "Option<i64>".to_string(),
@@ -69,6 +71,7 @@ impl TypeId {
     pub fn display_name(self) -> &'static str {
         match self {
             TypeId::I64 => "i64",
+            TypeId::F64 => "f64",
             TypeId::Bool => "bool",
             TypeId::String => "String",
             TypeId::OptionI64 => "Option<i64>",
@@ -314,6 +317,8 @@ pub struct HirExpr {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirExprKind {
     IntLit(i64),
+    /// IEEE-754 binary64 bit representation (`f64::to_bits`), preserving exact bit-level equality.
+    FloatLit(u64),
     BoolLit(bool),
     StringLit(String),
     Var(SymbolId),
@@ -561,6 +566,7 @@ fn resolve_type_ref(
 ) -> Result<TypeId, Diagnostic> {
     match (t.name.as_str(), t.args.as_slice()) {
         ("i64" | "Int", []) => Ok(TypeId::I64),
+        ("f64" | "Float", []) => Ok(TypeId::F64),
         ("bool" | "Bool", []) => Ok(TypeId::Bool),
         ("String", []) => Ok(TypeId::String),
         ("Unit", []) => Ok(TypeId::Unit),
@@ -1241,6 +1247,19 @@ impl<'a> SemaCtx<'a> {
                 })?;
                 (HirExprKind::IntLit(val), TypeId::I64)
             }
+            ExprKind::FloatLit(raw) => {
+                let val: f64 = raw
+                    .parse()
+                    .map_err(|_| Diagnostic::error("NX300", expr.span, "literal f64 inválido"))?;
+                if !val.is_finite() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "literal f64 fuera de rango finito IEEE-754",
+                    ));
+                }
+                (HirExprKind::FloatLit(val.to_bits()), TypeId::F64)
+            }
             ExprKind::BoolLit(b) => (HirExprKind::BoolLit(*b), TypeId::Bool),
             ExprKind::StringLit(s) => (HirExprKind::StringLit(s.clone()), TypeId::String),
             ExprKind::Ident(name) => {
@@ -1253,19 +1272,20 @@ impl<'a> SemaCtx<'a> {
                 let ho = self.analyze_expr(operand)?;
                 match op {
                     UnaryOp::Neg => {
-                        if ho.ty != TypeId::I64 {
+                        if !matches!(ho.ty, TypeId::I64 | TypeId::F64) {
                             return Err(Diagnostic::error(
                                 "NX300",
                                 expr.span,
-                                "negación requiere i64",
+                                "negación requiere i64 o f64",
                             ));
                         }
+                        let ty = ho.ty;
                         (
                             HirExprKind::Unary {
                                 op: *op,
                                 operand: Box::new(ho),
                             },
-                            TypeId::I64,
+                            ty,
                         )
                     }
                     UnaryOp::Not => {
@@ -1290,29 +1310,48 @@ impl<'a> SemaCtx<'a> {
                 let hl = self.analyze_expr(left)?;
                 let hr = self.analyze_expr(right)?;
                 let out_ty = match op {
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => {
+                    BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                        match (hl.ty, hr.ty) {
+                            (TypeId::I64, TypeId::I64) => TypeId::I64,
+                            (TypeId::F64, TypeId::F64) => TypeId::F64,
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    expr.span,
+                                    format!(
+                                        "operador aritmético requiere operandos homogéneos i64 o f64 (sin conversión implícita: '{}' vs '{}')",
+                                        hl.ty.display_name(),
+                                        hr.ty.display_name()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    BinaryOp::Rem => {
                         if hl.ty != TypeId::I64 || hr.ty != TypeId::I64 {
                             return Err(Diagnostic::error(
                                 "NX300",
                                 expr.span,
-                                "operador aritmético requiere i64",
+                                "operador '%' requiere i64",
                             ));
                         }
                         TypeId::I64
                     }
                     BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                        if hl.ty != TypeId::I64 || hr.ty != TypeId::I64 {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "comparación ordenada requiere i64",
-                            ));
+                        match (hl.ty, hr.ty) {
+                            (TypeId::I64, TypeId::I64) | (TypeId::F64, TypeId::F64) => TypeId::Bool,
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    expr.span,
+                                    format!(
+                                        "comparación ordenada requiere operandos homogéneos i64 o f64 (recibido '{}' vs '{}')",
+                                        hl.ty.display_name(),
+                                        hr.ty.display_name()
+                                    ),
+                                ));
+                            }
                         }
-                        TypeId::Bool
                     }
                     BinaryOp::Eq | BinaryOp::Ne => {
                         if hl.ty != hr.ty {

@@ -47,6 +47,7 @@ pub enum TokenKind {
 
     // Literals & identifiers
     Int(String),
+    Float(String),
     String(String),
     Ident(String),
 
@@ -153,7 +154,17 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     pos += 1;
                     col += 1;
                 }
-                TokenKind::Int(source[start..pos].to_string())
+                if pos + 1 < bytes.len() && bytes[pos] == b'.' && bytes[pos + 1].is_ascii_digit() {
+                    pos += 1;
+                    col += 1;
+                    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                        pos += 1;
+                        col += 1;
+                    }
+                    TokenKind::Float(source[start..pos].to_string())
+                } else {
+                    TokenKind::Int(source[start..pos].to_string())
+                }
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 while pos < bytes.len()

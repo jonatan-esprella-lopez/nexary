@@ -1,0 +1,4 @@
+// No implicit i64/f64 conversion (docs/02_lenguaje.md)
+let x: i64 = 3;
+let y: f64 = 1.5;
+print(x + y);

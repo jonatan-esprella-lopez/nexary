@@ -5,7 +5,7 @@
 
 use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
-use nex_codegen_rust::emit_rust;
+use nex_codegen_rust::{emit_rust, emit_rust_app};
 use nex_cranelift::{compile_unary_i64_fn, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
@@ -86,7 +86,7 @@ fn print_help() {
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary build <file.nex> [-o out.rs] [--compile] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build <file.nex> [-o out.rs] [--app] [--compile] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native] [--manifest manifest.json]\n\
            nexary test [conformance_dir] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
@@ -357,7 +357,18 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
         }
     };
 
-    let rust_code = emit_rust(&mir);
+    let app_mode = args.iter().any(|a| a == "--app");
+    let rust_code = if app_mode {
+        match emit_rust_app(&mir) {
+            Ok(code) => code,
+            Err(e) => {
+                emit_err("build", json_mode, vec![], e);
+                return 1;
+            }
+        }
+    } else {
+        emit_rust(&mir)
+    };
     let rust_sha256 = sha256_hex(rust_code.as_bytes());
     let out_rs = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--output"))

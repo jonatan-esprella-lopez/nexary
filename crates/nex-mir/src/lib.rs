@@ -65,6 +65,7 @@ pub enum Terminator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     I64(i64),
+    F64(u64),
     Bool(bool),
     String(String),
     OptionI64(Option<i64>),
@@ -81,6 +82,7 @@ impl Value {
     pub fn format_output(&self) -> String {
         match self {
             Value::I64(v) => v.to_string(),
+            Value::F64(bits) => f64::from_bits(*bits).to_string(),
             Value::Bool(b) => b.to_string(),
             Value::String(s) => s.clone(),
             Value::OptionI64(Some(v)) => format!("Some({v})"),
@@ -332,6 +334,7 @@ impl<'a> MoveState<'a> {
     fn check_expr(&mut self, expr: &HirExpr, mode: UseMode) -> Result<(), Diagnostic> {
         match &expr.kind {
             HirExprKind::IntLit(_)
+            | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::NoneLit => Ok(()),
@@ -662,6 +665,7 @@ impl<'a> Runtime<'a> {
         self.tick(expr.span)?;
         match &expr.kind {
             HirExprKind::IntLit(v) => Ok(Value::I64(*v)),
+            HirExprKind::FloatLit(bits) => Ok(Value::F64(*bits)),
             HirExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             HirExprKind::StringLit(s) => Ok(Value::String(s.clone())),
             HirExprKind::NoneLit => Ok(Value::OptionI64(None)),
@@ -765,6 +769,9 @@ impl<'a> Runtime<'a> {
                         .checked_neg()
                         .map(Value::I64)
                         .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
+                    (UnaryOp::Neg, Value::F64(bits)) => {
+                        Ok(Value::F64((-f64::from_bits(bits)).to_bits()))
+                    }
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     _ => Err(Diagnostic::error(
                         "NX300",
@@ -826,6 +833,37 @@ impl<'a> Runtime<'a> {
                     (BinaryOp::Le, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a <= b)),
                     (BinaryOp::Gt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a > b)),
                     (BinaryOp::Ge, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a >= b)),
+                    // IEEE-754 binary64 operations (no fast-math)
+                    (BinaryOp::Add, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                        (f64::from_bits(a) + f64::from_bits(b)).to_bits(),
+                    )),
+                    (BinaryOp::Sub, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                        (f64::from_bits(a) - f64::from_bits(b)).to_bits(),
+                    )),
+                    (BinaryOp::Mul, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                        (f64::from_bits(a) * f64::from_bits(b)).to_bits(),
+                    )),
+                    (BinaryOp::Div, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                        (f64::from_bits(a) / f64::from_bits(b)).to_bits(),
+                    )),
+                    (BinaryOp::Lt, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) < f64::from_bits(b)))
+                    }
+                    (BinaryOp::Le, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) <= f64::from_bits(b)))
+                    }
+                    (BinaryOp::Gt, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) > f64::from_bits(b)))
+                    }
+                    (BinaryOp::Ge, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) >= f64::from_bits(b)))
+                    }
+                    (BinaryOp::Eq, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) == f64::from_bits(b)))
+                    }
+                    (BinaryOp::Ne, Value::F64(a), Value::F64(b)) => {
+                        Ok(Value::Bool(f64::from_bits(a) != f64::from_bits(b)))
+                    }
                     (BinaryOp::Eq, a, b) => Ok(Value::Bool(a == b)),
                     (BinaryOp::Ne, a, b) => Ok(Value::Bool(a != b)),
                     _ => Err(Diagnostic::error(
