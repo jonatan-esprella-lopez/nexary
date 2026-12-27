@@ -5,6 +5,7 @@
 //! - `HeadlessSession`: controlador determinista para pruebas de accesibilidad, teclado, IME y B01/B02.
 //! - `run_desktop_window`: ventana nativa real de Windows/Linux vía `winit` + `softbuffer`.
 
+pub mod a11y;
 pub mod desktop;
 pub mod font;
 pub mod raster;
@@ -69,6 +70,11 @@ impl<A: CanvasApp> HeadlessSession<A> {
 
     pub fn semantics(&self) -> &SemanticsTree {
         &self.last_scene.semantics
+    }
+
+    /// Exports the live `SemanticsTree` as a native OS `accesskit::TreeUpdate` (NX-016).
+    pub fn accesskit_tree(&self) -> accesskit::TreeUpdate {
+        a11y::build_tree_update(self.app.title(), &self.last_scene.semantics)
     }
 
     /// Keyboard Tab focus traversal (WCAG 2.2 keyboard navigation).

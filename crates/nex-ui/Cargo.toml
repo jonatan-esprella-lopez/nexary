@@ -8,6 +8,7 @@ description = "NEXARY Canvas UI backends: deterministic headless test/a11y backe
 [dependencies]
 nex-ui-ir = { workspace = true }
 ab_glyph = { workspace = true }
+accesskit = { workspace = true }
 winit = { workspace = true }
 softbuffer = { workspace = true }
 
