@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
 
-//! Native Windows/Linux desktop window runner using `winit` + `softbuffer` (zero WebView).
+//! Native Windows/Linux desktop window runner using `winit` + `softbuffer` + live `accesskit_winit`
+//! OS accessibility (Windows UIA / macOS NSAccessibility / Linux AT-SPI, zero WebView).
 
+use crate::a11y::{self, A11yAction};
 use crate::{raster, CanvasApp};
+use accesskit_winit::{
+    Adapter as AccessKitAdapter, Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent,
+};
 use nex_ui_ir::{build_scene, DisplayList};
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
@@ -10,7 +15,7 @@ use std::rc::Rc;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowAttributes, WindowId};
 
@@ -19,14 +24,19 @@ pub fn run_desktop_window<A: CanvasApp + 'static>(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<AccessKitEvent>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let proxy = event_loop.create_proxy();
     let mut runner = DesktopRunner {
         app,
         initial_width: width,
         initial_height: height,
+        proxy,
         window: None,
         surface: None,
+        a11y_adapter: None,
         cursor: (0.0, 0.0),
         focused_key: None,
         last_scene: DisplayList::default(),
@@ -38,8 +48,10 @@ struct DesktopRunner<A: CanvasApp> {
     app: A,
     initial_width: u32,
     initial_height: u32,
+    proxy: EventLoopProxy<AccessKitEvent>,
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    a11y_adapter: Option<AccessKitAdapter>,
     cursor: (f32, f32),
     focused_key: Option<String>,
     last_scene: DisplayList,
@@ -69,6 +81,11 @@ impl<A: CanvasApp> DesktopRunner<A> {
             &theme,
             self.focused_key.as_deref(),
         );
+        if let Some(adapter) = &mut self.a11y_adapter {
+            let title = self.app.title();
+            let semantics = &self.last_scene.semantics;
+            adapter.update_if_active(|| a11y::build_tree_update(title, semantics));
+        }
         if let Ok(mut buf) = surface.buffer_mut() {
             raster::rasterize(
                 &self.last_scene,
@@ -98,13 +115,18 @@ impl<A: CanvasApp> DesktopRunner<A> {
     }
 }
 
-impl<A: CanvasApp> ApplicationHandler for DesktopRunner<A> {
+impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for DesktopRunner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
+            // AccessKit requires creating the window initially hidden, attaching the adapter, then showing it.
             let attrs = WindowAttributes::default()
                 .with_title(self.app.title())
-                .with_inner_size(LogicalSize::new(self.initial_width, self.initial_height));
+                .with_inner_size(LogicalSize::new(self.initial_width, self.initial_height))
+                .with_visible(false);
             if let Ok(win) = event_loop.create_window(attrs) {
+                let adapter =
+                    AccessKitAdapter::with_event_loop_proxy(event_loop, &win, self.proxy.clone());
+                win.set_visible(true);
                 let win = Rc::new(win);
                 if let Ok(ctx) = Context::new(Rc::clone(&win)) {
                     if let Ok(surf) = Surface::new(&ctx, Rc::clone(&win)) {
@@ -112,12 +134,57 @@ impl<A: CanvasApp> ApplicationHandler for DesktopRunner<A> {
                     }
                 }
                 win.request_redraw();
+                self.a11y_adapter = Some(adapter);
                 self.window = Some(win);
             }
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: AccessKitEvent) {
+        match event.window_event {
+            AccessKitWindowEvent::InitialTreeRequested => {
+                if let Some(adapter) = &mut self.a11y_adapter {
+                    let title = self.app.title();
+                    let semantics = &self.last_scene.semantics;
+                    adapter.update_if_active(|| a11y::build_tree_update(title, semantics));
+                }
+            }
+            AccessKitWindowEvent::ActionRequested(req) => {
+                if let Some(act) = a11y::resolve_action(&self.last_scene.semantics, &req) {
+                    match act {
+                        A11yAction::Focus(key) => {
+                            self.focused_key = Some(key);
+                        }
+                        A11yAction::Click { key, action_id } => {
+                            self.focused_key = Some(key);
+                            self.app.on_action(&action_id);
+                        }
+                        A11yAction::SetText { key, value } => {
+                            self.focused_key = Some(key.clone());
+                            if let Some(input_id) = self
+                                .last_scene
+                                .hit_regions
+                                .iter()
+                                .find(|r| r.key == key)
+                                .and_then(|r| r.input_id.clone())
+                            {
+                                self.app.on_text_input(&input_id, &value);
+                            }
+                        }
+                    }
+                    if let Some(w) = &self.window {
+                        w.request_redraw();
+                    }
+                }
+            }
+            AccessKitWindowEvent::AccessibilityDeactivated => {}
+        }
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        if let (Some(adapter), Some(win)) = (&mut self.a11y_adapter, &self.window) {
+            adapter.process_event(win, &event);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.redraw(),

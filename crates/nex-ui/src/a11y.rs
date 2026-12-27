@@ -3,8 +3,48 @@
 //! Native OS accessibility bridge (`NX-016`, WCAG 2.2 AA) translating `nex_ui_ir::SemanticsTree`
 //! into `accesskit::TreeUpdate` for Windows UI Automation, macOS NSAccessibility, and Linux AT-SPI.
 
-use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{
+    Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate,
+};
 use nex_ui_ir::{SemanticNode, SemanticRole, SemanticsTree};
+
+/// High-level UI intent decoded from a native OS `accesskit::ActionRequest` (Narrator/NVDA/VoiceOver/Orca).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum A11yAction {
+    Focus(String),
+    Click { key: String, action_id: String },
+    SetText { key: String, value: String },
+}
+
+/// Resolves an OS `ActionRequest` against the current `SemanticsTree`.
+pub fn resolve_action(tree: &SemanticsTree, req: &ActionRequest) -> Option<A11yAction> {
+    if req.target_node.0 < 2 {
+        return None;
+    }
+    let idx = (req.target_node.0 - 2) as usize;
+    let sem = tree.nodes.get(idx)?;
+    if !sem.enabled {
+        return None;
+    }
+    match req.action {
+        Action::Focus if sem.focusable => Some(A11yAction::Focus(sem.key.clone())),
+        Action::Click => sem.action_id.as_ref().map(|aid| A11yAction::Click {
+            key: sem.key.clone(),
+            action_id: aid.clone(),
+        }),
+        Action::SetValue if sem.role == SemanticRole::TextInput => {
+            if let Some(ActionData::Value(val)) = &req.data {
+                Some(A11yAction::SetText {
+                    key: sem.key.clone(),
+                    value: val.to_string(),
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
 
 /// Deterministic root node identifier for an AccessKit window tree.
 pub const ROOT_NODE_ID: NodeId = NodeId(1);
@@ -161,5 +201,34 @@ mod tests {
         assert_eq!(input.role(), Role::TextInput);
         assert_eq!(input.value(), Some("SKU-1"));
         assert!(input.supports_action(Action::SetValue));
+
+        // Verify OS screen-reader ActionRequest resolution (Click, Focus, SetValue)
+        let click_req = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: child_node_id(1),
+            data: None,
+        };
+        assert_eq!(
+            resolve_action(&sem, &click_req),
+            Some(A11yAction::Click {
+                key: "btn_add".to_string(),
+                action_id: "add".to_string(),
+            })
+        );
+
+        let set_val_req = ActionRequest {
+            action: Action::SetValue,
+            target_tree: TreeId::ROOT,
+            target_node: child_node_id(2),
+            data: Some(ActionData::Value("SKU-99".into())),
+        };
+        assert_eq!(
+            resolve_action(&sem, &set_val_req),
+            Some(A11yAction::SetText {
+                key: "search".to_string(),
+                value: "SKU-99".to_string(),
+            })
+        );
     }
 }
