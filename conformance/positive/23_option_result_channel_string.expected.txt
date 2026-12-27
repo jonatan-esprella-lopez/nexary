@@ -1,0 +1,5 @@
+Ok("NEXARY")
+Err("UTF-8 inválido")
+hola nexary
+None
+alpha,beta

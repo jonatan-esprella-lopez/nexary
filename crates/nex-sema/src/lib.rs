@@ -43,12 +43,15 @@ pub enum TypeId {
     Bool,
     String,
     OptionI64,
+    OptionString,
     ResultI64,
+    ResultString,
     ListI64,
     ListString,
     MapStringI64,
     Bytes,
     ChannelI64,
+    ChannelString,
     Struct(StructId),
     Enum(EnumId),
     Unit,
@@ -74,12 +77,15 @@ impl TypeId {
             TypeId::Bool => "bool".to_string(),
             TypeId::String => "String".to_string(),
             TypeId::OptionI64 => "Option<i64>".to_string(),
+            TypeId::OptionString => "Option<String>".to_string(),
             TypeId::ResultI64 => "Result<i64, String>".to_string(),
+            TypeId::ResultString => "Result<String, String>".to_string(),
             TypeId::ListI64 => "Vec<i64>".to_string(),
             TypeId::ListString => "Vec<String>".to_string(),
             TypeId::MapStringI64 => "std::collections::BTreeMap<String, i64>".to_string(),
             TypeId::Bytes => "Vec<u8>".to_string(),
-            TypeId::ChannelI64 => "NexChannelI64".to_string(),
+            TypeId::ChannelI64 => "NexChannel<i64>".to_string(),
+            TypeId::ChannelString => "NexChannel<String>".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
             TypeId::Unit => "()".to_string(),
@@ -93,12 +99,15 @@ impl TypeId {
             TypeId::Bool => "bool",
             TypeId::String => "String",
             TypeId::OptionI64 => "Option<i64>",
+            TypeId::OptionString => "Option<String>",
             TypeId::ResultI64 => "Result<i64, String>",
+            TypeId::ResultString => "Result<String, String>",
             TypeId::ListI64 => "List<i64>",
             TypeId::ListString => "List<String>",
             TypeId::MapStringI64 => "Map<String, i64>",
             TypeId::Bytes => "Bytes",
             TypeId::ChannelI64 => "Channel<i64>",
+            TypeId::ChannelString => "Channel<String>",
             TypeId::Struct(_) => "struct",
             TypeId::Enum(_) => "enum",
             TypeId::Unit => "()",
@@ -435,11 +444,13 @@ pub enum BuiltinOp {
     InputValue,
     ClearInput,
     ChannelNew,
+    ChannelStrNew,
     ChanSend,
     ChanRecv,
     ChanClose,
     BytesNew,
     BytesFromStr,
+    BytesToStr,
     BytesToHex,
     BytesPush,
     BytesGet,
@@ -982,6 +993,30 @@ pub fn analyze_with_policy(
     })
 }
 
+fn coerce_contextual_expr(expr: &mut HirExpr, expected: TypeId) {
+    match (&expr.kind, expected) {
+        (HirExprKind::ListLit(v), TypeId::ListString) if v.is_empty() => {
+            expr.ty = TypeId::ListString;
+        }
+        (HirExprKind::NoneLit, TypeId::OptionString) => {
+            expr.ty = TypeId::OptionString;
+        }
+        (HirExprKind::Err(_), TypeId::ResultString) => {
+            expr.ty = TypeId::ResultString;
+        }
+        (
+            HirExprKind::Builtin {
+                op: BuiltinOp::ChannelNew,
+                ..
+            },
+            TypeId::ChannelString,
+        ) => {
+            expr.ty = TypeId::ChannelString;
+        }
+        _ => {}
+    }
+}
+
 fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
         HirStmtKind::Return(_) => true,
@@ -1139,28 +1174,31 @@ impl<'a> SemaCtx<'a> {
             ("String", []) => Ok(TypeId::String),
             ("Bytes", []) => Ok(TypeId::Bytes),
             ("Unit", []) => Ok(TypeId::Unit),
-            ("Option", [inner]) => {
-                if self.resolve_type_ref(inner)? == TypeId::I64 {
-                    Ok(TypeId::OptionI64)
-                } else {
-                    Err(Diagnostic::error(
-                        "NX300",
-                        t.span,
-                        "en v0.1 Option solo soporta Option<i64>",
-                    ))
-                }
-            }
+            ("Option", [inner]) => match self.resolve_type_ref(inner)? {
+                TypeId::I64 => Ok(TypeId::OptionI64),
+                TypeId::String => Ok(TypeId::OptionString),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "Option soporta Option<i64> y Option<String>",
+                )),
+            },
             ("Result", [ok_t, err_t]) => {
-                if self.resolve_type_ref(ok_t)? == TypeId::I64
-                    && self.resolve_type_ref(err_t)? == TypeId::String
-                {
-                    Ok(TypeId::ResultI64)
-                } else {
-                    Err(Diagnostic::error(
+                if self.resolve_type_ref(err_t)? != TypeId::String {
+                    return Err(Diagnostic::error(
                         "NX300",
                         t.span,
-                        "en v0.1 Result solo soporta Result<i64, String>",
-                    ))
+                        "Result soporta tipo de error String (Result<i64, String> o Result<String, String>)",
+                    ));
+                }
+                match self.resolve_type_ref(ok_t)? {
+                    TypeId::I64 => Ok(TypeId::ResultI64),
+                    TypeId::String => Ok(TypeId::ResultString),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        "Result soporta Result<i64, String> y Result<String, String>",
+                    )),
                 }
             }
             ("List", [inner]) => match self.resolve_type_ref(inner)? {
@@ -1185,17 +1223,15 @@ impl<'a> SemaCtx<'a> {
                     ))
                 }
             }
-            ("Channel", [inner]) => {
-                if self.resolve_type_ref(inner)? == TypeId::I64 {
-                    Ok(TypeId::ChannelI64)
-                } else {
-                    Err(Diagnostic::error(
-                        "NX300",
-                        t.span,
-                        "en v0.2 Channel soporta Channel<i64>",
-                    ))
-                }
-            }
+            ("Channel", [inner]) => match self.resolve_type_ref(inner)? {
+                TypeId::I64 => Ok(TypeId::ChannelI64),
+                TypeId::String => Ok(TypeId::ChannelString),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "Channel soporta Channel<i64> y Channel<String>",
+                )),
+            },
             (name, []) if self.struct_names.contains_key(name) => {
                 Ok(TypeId::Struct(self.struct_names[name]))
             }
@@ -1751,7 +1787,8 @@ impl<'a> SemaCtx<'a> {
         let mut states = Vec::with_capacity(a.states.len());
         for s in &a.states {
             let expected_ty = self.resolve_type_ref(&s.ty)?;
-            let init = self.analyze_expr(&s.init)?;
+            let mut init = self.analyze_expr(&s.init)?;
+            coerce_contextual_expr(&mut init, expected_ty);
             if init.ty != expected_ty {
                 self.pop_scope();
                 return Err(Diagnostic::error(
@@ -2011,6 +2048,7 @@ impl<'a> SemaCtx<'a> {
                 if matches!(
                     op,
                     BuiltinOp::ChannelNew
+                        | BuiltinOp::ChannelStrNew
                         | BuiltinOp::ChanSend
                         | BuiltinOp::ChanRecv
                         | BuiltinOp::ChanClose
@@ -2086,11 +2124,7 @@ impl<'a> SemaCtx<'a> {
                 let declared_ty = match ty {
                     Some(t) => {
                         let resolved = self.resolve_type_ref(t)?;
-                        if resolved == TypeId::ListString
-                            && matches!(&hir_expr.kind, HirExprKind::ListLit(v) if v.is_empty())
-                        {
-                            hir_expr.ty = TypeId::ListString;
-                        }
+                        coerce_contextual_expr(&mut hir_expr, resolved);
                         if resolved != hir_expr.ty {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -2126,7 +2160,8 @@ impl<'a> SemaCtx<'a> {
                     Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
                 })?;
                 self.check_no_spawn_mutation(info.id, stmt.span)?;
-                let hir_expr = self.analyze_expr(expr)?;
+                let mut hir_expr = self.analyze_expr(expr)?;
+                coerce_contextual_expr(&mut hir_expr, info.ty);
                 if info.ty != hir_expr.ty {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -2227,7 +2262,8 @@ impl<'a> SemaCtx<'a> {
                     };
                     (st_info.name.clone(), *fty)
                 };
-                let hv = self.analyze_expr(expr)?;
+                let mut hv = self.analyze_expr(expr)?;
+                coerce_contextual_expr(&mut hv, expected_ty);
                 if hv.ty != expected_ty {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -2406,13 +2442,18 @@ impl<'a> SemaCtx<'a> {
                 let hs = self.analyze_expr(scrutinee)?;
                 if !matches!(
                     hs.ty,
-                    TypeId::OptionI64 | TypeId::ResultI64 | TypeId::Bool | TypeId::Enum(_)
+                    TypeId::OptionI64
+                        | TypeId::OptionString
+                        | TypeId::ResultI64
+                        | TypeId::ResultString
+                        | TypeId::Bool
+                        | TypeId::Enum(_)
                 ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         scrutinee.span,
                         format!(
-                            "match requiere Option<i64>, Result<i64, String>, bool o enum (recibido '{}')",
+                            "match requiere Option, Result, bool o enum (recibido '{}')",
                             hs.ty.display_name()
                         ),
                     ));
@@ -2430,7 +2471,7 @@ impl<'a> SemaCtx<'a> {
                 for arm in arms {
                     self.push_scope();
                     let hpat = match (&hs.ty, &arm.pattern) {
-                        (TypeId::OptionI64, Pattern::Some(b)) => {
+                        (TypeId::OptionI64 | TypeId::OptionString, Pattern::Some(b)) => {
                             if seen_some {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -2440,11 +2481,15 @@ impl<'a> SemaCtx<'a> {
                                 ));
                             }
                             seen_some = true;
-                            let sid =
-                                self.define_symbol(b.clone(), TypeId::I64, false, arm.span)?;
+                            let inner_ty = if hs.ty == TypeId::OptionString {
+                                TypeId::String
+                            } else {
+                                TypeId::I64
+                            };
+                            let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
                             HirPattern::Some(sid)
                         }
-                        (TypeId::OptionI64, Pattern::None) => {
+                        (TypeId::OptionI64 | TypeId::OptionString, Pattern::None) => {
                             if seen_none {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -2456,7 +2501,7 @@ impl<'a> SemaCtx<'a> {
                             seen_none = true;
                             HirPattern::None
                         }
-                        (TypeId::ResultI64, Pattern::Ok(b)) => {
+                        (TypeId::ResultI64 | TypeId::ResultString, Pattern::Ok(b)) => {
                             if seen_ok {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -2466,11 +2511,15 @@ impl<'a> SemaCtx<'a> {
                                 ));
                             }
                             seen_ok = true;
-                            let sid =
-                                self.define_symbol(b.clone(), TypeId::I64, false, arm.span)?;
+                            let ok_ty = if hs.ty == TypeId::ResultString {
+                                TypeId::String
+                            } else {
+                                TypeId::I64
+                            };
+                            let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
                             HirPattern::Ok(sid)
                         }
-                        (TypeId::ResultI64, Pattern::Err(b)) => {
+                        (TypeId::ResultI64 | TypeId::ResultString, Pattern::Err(b)) => {
                             if seen_err {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -2609,8 +2658,8 @@ impl<'a> SemaCtx<'a> {
                 // Exhaustiveness check (docs/02_lenguaje.md)
                 let exhaustive = seen_wild
                     || match hs.ty {
-                        TypeId::OptionI64 => seen_some && seen_none,
-                        TypeId::ResultI64 => seen_ok && seen_err,
+                        TypeId::OptionI64 | TypeId::OptionString => seen_some && seen_none,
+                        TypeId::ResultI64 | TypeId::ResultString => seen_ok && seen_err,
                         TypeId::Bool => seen_true && seen_false,
                         TypeId::Enum(eid) => {
                             seen_enum_variants.len() == self.enums[eid.0 as usize].variants.len()
@@ -2673,7 +2722,8 @@ impl<'a> SemaCtx<'a> {
                 };
                 match opt_expr {
                     Some(e) => {
-                        let he = self.analyze_expr(e)?;
+                        let mut he = self.analyze_expr(e)?;
+                        coerce_contextual_expr(&mut he, ret_ty);
                         if he.ty != ret_ty {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -2892,7 +2942,8 @@ impl<'a> SemaCtx<'a> {
                         .iter()
                         .zip(sig.params.iter().zip(sig.param_inouts.iter()))
                     {
-                        let ha = self.analyze_expr(arg)?;
+                        let mut ha = self.analyze_expr(arg)?;
+                        coerce_contextual_expr(&mut ha, expected);
                         if exp_inout && !matches!(ha.kind, HirExprKind::InoutVar(_)) {
                             return Err(Diagnostic::error(
                                 "NX400",
@@ -3013,26 +3064,32 @@ impl<'a> SemaCtx<'a> {
             }
             ExprKind::Some(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                if hi.ty != TypeId::I64 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        inner.span,
-                        "Some(...) espera i64 en v0.1",
-                    ));
+                match hi.ty {
+                    TypeId::I64 => (HirExprKind::Some(Box::new(hi)), TypeId::OptionI64),
+                    TypeId::String => (HirExprKind::Some(Box::new(hi)), TypeId::OptionString),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            inner.span,
+                            "Some(...) espera i64 o String",
+                        ));
+                    }
                 }
-                (HirExprKind::Some(Box::new(hi)), TypeId::OptionI64)
             }
             ExprKind::NoneLit => (HirExprKind::NoneLit, TypeId::OptionI64),
             ExprKind::Ok(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                if hi.ty != TypeId::I64 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        inner.span,
-                        "Ok(...) espera i64 en v0.1",
-                    ));
+                match hi.ty {
+                    TypeId::I64 => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultI64),
+                    TypeId::String => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultString),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            inner.span,
+                            "Ok(...) espera i64 o String",
+                        ));
+                    }
                 }
-                (HirExprKind::Ok(Box::new(hi)), TypeId::ResultI64)
             }
             ExprKind::Err(inner) => {
                 let hi = self.analyze_expr(inner)?;
@@ -3040,7 +3097,7 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
-                        "Err(...) espera String en v0.1",
+                        "Err(...) espera String",
                     ));
                 }
                 (HirExprKind::Err(Box::new(hi)), TypeId::ResultI64)
@@ -3535,12 +3592,16 @@ impl<'a> SemaCtx<'a> {
                     | (TypeId::ResultI64, Some(TypeId::ResultI64)) => {
                         (HirExprKind::Try(Box::new(hi)), TypeId::I64)
                     }
+                    (TypeId::OptionString, Some(TypeId::OptionString))
+                    | (TypeId::ResultString, Some(TypeId::ResultString)) => {
+                        (HirExprKind::Try(Box::new(hi)), TypeId::String)
+                    }
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
                             expr.span,
                             format!(
-                                "operador '?' requiere Option<i64> o Result<i64, String> compatible con el tipo de retorno de la función (recibido '{}')",
+                                "operador '?' requiere Option o Result compatible con el tipo de retorno de la función (recibido '{}')",
                                 hi.ty.display_name()
                             ),
                         ));
@@ -4263,6 +4324,37 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ChannelI64,
                 ))
             }
+            "channel_str" => {
+                if self.in_app_view {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "channel_str no está permitido dentro de 'view' pura (FR-03)",
+                    ));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "channel_str espera 1 argumento i64 (capacidad acotada)",
+                    ));
+                }
+                let cap = self.analyze_expr(&args[0])?;
+                if cap.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "channel_str requiere capacidad i64",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ChannelStrNew,
+                        args: vec![cap],
+                    },
+                    TypeId::ChannelString,
+                ))
+            }
             "chan_send" => {
                 if self.in_app_view {
                     return Err(Diagnostic::error(
@@ -4275,16 +4367,24 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_send espera 2 argumentos (Channel<i64>, i64)",
+                        "chan_send espera 2 argumentos (Channel<T>, T)",
                     ));
                 }
                 let ch = self.analyze_expr(&args[0])?;
                 let val = self.analyze_expr(&args[1])?;
-                if ch.ty != TypeId::ChannelI64 || val.ty != TypeId::I64 {
+                let valid = matches!(
+                    (ch.ty, val.ty),
+                    (TypeId::ChannelI64, TypeId::I64) | (TypeId::ChannelString, TypeId::String)
+                );
+                if !valid {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_send requiere (Channel<i64>, i64)",
+                        format!(
+                            "chan_send requiere (Channel<i64>, i64) o (Channel<String>, String), se encontró ('{}', '{}')",
+                            ch.ty.display_name(),
+                            val.ty.display_name()
+                        ),
                     ));
                 }
                 Ok((
@@ -4307,23 +4407,27 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_recv espera 1 argumento Channel<i64>",
+                        "chan_recv espera 1 argumento Channel<i64> o Channel<String>",
                     ));
                 }
                 let ch = self.analyze_expr(&args[0])?;
-                if ch.ty != TypeId::ChannelI64 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        args[0].span,
-                        "chan_recv requiere Channel<i64>",
-                    ));
-                }
+                let out_ty = match ch.ty {
+                    TypeId::ChannelI64 => TypeId::OptionI64,
+                    TypeId::ChannelString => TypeId::OptionString,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            "chan_recv requiere Channel<i64> o Channel<String>",
+                        ));
+                    }
+                };
                 Ok((
                     HirExprKind::Builtin {
                         op: BuiltinOp::ChanRecv,
                         args: vec![ch],
                     },
-                    TypeId::OptionI64,
+                    out_ty,
                 ))
             }
             "chan_close" => {
@@ -4338,15 +4442,15 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "chan_close espera 1 argumento Channel<i64>",
+                        "chan_close espera 1 argumento Channel<i64> o Channel<String>",
                     ));
                 }
                 let ch = self.analyze_expr(&args[0])?;
-                if ch.ty != TypeId::ChannelI64 {
+                if !matches!(ch.ty, TypeId::ChannelI64 | TypeId::ChannelString) {
                     return Err(Diagnostic::error(
                         "NX300",
                         args[0].span,
-                        "chan_close requiere Channel<i64>",
+                        "chan_close requiere Channel<i64> o Channel<String>",
                     ));
                 }
                 Ok((
@@ -4395,6 +4499,30 @@ impl<'a> SemaCtx<'a> {
                         args: vec![s],
                     },
                     TypeId::Bytes,
+                ))
+            }
+            "bytes_to_str" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_to_str espera 1 argumento Bytes",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                if b.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "bytes_to_str requiere Bytes",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesToStr,
+                        args: vec![b],
+                    },
+                    TypeId::ResultString,
                 ))
             }
             "bytes_to_hex" => {

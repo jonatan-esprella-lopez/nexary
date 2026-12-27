@@ -1,0 +1,52 @@
+// Conformance 23: Option<String>, Result<String, String>, `?` propagation, bytes_to_str, and Channel<String>
+
+fn decode_upper(raw: Bytes) -> Result<String, String> {
+    let text = bytes_to_str(raw)?;
+    return Ok(to_upper(text));
+}
+
+fn find_greeting(flag: bool) -> Option<String> {
+    if flag {
+        return Some("hola nexary");
+    }
+    return None;
+}
+
+let valid_bytes = bytes_from_str("nexary");
+print(decode_upper(valid_bytes));
+
+let bad_bytes = bytes_push(bytes_new(), 255);
+print(decode_upper(bad_bytes));
+
+let opt1: Option<String> = find_greeting(true);
+let opt2: Option<String> = find_greeting(false);
+match opt1 {
+    Some(s) => { print(s); }
+    None => { print("empty"); }
+}
+print(opt2);
+
+let ch: Channel<String> = channel_str(4);
+scope {
+    spawn {
+        assert(chan_send(ch, "alpha"));
+    }
+    spawn {
+        assert(chan_send(ch, "beta"));
+    }
+}
+chan_close(ch);
+
+let mut items: List<String> = [];
+let mut running = true;
+while running {
+    match chan_recv(ch) {
+        Some(msg) => {
+            items = append(items, msg);
+        }
+        None => {
+            running = false;
+        }
+    }
+}
+print(join(sort(items), ","));

@@ -1,0 +1,5 @@
+// Expected: NX300
+let x: Option<String> = Some("abc");
+match x {
+    Some(s) => { print(s); }
+}

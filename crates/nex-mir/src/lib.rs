@@ -69,12 +69,15 @@ pub enum Value {
     Bool(bool),
     String(String),
     OptionI64(Option<i64>),
+    OptionString(Option<String>),
     ResultI64(Result<i64, String>),
+    ResultString(Result<String, String>),
     ListI64(Vec<i64>),
     ListString(Vec<String>),
     MapStringI64(BTreeMap<String, i64>),
     Bytes(Vec<u8>),
     ChannelI64(usize),
+    ChannelString(usize),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -97,13 +100,18 @@ impl Value {
             Value::String(s) => s.clone(),
             Value::OptionI64(Some(v)) => format!("Some({v})"),
             Value::OptionI64(None) => "None".to_string(),
+            Value::OptionString(Some(s)) => format!("Some({s:?})"),
+            Value::OptionString(None) => "None".to_string(),
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
             Value::ResultI64(Err(e)) => format!("Err({e:?})"),
+            Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
+            Value::ResultString(Err(e)) => format!("Err({e:?})"),
             Value::ListI64(xs) => format!("{xs:?}"),
             Value::ListString(xs) => format!("{xs:?}"),
             Value::MapStringI64(m) => format!("{m:?}"),
             Value::Bytes(bs) => format!("{bs:?}"),
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
+            Value::ChannelString(_) => "Channel<String>".to_string(),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -415,10 +423,14 @@ impl<'a> MoveState<'a> {
                     self.moved = before_moved.clone();
                     match arm.pattern {
                         HirPattern::Some(sid) | HirPattern::Ok(sid) => {
+                            let bind_ty = match scrutinee.ty {
+                                TypeId::OptionString | TypeId::ResultString => TypeId::String,
+                                _ => TypeId::I64,
+                            };
                             self.initialized.insert(sid);
                             self.push_op(MirOp::Init {
                                 symbol: sid,
-                                ty: TypeId::I64,
+                                ty: bind_ty,
                             });
                         }
                         HirPattern::Err(sid) => {
@@ -503,11 +515,13 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::InputValue
                     | BuiltinOp::ClearInput
                     | BuiltinOp::ChannelNew
+                    | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
                     | BuiltinOp::ChanRecv
                     | BuiltinOp::ChanClose
                     | BuiltinOp::BytesNew
                     | BuiltinOp::BytesFromStr
+                    | BuiltinOp::BytesToStr
                     | BuiltinOp::BytesToHex
                     | BuiltinOp::BytesPush
                     | BuiltinOp::BytesGet
@@ -1270,7 +1284,7 @@ impl AppRuntime {
 #[derive(Debug, Clone)]
 struct ChannelState {
     capacity: usize,
-    queue: VecDeque<i64>,
+    queue: VecDeque<Value>,
     closed: bool,
 }
 
@@ -1498,11 +1512,24 @@ impl<'a> Runtime<'a> {
                                 true
                             }
                             (Value::OptionI64(None), HirPattern::None) => true,
+                            (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
+                                env.insert(*sid, Value::String(s.clone()));
+                                true
+                            }
+                            (Value::OptionString(None), HirPattern::None) => true,
                             (Value::ResultI64(Ok(v)), HirPattern::Ok(sid)) => {
                                 env.insert(*sid, Value::I64(*v));
                                 true
                             }
                             (Value::ResultI64(Err(e)), HirPattern::Err(sid)) => {
+                                env.insert(*sid, Value::String(e.clone()));
+                                true
+                            }
+                            (Value::ResultString(Ok(s)), HirPattern::Ok(sid)) => {
+                                env.insert(*sid, Value::String(s.clone()));
+                                true
+                            }
+                            (Value::ResultString(Err(e)), HirPattern::Err(sid)) => {
                                 env.insert(*sid, Value::String(e.clone()));
                                 true
                             }
@@ -1575,33 +1602,58 @@ impl<'a> Runtime<'a> {
             HirExprKind::FloatLit(bits) => Ok(Value::F64(*bits)),
             HirExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             HirExprKind::StringLit(s) => Ok(Value::String(s.clone())),
-            HirExprKind::NoneLit => Ok(Value::OptionI64(None)),
-            HirExprKind::Some(inner) => {
-                let Value::I64(v) = self.eval_expr(inner, env)? else {
-                    return Err(Diagnostic::error("NX300", inner.span, "Some espera i64"));
-                };
-                Ok(Value::OptionI64(Some(v)))
+            HirExprKind::NoneLit => {
+                if expr.ty == TypeId::OptionString {
+                    Ok(Value::OptionString(None))
+                } else {
+                    Ok(Value::OptionI64(None))
+                }
             }
-            HirExprKind::Ok(inner) => {
-                let Value::I64(v) = self.eval_expr(inner, env)? else {
-                    return Err(Diagnostic::error("NX300", inner.span, "Ok espera i64"));
-                };
-                Ok(Value::ResultI64(Ok(v)))
-            }
+            HirExprKind::Some(inner) => match self.eval_expr(inner, env)? {
+                Value::I64(v) => Ok(Value::OptionI64(Some(v))),
+                Value::String(s) => Ok(Value::OptionString(Some(s))),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    inner.span,
+                    "Some espera i64 o String",
+                )),
+            },
+            HirExprKind::Ok(inner) => match self.eval_expr(inner, env)? {
+                Value::I64(v) => Ok(Value::ResultI64(Ok(v))),
+                Value::String(s) => Ok(Value::ResultString(Ok(s))),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    inner.span,
+                    "Ok espera i64 o String",
+                )),
+            },
             HirExprKind::Err(inner) => {
                 let Value::String(s) = self.eval_expr(inner, env)? else {
                     return Err(Diagnostic::error("NX300", inner.span, "Err espera String"));
                 };
-                Ok(Value::ResultI64(Err(s)))
+                if expr.ty == TypeId::ResultString {
+                    Ok(Value::ResultString(Err(s)))
+                } else {
+                    Ok(Value::ResultI64(Err(s)))
+                }
             }
             HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
                 Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
+                Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionI64(None) => {
                     self.pending_return = Some(Value::OptionI64(None));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
+                Value::OptionString(None) => {
+                    self.pending_return = Some(Value::OptionString(None));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
                 Value::ResultI64(Err(e)) => {
                     self.pending_return = Some(Value::ResultI64(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultString(Err(e)) => {
+                    self.pending_return = Some(Value::ResultString(Err(e)));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 _ => Err(Diagnostic::error(
@@ -1787,7 +1839,9 @@ impl<'a> Runtime<'a> {
                     display: format!("{}::{vname}", en.name),
                 })
             }
-            HirExprKind::Builtin { op, args } => self.eval_builtin(*op, args, expr.span, env),
+            HirExprKind::Builtin { op, args } => {
+                self.eval_builtin(*op, args, expr.ty, expr.span, env)
+            }
             HirExprKind::ListMap {
                 list, param, body, ..
             } => {
@@ -2094,6 +2148,7 @@ impl<'a> Runtime<'a> {
         &mut self,
         op: BuiltinOp,
         args: &[HirExpr],
+        ret_ty: TypeId,
         span: Span,
         env: &mut HashMap<SymbolId, Value>,
     ) -> Result<Value, Diagnostic> {
@@ -2304,7 +2359,7 @@ impl<'a> Runtime<'a> {
                 self.inputs.remove(&id);
                 Ok(Value::Unit)
             }
-            BuiltinOp::ChannelNew => {
+            BuiltinOp::ChannelNew | BuiltinOp::ChannelStrNew => {
                 let Value::I64(cap) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "channel espera i64"));
                 };
@@ -2321,18 +2376,25 @@ impl<'a> Runtime<'a> {
                     queue: VecDeque::new(),
                     closed: false,
                 });
-                Ok(Value::ChannelI64(id))
+                if op == BuiltinOp::ChannelStrNew || ret_ty == TypeId::ChannelString {
+                    Ok(Value::ChannelString(id))
+                } else {
+                    Ok(Value::ChannelI64(id))
+                }
             }
             BuiltinOp::ChanSend => {
-                let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        "chan_send espera Channel<i64>",
-                    ));
-                };
-                let Value::I64(val) = self.eval_expr(&args[1], env)? else {
-                    return Err(Diagnostic::error("NX300", span, "chan_send espera i64"));
+                let ch_val = self.eval_expr(&args[0], env)?;
+                let item = self.eval_expr(&args[1], env)?;
+                let id = match (&ch_val, &item) {
+                    (Value::ChannelI64(id), Value::I64(_))
+                    | (Value::ChannelString(id), Value::String(_)) => *id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "tipos incompatibles en chan_send",
+                        ));
+                    }
                 };
                 let Some(ch) = self.channels.get_mut(id) else {
                     return Err(Diagnostic::error(
@@ -2351,16 +2413,20 @@ impl<'a> Runtime<'a> {
                         "canal acotado lleno (backpressure excedido en evaluación determinista)",
                     ));
                 }
-                ch.queue.push_back(val);
+                ch.queue.push_back(item);
                 Ok(Value::Bool(true))
             }
             BuiltinOp::ChanRecv => {
-                let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        "chan_recv espera Channel<i64>",
-                    ));
+                let (id, is_str) = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) => (id, false),
+                    Value::ChannelString(id) => (id, true),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_recv espera Channel<i64> o Channel<String>",
+                        ));
+                    }
                 };
                 let Some(ch) = self.channels.get_mut(id) else {
                     return Err(Diagnostic::error(
@@ -2370,9 +2436,21 @@ impl<'a> Runtime<'a> {
                     ));
                 };
                 if let Some(v) = ch.queue.pop_front() {
-                    Ok(Value::OptionI64(Some(v)))
+                    match (is_str, v) {
+                        (false, Value::I64(n)) => Ok(Value::OptionI64(Some(n))),
+                        (true, Value::String(s)) => Ok(Value::OptionString(Some(s))),
+                        _ => Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "tipo interno inesperado en canal",
+                        )),
+                    }
                 } else if ch.closed {
-                    Ok(Value::OptionI64(None))
+                    if is_str {
+                        Ok(Value::OptionString(None))
+                    } else {
+                        Ok(Value::OptionI64(None))
+                    }
                 } else {
                     Err(Diagnostic::error(
                         "NX300",
@@ -2382,12 +2460,15 @@ impl<'a> Runtime<'a> {
                 }
             }
             BuiltinOp::ChanClose => {
-                let Value::ChannelI64(id) = self.eval_expr(&args[0], env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        "chan_close espera Channel<i64>",
-                    ));
+                let id = match self.eval_expr(&args[0], env)? {
+                    Value::ChannelI64(id) | Value::ChannelString(id) => id,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "chan_close espera Channel<i64> o Channel<String>",
+                        ));
+                    }
                 };
                 let Some(ch) = self.channels.get_mut(id) else {
                     return Err(Diagnostic::error(
@@ -2409,6 +2490,17 @@ impl<'a> Runtime<'a> {
                     ));
                 };
                 Ok(Value::Bytes(s.into_bytes()))
+            }
+            BuiltinOp::BytesToStr => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_to_str espera Bytes",
+                    ));
+                };
+                let res = String::from_utf8(bs).map_err(|_| "UTF-8 inválido".to_string());
+                Ok(Value::ResultString(res))
             }
             BuiltinOp::BytesToHex => {
                 let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {

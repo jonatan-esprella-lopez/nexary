@@ -162,7 +162,10 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
 }
 
 fn program_uses_channel(mir: &MirProgram) -> bool {
-    mir.hir.symbols.iter().any(|s| s.ty == TypeId::ChannelI64)
+    mir.hir
+        .symbols
+        .iter()
+        .any(|s| matches!(s.ty, TypeId::ChannelI64 | TypeId::ChannelString))
         || stmts_use_channel(&mir.hir.main_stmts)
         || mir.hir.functions.iter().any(|f| stmts_use_channel(&f.body))
         || mir
@@ -175,7 +178,9 @@ fn program_uses_channel(mir: &MirProgram) -> bool {
 
 fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
-        HirStmtKind::Let { ty, expr, .. } => *ty == TypeId::ChannelI64 || expr_uses_channel(expr),
+        HirStmtKind::Let { ty, expr, .. } => {
+            matches!(*ty, TypeId::ChannelI64 | TypeId::ChannelString) || expr_uses_channel(expr)
+        }
         HirStmtKind::Assign { expr, .. }
         | HirStmtKind::FieldAssign { expr, .. }
         | HirStmtKind::Print(expr)
@@ -208,7 +213,7 @@ fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
 }
 
 fn expr_uses_channel(expr: &HirExpr) -> bool {
-    if expr.ty == TypeId::ChannelI64 {
+    if matches!(expr.ty, TypeId::ChannelI64 | TypeId::ChannelString) {
         return true;
     }
     match &expr.kind {
@@ -216,6 +221,7 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
             matches!(
                 op,
                 BuiltinOp::ChannelNew
+                    | BuiltinOp::ChannelStrNew
                     | BuiltinOp::ChanSend
                     | BuiltinOp::ChanRecv
                     | BuiltinOp::ChanClose
@@ -500,31 +506,35 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
     if program_uses_channel(mir) {
         out.push_str(
             "#[derive(Clone)]\n\
-             struct NexChannelI64 {\n\
+             struct NexChannel<T> {\n\
              \x20   cap: usize,\n\
              \x20   inner: std::sync::Arc<(\n\
-             \x20       std::sync::Mutex<(std::collections::VecDeque<i64>, bool)>,\n\
+             \x20       std::sync::Mutex<(std::collections::VecDeque<T>, bool)>,\n\
              \x20       std::sync::Condvar,\n\
              \x20       std::sync::Condvar,\n\
              \x20   )>,\n\
              }\n\
-             impl std::fmt::Debug for NexChannelI64 {\n\
+             impl<T> std::fmt::Debug for NexChannel<T> {\n\
              \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
-             \x20       write!(f, \"Channel<i64>\")\n\
+             \x20       if std::any::type_name::<T>().ends_with(\"String\") {\n\
+             \x20           write!(f, \"Channel<String>\")\n\
+             \x20       } else {\n\
+             \x20           write!(f, \"Channel<i64>\")\n\
+             \x20       }\n\
              \x20   }\n\
              }\n\
-             impl std::fmt::Display for NexChannelI64 {\n\
+             impl<T> std::fmt::Display for NexChannel<T> {\n\
              \x20   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
-             \x20       write!(f, \"Channel<i64>\")\n\
+             \x20       std::fmt::Debug::fmt(self, f)\n\
              \x20   }\n\
              }\n\
-             impl PartialEq for NexChannelI64 {\n\
+             impl<T> PartialEq for NexChannel<T> {\n\
              \x20   fn eq(&self, other: &Self) -> bool {\n\
              \x20       std::sync::Arc::ptr_eq(&self.inner, &other.inner)\n\
              \x20   }\n\
              }\n\
-             impl Eq for NexChannelI64 {}\n\
-             impl NexChannelI64 {\n\
+             impl<T> Eq for NexChannel<T> {}\n\
+             impl<T> NexChannel<T> {\n\
              \x20   fn new(cap: i64) -> Self {\n\
              \x20       assert!((1..=1_000_000).contains(&cap), \"capacidad de canal inválida\");\n\
              \x20       Self {\n\
@@ -536,7 +546,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
              \x20           )),\n\
              \x20       }\n\
              \x20   }\n\
-             \x20   fn send(&self, val: i64) -> bool {\n\
+             \x20   fn send(&self, val: T) -> bool {\n\
              \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
              \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
              \x20       while state.0.len() >= self.cap && !state.1 {\n\
@@ -549,7 +559,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
              \x20       not_empty.notify_one();\n\
              \x20       true\n\
              \x20   }\n\
-             \x20   fn recv(&self) -> Option<i64> {\n\
+             \x20   fn recv(&self) -> Option<T> {\n\
              \x20       let (lock, not_full, not_empty) = &*self.inner;\n\
              \x20       let mut state = lock.lock().expect(\"channel mutex poisoned\");\n\
              \x20       while state.0.is_empty() && !state.1 {\n\
@@ -644,12 +654,15 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                 Some(pty) => {
                     let fmt_spec = match pty {
                         TypeId::OptionI64
+                        | TypeId::OptionString
                         | TypeId::ResultI64
+                        | TypeId::ResultString
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
                         | TypeId::Bytes
                         | TypeId::ChannelI64
+                        | TypeId::ChannelString
                         | TypeId::Struct(_) => "{val:?}",
                         _ => "{val}",
                     };
@@ -996,11 +1009,15 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
             format!("({e}).to_string()")
         }
         TypeId::OptionI64
+        | TypeId::OptionString
         | TypeId::ResultI64
+        | TypeId::ResultString
         | TypeId::ListI64
         | TypeId::ListString
         | TypeId::MapStringI64
         | TypeId::Bytes
+        | TypeId::ChannelI64
+        | TypeId::ChannelString
         | TypeId::Struct(_) => {
             let e = emit_expr(expr, true, ctx);
             format!("format!(\"{{:?}}\", {e})")
@@ -1152,7 +1169,9 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let e = emit_expr(expr, true, ctx);
             let fmt_str = match expr.ty {
                 TypeId::OptionI64
+                | TypeId::OptionString
                 | TypeId::ResultI64
+                | TypeId::ResultString
                 | TypeId::ListI64
                 | TypeId::ListString
                 | TypeId::MapStringI64
@@ -1358,11 +1377,15 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 && matches!(
                     expr.ty,
                     TypeId::String
+                        | TypeId::OptionString
+                        | TypeId::ResultI64
+                        | TypeId::ResultString
                         | TypeId::ListI64
                         | TypeId::ListString
                         | TypeId::MapStringI64
                         | TypeId::Bytes
                         | TypeId::ChannelI64
+                        | TypeId::ChannelString
                         | TypeId::Struct(_)
                         | TypeId::Enum(_)
                 )
@@ -1551,12 +1574,25 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 }
                 BuiltinOp::ChannelNew => {
                     let cap = emit_expr(&args[0], false, ctx);
-                    format!("NexChannelI64::new({cap})")
+                    if expr.ty == TypeId::ChannelString {
+                        format!("NexChannel::<String>::new({cap})")
+                    } else {
+                        format!("NexChannel::<i64>::new({cap})")
+                    }
+                }
+                BuiltinOp::ChannelStrNew => {
+                    let cap = emit_expr(&args[0], false, ctx);
+                    format!("NexChannel::<String>::new({cap})")
                 }
                 BuiltinOp::ChanSend => {
                     let ch = emit_expr(&args[0], true, ctx);
-                    let val = emit_expr(&args[1], false, ctx);
-                    format!("({ch}).send({val})")
+                    if args[1].ty == TypeId::String {
+                        let val = emit_expr(&args[1], true, ctx);
+                        format!("({ch}).send(({val}).to_string())")
+                    } else {
+                        let val = emit_expr(&args[1], false, ctx);
+                        format!("({ch}).send({val})")
+                    }
                 }
                 BuiltinOp::ChanRecv => {
                     let ch = emit_expr(&args[0], true, ctx);
@@ -1570,6 +1606,12 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 BuiltinOp::BytesFromStr => {
                     let s = emit_expr(&args[0], true, ctx);
                     format!("({s}).as_bytes().to_vec()")
+                }
+                BuiltinOp::BytesToStr => {
+                    let b = emit_expr(&args[0], true, ctx);
+                    format!(
+                        "String::from_utf8(({b}).to_vec()).map_err(|_| String::from(\"UTF-8 inválido\"))"
+                    )
                 }
                 BuiltinOp::BytesToHex => {
                     let b = emit_expr(&args[0], true, ctx);
@@ -1710,9 +1752,27 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false, ctx)),
-        HirExprKind::NoneLit => "None::<i64>".to_string(),
-        HirExprKind::Ok(inner) => format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx)),
-        HirExprKind::Err(inner) => format!("Err::<i64, String>({})", emit_expr(inner, false, ctx)),
+        HirExprKind::NoneLit => {
+            if expr.ty == TypeId::OptionString {
+                "None::<String>".to_string()
+            } else {
+                "None::<i64>".to_string()
+            }
+        }
+        HirExprKind::Ok(inner) => {
+            if expr.ty == TypeId::ResultString {
+                format!("Ok::<String, String>({})", emit_expr(inner, false, ctx))
+            } else {
+                format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx))
+            }
+        }
+        HirExprKind::Err(inner) => {
+            if expr.ty == TypeId::ResultString {
+                format!("Err::<String, String>({})", emit_expr(inner, false, ctx))
+            } else {
+                format!("Err::<i64, String>({})", emit_expr(inner, false, ctx))
+            }
+        }
         HirExprKind::ListLit(elems) => {
             let items: Vec<String> = elems.iter().map(|e| emit_expr(e, false, ctx)).collect();
             format!("vec![{}]", items.join(", "))
@@ -1913,9 +1973,9 @@ chan_close(ch);
         let mir =
             lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
         let rust = emit_rust(&mir);
-        assert!(rust.contains("struct NexChannelI64"));
+        assert!(rust.contains("struct NexChannel<T>"));
         assert!(rust.contains("std::thread::scope(|__nex_scope|"));
         assert!(rust.contains("__nex_scope.spawn(move ||"));
-        assert!(rust.contains("NexChannelI64::new("));
+        assert!(rust.contains("NexChannel::<i64>::new("));
     }
 }
