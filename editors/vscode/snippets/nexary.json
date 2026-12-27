@@ -166,5 +166,16 @@
       "}"
     ],
     "description": "Bloque de métodos genérico monomorfizado impl<T> Type<T>"
+  },
+  "NEXARY Inductive While Loop": {
+    "prefix": "whileinv",
+    "body": [
+      "while ${1:i < n}",
+      "    invariant(${2:i >= 0 && i <= n})",
+      "{",
+      "    ${3:i += 1;}",
+      "}"
+    ],
+    "description": "Bucle while con cláusula formal invariant(...) verificada por inducción"
   }
 }
