@@ -86,11 +86,14 @@ fn format_fn(func: &FnDecl, out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&format!("{}: {}", p.name, p.ty.name));
+        out.push_str(&p.name);
+        out.push_str(": ");
+        format_type_ref(&p.ty, out);
     }
     out.push(')');
     if let Some(ret) = &func.return_type {
-        out.push_str(&format!(" -> {}", ret.name));
+        out.push_str(" -> ");
+        format_type_ref(ret, out);
     }
     if !func.effects.is_empty() {
         out.push_str(&format!(" effects({})", func.effects.join(", ")));
@@ -118,7 +121,8 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             }
             out.push_str(name);
             if let Some(t) = ty {
-                out.push_str(&format!(": {}", t.name));
+                out.push_str(": ");
+                format_type_ref(t, out);
             }
             out.push_str(" = ");
             format_expr(expr, out);
@@ -168,6 +172,32 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(" {\n");
             for s in &body.statements {
                 format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        StmtKind::Match { scrutinee, arms } => {
+            out.push_str(&pad);
+            out.push_str("match ");
+            format_expr(scrutinee, out);
+            out.push_str(" {\n");
+            let arm_pad = "    ".repeat(indent + 1);
+            for arm in arms {
+                out.push_str(&arm_pad);
+                match &arm.pattern {
+                    Pattern::Some(b) => out.push_str(&format!("Some({b})")),
+                    Pattern::None => out.push_str("None"),
+                    Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
+                    Pattern::Err(b) => out.push_str(&format!("Err({b})")),
+                    Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+                    Pattern::Wildcard => out.push('_'),
+                }
+                out.push_str(" => {\n");
+                for s in &arm.body.statements {
+                    format_stmt(s, indent + 2, out);
+                }
+                out.push_str(&arm_pad);
+                out.push_str("}\n");
             }
             out.push_str(&pad);
             out.push_str("}\n");
@@ -270,5 +300,35 @@ fn format_expr(expr: &Expr, out: &mut String) {
             }
             out.push(')');
         }
+        ExprKind::Some(inner) => {
+            out.push_str("Some(");
+            format_expr(inner, out);
+            out.push(')');
+        }
+        ExprKind::NoneLit => out.push_str("None"),
+        ExprKind::Ok(inner) => {
+            out.push_str("Ok(");
+            format_expr(inner, out);
+            out.push(')');
+        }
+        ExprKind::Err(inner) => {
+            out.push_str("Err(");
+            format_expr(inner, out);
+            out.push(')');
+        }
+    }
+}
+
+fn format_type_ref(t: &TypeRef, out: &mut String) {
+    out.push_str(&t.name);
+    if !t.args.is_empty() {
+        out.push('<');
+        for (i, a) in t.args.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            format_type_ref(a, out);
+        }
+        out.push('>');
     }
 }

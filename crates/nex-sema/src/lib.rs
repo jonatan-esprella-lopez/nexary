@@ -4,8 +4,8 @@
 //! de capacidades (`NX500`), tipos (`NX300`) y destinos (`NX600`).
 
 use nex_syntax::{
-    BinaryOp, Block, Diagnostic, Expr, ExprKind, FnDecl, Program, Span, Stmt, StmtKind, UnaryOp,
-    ViewDecl, ViewItemKind,
+    BinaryOp, Block, Diagnostic, Expr, ExprKind, FnDecl, Pattern, Program, Span, Stmt, StmtKind,
+    TypeRef, UnaryOp, ViewDecl, ViewItemKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -35,12 +35,17 @@ pub enum TypeId {
     I64,
     Bool,
     String,
+    OptionI64,
+    ResultI64,
     Unit,
 }
 
 impl TypeId {
     pub fn is_copy(self) -> bool {
-        matches!(self, TypeId::I64 | TypeId::Bool | TypeId::Unit)
+        matches!(
+            self,
+            TypeId::I64 | TypeId::Bool | TypeId::OptionI64 | TypeId::Unit
+        )
     }
 
     pub fn rust_name(self) -> &'static str {
@@ -48,6 +53,8 @@ impl TypeId {
             TypeId::I64 => "i64",
             TypeId::Bool => "bool",
             TypeId::String => "String",
+            TypeId::OptionI64 => "Option<i64>",
+            TypeId::ResultI64 => "Result<i64, String>",
             TypeId::Unit => "()",
         }
     }
@@ -222,8 +229,29 @@ pub enum HirStmtKind {
         cond: HirExpr,
         body: Vec<HirStmt>,
     },
+    Match {
+        scrutinee: HirExpr,
+        arms: Vec<HirMatchArm>,
+    },
     Return(Option<HirExpr>),
     Expr(HirExpr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirMatchArm {
+    pub pattern: HirPattern,
+    pub body: Vec<HirStmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HirPattern {
+    Some(SymbolId),
+    None,
+    Ok(SymbolId),
+    Err(SymbolId),
+    Bool(bool),
+    Wildcard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +280,10 @@ pub enum HirExprKind {
         callee: FnId,
         args: Vec<HirExpr>,
     },
+    Some(Box<HirExpr>),
+    NoneLit,
+    Ok(Box<HirExpr>),
+    Err(Box<HirExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -333,10 +365,10 @@ pub fn analyze_with_policy(
         }
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
-            params.push(resolve_type(&p.ty.name, p.ty.span)?);
+            params.push(resolve_type_ref(&p.ty)?);
         }
         let return_type = match &f.return_type {
-            Some(t) => resolve_type(&t.name, t.span)?,
+            Some(t) => resolve_type_ref(t)?,
             None => TypeId::Unit,
         };
         let mut effects = EffectSet::default();
@@ -414,16 +446,42 @@ pub fn analyze_with_policy(
     })
 }
 
-fn resolve_type(name: &str, span: Span) -> Result<TypeId, Diagnostic> {
-    match name {
-        "i64" | "Int" => Ok(TypeId::I64),
-        "bool" | "Bool" => Ok(TypeId::Bool),
-        "String" => Ok(TypeId::String),
-        "Unit" => Ok(TypeId::Unit),
+fn resolve_type_ref(t: &TypeRef) -> Result<TypeId, Diagnostic> {
+    match (t.name.as_str(), t.args.as_slice()) {
+        ("i64" | "Int", []) => Ok(TypeId::I64),
+        ("bool" | "Bool", []) => Ok(TypeId::Bool),
+        ("String", []) => Ok(TypeId::String),
+        ("Unit", []) => Ok(TypeId::Unit),
+        ("Option", [inner]) => {
+            if resolve_type_ref(inner)? == TypeId::I64 {
+                Ok(TypeId::OptionI64)
+            } else {
+                Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "en v0.1 Option solo soporta Option<i64>",
+                ))
+            }
+        }
+        ("Result", [ok_t, err_t]) => {
+            if resolve_type_ref(ok_t)? == TypeId::I64 && resolve_type_ref(err_t)? == TypeId::String
+            {
+                Ok(TypeId::ResultI64)
+            } else {
+                Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "en v0.1 Result solo soporta Result<i64, String>",
+                ))
+            }
+        }
         _ => Err(Diagnostic::error(
             "NX300",
-            span,
-            format!("tipo desconocido: '{name}'"),
+            t.span,
+            format!(
+                "tipo desconocido o argumentos genéricos inválidos: '{}'",
+                t.name
+            ),
         )),
     }
 }
@@ -657,7 +715,7 @@ impl<'a> SemaCtx<'a> {
                 let hir_expr = self.analyze_expr(expr)?;
                 let declared_ty = match ty {
                     Some(t) => {
-                        let resolved = resolve_type(&t.name, t.span)?;
+                        let resolved = resolve_type_ref(t)?;
                         if resolved != hir_expr.ty {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -765,6 +823,157 @@ impl<'a> SemaCtx<'a> {
                 HirStmtKind::While {
                     cond: hir_cond,
                     body: body_stmts,
+                }
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                let hs = self.analyze_expr(scrutinee)?;
+                if !matches!(hs.ty, TypeId::OptionI64 | TypeId::ResultI64 | TypeId::Bool) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        scrutinee.span,
+                        format!(
+                            "match requiere Option<i64>, Result<i64, String> o bool (recibido '{}')",
+                            hs.ty.display_name()
+                        ),
+                    ));
+                }
+                let mut seen_some = false;
+                let mut seen_none = false;
+                let mut seen_ok = false;
+                let mut seen_err = false;
+                let mut seen_true = false;
+                let mut seen_false = false;
+                let mut seen_wild = false;
+                let mut hir_arms = Vec::with_capacity(arms.len());
+
+                for arm in arms {
+                    self.push_scope();
+                    let hpat = match (&hs.ty, &arm.pattern) {
+                        (TypeId::OptionI64, Pattern::Some(b)) => {
+                            if seen_some {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'Some' en match",
+                                ));
+                            }
+                            seen_some = true;
+                            let sid =
+                                self.define_symbol(b.clone(), TypeId::I64, false, arm.span)?;
+                            HirPattern::Some(sid)
+                        }
+                        (TypeId::OptionI64, Pattern::None) => {
+                            if seen_none {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'None' en match",
+                                ));
+                            }
+                            seen_none = true;
+                            HirPattern::None
+                        }
+                        (TypeId::ResultI64, Pattern::Ok(b)) => {
+                            if seen_ok {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'Ok' en match",
+                                ));
+                            }
+                            seen_ok = true;
+                            let sid =
+                                self.define_symbol(b.clone(), TypeId::I64, false, arm.span)?;
+                            HirPattern::Ok(sid)
+                        }
+                        (TypeId::ResultI64, Pattern::Err(b)) => {
+                            if seen_err {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'Err' en match",
+                                ));
+                            }
+                            seen_err = true;
+                            let sid =
+                                self.define_symbol(b.clone(), TypeId::String, false, arm.span)?;
+                            HirPattern::Err(sid)
+                        }
+                        (TypeId::Bool, Pattern::Bool(true)) => {
+                            if seen_true {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'true' en match",
+                                ));
+                            }
+                            seen_true = true;
+                            HirPattern::Bool(true)
+                        }
+                        (TypeId::Bool, Pattern::Bool(false)) => {
+                            if seen_false {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    "rama duplicada 'false' en match",
+                                ));
+                            }
+                            seen_false = true;
+                            HirPattern::Bool(false)
+                        }
+                        (_, Pattern::Wildcard) => {
+                            seen_wild = true;
+                            HirPattern::Wildcard
+                        }
+                        _ => {
+                            self.pop_scope();
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                arm.span,
+                                format!("patrón incompatible con tipo '{}'", hs.ty.display_name()),
+                            ));
+                        }
+                    };
+                    let mut body = Vec::with_capacity(arm.body.statements.len());
+                    for s in &arm.body.statements {
+                        body.push(self.analyze_stmt(s, expected_ret)?);
+                    }
+                    self.pop_scope();
+                    hir_arms.push(HirMatchArm {
+                        pattern: hpat,
+                        body,
+                        span: arm.span,
+                    });
+                }
+
+                // Exhaustiveness check (docs/02_lenguaje.md)
+                let exhaustive = seen_wild
+                    || match hs.ty {
+                        TypeId::OptionI64 => seen_some && seen_none,
+                        TypeId::ResultI64 => seen_ok && seen_err,
+                        TypeId::Bool => seen_true && seen_false,
+                        _ => false,
+                    };
+                if !exhaustive {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "match no exhaustivo sobre '{}' (cubre todas las variantes o añade '_')",
+                            hs.ty.display_name()
+                        ),
+                    ));
+                }
+
+                HirStmtKind::Match {
+                    scrutinee: hs,
+                    arms: hir_arms,
                 }
             }
             StmtKind::Return(opt_expr) => {
@@ -975,6 +1184,40 @@ impl<'a> SemaCtx<'a> {
                     },
                     sig.return_type,
                 )
+            }
+            ExprKind::Some(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                if hi.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        "Some(...) espera i64 en v0.1",
+                    ));
+                }
+                (HirExprKind::Some(Box::new(hi)), TypeId::OptionI64)
+            }
+            ExprKind::NoneLit => (HirExprKind::NoneLit, TypeId::OptionI64),
+            ExprKind::Ok(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                if hi.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        "Ok(...) espera i64 en v0.1",
+                    ));
+                }
+                (HirExprKind::Ok(Box::new(hi)), TypeId::ResultI64)
+            }
+            ExprKind::Err(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                if hi.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        "Err(...) espera String en v0.1",
+                    ));
+                }
+                (HirExprKind::Err(Box::new(hi)), TypeId::ResultI64)
             }
         };
 

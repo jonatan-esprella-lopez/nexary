@@ -26,10 +26,15 @@ pub enum TokenKind {
     If,
     Else,
     While,
+    Match,
     Return,
     Print,
     True,
     False,
+    SomeKw,
+    NoneKw,
+    OkKw,
+    ErrKw,
     Capability,
     Effects,
     View,
@@ -45,6 +50,7 @@ pub enum TokenKind {
     Comma,
     Colon,
     Arrow,
+    FatArrow,
     Plus,
     Minus,
     Star,
@@ -154,10 +160,15 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "if" => TokenKind::If,
                     "else" => TokenKind::Else,
                     "while" => TokenKind::While,
+                    "match" => TokenKind::Match,
                     "return" => TokenKind::Return,
                     "print" => TokenKind::Print,
                     "true" => TokenKind::True,
                     "false" => TokenKind::False,
+                    "Some" => TokenKind::SomeKw,
+                    "None" => TokenKind::NoneKw,
+                    "Ok" => TokenKind::OkKw,
+                    "Err" => TokenKind::ErrKw,
                     "capability" => TokenKind::Capability,
                     "effects" => TokenKind::Effects,
                     "view" => TokenKind::View,
@@ -169,6 +180,10 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     pos += 2;
                     col += 2;
                     TokenKind::EqEq
+                } else if pos + 1 < bytes.len() && bytes[pos + 1] == b'>' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::FatArrow
                 } else {
                     pos += 1;
                     col += 1;

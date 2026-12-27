@@ -85,6 +85,13 @@ impl OptCtx {
                         out.push(stmt);
                     }
                 }
+                HirStmtKind::Match { scrutinee, arms } => {
+                    self.opt_expr(scrutinee);
+                    for arm in arms {
+                        self.opt_stmts(&mut arm.body);
+                    }
+                    out.push(stmt);
+                }
                 HirStmtKind::If {
                     cond,
                     then_stmts,
@@ -126,6 +133,9 @@ impl OptCtx {
                 for a in args {
                     self.opt_expr(a);
                 }
+            }
+            HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
+                self.opt_expr(inner);
             }
             _ => {}
         }

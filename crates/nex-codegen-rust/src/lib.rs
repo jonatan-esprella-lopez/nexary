@@ -4,7 +4,7 @@
 //! a partir de MIR validado, sin interpolación de fuente no validado.
 
 use nex_mir::MirProgram;
-use nex_sema::{HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, TypeId};
+use nex_sema::{HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, TypeId};
 use nex_syntax::{BinaryOp, UnaryOp};
 
 /// Emits deterministic, safe Rust 2021 source code from a validated `MirProgram`.
@@ -77,8 +77,12 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, out: &mut String) {
         }
         HirStmtKind::Print(expr) => {
             let e = emit_expr(expr, true);
+            let fmt_str = match expr.ty {
+                TypeId::OptionI64 | TypeId::ResultI64 => "{:?}",
+                _ => "{}",
+            };
             out.push_str(&format!(
-                "{pad}println!(\"{{}}\", {e}); // @nex {}:{}\n",
+                "{pad}println!(\"{fmt_str}\", {e}); // @nex {}:{}\n",
                 stmt.span.line, stmt.span.col
             ));
         }
@@ -107,6 +111,27 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, out: &mut String) {
             out.push_str(&format!("{pad}while {c} {{\n"));
             for s in body {
                 emit_stmt(s, indent + 1, out);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        HirStmtKind::Match { scrutinee, arms } => {
+            let s = emit_expr(scrutinee, false);
+            out.push_str(&format!("{pad}match {s} {{\n"));
+            let arm_pad = "    ".repeat(indent + 1);
+            for arm in arms {
+                let pat = match arm.pattern {
+                    HirPattern::Some(sid) => format!("Some(v{})", sid.0),
+                    HirPattern::None => "None".to_string(),
+                    HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
+                    HirPattern::Err(sid) => format!("Err(v{})", sid.0),
+                    HirPattern::Bool(b) => b.to_string(),
+                    HirPattern::Wildcard => "_".to_string(),
+                };
+                out.push_str(&format!("{arm_pad}{pat} => {{\n"));
+                for st in &arm.body {
+                    emit_stmt(st, indent + 2, out);
+                }
+                out.push_str(&format!("{arm_pad}}}\n"));
             }
             out.push_str(&format!("{pad}}}\n"));
         }
@@ -185,6 +210,10 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool) -> String {
             let rendered: Vec<String> = args.iter().map(|a| emit_expr(a, false)).collect();
             format!("nex_fn_{}({})", callee.0, rendered.join(", "))
         }
+        HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false)),
+        HirExprKind::NoneLit => "None::<i64>".to_string(),
+        HirExprKind::Ok(inner) => format!("Ok::<i64, String>({})", emit_expr(inner, false)),
+        HirExprKind::Err(inner) => format!("Err::<i64, String>({})", emit_expr(inner, false)),
     }
 }
 
@@ -225,12 +254,12 @@ mod tests {
 
     #[test]
     fn escapes_hostile_strings_and_keywords() {
-        let src = r#"let match = "\";"; print(match);"#;
+        let src = r#"let struct = "\";"; print(struct);"#;
         let mir =
             lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
         let rust = emit_rust(&mir);
         assert!(rust.contains("let v0: String"));
-        assert!(!rust.contains("let match"));
+        assert!(!rust.contains("let struct"));
         assert!(rust.contains("\\\";"));
     }
 }

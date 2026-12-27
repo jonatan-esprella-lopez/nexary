@@ -1,0 +1,37 @@
+// Positive 05: Algebraic Option<i64>, Result<i64, String> and exhaustive match
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("division por cero");
+    }
+    return Ok(a / b);
+}
+
+let maybe_val: Option<i64> = Some(42);
+match maybe_val {
+    Some(v) => {
+        print(v);
+    }
+    None => {
+        print(0);
+    }
+}
+
+let res_ok = safe_div(20, 4);
+match res_ok {
+    Ok(q) => {
+        print(q);
+    }
+    Err(msg) => {
+        print(msg);
+    }
+}
+
+let res_err = safe_div(10, 0);
+match res_err {
+    Ok(q) => {
+        print(q);
+    }
+    Err(msg) => {
+        print(msg);
+    }
+}

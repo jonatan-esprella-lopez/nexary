@@ -6,7 +6,8 @@
 pub mod opt;
 
 use nex_sema::{
-    FnId, HirExpr, HirExprKind, HirFn, HirProgram, HirStmt, HirStmtKind, SymbolId, TypeId,
+    FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind, SymbolId,
+    TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
@@ -66,6 +67,8 @@ pub enum Value {
     I64(i64),
     Bool(bool),
     String(String),
+    OptionI64(Option<i64>),
+    ResultI64(Result<i64, String>),
     Unit,
 }
 
@@ -75,6 +78,10 @@ impl Value {
             Value::I64(v) => v.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::String(s) => s.clone(),
+            Value::OptionI64(Some(v)) => format!("Some({v})"),
+            Value::OptionI64(None) => "None".to_string(),
+            Value::ResultI64(Ok(v)) => format!("Ok({v})"),
+            Value::ResultI64(Err(e)) => format!("Err({e})"),
             Value::Unit => "()".to_string(),
         }
     }
@@ -263,6 +270,39 @@ impl<'a> MoveState<'a> {
                 self.blocks[self.current.0].terminator = Terminator::Goto(cond_bb);
                 self.current = exit_bb;
             }
+            HirStmtKind::Match { scrutinee, arms } => {
+                self.check_expr(scrutinee, UseMode::MoveOrCopy)?;
+                let join_bb = self.new_block();
+                let before_moved = self.moved.clone();
+                let mut merged_moved = before_moved.clone();
+                for arm in arms {
+                    let arm_bb = self.new_block();
+                    self.current = arm_bb;
+                    self.moved = before_moved.clone();
+                    match arm.pattern {
+                        HirPattern::Some(sid) | HirPattern::Ok(sid) => {
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: TypeId::I64,
+                            });
+                        }
+                        HirPattern::Err(sid) => {
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: TypeId::String,
+                            });
+                        }
+                        HirPattern::None | HirPattern::Bool(_) | HirPattern::Wildcard => {}
+                    }
+                    self.check_stmts(&arm.body)?;
+                    self.blocks[self.current.0].terminator = Terminator::Goto(join_bb);
+                    merged_moved = merged_moved.union(&self.moved).copied().collect();
+                }
+                self.moved = merged_moved;
+                self.current = join_bb;
+            }
             HirStmtKind::Return(opt_expr) => {
                 if let Some(e) = opt_expr {
                     self.check_expr(e, UseMode::MoveOrCopy)?;
@@ -278,7 +318,13 @@ impl<'a> MoveState<'a> {
 
     fn check_expr(&mut self, expr: &HirExpr, mode: UseMode) -> Result<(), Diagnostic> {
         match &expr.kind {
-            HirExprKind::IntLit(_) | HirExprKind::BoolLit(_) | HirExprKind::StringLit(_) => Ok(()),
+            HirExprKind::IntLit(_)
+            | HirExprKind::BoolLit(_)
+            | HirExprKind::StringLit(_)
+            | HirExprKind::NoneLit => Ok(()),
+            HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
+                self.check_expr(inner, UseMode::MoveOrCopy)
+            }
             HirExprKind::Var(sid) => {
                 let info = &self.hir.symbols[sid.0 as usize];
                 if !self.initialized.contains(sid) {
@@ -427,6 +473,35 @@ impl<'a> Runtime<'a> {
                         return Ok(Some(ret));
                     }
                 },
+                HirStmtKind::Match { scrutinee, arms } => {
+                    let val = self.eval_expr(scrutinee, env)?;
+                    for arm in arms {
+                        let matched = match (&val, &arm.pattern) {
+                            (Value::OptionI64(Some(v)), HirPattern::Some(sid)) => {
+                                env.insert(*sid, Value::I64(*v));
+                                true
+                            }
+                            (Value::OptionI64(None), HirPattern::None) => true,
+                            (Value::ResultI64(Ok(v)), HirPattern::Ok(sid)) => {
+                                env.insert(*sid, Value::I64(*v));
+                                true
+                            }
+                            (Value::ResultI64(Err(e)), HirPattern::Err(sid)) => {
+                                env.insert(*sid, Value::String(e.clone()));
+                                true
+                            }
+                            (Value::Bool(b), HirPattern::Bool(p)) => b == p,
+                            (_, HirPattern::Wildcard) => true,
+                            _ => false,
+                        };
+                        if matched {
+                            if let Some(ret) = self.exec_stmts(&arm.body, env)? {
+                                return Ok(Some(ret));
+                            }
+                            break;
+                        }
+                    }
+                }
                 HirStmtKind::Return(opt) => {
                     let val = match opt {
                         Some(e) => self.eval_expr(e, env)?,
@@ -452,6 +527,25 @@ impl<'a> Runtime<'a> {
             HirExprKind::IntLit(v) => Ok(Value::I64(*v)),
             HirExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             HirExprKind::StringLit(s) => Ok(Value::String(s.clone())),
+            HirExprKind::NoneLit => Ok(Value::OptionI64(None)),
+            HirExprKind::Some(inner) => {
+                let Value::I64(v) = self.eval_expr(inner, env)? else {
+                    return Err(Diagnostic::error("NX300", inner.span, "Some espera i64"));
+                };
+                Ok(Value::OptionI64(Some(v)))
+            }
+            HirExprKind::Ok(inner) => {
+                let Value::I64(v) = self.eval_expr(inner, env)? else {
+                    return Err(Diagnostic::error("NX300", inner.span, "Ok espera i64"));
+                };
+                Ok(Value::ResultI64(Ok(v)))
+            }
+            HirExprKind::Err(inner) => {
+                let Value::String(s) = self.eval_expr(inner, env)? else {
+                    return Err(Diagnostic::error("NX300", inner.span, "Err espera String"));
+                };
+                Ok(Value::ResultI64(Err(s)))
+            }
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),

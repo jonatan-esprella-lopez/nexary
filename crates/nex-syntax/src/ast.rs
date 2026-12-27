@@ -48,6 +48,7 @@ pub struct CapabilityDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeRef {
     pub name: String,
+    pub args: Vec<TypeRef>,
     pub span: Span,
 }
 
@@ -102,8 +103,29 @@ pub enum StmtKind {
         cond: Expr,
         body: Block,
     },
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+    },
     Return(Option<Expr>),
     Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pattern {
+    Some(String),
+    None,
+    Ok(String),
+    Err(String),
+    Bool(bool),
+    Wildcard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +153,10 @@ pub enum ExprKind {
         callee: String,
         args: Vec<Expr>,
     },
+    Some(Box<Expr>),
+    NoneLit,
+    Ok(Box<Expr>),
+    Err(Box<Expr>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -78,12 +78,69 @@ impl Parser {
                 self.bump();
                 Ok((name, tok.span))
             }
-            // Compatibility note with starter: allow `fn` as var name ONLY after `let`?
-            // No: RFC-001 reserves `fn` as a keyword, while starter didn't have `fn` in KEY.
             _ => Err(Diagnostic::error(
                 "NX200",
                 tok.span,
                 format!("se esperaba {label} en offset {}", tok.span.start),
+            )),
+        }
+    }
+
+    fn parse_type_ref(&mut self, depth: usize) -> Result<TypeRef, Diagnostic> {
+        if depth > self.limits.max_depth {
+            return Err(Diagnostic::error(
+                "NX200",
+                self.peek().span,
+                "profundidad máxima de tipo",
+            ));
+        }
+        let (name, mut span) = self.expect_ident("tipo")?;
+        let mut args = Vec::new();
+        if self.peek().kind == TokenKind::Lt {
+            self.bump();
+            loop {
+                args.push(self.parse_type_ref(depth + 1)?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            let gt = self.expect(TokenKind::Gt, "'>'")?;
+            span = span.merge(gt.span);
+        }
+        Ok(TypeRef { name, args, span })
+    }
+
+    fn parse_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
+        let tok = self.bump();
+        match tok.kind {
+            TokenKind::SomeKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let (bind, _) = self.expect_ident("variable de enlace en Some(...)")?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Ok((Pattern::Some(bind), tok.span.merge(close.span)))
+            }
+            TokenKind::NoneKw => Ok((Pattern::None, tok.span)),
+            TokenKind::OkKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let (bind, _) = self.expect_ident("variable de enlace en Ok(...)")?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Ok((Pattern::Ok(bind), tok.span.merge(close.span)))
+            }
+            TokenKind::ErrKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let (bind, _) = self.expect_ident("variable de enlace en Err(...)")?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Ok((Pattern::Err(bind), tok.span.merge(close.span)))
+            }
+            TokenKind::True => Ok((Pattern::Bool(true), tok.span)),
+            TokenKind::False => Ok((Pattern::Bool(false), tok.span)),
+            TokenKind::Ident(ref s) if s == "_" => Ok((Pattern::Wildcard, tok.span)),
+            _ => Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("patrón de match inválido en offset {}", tok.span.start),
             )),
         }
     }
@@ -203,14 +260,12 @@ impl Parser {
             loop {
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
                 self.expect(TokenKind::Colon, "':'")?;
-                let (tname, tspan) = self.expect_ident("tipo de parámetro")?;
+                let ty = self.parse_type_ref(depth + 1)?;
+                let span = pspan.merge(ty.span);
                 params.push(Param {
                     name: pname,
-                    ty: TypeRef {
-                        name: tname,
-                        span: tspan,
-                    },
-                    span: pspan.merge(tspan),
+                    ty,
+                    span,
                 });
                 if self.peek().kind == TokenKind::Comma {
                     self.bump();
@@ -223,11 +278,7 @@ impl Parser {
 
         let return_type = if self.peek().kind == TokenKind::Arrow {
             self.bump();
-            let (tname, tspan) = self.expect_ident("tipo de retorno")?;
-            Some(TypeRef {
-                name: tname,
-                span: tspan,
-            })
+            Some(self.parse_type_ref(depth + 1)?)
         } else {
             None
         };
@@ -303,11 +354,7 @@ impl Parser {
                 let (name, _) = self.expect_ident("identificador")?;
                 let ty = if self.peek().kind == TokenKind::Colon {
                     self.bump();
-                    let (tname, tspan) = self.expect_ident("tipo")?;
-                    Some(TypeRef {
-                        name: tname,
-                        span: tspan,
-                    })
+                    Some(self.parse_type_ref(depth + 1)?)
                 } else {
                     None
                 };
@@ -365,6 +412,31 @@ impl Parser {
                 Ok(Stmt {
                     kind: StmtKind::While { cond, body },
                     span,
+                })
+            }
+            TokenKind::Match => {
+                let start = self.bump().span;
+                let scrutinee = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::LBrace, "'{'")?;
+                let mut arms = Vec::new();
+                while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                    let (pattern, pat_span) = self.parse_pattern()?;
+                    self.expect(TokenKind::FatArrow, "'=>'")?;
+                    let body = self.parse_block(depth + 1)?;
+                    let arm_span = pat_span.merge(body.span);
+                    arms.push(MatchArm {
+                        pattern,
+                        body,
+                        span: arm_span,
+                    });
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    }
+                }
+                let close = self.expect(TokenKind::RBrace, "'}'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Match { scrutinee, arms },
+                    span: start.merge(close.span),
                 })
             }
             TokenKind::Return => {
@@ -433,6 +505,37 @@ impl Parser {
                 kind: ExprKind::StringLit(s),
                 span: tok.span,
             },
+            TokenKind::NoneKw => Expr {
+                kind: ExprKind::NoneLit,
+                span: tok.span,
+            },
+            TokenKind::SomeKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::Some(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::OkKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::Ok(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::ErrKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let inner = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::Err(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
             TokenKind::Ident(name) => {
                 if self.peek().kind == TokenKind::LParen {
                     self.bump();
