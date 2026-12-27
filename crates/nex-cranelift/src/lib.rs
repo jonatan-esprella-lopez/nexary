@@ -57,6 +57,33 @@ impl fmt::Display for CraneliftError {
 
 impl std::error::Error for CraneliftError {}
 
+pub struct CompiledNullaryI64 {
+    _module: JITModule,
+    code_ptr: *const u8,
+    pub compile_us: f64,
+}
+
+impl fmt::Debug for CompiledNullaryI64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledNullaryI64")
+            .field("compile_us", &self.compile_us)
+            .finish()
+    }
+}
+
+impl CompiledNullaryI64 {
+    /// Invokes the compiled native machine-code function `fn() -> Result<i64, CraneliftError>`.
+    pub fn call(&self) -> Result<i64, CraneliftError> {
+        // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
+        // `extern "C" fn(*mut i64) -> i64` (out_result_ptr -> status_code).
+        let func: unsafe extern "C" fn(*mut i64) -> i64 =
+            unsafe { std::mem::transmute(self.code_ptr) };
+        let mut out_val: i64 = 0;
+        let status = unsafe { func(&mut out_val) };
+        decode_status(status, out_val)
+    }
+}
+
 pub struct CompiledUnaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
@@ -405,6 +432,19 @@ fn compile_target_fn(
     let code_ptr = module.get_finalized_function(target_fid);
     let compile_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
     Ok((module, code_ptr, compile_us))
+}
+
+/// Compiles a `fn() -> i64` (plus any helper/recursive numeric functions it calls) to native code.
+pub fn compile_nullary_i64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledNullaryI64, CraneliftError> {
+    let (module, code_ptr, compile_us) = compile_target_fn(mir, fn_name, &[], TypeId::I64)?;
+    Ok(CompiledNullaryI64 {
+        _module: module,
+        code_ptr,
+        compile_us,
+    })
 }
 
 /// Compiles a `fn(x: i64) -> i64` (plus any helper/recursive numeric functions it calls) to native code.

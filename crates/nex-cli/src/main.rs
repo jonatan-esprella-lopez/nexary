@@ -11,7 +11,10 @@ use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
 use nex_core::http::{CancelToken, HttpMethod, HttpRequest, HttpTransport, LiveHttpsClient};
 use nex_core::storage::SqliteKvStore;
-use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
+use nex_cranelift::{
+    compile_binary_i64_fn, compile_nullary_i64_fn, compile_unary_i64_fn, emit_object_bytes,
+    E11BackendReport,
+};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
@@ -21,7 +24,7 @@ use nex_mir::{
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
-use nex_sandbox::run_sandboxed_i64;
+use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
     build_sbom, sha256_hex, AppManifest, CapabilityBroker, NetworkGrant, ProvenanceAttestation,
@@ -102,7 +105,7 @@ fn print_help() {
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
            nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary run <file.nex> [--eval|--native] [--manifest manifest.json] [--db rel_name.db]\n\
+           nexary run <file.nex> [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
@@ -145,6 +148,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--id"
                 | "--fn"
                 | "--arg"
+                | "--arg2"
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
@@ -939,6 +943,193 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
     };
 
     let native_mode = args.iter().any(|a| a == "--native");
+    let cranelift_mode = args.iter().any(|a| a == "--cranelift");
+    let wasm_mode = args.iter().any(|a| a == "--wasm");
+
+    if cranelift_mode || wasm_mode {
+        let target_fn = match flag_value(args, "--fn") {
+            Some(name) => mir.hir.functions.iter().find(|f| f.name == name),
+            None => mir.hir.functions.iter().find(|f| {
+                f.return_type == nex_sema::TypeId::I64
+                    && f.params.len() <= 2
+                    && f.params.iter().all(|(_, ty)| *ty == nex_sema::TypeId::I64)
+            }),
+        };
+        let Some(func) = target_fn else {
+            emit_err(
+                "run",
+                json_mode,
+                vec![],
+                "no se encontró función numérica i64 compatible (especifica --fn <nombre>)"
+                    .to_string(),
+            );
+            return 1;
+        };
+        let mut fn_args = Vec::new();
+        if !func.params.is_empty() {
+            let raw = flag_value(args, "--arg").unwrap_or("0");
+            match raw.parse::<i64>() {
+                Ok(v) => fn_args.push(v),
+                Err(_) => {
+                    emit_err(
+                        "run",
+                        json_mode,
+                        vec![],
+                        format!("--arg inválido (se esperaba i64): '{raw}'"),
+                    );
+                    return 1;
+                }
+            }
+        }
+        if func.params.len() >= 2 {
+            let raw = flag_value(args, "--arg2").unwrap_or("0");
+            match raw.parse::<i64>() {
+                Ok(v) => fn_args.push(v),
+                Err(_) => {
+                    emit_err(
+                        "run",
+                        json_mode,
+                        vec![],
+                        format!("--arg2 inválido (se esperaba i64): '{raw}'"),
+                    );
+                    return 1;
+                }
+            }
+        }
+
+        if cranelift_mode {
+            let t_exec = std::time::Instant::now();
+            let (compile_us, value) = match fn_args.as_slice() {
+                [] => match compile_nullary_i64_fn(&mir, &func.name) {
+                    Ok(c) => match c.call() {
+                        Ok(v) => (c.compile_us, v),
+                        Err(e) => {
+                            emit_err("run", json_mode, vec![], e.to_string());
+                            return 1;
+                        }
+                    },
+                    Err(e) => {
+                        emit_err("run", json_mode, vec![], e.to_string());
+                        return 1;
+                    }
+                },
+                [a] => match compile_unary_i64_fn(&mir, &func.name) {
+                    Ok(c) => match c.call(*a) {
+                        Ok(v) => (c.compile_us, v),
+                        Err(e) => {
+                            emit_err("run", json_mode, vec![], e.to_string());
+                            return 1;
+                        }
+                    },
+                    Err(e) => {
+                        emit_err("run", json_mode, vec![], e.to_string());
+                        return 1;
+                    }
+                },
+                [a, b] => match compile_binary_i64_fn(&mir, &func.name) {
+                    Ok(c) => match c.call(*a, *b) {
+                        Ok(v) => (c.compile_us, v),
+                        Err(e) => {
+                            emit_err("run", json_mode, vec![], e.to_string());
+                            return 1;
+                        }
+                    },
+                    Err(e) => {
+                        emit_err("run", json_mode, vec![], e.to_string());
+                        return 1;
+                    }
+                },
+                _ => {
+                    emit_err(
+                        "run",
+                        json_mode,
+                        vec![],
+                        "run --cranelift soporta funciones i64 de 0, 1 o 2 parámetros".to_string(),
+                    );
+                    return 1;
+                }
+            };
+            let total_us = t_exec.elapsed().as_secs_f64() * 1_000_000.0;
+            let exec_us = (total_us - compile_us).max(0.0);
+
+            #[derive(Serialize)]
+            struct DirectCraneliftRunOut {
+                backend: &'static str,
+                function: String,
+                args: Vec<i64>,
+                return_value: i64,
+                compile_us: f64,
+                exec_us: f64,
+            }
+            let human = format!("{value}");
+            emit_ok(
+                "run",
+                json_mode,
+                DirectCraneliftRunOut {
+                    backend: "cranelift",
+                    function: func.name.clone(),
+                    args: fn_args,
+                    return_value: value,
+                    compile_us,
+                    exec_us,
+                },
+                &human,
+            );
+            return 0;
+        }
+
+        // Direct W3C WebAssembly 1.0 emit + sandboxed fuel-metered execution (zero rustc!)
+        let emitted = match emit_wasm_bytes(&mir) {
+            Ok(e) => e,
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e.to_string());
+                return 1;
+            }
+        };
+        let t_exec = std::time::Instant::now();
+        let (value, fuel_consumed) =
+            match run_pure_wasm_i64(&emitted.bytes, &func.name, &fn_args, 50_000_000) {
+                Ok(r) => r,
+                Err(e) => {
+                    emit_err("run", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+        let exec_us = t_exec.elapsed().as_secs_f64() * 1_000_000.0;
+        let wasm_sha256 = sha256_hex(&emitted.bytes);
+
+        #[derive(Serialize)]
+        struct DirectWasmRunOut {
+            backend: &'static str,
+            function: String,
+            args: Vec<i64>,
+            return_value: i64,
+            wasm_bytes: usize,
+            wasm_sha256: String,
+            compile_us: f64,
+            exec_us: f64,
+            fuel_consumed: u64,
+        }
+        let human = format!("{value}");
+        emit_ok(
+            "run",
+            json_mode,
+            DirectWasmRunOut {
+                backend: "wasm",
+                function: func.name.clone(),
+                args: fn_args,
+                return_value: value,
+                wasm_bytes: emitted.bytes.len(),
+                wasm_sha256,
+                compile_us: emitted.compile_us,
+                exec_us,
+                fuel_consumed,
+            },
+            &human,
+        );
+        return 0;
+    }
+
     if native_mode {
         let rust_code = emit_rust(&mir);
         let tmp_dir = env::temp_dir().join("nexary_run");

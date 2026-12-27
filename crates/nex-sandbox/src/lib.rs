@@ -214,6 +214,91 @@ pub fn run_sandboxed_i64(
     })
 }
 
+/// Executes a pure exported `i64` function (0, 1, or 2 `i64` arguments -> `i64`) inside a
+/// zero-ambient-authority `wasmi` sandbox with strict fuel & memory quotas (`nexary run --wasm`).
+pub fn run_pure_wasm_i64(
+    wasm_bytes: &[u8],
+    export_fn: &str,
+    args: &[i64],
+    fuel_budget: u64,
+) -> Result<(i64, u64), SandboxError> {
+    if wasm_bytes.len() > MAX_PLUGIN_BYTES {
+        return Err(SandboxError::PayloadTooLarge(wasm_bytes.len()));
+    }
+    let mut cfg = Config::default();
+    cfg.consume_fuel(true);
+    let engine = Engine::new(&cfg);
+    let module =
+        Module::new(&engine, wasm_bytes).map_err(|e| SandboxError::InvalidModule(e.to_string()))?;
+
+    // Pure compiled Wasm modules must require ZERO ambient imports
+    if let Some(imp) = module.imports().next() {
+        return Err(SandboxError::ImportDenied(format!(
+            "{}::{}",
+            imp.module(),
+            imp.name()
+        )));
+    }
+
+    let host_state = PluginHostState {
+        limiter: QuotaLimiter {
+            max_memory_bytes: 4 * 1024 * 1024,
+        },
+        logs: Vec::new(),
+        max_logs: 0,
+    };
+    let mut store = Store::new(&engine, host_state);
+    store.limiter(|s| &mut s.limiter);
+    store
+        .set_fuel(fuel_budget)
+        .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+
+    let linker = Linker::<PluginHostState>::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+
+    let map_trap = |e: wasmi::Error| {
+        let msg = e.to_string();
+        if msg.to_ascii_lowercase().contains("fuel") {
+            SandboxError::OutOfFuel
+        } else {
+            SandboxError::ExecutionTrap(msg)
+        }
+    };
+
+    let result = match args {
+        [] => {
+            let f = instance
+                .get_typed_func::<(), i64>(&store, export_fn)
+                .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+            f.call(&mut store, ()).map_err(map_trap)?
+        }
+        [a] => {
+            let f = instance
+                .get_typed_func::<i64, i64>(&store, export_fn)
+                .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+            f.call(&mut store, *a).map_err(map_trap)?
+        }
+        [a, b] => {
+            let f = instance
+                .get_typed_func::<(i64, i64), i64>(&store, export_fn)
+                .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+            f.call(&mut store, (*a, *b)).map_err(map_trap)?
+        }
+        _ => {
+            return Err(SandboxError::ExecutionTrap(format!(
+                "aridad no soportada en run --wasm: {} argumentos (soporta 0..=2)",
+                args.len()
+            )));
+        }
+    };
+
+    let remaining = store.get_fuel().unwrap_or(0);
+    let fuel_consumed = fuel_budget.saturating_sub(remaining);
+    Ok((result, fuel_consumed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
