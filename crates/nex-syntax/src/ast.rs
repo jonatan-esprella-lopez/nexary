@@ -9,6 +9,7 @@ pub struct Program {
     pub capabilities: Vec<CapabilityDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub impls: Vec<ImplDecl>,
     pub functions: Vec<FnDecl>,
     pub views: Vec<ViewDecl>,
     pub apps: Vec<AppDecl>,
@@ -54,6 +55,13 @@ pub struct EnumDecl {
 pub struct StructDecl {
     pub name: String,
     pub fields: Vec<StructFieldDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplDecl {
+    pub target_type: String,
+    pub methods: Vec<FnDecl>,
     pub span: Span,
 }
 
@@ -282,6 +290,11 @@ pub enum ExprKind {
     FieldAccess {
         target: Box<Expr>,
         field: String,
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
     },
     EnumVariant {
         enum_name: String,

@@ -384,7 +384,10 @@ fn format_type_name(ty: TypeId, mir: &MirProgram) -> String {
 }
 
 fn is_declaration(s: &str) -> bool {
-    s.starts_with("fn ") || s.starts_with("struct ") || s.starts_with("enum ")
+    s.starts_with("fn ")
+        || s.starts_with("struct ")
+        || s.starts_with("enum ")
+        || s.starts_with("impl ")
 }
 
 fn looks_like_statement(s: &str) -> bool {

@@ -539,6 +539,7 @@ pub fn analyze_with_policy(
         enums: Vec::new(),
         enum_names: HashMap::new(),
         fn_sigs: HashMap::new(),
+        method_sigs: HashMap::new(),
         scopes: vec![HashMap::new()],
         loop_depth: 0,
         in_app_handler: false,
@@ -690,10 +691,100 @@ pub fn analyze_with_policy(
         );
     }
 
-    // 4. Analyze function bodies
-    let mut hir_functions = Vec::with_capacity(program.functions.len());
+    // 3b. Pre-register impl method signatures for structs & enums
+    let mut method_entries: Vec<(TypeId, String, FnSig, &FnDecl)> = Vec::new();
+    let mut next_fn_id = program.functions.len() as u32;
+    for imp in &program.impls {
+        let target_ty = if let Some(&sid) = ctx.struct_names.get(&imp.target_type) {
+            TypeId::Struct(sid)
+        } else if let Some(&eid) = ctx.enum_names.get(&imp.target_type) {
+            TypeId::Enum(eid)
+        } else {
+            return Err(Diagnostic::error(
+                "NX300",
+                imp.span,
+                format!("tipo desconocido en 'impl {}'", imp.target_type),
+            ));
+        };
+        for m in &imp.methods {
+            if ctx.method_sigs.contains_key(&(target_ty, m.name.clone())) {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    m.span,
+                    format!("método duplicado '{}::{}'", imp.target_type, m.name),
+                ));
+            }
+            let mut params = Vec::with_capacity(m.params.len());
+            for p in &m.params {
+                params.push(resolve_type_ref(&p.ty, &ctx.struct_names, &ctx.enum_names)?);
+            }
+            if params.first().copied() != Some(target_ty)
+                || m.params.first().map(|p| p.name.as_str()) != Some("self")
+            {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    m.span,
+                    format!(
+                        "el primer parámetro del método '{}::{}' debe ser 'self'",
+                        imp.target_type, m.name
+                    ),
+                ));
+            }
+            let return_type = match &m.return_type {
+                Some(t) => resolve_type_ref(t, &ctx.struct_names, &ctx.enum_names)?,
+                None => TypeId::Unit,
+            };
+            let mut effects = EffectSet::default();
+            for eff_name in &m.effects {
+                let Some(eff) = Effect::from_name(eff_name) else {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        m.span,
+                        format!(
+                            "efecto desconocido en '{}::{}': '{}'",
+                            imp.target_type, m.name, eff_name
+                        ),
+                    ));
+                };
+                if !policy.allowed_capabilities.contains(&eff) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        m.span,
+                        format!(
+                            "método '{}::{}' declara efecto '{}' no concedido por el manifiesto",
+                            imp.target_type,
+                            m.name,
+                            eff.as_str()
+                        ),
+                    ));
+                }
+                effects.insert(eff);
+            }
+            let sig = FnSig {
+                id: FnId(next_fn_id),
+                params,
+                return_type,
+                effects,
+            };
+            next_fn_id += 1;
+            ctx.method_sigs
+                .insert((target_ty, m.name.clone()), sig.clone());
+            method_entries.push((
+                target_ty,
+                format!("{}::{}", imp.target_type, m.name),
+                sig,
+                m,
+            ));
+        }
+    }
+
+    // 4. Analyze function bodies (and desugared impl methods in exact FnId order)
+    let mut hir_functions = Vec::with_capacity(program.functions.len() + method_entries.len());
     for f in &program.functions {
         hir_functions.push(ctx.analyze_fn(f)?);
+    }
+    for (_tty, full_name, sig, m) in method_entries {
+        hir_functions.push(ctx.analyze_fn_with_sig(m, sig, full_name)?);
     }
 
     // 4b. Analyze declarative UI views (FR-03: render must be pure, no I/O/net/fs effects!)
@@ -849,6 +940,7 @@ struct SemaCtx<'a> {
     enums: Vec<HirEnum>,
     enum_names: HashMap<String, EnumId>,
     fn_sigs: HashMap<String, FnSig>,
+    method_sigs: HashMap<(TypeId, String), FnSig>,
     scopes: Vec<HashMap<String, SymbolId>>,
     loop_depth: usize,
     in_app_handler: bool,
@@ -912,6 +1004,15 @@ impl<'a> SemaCtx<'a> {
             .get(&f.name)
             .cloned()
             .ok_or_else(|| Diagnostic::error("NX300", f.span, "función no registrada"))?;
+        self.analyze_fn_with_sig(f, sig, f.name.clone())
+    }
+
+    fn analyze_fn_with_sig(
+        &mut self,
+        f: &FnDecl,
+        sig: FnSig,
+        display_name: String,
+    ) -> Result<HirFn, Diagnostic> {
         self.push_scope();
         let mut params = Vec::with_capacity(f.params.len());
         for (p, &pty) in f.params.iter().zip(sig.params.iter()) {
@@ -931,7 +1032,7 @@ impl<'a> SemaCtx<'a> {
                 f.span,
                 format!(
                     "función '{}' debe retornar '{}'",
-                    f.name,
+                    display_name,
                     sig.return_type.display_name()
                 ),
             ));
@@ -940,7 +1041,7 @@ impl<'a> SemaCtx<'a> {
         self.inferred_effects.union_with(&sig.effects);
         Ok(HirFn {
             id: sig.id,
-            name: f.name.clone(),
+            name: display_name,
             params,
             return_type: sig.return_type,
             effects: sig.effects,
@@ -1226,7 +1327,7 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::HttpStatus(_) => Some(Effect::Net),
             HirExprKind::Call { callee, args } => {
-                for sig in self.fn_sigs.values() {
+                for sig in self.fn_sigs.values().chain(self.method_sigs.values()) {
                     if sig.id == *callee {
                         if let Some(&eff) = sig.effects.effects.iter().find(|&&e| e != Effect::Ui) {
                             return Some(eff);
@@ -2353,6 +2454,59 @@ impl<'a> SemaCtx<'a> {
                         field: field.clone(),
                     },
                     *fty,
+                )
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+            } => {
+                let hrecv = self.analyze_expr(receiver)?;
+                let Some(sig) = self.method_sigs.get(&(hrecv.ty, method.clone())).cloned() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "método desconocido '{method}' para tipo '{}'",
+                            hrecv.ty.display_name()
+                        ),
+                    ));
+                };
+                let expected_extra = sig.params.len().saturating_sub(1);
+                if args.len() != expected_extra {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "método '{method}' espera {expected_extra} argumentos, se recibieron {}",
+                            args.len()
+                        ),
+                    ));
+                }
+                let mut call_args = Vec::with_capacity(sig.params.len());
+                call_args.push(hrecv);
+                for (arg, &expected) in args.iter().zip(sig.params.iter().skip(1)) {
+                    let ha = self.analyze_expr(arg)?;
+                    if ha.ty != expected {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arg.span,
+                            format!(
+                                "argumento incompatible para método '{method}': se esperaba '{}', se encontró '{}'",
+                                expected.display_name(),
+                                ha.ty.display_name()
+                            ),
+                        ));
+                    }
+                    call_args.push(ha);
+                }
+                self.inferred_effects.union_with(&sig.effects);
+                (
+                    HirExprKind::Call {
+                        callee: sig.id,
+                        args: call_args,
+                    },
+                    sig.return_type,
                 )
             }
             ExprKind::EnumVariant {

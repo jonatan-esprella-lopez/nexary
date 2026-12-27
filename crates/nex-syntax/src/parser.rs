@@ -171,6 +171,7 @@ impl Parser {
         let mut capabilities = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut impls = Vec::new();
         let mut functions = Vec::new();
         let mut views = Vec::new();
         let mut apps = Vec::new();
@@ -183,6 +184,7 @@ impl Parser {
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
                 TokenKind::Struct => structs.push(self.parse_struct(0)?),
                 TokenKind::Enum => enums.push(self.parse_enum(0)?),
+                TokenKind::Impl => impls.push(self.parse_impl(0)?),
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
                 TokenKind::App => apps.push(self.parse_app(0)?),
@@ -196,6 +198,7 @@ impl Parser {
             capabilities,
             structs,
             enums,
+            impls,
             functions,
             views,
             apps,
@@ -512,7 +515,38 @@ impl Parser {
         })
     }
 
+    fn parse_impl(&mut self, depth: usize) -> Result<ImplDecl, Diagnostic> {
+        let kw = self.bump();
+        let (target_type, _) = self.expect_ident("nombre de tipo en 'impl'")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            if self.peek().kind != TokenKind::Fn {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "se esperaba 'fn' dentro de bloque 'impl'",
+                ));
+            }
+            methods.push(self.parse_fn_with_self(depth + 1, Some(&target_type))?);
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(ImplDecl {
+            target_type,
+            methods,
+            span: kw.span.merge(close.span),
+        })
+    }
+
     fn parse_fn(&mut self, depth: usize) -> Result<FnDecl, Diagnostic> {
+        self.parse_fn_with_self(depth, None)
+    }
+
+    fn parse_fn_with_self(
+        &mut self,
+        depth: usize,
+        impl_target: Option<&str>,
+    ) -> Result<FnDecl, Diagnostic> {
         if depth > self.limits.max_depth {
             return Err(Diagnostic::error(
                 "NX200",
@@ -527,9 +561,26 @@ impl Parser {
         if self.peek().kind != TokenKind::RParen {
             loop {
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
-                self.expect(TokenKind::Colon, "':'")?;
-                let ty = self.parse_type_ref(depth + 1)?;
-                let span = pspan.merge(ty.span);
+                let (ty, span) = if params.is_empty()
+                    && pname == "self"
+                    && impl_target.is_some()
+                    && self.peek().kind != TokenKind::Colon
+                {
+                    let target_name = impl_target.unwrap_or_default().to_string();
+                    (
+                        TypeRef {
+                            name: target_name,
+                            args: Vec::new(),
+                            span: pspan,
+                        },
+                        pspan,
+                    )
+                } else {
+                    self.expect(TokenKind::Colon, "':'")?;
+                    let ty = self.parse_type_ref(depth + 1)?;
+                    let span = pspan.merge(ty.span);
+                    (ty, span)
+                };
                 params.push(Param {
                     name: pname,
                     ty,
@@ -963,130 +1014,9 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
-            TokenKind::MapKw => {
-                self.expect(TokenKind::LBrace, "'{'")?;
-                let mut entries = Vec::new();
-                while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-                    if entries.len() >= 1024 {
-                        return Err(Diagnostic::error(
-                            "NX200",
-                            self.peek().span,
-                            "literal map excede límite máximo de 1024 entradas",
-                        ));
-                    }
-                    let k = self.parse_expr(0, depth + 1)?;
-                    self.expect(TokenKind::Colon, "':'")?;
-                    let v = self.parse_expr(0, depth + 1)?;
-                    entries.push((k, v));
-                    if self.peek().kind == TokenKind::Comma {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
-                let close = self.expect(TokenKind::RBrace, "'}'")?;
-                Expr {
-                    kind: ExprKind::MapLit(entries),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::LBracket => {
-                let mut elems = Vec::new();
-                if self.peek().kind != TokenKind::RBracket {
-                    loop {
-                        if elems.len() >= 1024 {
-                            return Err(Diagnostic::error(
-                                "NX200",
-                                self.peek().span,
-                                "literal de lista excede límite máximo de 1024 elementos",
-                            ));
-                        }
-                        elems.push(self.parse_expr(0, depth + 1)?);
-                        if self.peek().kind == TokenKind::Comma {
-                            self.bump();
-                            if self.peek().kind == TokenKind::RBracket {
-                                break;
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let close = self.expect(TokenKind::RBracket, "']'")?;
-                Expr {
-                    kind: ExprKind::ListLit(elems),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::Ident(name) => {
-                if self.peek().kind == TokenKind::LParen {
-                    self.bump();
-                    let mut args = Vec::new();
-                    if self.peek().kind != TokenKind::RParen {
-                        loop {
-                            args.push(self.parse_expr(0, depth + 1)?);
-                            if self.peek().kind == TokenKind::Comma {
-                                self.bump();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    let close = self.expect(TokenKind::RParen, "')'")?;
-                    Expr {
-                        kind: ExprKind::Call { callee: name, args },
-                        span: tok.span.merge(close.span),
-                    }
-                } else if self.peek().kind == TokenKind::LBrace
-                    && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                {
-                    // Struct literal: Point { x: 1, y: 2 } (uppercase disambiguates from `if cond {`)
-                    self.bump();
-                    let mut fields = Vec::new();
-                    while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-                        let (fname, _) = self.expect_ident("campo de struct")?;
-                        self.expect(TokenKind::Colon, "':'")?;
-                        let val = self.parse_expr(0, depth + 1)?;
-                        fields.push((fname, val));
-                        if self.peek().kind == TokenKind::Comma {
-                            self.bump();
-                        } else {
-                            break;
-                        }
-                    }
-                    let close = self.expect(TokenKind::RBrace, "'}'")?;
-                    Expr {
-                        kind: ExprKind::StructInit { name, fields },
-                        span: tok.span.merge(close.span),
-                    }
-                } else if self.peek().kind == TokenKind::ColonColon {
-                    self.bump();
-                    let (variant, mut end_span) =
-                        self.expect_ident("nombre de variante de enum")?;
-                    let payload = if self.peek().kind == TokenKind::LParen {
-                        self.bump();
-                        let val = self.parse_expr(0, depth + 1)?;
-                        let close = self.expect(TokenKind::RParen, "')'")?;
-                        end_span = close.span;
-                        Some(Box::new(val))
-                    } else {
-                        None
-                    };
-                    Expr {
-                        kind: ExprKind::EnumVariant {
-                            enum_name: name,
-                            variant,
-                            payload,
-                        },
-                        span: tok.span.merge(end_span),
-                    }
-                } else {
-                    Expr {
-                        kind: ExprKind::Ident(name),
-                        span: tok.span,
-                    }
-                }
-            }
+            TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
+            TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
+            TokenKind::Ident(name) => self.parse_ident_expr(name, tok.span, depth)?,
             TokenKind::LParen => {
                 let inner = self.parse_expr(0, depth + 1)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
@@ -1126,34 +1056,9 @@ impl Parser {
             }
         };
 
-        // Postfix indexing & field access: expr[index] / expr.field
-        loop {
-            if self.peek().kind == TokenKind::LBracket {
-                self.bump();
-                let index = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RBracket, "']'")?;
-                let span = lhs.span.merge(close.span);
-                lhs = Expr {
-                    kind: ExprKind::Index {
-                        target: Box::new(lhs),
-                        index: Box::new(index),
-                    },
-                    span,
-                };
-            } else if self.peek().kind == TokenKind::Dot {
-                self.bump();
-                let (field, fspan) = self.expect_ident("nombre de campo")?;
-                let span = lhs.span.merge(fspan);
-                lhs = Expr {
-                    kind: ExprKind::FieldAccess {
-                        target: Box::new(lhs),
-                        field,
-                    },
-                    span,
-                };
-            } else {
-                break;
-            }
+        // Postfix indexing, field access & method calls
+        if matches!(self.peek().kind, TokenKind::LBracket | TokenKind::Dot) {
+            lhs = self.parse_postfix(lhs, depth)?;
         }
 
         let mut chain = 0usize;
@@ -1182,6 +1087,197 @@ impl Parser {
             };
         }
 
+        Ok(lhs)
+    }
+
+    #[inline(never)]
+    fn parse_map_lit(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut entries = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            if entries.len() >= 1024 {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "literal map excede límite máximo de 1024 entradas",
+                ));
+            }
+            let k = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Colon, "':'")?;
+            let v = self.parse_expr(0, depth + 1)?;
+            entries.push((k, v));
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Expr {
+            kind: ExprKind::MapLit(entries),
+            span: start.merge(close.span),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_list_lit(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        let mut elems = Vec::new();
+        if self.peek().kind != TokenKind::RBracket {
+            loop {
+                if elems.len() >= 1024 {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        self.peek().span,
+                        "literal de lista excede límite máximo de 1024 elementos",
+                    ));
+                }
+                elems.push(self.parse_expr(0, depth + 1)?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.peek().kind == TokenKind::RBracket {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        let close = self.expect(TokenKind::RBracket, "']'")?;
+        Ok(Expr {
+            kind: ExprKind::ListLit(elems),
+            span: start.merge(close.span),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_ident_expr(
+        &mut self,
+        name: String,
+        start: Span,
+        depth: usize,
+    ) -> Result<Expr, Diagnostic> {
+        if self.peek().kind == TokenKind::LParen {
+            self.bump();
+            let mut args = Vec::new();
+            if self.peek().kind != TokenKind::RParen {
+                loop {
+                    args.push(self.parse_expr(0, depth + 1)?);
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let close = self.expect(TokenKind::RParen, "')'")?;
+            Ok(Expr {
+                kind: ExprKind::Call { callee: name, args },
+                span: start.merge(close.span),
+            })
+        } else if self.peek().kind == TokenKind::LBrace
+            && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        {
+            self.bump();
+            let mut fields = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                let (fname, _) = self.expect_ident("campo de struct")?;
+                self.expect(TokenKind::Colon, "':'")?;
+                let val = self.parse_expr(0, depth + 1)?;
+                fields.push((fname, val));
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            Ok(Expr {
+                kind: ExprKind::StructInit { name, fields },
+                span: start.merge(close.span),
+            })
+        } else if self.peek().kind == TokenKind::ColonColon {
+            self.bump();
+            let (variant, mut end_span) = self.expect_ident("nombre de variante de enum")?;
+            let payload = if self.peek().kind == TokenKind::LParen {
+                self.bump();
+                let val = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                end_span = close.span;
+                Some(Box::new(val))
+            } else {
+                None
+            };
+            Ok(Expr {
+                kind: ExprKind::EnumVariant {
+                    enum_name: name,
+                    variant,
+                    payload,
+                },
+                span: start.merge(end_span),
+            })
+        } else {
+            Ok(Expr {
+                kind: ExprKind::Ident(name),
+                span: start,
+            })
+        }
+    }
+
+    #[inline(never)]
+    fn parse_postfix(&mut self, mut lhs: Expr, depth: usize) -> Result<Expr, Diagnostic> {
+        loop {
+            if self.peek().kind == TokenKind::LBracket {
+                self.bump();
+                let index = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RBracket, "']'")?;
+                let span = lhs.span.merge(close.span);
+                lhs = Expr {
+                    kind: ExprKind::Index {
+                        target: Box::new(lhs),
+                        index: Box::new(index),
+                    },
+                    span,
+                };
+            } else if self.peek().kind == TokenKind::Dot {
+                self.bump();
+                let (field, fspan) = self.expect_ident("nombre de campo o método")?;
+                if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let mut args = Vec::new();
+                    if self.peek().kind != TokenKind::RParen {
+                        loop {
+                            args.push(self.parse_expr(0, depth + 1)?);
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    let span = lhs.span.merge(close.span);
+                    lhs = Expr {
+                        kind: ExprKind::MethodCall {
+                            receiver: Box::new(lhs),
+                            method: field,
+                            args,
+                        },
+                        span,
+                    };
+                } else {
+                    let span = lhs.span.merge(fspan);
+                    lhs = Expr {
+                        kind: ExprKind::FieldAccess {
+                            target: Box::new(lhs),
+                            field,
+                        },
+                        span,
+                    };
+                }
+            } else {
+                break;
+            }
+        }
         Ok(lhs)
     }
 }

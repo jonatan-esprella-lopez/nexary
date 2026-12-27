@@ -1,0 +1,42 @@
+// Conformance 15: static-dispatch `impl` methods on both `struct` and ADT `enum`
+struct Vec2 {
+    x: i64,
+    y: i64,
+}
+
+impl Vec2 {
+    fn add(self, other: Vec2) -> Vec2 {
+        return Vec2 { x: self.x + other.x, y: self.y + other.y };
+    }
+
+    fn manhattan(self) -> i64 {
+        return abs(self.x) + abs(self.y);
+    }
+}
+
+enum Metric {
+    Raw(i64),
+    Scaled(i64),
+}
+
+impl Metric {
+    fn score(self, factor: i64) -> i64 {
+        match self {
+            Metric::Raw(v) => {
+                return v;
+            }
+            Metric::Scaled(v) => {
+                return v * factor;
+            }
+        }
+    }
+}
+
+let a = Vec2 { x: 3, y: -4 };
+let b = Vec2 { x: -1, y: 10 };
+print(a.add(b).manhattan());
+
+let m1 = Metric::Raw(17);
+let m2 = Metric::Scaled(8);
+print(m1.score(5));
+print(m2.score(5));

@@ -45,6 +45,40 @@ pub fn format_program(prog: &Program) -> String {
         }
         out.push_str("}\n\n");
     }
+    for imp in &prog.impls {
+        out.push_str(&format!("impl {} {{\n", imp.target_type));
+        for m in &imp.methods {
+            out.push_str("    fn ");
+            out.push_str(&m.name);
+            out.push('(');
+            for (i, p) in m.params.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if i == 0 && p.name == "self" && p.ty.name == imp.target_type {
+                    out.push_str("self");
+                } else {
+                    out.push_str(&p.name);
+                    out.push_str(": ");
+                    format_type_ref(&p.ty, &mut out);
+                }
+            }
+            out.push(')');
+            if let Some(ret) = &m.return_type {
+                out.push_str(" -> ");
+                format_type_ref(ret, &mut out);
+            }
+            if !m.effects.is_empty() {
+                out.push_str(&format!(" effects({})", m.effects.join(", ")));
+            }
+            out.push_str(" {\n");
+            for stmt in &m.body.statements {
+                format_stmt(stmt, 2, &mut out);
+            }
+            out.push_str("    }\n");
+        }
+        out.push_str("}\n\n");
+    }
     for (i, func) in prog.functions.iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -562,6 +596,23 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(target, out);
             out.push('.');
             out.push_str(field);
+        }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+        } => {
+            format_expr(receiver, out);
+            out.push('.');
+            out.push_str(method);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(a, out);
+            }
+            out.push(')');
         }
         ExprKind::EnumVariant {
             enum_name,
