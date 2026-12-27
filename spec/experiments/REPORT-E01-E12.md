@@ -10,7 +10,7 @@ Siguiendo `docs/01_vision.md` e `investigacion/05_experimentos.md`, se publican 
 
 | ID | Experimento | Medición real (`--release`) | Decisión Go/No-Go |
 |---|---|---|---|
-| **E01** | DSL no añade coste runtime | Emisión Rust directa con aritmética checked (`MIR == rustc` en 10/10 positivos incluyendo `f64`, `List<String>`, `Map<String, i64>`, `for..in`, y 11/11 negativos) + cabeza a cabeza `+1.1%` vs Rust | **GO** |
+| **E01** | DSL no añade coste runtime | Emisión Rust directa con aritmética checked (`MIR == rustc` en 13/13 positivos incluyendo `f64`, `List<String>`, `Map<String, i64>`, `for..in`, `enum` ADT con payloads, `std` puras, y 16/16 negativos) + cabeza a cabeza `+1.1%` vs Rust | **GO** |
 | **E02** | UI reactiva + virtualización 100k (`B01`/`B02`) | `B01` p50 `100.1 µs` / p95 `131.8 µs`; `B02` (100k filas, 28 nodos materializados) p50 `185.4 µs` / p95 `207.8 µs` (`n=30`) | **GO** |
 | **E03** | LTO / release flags | Perfil workspace `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"` | **GO** (PGO diferido con holdout) |
 | **E04** | Perceus unique-reuse vs `Arc` vs Arena (`nex-arena`) | 8,192 updates: `Arc` `93,280` allocs (`5,268 µs`) vs **Perceus** `4,550` allocs (**-95.12%**, `869.2 µs`, **6.06x más rápido**) vs **Arena** `~10` allocs (`237.6 µs`, **22.17x más rápido**) | **GO** |
