@@ -72,6 +72,7 @@ pub enum Value {
     ResultI64(Result<i64, String>),
     ListI64(Vec<i64>),
     ListString(Vec<String>),
+    MapStringI64(BTreeMap<String, i64>),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -92,6 +93,7 @@ impl Value {
             Value::ResultI64(Err(e)) => format!("Err({e})"),
             Value::ListI64(xs) => format!("{xs:?}"),
             Value::ListString(xs) => format!("{xs:?}"),
+            Value::MapStringI64(m) => format!("{m:?}"),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -219,6 +221,32 @@ impl<'a> MoveState<'a> {
                 self.moved.remove(symbol);
                 self.push_op(MirOp::Assign { symbol: *symbol });
             }
+            HirStmtKind::IndexAssign {
+                symbol,
+                index,
+                expr,
+                ..
+            } => {
+                let info = &self.hir.symbols[symbol.0 as usize];
+                if !info.mutable {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        stmt.span,
+                        format!("no se puede mutar colección inmutable '{}'", info.name),
+                    )
+                    .with_help("declara la variable con 'let mut'"));
+                }
+                if !self.initialized.contains(symbol) || self.moved.contains(symbol) {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        stmt.span,
+                        format!("colección '{}' no inicializada o ya movida", info.name),
+                    ));
+                }
+                self.check_expr(index, UseMode::BorrowRead)?;
+                self.check_expr(expr, UseMode::MoveOrCopy)?;
+                self.push_op(MirOp::Assign { symbol: *symbol });
+            }
             HirStmtKind::Print(expr) => {
                 // `print` borrows read-only (&T), keeping compatibility with starter examples
                 // while still rejecting use-after-move.
@@ -287,6 +315,48 @@ impl<'a> MoveState<'a> {
                 self.blocks[self.current.0].terminator = Terminator::Goto(cond_bb);
                 self.current = exit_bb;
             }
+            HirStmtKind::For {
+                var,
+                var_ty,
+                iter,
+                body,
+            } => {
+                // Borrow the iterable read-only so iterating a collection preserves it
+                self.check_expr(iter, UseMode::BorrowRead)?;
+                let head_bb = self.new_block();
+                let body_bb = self.new_block();
+                let exit_bb = self.new_block();
+                self.blocks[self.current.0].terminator = Terminator::Goto(head_bb);
+                self.blocks[head_bb.0].terminator = Terminator::Branch {
+                    then_bb: body_bb,
+                    else_bb: exit_bb,
+                };
+
+                let outer_init = self.initialized.clone();
+                let before_moved = self.moved.clone();
+                self.current = body_bb;
+                self.initialized.insert(*var);
+                self.push_op(MirOp::Init {
+                    symbol: *var,
+                    ty: *var_ty,
+                });
+                self.check_stmts(body)?;
+                for moved_sym in self.moved.difference(&before_moved) {
+                    if outer_init.contains(moved_sym) {
+                        let info = &self.hir.symbols[moved_sym.0 as usize];
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            stmt.span,
+                            format!(
+                                "variable '{}' movida dentro de bucle 'for' podría usarse en la siguiente iteración",
+                                info.name
+                            ),
+                        ));
+                    }
+                }
+                self.blocks[self.current.0].terminator = Terminator::Goto(head_bb);
+                self.current = exit_bb;
+            }
             HirStmtKind::Match { scrutinee, arms } => {
                 self.check_expr(scrutinee, UseMode::MoveOrCopy)?;
                 let join_bb = self.new_block();
@@ -349,10 +419,17 @@ impl<'a> MoveState<'a> {
                 }
                 Ok(())
             }
+            HirExprKind::MapLit(entries) => {
+                for (k, v) in entries {
+                    self.check_expr(k, UseMode::BorrowRead)?;
+                    self.check_expr(v, UseMode::MoveOrCopy)?;
+                }
+                Ok(())
+            }
             HirExprKind::Index { target, index } => {
-                // Indexing borrows the collection read-only (&Vec<i64>), preserving ownership while rejecting use-after-move!
+                // Indexing borrows both the collection and lookup key read-only!
                 self.check_expr(target, UseMode::BorrowRead)?;
-                self.check_expr(index, UseMode::MoveOrCopy)
+                self.check_expr(index, UseMode::BorrowRead)
             }
             HirExprKind::Len(inner) | HirExprKind::ToString(inner) => {
                 self.check_expr(inner, UseMode::BorrowRead)
@@ -589,6 +666,47 @@ impl<'a> Runtime<'a> {
                     let v = self.eval_expr(expr, env)?;
                     env.insert(*symbol, v);
                 }
+                HirStmtKind::IndexAssign {
+                    symbol,
+                    index,
+                    expr,
+                    ..
+                } => {
+                    let idx_val = self.eval_expr(index, env)?;
+                    let new_val = self.eval_expr(expr, env)?;
+                    let slot = env.get_mut(symbol).ok_or_else(|| {
+                        Diagnostic::error("NX400", stmt.span, "colección sin valor en runtime")
+                    })?;
+                    match (slot, idx_val, new_val) {
+                        (Value::MapStringI64(m), Value::String(k), Value::I64(v)) => {
+                            m.insert(k, v);
+                        }
+                        (Value::ListI64(xs), Value::I64(i), Value::I64(v)) => {
+                            let Ok(u) = usize::try_from(i) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice negativo fuera de rango: {i}"),
+                                ));
+                            };
+                            let Some(elem) = xs.get_mut(u) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice {i} fuera de rango (len={})", xs.len()),
+                                ));
+                            };
+                            *elem = v;
+                        }
+                        _ => {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                stmt.span,
+                                "tipos incompatibles en asignación indexada",
+                            ));
+                        }
+                    }
+                }
                 HirStmtKind::Print(expr) => {
                     let v = self.eval_expr(expr, env)?;
                     self.output.push(v.format_output());
@@ -618,6 +736,28 @@ impl<'a> Runtime<'a> {
                         return Ok(Some(ret));
                     }
                 },
+                HirStmtKind::For {
+                    var, iter, body, ..
+                } => {
+                    let items: Vec<Value> = match self.eval_expr(iter, env)? {
+                        Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                        Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                        _ => {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                iter.span,
+                                "iterable inválido en 'for'",
+                            ));
+                        }
+                    };
+                    for item in items {
+                        self.tick(stmt.span)?;
+                        env.insert(*var, item);
+                        if let Some(ret) = self.exec_stmts(body, env)? {
+                            return Ok(Some(ret));
+                        }
+                    }
+                }
                 HirStmtKind::Match { scrutinee, arms } => {
                     let val = self.eval_expr(scrutinee, env)?;
                     for arm in arms {
@@ -721,27 +861,50 @@ impl<'a> Runtime<'a> {
                     Ok(Value::ListI64(out))
                 }
             }
+            HirExprKind::MapLit(entries) => {
+                let mut m = BTreeMap::new();
+                for (k, v) in entries {
+                    let Value::String(ks) = self.eval_expr(k, env)? else {
+                        return Err(Diagnostic::error("NX300", k.span, "clave map no es String"));
+                    };
+                    let Value::I64(vi) = self.eval_expr(v, env)? else {
+                        return Err(Diagnostic::error("NX300", v.span, "valor map no es i64"));
+                    };
+                    m.insert(ks, vi);
+                }
+                Ok(Value::MapStringI64(m))
+            }
             HirExprKind::Index { target, index } => {
                 let target_val = self.eval_expr(target, env)?;
-                let Value::I64(idx) = self.eval_expr(index, env)? else {
-                    return Err(Diagnostic::error("NX300", index.span, "índice no es i64"));
-                };
-                let Ok(u) = usize::try_from(idx) else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        format!("índice negativo fuera de rango: {idx}"),
-                    ));
-                };
-                match target_val {
-                    Value::ListI64(xs) => xs.get(u).copied().map(Value::I64).ok_or_else(|| {
-                        Diagnostic::error(
-                            "NX300",
-                            expr.span,
-                            format!("índice {idx} fuera de rango (len={})", xs.len()),
-                        )
-                    }),
-                    Value::ListString(xs) => {
+                let idx_val = self.eval_expr(index, env)?;
+                match (target_val, idx_val) {
+                    (Value::MapStringI64(m), Value::String(k)) => {
+                        Ok(Value::OptionI64(m.get(&k).copied()))
+                    }
+                    (Value::ListI64(xs), Value::I64(idx)) => {
+                        let Ok(u) = usize::try_from(idx) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice negativo fuera de rango: {idx}"),
+                            ));
+                        };
+                        xs.get(u).copied().map(Value::I64).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice {idx} fuera de rango (len={})", xs.len()),
+                            )
+                        })
+                    }
+                    (Value::ListString(xs), Value::I64(idx)) => {
+                        let Ok(u) = usize::try_from(idx) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice negativo fuera de rango: {idx}"),
+                            ));
+                        };
                         xs.get(u).cloned().map(Value::String).ok_or_else(|| {
                             Diagnostic::error(
                                 "NX300",
@@ -753,18 +916,19 @@ impl<'a> Runtime<'a> {
                     _ => Err(Diagnostic::error(
                         "NX300",
                         target.span,
-                        "objetivo no es lista",
+                        "tipos incompatibles en indexación",
                     )),
                 }
             }
             HirExprKind::Len(inner) => match self.eval_expr(inner, env)? {
                 Value::ListI64(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::ListString(xs) => Ok(Value::I64(xs.len() as i64)),
+                Value::MapStringI64(m) => Ok(Value::I64(m.len() as i64)),
                 Value::String(s) => Ok(Value::I64(s.len() as i64)),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "len requiere List o String",
+                    "len requiere List, Map o String",
                 )),
             },
             HirExprKind::ToString(inner) => {

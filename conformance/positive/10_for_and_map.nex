@@ -1,0 +1,29 @@
+// Bounded for-in loops + deterministic Map<String, i64> + mutable indexed updates
+let mut scores: Map<String, i64> = map { "alpha": 10, "beta": 20 };
+scores["gamma"] = 30;
+scores["alpha"] = 15;
+
+let keys: List<String> = ["alpha", "beta", "gamma", "missing"];
+let mut total = 0;
+for k in keys {
+    match scores[k] {
+        Some(v) => {
+            total = total + v;
+        }
+        None => {
+            print("missing:" + k);
+        }
+    }
+}
+
+let mut nums: List<i64> = [1, 2, 3];
+nums[1] = 20;
+let mut sum_nums = 0;
+for n in nums {
+    sum_nums = sum_nums + n;
+}
+
+print(total);
+print(sum_nums);
+print(len(scores));
+print(scores);

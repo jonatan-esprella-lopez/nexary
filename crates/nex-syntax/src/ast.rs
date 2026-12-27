@@ -140,6 +140,11 @@ pub enum StmtKind {
         name: String,
         expr: Expr,
     },
+    IndexAssign {
+        name: String,
+        index: Expr,
+        expr: Expr,
+    },
     Print(Expr),
     If {
         cond: Expr,
@@ -148,6 +153,11 @@ pub enum StmtKind {
     },
     While {
         cond: Expr,
+        body: Block,
+    },
+    For {
+        var: String,
+        iter: Expr,
         body: Block,
     },
     Match {
@@ -206,6 +216,7 @@ pub enum ExprKind {
     Ok(Box<Expr>),
     Err(Box<Expr>),
     ListLit(Vec<Expr>),
+    MapLit(Vec<(Expr, Expr)>),
     Index {
         target: Box<Expr>,
         index: Box<Expr>,

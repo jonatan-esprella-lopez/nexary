@@ -587,6 +587,18 @@ impl Parser {
                     span,
                 })
             }
+            TokenKind::For => {
+                let start = self.bump().span;
+                let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
+                self.expect(TokenKind::In, "'in'")?;
+                let iter = self.parse_expr(0, depth + 1)?;
+                let body = self.parse_block(depth + 1)?;
+                let span = start.merge(body.span);
+                Ok(Stmt {
+                    kind: StmtKind::For { var, iter, body },
+                    span,
+                })
+            }
             TokenKind::Match => {
                 let start = self.bump().span;
                 let scrutinee = self.parse_expr(0, depth + 1)?;
@@ -641,6 +653,30 @@ impl Parser {
             }
             _ => {
                 let expr = self.parse_expr(0, depth + 1)?;
+                if self.peek().kind == TokenKind::Assign
+                    && matches!(
+                        &expr.kind,
+                        ExprKind::Index { target, .. } if matches!(&target.kind, ExprKind::Ident(_))
+                    )
+                {
+                    if let ExprKind::Index { target, index } = expr.kind {
+                        if let ExprKind::Ident(name) = target.kind {
+                            self.bump(); // '='
+                            let rhs = self.parse_expr(0, depth + 1)?;
+                            let semi = self.expect(TokenKind::Semi, "';'")?;
+                            let span = expr.span.merge(semi.span);
+                            return Ok(Stmt {
+                                kind: StmtKind::IndexAssign {
+                                    name,
+                                    index: *index,
+                                    expr: rhs,
+                                },
+                                span,
+                            });
+                        }
+                    }
+                    unreachable!();
+                }
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 let span = expr.span.merge(semi.span);
                 Ok(Stmt {
@@ -728,6 +764,33 @@ impl Parser {
                 let close = self.expect(TokenKind::RParen, "')'")?;
                 Expr {
                     kind: ExprKind::ToString(Box::new(inner)),
+                    span: tok.span.merge(close.span),
+                }
+            }
+            TokenKind::MapKw => {
+                self.expect(TokenKind::LBrace, "'{'")?;
+                let mut entries = Vec::new();
+                while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                    if entries.len() >= 1024 {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            self.peek().span,
+                            "literal map excede límite máximo de 1024 entradas",
+                        ));
+                    }
+                    let k = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::Colon, "':'")?;
+                    let v = self.parse_expr(0, depth + 1)?;
+                    entries.push((k, v));
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let close = self.expect(TokenKind::RBrace, "'}'")?;
+                Expr {
+                    kind: ExprKind::MapLit(entries),
                     span: tok.span.merge(close.span),
                 }
             }

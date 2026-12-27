@@ -72,6 +72,16 @@ impl OptCtx {
                     self.opt_expr(expr);
                     out.push(stmt);
                 }
+                HirStmtKind::IndexAssign { index, expr, .. } => {
+                    self.opt_expr(index);
+                    self.opt_expr(expr);
+                    out.push(stmt);
+                }
+                HirStmtKind::For { iter, body, .. } => {
+                    self.opt_expr(iter);
+                    self.opt_stmts(body);
+                    out.push(stmt);
+                }
                 HirStmtKind::Return(Some(e)) => {
                     self.opt_expr(e);
                     out.push(stmt);
@@ -145,6 +155,12 @@ impl OptCtx {
             HirExprKind::ListLit(elems) => {
                 for el in elems {
                     self.opt_expr(el);
+                }
+            }
+            HirExprKind::MapLit(entries) => {
+                for (k, v) in entries {
+                    self.opt_expr(k);
+                    self.opt_expr(v);
                 }
             }
             HirExprKind::Index { target, index } => {

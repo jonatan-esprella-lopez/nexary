@@ -236,6 +236,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::ResultI64
         | TypeId::ListI64
         | TypeId::ListString
+        | TypeId::MapStringI64
         | TypeId::Struct(_) => {
             let e = emit_expr(expr, true, ctx);
             format!("format!(\"{{:?}}\", {e})")
@@ -297,6 +298,31 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 stmt.span.line, stmt.span.col
             ));
         }
+        HirStmtKind::IndexAssign {
+            symbol,
+            target_ty,
+            index,
+            expr,
+        } => {
+            let lhs = ctx.var_expr(*symbol);
+            let val = emit_expr(expr, false, ctx);
+            match target_ty {
+                TypeId::MapStringI64 => {
+                    let key = emit_expr(index, true, ctx);
+                    out.push_str(&format!(
+                        "{pad}{lhs}.insert(({key}).to_string(), {val}); // @nex {}:{}\n",
+                        stmt.span.line, stmt.span.col
+                    ));
+                }
+                _ => {
+                    let idx = emit_expr(index, false, ctx);
+                    out.push_str(&format!(
+                        "{pad}*({lhs}.get_mut(usize::try_from({idx}).expect(\"list index out of bounds\")).expect(\"list index out of bounds\")) = {val}; // @nex {}:{}\n",
+                        stmt.span.line, stmt.span.col
+                    ));
+                }
+            }
+        }
         HirStmtKind::Print(expr) => {
             let e = emit_expr(expr, true, ctx);
             let fmt_str = match expr.ty {
@@ -304,6 +330,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::ResultI64
                 | TypeId::ListI64
                 | TypeId::ListString
+                | TypeId::MapStringI64
                 | TypeId::Struct(_) => "{:?}",
                 _ => "{}",
             };
@@ -335,6 +362,27 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         HirStmtKind::While { cond, body } => {
             let c = emit_expr(cond, false, ctx);
             out.push_str(&format!("{pad}while {c} {{\n"));
+            for s in body {
+                emit_stmt(s, indent + 1, ctx, out);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
+        HirStmtKind::For {
+            var,
+            var_ty,
+            iter,
+            body,
+        } => {
+            let it = emit_expr(iter, true, ctx);
+            if *var_ty == TypeId::String {
+                out.push_str(&format!("{pad}for v{}_ref in ({it}).iter() {{\n", var.0));
+                out.push_str(&format!(
+                    "{pad}    let v{}: String = v{}_ref.clone();\n",
+                    var.0, var.0
+                ));
+            } else {
+                out.push_str(&format!("{pad}for &v{} in ({it}).iter() {{\n", var.0));
+            }
             for s in body {
                 emit_stmt(s, indent + 1, ctx, out);
             }
@@ -392,7 +440,11 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             if borrow_read
                 && matches!(
                     expr.ty,
-                    TypeId::String | TypeId::ListI64 | TypeId::ListString | TypeId::Struct(_)
+                    TypeId::String
+                        | TypeId::ListI64
+                        | TypeId::ListString
+                        | TypeId::MapStringI64
+                        | TypeId::Struct(_)
                 )
             {
                 format!("(&{name})")
@@ -487,17 +539,32 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let items: Vec<String> = elems.iter().map(|e| emit_expr(e, false, ctx)).collect();
             format!("vec![{}]", items.join(", "))
         }
+        HirExprKind::MapLit(entries) => {
+            let mut s = String::from("{ let mut __m = std::collections::BTreeMap::new(); ");
+            for (k, v) in entries {
+                let ke = emit_expr(k, true, ctx);
+                let ve = emit_expr(v, false, ctx);
+                s.push_str(&format!("__m.insert(({ke}).to_string(), {ve}); "));
+            }
+            s.push_str("__m }");
+            s
+        }
         HirExprKind::Index { target, index } => {
             let t = emit_expr(target, true, ctx);
-            let i = emit_expr(index, false, ctx);
-            if expr.ty == TypeId::String {
-                format!(
-                    "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).cloned().expect(\"list index out of bounds\")"
-                )
+            if target.ty == TypeId::MapStringI64 {
+                let k = emit_expr(index, true, ctx);
+                format!("({t}).get(({k}).as_str()).copied()")
             } else {
-                format!(
-                    "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).copied().expect(\"list index out of bounds\")"
-                )
+                let i = emit_expr(index, false, ctx);
+                if expr.ty == TypeId::String {
+                    format!(
+                        "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).cloned().expect(\"list index out of bounds\")"
+                    )
+                } else {
+                    format!(
+                        "({t}).get(usize::try_from({i}).expect(\"list index out of bounds\")).copied().expect(\"list index out of bounds\")"
+                    )
+                }
             }
         }
         HirExprKind::Len(inner) => {

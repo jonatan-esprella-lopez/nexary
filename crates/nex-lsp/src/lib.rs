@@ -192,6 +192,16 @@ impl LspServer {
             ("if", 14, "Condicional"),
             ("else", 14, "Rama alternativa"),
             ("while", 14, "Bucle condicional"),
+            ("for", 14, "Iteración acotada for x in coleccion"),
+            ("in", 14, "Cláusula de iteración en for"),
+            (
+                "map",
+                14,
+                "Literal de mapa ordenado determinista map { k: v }",
+            ),
+            ("for", 14, "Iteración acotada for x in coleccion"),
+            ("in", 14, "Cláusula de iteración en for"),
+            ("map", 14, "Literal de mapa ordenado determinista map { k: v }"),
             ("match", 14, "Coincidencia de patrones exhaustiva"),
             ("return", 14, "Retorno de función"),
             ("print", 3, "Salida estándar (efecto io)"),
@@ -207,7 +217,12 @@ impl LspServer {
             (
                 "List",
                 25,
-                "Colección acotada List<i64> con índices comprobados",
+                "Colección acotada List<i64> / List<String> con índices comprobados",
+            ),
+            (
+                "Map",
+                25,
+                "Mapa ordenado determinista Map<String, i64> con consultas Option<i64>",
             ),
         ]
         .into_iter()

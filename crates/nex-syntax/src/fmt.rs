@@ -216,6 +216,15 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             format_expr(expr, out);
             out.push_str(";\n");
         }
+        StmtKind::IndexAssign { name, index, expr } => {
+            out.push_str(&pad);
+            out.push_str(name);
+            out.push('[');
+            format_expr(index, out);
+            out.push_str("] = ");
+            format_expr(expr, out);
+            out.push_str(";\n");
+        }
         StmtKind::Print(expr) => {
             out.push_str(&pad);
             out.push_str("print(");
@@ -250,6 +259,19 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("while ");
             format_expr(cond, out);
+            out.push_str(" {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        StmtKind::For { var, iter, body } => {
+            out.push_str(&pad);
+            out.push_str("for ");
+            out.push_str(var);
+            out.push_str(" in ");
+            format_expr(iter, out);
             out.push_str(" {\n");
             for s in &body.statements {
                 format_stmt(s, indent + 1, out);
@@ -407,6 +429,18 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 format_expr(e, out);
             }
             out.push(']');
+        }
+        ExprKind::MapLit(entries) => {
+            out.push_str("map { ");
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(k, out);
+                out.push_str(": ");
+                format_expr(v, out);
+            }
+            out.push_str(" }");
         }
         ExprKind::Index { target, index } => {
             format_expr(target, out);

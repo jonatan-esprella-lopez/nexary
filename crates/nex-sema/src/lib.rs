@@ -43,6 +43,7 @@ pub enum TypeId {
     ResultI64,
     ListI64,
     ListString,
+    MapStringI64,
     Struct(StructId),
     Unit,
 }
@@ -65,6 +66,7 @@ impl TypeId {
             TypeId::ResultI64 => "Result<i64, String>".to_string(),
             TypeId::ListI64 => "Vec<i64>".to_string(),
             TypeId::ListString => "Vec<String>".to_string(),
+            TypeId::MapStringI64 => "std::collections::BTreeMap<String, i64>".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Unit => "()".to_string(),
         }
@@ -80,6 +82,7 @@ impl TypeId {
             TypeId::ResultI64 => "Result<i64, String>",
             TypeId::ListI64 => "List<i64>",
             TypeId::ListString => "List<String>",
+            TypeId::MapStringI64 => "Map<String, i64>",
             TypeId::Struct(_) => "struct",
             TypeId::Unit => "()",
         }
@@ -275,6 +278,12 @@ pub enum HirStmtKind {
         symbol: SymbolId,
         expr: HirExpr,
     },
+    IndexAssign {
+        symbol: SymbolId,
+        target_ty: TypeId,
+        index: HirExpr,
+        expr: HirExpr,
+    },
     Print(HirExpr),
     If {
         cond: HirExpr,
@@ -283,6 +292,12 @@ pub enum HirStmtKind {
     },
     While {
         cond: HirExpr,
+        body: Vec<HirStmt>,
+    },
+    For {
+        var: SymbolId,
+        var_ty: TypeId,
+        iter: HirExpr,
         body: Vec<HirStmt>,
     },
     Match {
@@ -343,6 +358,7 @@ pub enum HirExprKind {
     Ok(Box<HirExpr>),
     Err(Box<HirExpr>),
     ListLit(Vec<HirExpr>),
+    MapLit(Vec<(HirExpr, HirExpr)>),
     Index {
         target: Box<HirExpr>,
         index: Box<HirExpr>,
@@ -607,6 +623,19 @@ fn resolve_type_ref(
                 "en v0.1 List soporta List<i64> y List<String>",
             )),
         },
+        ("Map", [k_t, v_t]) => {
+            if resolve_type_ref(k_t, structs)? == TypeId::String
+                && resolve_type_ref(v_t, structs)? == TypeId::I64
+            {
+                Ok(TypeId::MapStringI64)
+            } else {
+                Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "en v0.1 Map soporta Map<String, i64>",
+                ))
+            }
+        }
         (name, []) if structs.contains_key(name) => Ok(TypeId::Struct(structs[name])),
         _ => Err(Diagnostic::error(
             "NX300",
@@ -891,6 +920,10 @@ impl<'a> SemaCtx<'a> {
                 .or_else(|| self.find_impure_effect(right)),
             HirExprKind::FieldAccess { target, .. } => self.find_impure_effect(target),
             HirExprKind::ListLit(elems) => elems.iter().find_map(|e| self.find_impure_effect(e)),
+            HirExprKind::MapLit(entries) => entries.iter().find_map(|(k, v)| {
+                self.find_impure_effect(k)
+                    .or_else(|| self.find_impure_effect(v))
+            }),
             HirExprKind::StructInit { fields, .. } => {
                 fields.iter().find_map(|(_, e)| self.find_impure_effect(e))
             }
@@ -999,6 +1032,56 @@ impl<'a> SemaCtx<'a> {
                     expr: hir_expr,
                 }
             }
+            StmtKind::IndexAssign { name, index, expr } => {
+                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
+                    Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
+                })?;
+                let hi = self.analyze_expr(index)?;
+                let hv = self.analyze_expr(expr)?;
+                match info.ty {
+                    TypeId::MapStringI64 => {
+                        if hi.ty != TypeId::String {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                index.span,
+                                "la clave de Map<String, i64> debe ser String",
+                            ));
+                        }
+                        if hv.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "el valor de Map<String, i64> debe ser i64",
+                            ));
+                        }
+                    }
+                    TypeId::ListI64 => {
+                        if hi.ty != TypeId::I64 || hv.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                stmt.span,
+                                "la asignación indexada en List<i64> requiere índice y valor i64",
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            format!(
+                                "asignación indexada no soportada en tipo '{}'",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                }
+                HirStmtKind::IndexAssign {
+                    symbol: info.id,
+                    target_ty: info.ty,
+                    index: hi,
+                    expr: hv,
+                }
+            }
             StmtKind::Print(expr) => {
                 let hir_expr = self.analyze_expr(expr)?;
                 if hir_expr.ty == TypeId::Unit {
@@ -1054,6 +1137,36 @@ impl<'a> SemaCtx<'a> {
                 let body_stmts = self.analyze_block(body, expected_ret)?;
                 HirStmtKind::While {
                     cond: hir_cond,
+                    body: body_stmts,
+                }
+            }
+            StmtKind::For { var, iter, body } => {
+                let hir_iter = self.analyze_expr(iter)?;
+                let var_ty = match hir_iter.ty {
+                    TypeId::ListI64 => TypeId::I64,
+                    TypeId::ListString => TypeId::String,
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            iter.span,
+                            format!(
+                                "'for ... in' requiere List<i64> o List<String> (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                self.push_scope();
+                let var_sid = self.define_symbol(var.clone(), var_ty, false, stmt.span)?;
+                let mut body_stmts = Vec::with_capacity(body.statements.len());
+                for s in &body.statements {
+                    body_stmts.push(self.analyze_stmt(s, expected_ret)?);
+                }
+                self.pop_scope();
+                HirStmtKind::For {
+                    var: var_sid,
+                    var_ty,
+                    iter: hir_iter,
                     body: body_stmts,
                 }
             }
@@ -1533,27 +1646,71 @@ impl<'a> SemaCtx<'a> {
                 };
                 (HirExprKind::ListLit(hir_elems), list_ty)
             }
+            ExprKind::MapLit(entries) => {
+                let mut hir_entries = Vec::with_capacity(entries.len());
+                for (k, v) in entries {
+                    let hk = self.analyze_expr(k)?;
+                    let hv = self.analyze_expr(v)?;
+                    if hk.ty != TypeId::String {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            k.span,
+                            "las claves de map { ... } deben ser String",
+                        ));
+                    }
+                    if hv.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            v.span,
+                            "los valores de map { ... } deben ser i64",
+                        ));
+                    }
+                    hir_entries.push((hk, hv));
+                }
+                (HirExprKind::MapLit(hir_entries), TypeId::MapStringI64)
+            }
             ExprKind::Index { target, index } => {
                 let ht = self.analyze_expr(target)?;
+                let hi = self.analyze_expr(index)?;
                 let item_ty = match ht.ty {
-                    TypeId::ListI64 => TypeId::I64,
-                    TypeId::ListString => TypeId::String,
+                    TypeId::ListI64 => {
+                        if hi.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                index.span,
+                                "el índice de lista debe ser i64",
+                            ));
+                        }
+                        TypeId::I64
+                    }
+                    TypeId::ListString => {
+                        if hi.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                index.span,
+                                "el índice de lista debe ser i64",
+                            ));
+                        }
+                        TypeId::String
+                    }
+                    TypeId::MapStringI64 => {
+                        if hi.ty != TypeId::String {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                index.span,
+                                "la clave de Map<String, i64> debe ser String",
+                            ));
+                        }
+                        TypeId::OptionI64
+                    }
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
                             target.span,
-                            "la indexación [...] requiere List<i64> o List<String>",
+                            "la indexación [...] requiere List<i64>, List<String> o Map<String, i64>",
                         ));
                     }
                 };
-                let hi = self.analyze_expr(index)?;
-                if hi.ty != TypeId::I64 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        index.span,
-                        "el índice de lista debe ser i64",
-                    ));
-                }
                 (
                     HirExprKind::Index {
                         target: Box::new(ht),
@@ -1564,11 +1721,14 @@ impl<'a> SemaCtx<'a> {
             }
             ExprKind::Len(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                if !matches!(hi.ty, TypeId::ListI64 | TypeId::ListString | TypeId::String) {
+                if !matches!(
+                    hi.ty,
+                    TypeId::ListI64 | TypeId::ListString | TypeId::MapStringI64 | TypeId::String
+                ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
-                        "len(...) requiere List<i64>, List<String> o String",
+                        "len(...) requiere List, Map o String",
                     ));
                 }
                 (HirExprKind::Len(Box::new(hi)), TypeId::I64)

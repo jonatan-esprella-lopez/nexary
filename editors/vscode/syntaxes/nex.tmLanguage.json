@@ -35,11 +35,11 @@
       "patterns": [
         {
           "name": "keyword.control.nex",
-          "match": "\\b(if|else|while|match|return)\\b"
+          "match": "\\b(if|else|while|for|in|match|return)\\b"
         },
         {
           "name": "keyword.other.nex",
-          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|capability|effects)\\b"
+          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|map|capability|effects)\\b"
         },
         {
           "name": "support.function.builtin.nex",
@@ -51,7 +51,7 @@
       "patterns": [
         {
           "name": "storage.type.nex",
-          "match": "\\b(i64|Int|f64|Float|bool|Bool|String|Unit|Option|Result|List)\\b"
+          "match": "\\b(i64|Int|f64|Float|bool|Bool|String|Unit|Option|Result|List|Map)\\b"
         },
         {
           "name": "entity.name.type.variant.nex",
