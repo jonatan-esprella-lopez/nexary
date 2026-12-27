@@ -96,7 +96,7 @@ impl Value {
             Value::OptionI64(Some(v)) => format!("Some({v})"),
             Value::OptionI64(None) => "None".to_string(),
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
-            Value::ResultI64(Err(e)) => format!("Err({e})"),
+            Value::ResultI64(Err(e)) => format!("Err({e:?})"),
             Value::ListI64(xs) => format!("{xs:?}"),
             Value::ListString(xs) => format!("{xs:?}"),
             Value::MapStringI64(m) => format!("{m:?}"),
@@ -477,9 +477,10 @@ impl<'a> MoveState<'a> {
                 }
                 Ok(())
             }
-            HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
-                self.check_expr(inner, UseMode::MoveOrCopy)
-            }
+            HirExprKind::Some(inner)
+            | HirExprKind::Ok(inner)
+            | HirExprKind::Err(inner)
+            | HirExprKind::Try(inner) => self.check_expr(inner, UseMode::MoveOrCopy),
             HirExprKind::ListLit(elems) => {
                 for el in elems {
                     self.check_expr(el, UseMode::MoveOrCopy)?;
@@ -641,6 +642,7 @@ pub fn evaluate_with_host(
         store,
         net,
         inputs: &mut inputs,
+        pending_return: None,
     };
     let mut env = HashMap::new();
     let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
@@ -673,6 +675,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             store: &mut store,
             net: &net,
             inputs: &mut inputs,
+            pending_return: None,
         };
         let mut env = HashMap::new();
         let res = rt.exec_stmts(&t.body, &mut env);
@@ -711,6 +714,7 @@ pub fn eval_pure_view(
         store: &mut store,
         net: &net,
         inputs: &mut inputs,
+        pending_return: None,
     };
     let mut env = HashMap::new();
     let mut out = Vec::new();
@@ -815,6 +819,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         store: &mut store,
         net: &net,
         inputs: &mut inputs,
+        pending_return: None,
     };
     let mut env = HashMap::new();
     Ok(rt.eval_expr(expr, &mut env)?.format_output())
@@ -885,6 +890,7 @@ impl AppRuntime {
                 store: store.as_mut(),
                 net: net.as_ref(),
                 inputs: &mut inputs,
+                pending_return: None,
             };
             for st in &app.states {
                 let val = rt.eval_expr(&st.init, &mut env)?;
@@ -927,6 +933,7 @@ impl AppRuntime {
             store: self.store.as_mut(),
             net: self.net.as_ref(),
             inputs: &mut self.inputs,
+            pending_return: None,
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
         Ok(true)
@@ -947,6 +954,7 @@ impl AppRuntime {
             store: &mut dummy_store,
             net: &dummy_net,
             inputs: &mut view_inputs,
+            pending_return: None,
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
@@ -963,6 +971,7 @@ struct Runtime<'a> {
     store: &'a mut dyn KvStore,
     net: &'a dyn NetClient,
     inputs: &'a mut HashMap<String, String>,
+    pending_return: Option<Value>,
 }
 
 enum ExecFlow {
@@ -986,6 +995,23 @@ impl<'a> Runtime<'a> {
     }
 
     fn exec_stmts(
+        &mut self,
+        stmts: &[HirStmt],
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<ExecFlow, Diagnostic> {
+        match self.exec_stmts_inner(stmts, env) {
+            Ok(flow) => Ok(flow),
+            Err(d) => {
+                if let Some(rv) = self.pending_return.take() {
+                    Ok(ExecFlow::Return(rv))
+                } else {
+                    Err(d)
+                }
+            }
+        }
+    }
+
+    fn exec_stmts_inner(
         &mut self,
         stmts: &[HirStmt],
         env: &mut HashMap<SymbolId, Value>,
@@ -1229,6 +1255,22 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::ResultI64(Err(s)))
             }
+            HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
+                Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
+                Value::OptionI64(None) => {
+                    self.pending_return = Some(Value::OptionI64(None));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultI64(Err(e)) => {
+                    self.pending_return = Some(Value::ResultI64(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    "operador '?' requiere Option o Result",
+                )),
+            },
             HirExprKind::ListLit(elems) => {
                 if expr.ty == TypeId::ListString {
                     let mut out = Vec::with_capacity(elems.len());

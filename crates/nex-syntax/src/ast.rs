@@ -9,6 +9,7 @@ pub struct Program {
     pub capabilities: Vec<CapabilityDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub traits: Vec<TraitDecl>,
     pub impls: Vec<ImplDecl>,
     pub functions: Vec<FnDecl>,
     pub views: Vec<ViewDecl>,
@@ -52,14 +53,39 @@ pub struct EnumDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeParam {
+    pub name: String,
+    pub bound: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StructDecl {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<StructFieldDecl>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitMethodSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeRef>,
+    pub effects: Vec<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraitDecl {
+    pub name: String,
+    pub methods: Vec<TraitMethodSig>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImplDecl {
+    pub trait_name: Option<String>,
     pub target_type: String,
     pub methods: Vec<FnDecl>,
     pub span: Span,
@@ -151,6 +177,7 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FnDecl {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeRef>,
     pub effects: Vec<String>,
@@ -296,6 +323,7 @@ pub enum ExprKind {
         method: String,
         args: Vec<Expr>,
     },
+    Try(Box<Expr>),
     EnumVariant {
         enum_name: String,
         variant: String,

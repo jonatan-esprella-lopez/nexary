@@ -51,6 +51,7 @@ pub enum TokenKind {
     Import,
     Struct,
     Enum,
+    Trait,
     Impl,
     App,
     StateKw,
@@ -97,6 +98,7 @@ pub enum TokenKind {
     AndAnd,
     OrOr,
     Bang,
+    Question,
 
     Eof,
 }
@@ -223,6 +225,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "import" => TokenKind::Import,
                     "struct" => TokenKind::Struct,
                     "enum" => TokenKind::Enum,
+                    "trait" => TokenKind::Trait,
                     "impl" => TokenKind::Impl,
                     "app" => TokenKind::App,
                     "state" => TokenKind::StateKw,
@@ -337,6 +340,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 pos += 1;
                 col += 1;
                 TokenKind::Percent
+            }
+            b'?' => {
+                pos += 1;
+                col += 1;
+                TokenKind::Question
             }
             b';' => {
                 pos += 1;

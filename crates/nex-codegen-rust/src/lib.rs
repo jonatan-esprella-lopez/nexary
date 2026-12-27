@@ -999,6 +999,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 base
             }
         }
+        HirExprKind::Try(inner) => format!("({})?", emit_expr(inner, false, ctx)),
         HirExprKind::EnumVariant {
             enum_id,
             variant_idx,

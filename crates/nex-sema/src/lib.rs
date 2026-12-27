@@ -5,10 +5,10 @@
 
 use nex_syntax::{
     AppDecl, BinaryOp, Block, Diagnostic, Expr, ExprKind, FnDecl, Pattern, Program, Span, Stmt,
-    StmtKind, TypeRef, UnaryOp, ViewDecl, ViewItem, ViewItemKind,
+    StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp, ViewDecl, ViewItem, ViewItemKind,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub const KNOWN_TARGETS: &[&str] = &[
     "windows",
@@ -465,6 +465,7 @@ pub enum HirExprKind {
         struct_id: StructId,
         field: String,
     },
+    Try(Box<HirExpr>),
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
@@ -536,19 +537,29 @@ pub fn analyze_with_policy(
         symbols: Vec::new(),
         structs: Vec::new(),
         struct_names: HashMap::new(),
+        generic_structs: HashMap::new(),
+        struct_instantiations: HashMap::new(),
+        struct_instantiation_args: HashMap::new(),
         enums: Vec::new(),
         enum_names: HashMap::new(),
+        traits: HashMap::new(),
+        implemented_traits: HashSet::new(),
         fn_sigs: HashMap::new(),
+        generic_fns: HashMap::new(),
+        fn_instantiations: HashMap::new(),
+        hir_functions: Vec::new(),
         method_sigs: HashMap::new(),
+        type_subst: HashMap::new(),
         scopes: vec![HashMap::new()],
         loop_depth: 0,
         in_app_handler: false,
         in_app_view: false,
+        current_return_type: None,
         policy,
         inferred_effects: EffectSet::default(),
     };
 
-    // 2a. Pre-register enum names and struct names first so payloads & fields can reference both
+    // 2a. Pre-register enum names, trait names, and struct names (concrete vs generic templates)
     for (idx, en) in program.enums.iter().enumerate() {
         if ctx.enum_names.contains_key(&en.name) {
             return Err(Diagnostic::error(
@@ -568,17 +579,47 @@ pub fn analyze_with_policy(
         ctx.enum_names.insert(en.name.clone(), id);
     }
 
-    // 2b. Pre-register struct names
-    for (idx, st) in program.structs.iter().enumerate() {
-        if ctx.struct_names.contains_key(&st.name) || ctx.enum_names.contains_key(&st.name) {
+    for tr in &program.traits {
+        if ctx.traits.contains_key(&tr.name) {
+            return Err(Diagnostic::error(
+                "NX300",
+                tr.span,
+                format!("trait duplicado: '{}'", tr.name),
+            ));
+        }
+        ctx.traits.insert(tr.name.clone(), tr.clone());
+    }
+
+    // 2b. Pre-register concrete struct names and generic struct templates
+    let mut concrete_structs: Vec<&StructDecl> = Vec::new();
+    for st in &program.structs {
+        if ctx.struct_names.contains_key(&st.name)
+            || ctx.generic_structs.contains_key(&st.name)
+            || ctx.enum_names.contains_key(&st.name)
+        {
             return Err(Diagnostic::error(
                 "NX300",
                 st.span,
                 format!("tipo duplicado: '{}'", st.name),
             ));
         }
-        ctx.struct_names
-            .insert(st.name.clone(), StructId(idx as u32));
+        if st.type_params.is_empty() {
+            let id = StructId(concrete_structs.len() as u32);
+            ctx.struct_names.insert(st.name.clone(), id);
+            concrete_structs.push(st);
+        } else {
+            ctx.generic_structs.insert(st.name.clone(), st.clone());
+        }
+    }
+
+    // Reserve concrete struct slots so generic instantiations append strictly after them
+    for (idx, st) in concrete_structs.iter().enumerate() {
+        ctx.structs.push(HirStruct {
+            id: StructId(idx as u32),
+            name: st.name.clone(),
+            fields: Vec::new(),
+            span: st.span,
+        });
     }
 
     // 2c. Resolve enum variant payloads
@@ -595,7 +636,7 @@ pub fn analyze_with_policy(
             }
             let payload = match &v.payload {
                 Some(pty) => {
-                    let resolved = resolve_type_ref(pty, &ctx.struct_names, &ctx.enum_names)?;
+                    let resolved = ctx.resolve_type_ref(pty)?;
                     if resolved == TypeId::Enum(EnumId(idx as u32)) {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -619,7 +660,9 @@ pub fn analyze_with_policy(
             span: en.span,
         });
     }
-    for (idx, st) in program.structs.iter().enumerate() {
+
+    // 2d. Resolve concrete struct fields
+    for (idx, st) in concrete_structs.iter().enumerate() {
         let mut fields = Vec::with_capacity(st.fields.len());
         let mut seen = BTreeSet::new();
         for f in &st.fields {
@@ -630,70 +673,51 @@ pub fn analyze_with_policy(
                     format!("campo duplicado '{}' en struct '{}'", f.name, st.name),
                 ));
             }
-            let fty = resolve_type_ref(&f.ty, &ctx.struct_names, &ctx.enum_names)?;
+            let fty = ctx.resolve_type_ref(&f.ty)?;
             fields.push((f.name.clone(), fty));
         }
-        ctx.structs.push(HirStruct {
-            id: StructId(idx as u32),
-            name: st.name.clone(),
-            fields,
-            span: st.span,
-        });
+        ctx.structs[idx].fields = fields;
     }
 
-    // 3. Pre-register function signatures
-    for (idx, f) in program.functions.iter().enumerate() {
-        if ctx.fn_sigs.contains_key(&f.name) {
+    // 3. Pre-register function signatures (concrete) and generic function templates
+    let mut concrete_fns: Vec<&FnDecl> = Vec::new();
+    for f in &program.functions {
+        if ctx.fn_sigs.contains_key(&f.name) || ctx.generic_fns.contains_key(&f.name) {
             return Err(Diagnostic::error(
                 "NX300",
                 f.span,
                 format!("función duplicada: '{}'", f.name),
             ));
         }
+        if !f.type_params.is_empty() {
+            ctx.generic_fns.insert(f.name.clone(), f.clone());
+            continue;
+        }
         let mut params = Vec::with_capacity(f.params.len());
         for p in &f.params {
-            params.push(resolve_type_ref(&p.ty, &ctx.struct_names, &ctx.enum_names)?);
+            params.push(ctx.resolve_type_ref(&p.ty)?);
         }
         let return_type = match &f.return_type {
-            Some(t) => resolve_type_ref(t, &ctx.struct_names, &ctx.enum_names)?,
+            Some(t) => ctx.resolve_type_ref(t)?,
             None => TypeId::Unit,
         };
-        let mut effects = EffectSet::default();
-        for eff_name in &f.effects {
-            let Some(eff) = Effect::from_name(eff_name) else {
-                return Err(Diagnostic::error(
-                    "NX500",
-                    f.span,
-                    format!("efecto desconocido en '{}': '{}'", f.name, eff_name),
-                ));
-            };
-            if !policy.allowed_capabilities.contains(&eff) {
-                return Err(Diagnostic::error(
-                    "NX500",
-                    f.span,
-                    format!(
-                        "función '{}' declara efecto '{}' no concedido por el manifiesto",
-                        f.name,
-                        eff.as_str()
-                    ),
-                ));
-            }
-            effects.insert(eff);
-        }
+        let effects = ctx.parse_effects(&f.name, &f.effects, f.span)?;
+        let fn_id = FnId(ctx.hir_functions.len() as u32);
+        ctx.hir_functions.push(None);
         ctx.fn_sigs.insert(
             f.name.clone(),
             FnSig {
-                id: FnId(idx as u32),
+                id: fn_id,
                 params,
                 return_type,
                 effects,
             },
         );
+        concrete_fns.push(f);
     }
 
-    // 3b. Pre-register impl method signatures for structs & enums
+    // 3b. Pre-register impl & trait-impl method signatures for structs & enums
     let mut method_entries: Vec<(TypeId, String, FnSig, &FnDecl)> = Vec::new();
-    let mut next_fn_id = program.functions.len() as u32;
     for imp in &program.impls {
         let target_ty = if let Some(&sid) = ctx.struct_names.get(&imp.target_type) {
             TypeId::Struct(sid)
@@ -706,6 +730,8 @@ pub fn analyze_with_policy(
                 format!("tipo desconocido en 'impl {}'", imp.target_type),
             ));
         };
+
+        let mut impl_method_sigs: HashMap<String, (Vec<TypeId>, TypeId)> = HashMap::new();
         for m in &imp.methods {
             if ctx.method_sigs.contains_key(&(target_ty, m.name.clone())) {
                 return Err(Diagnostic::error(
@@ -716,7 +742,7 @@ pub fn analyze_with_policy(
             }
             let mut params = Vec::with_capacity(m.params.len());
             for p in &m.params {
-                params.push(resolve_type_ref(&p.ty, &ctx.struct_names, &ctx.enum_names)?);
+                params.push(ctx.resolve_type_ref(&p.ty)?);
             }
             if params.first().copied() != Some(target_ty)
                 || m.params.first().map(|p| p.name.as_str()) != Some("self")
@@ -731,60 +757,95 @@ pub fn analyze_with_policy(
                 ));
             }
             let return_type = match &m.return_type {
-                Some(t) => resolve_type_ref(t, &ctx.struct_names, &ctx.enum_names)?,
+                Some(t) => ctx.resolve_type_ref(t)?,
                 None => TypeId::Unit,
             };
-            let mut effects = EffectSet::default();
-            for eff_name in &m.effects {
-                let Some(eff) = Effect::from_name(eff_name) else {
-                    return Err(Diagnostic::error(
-                        "NX500",
-                        m.span,
-                        format!(
-                            "efecto desconocido en '{}::{}': '{}'",
-                            imp.target_type, m.name, eff_name
-                        ),
-                    ));
-                };
-                if !policy.allowed_capabilities.contains(&eff) {
-                    return Err(Diagnostic::error(
-                        "NX500",
-                        m.span,
-                        format!(
-                            "método '{}::{}' declara efecto '{}' no concedido por el manifiesto",
-                            imp.target_type,
-                            m.name,
-                            eff.as_str()
-                        ),
-                    ));
-                }
-                effects.insert(eff);
-            }
+            let full_name = format!("{}::{}", imp.target_type, m.name);
+            let effects = ctx.parse_effects(&full_name, &m.effects, m.span)?;
+            let fn_id = FnId(ctx.hir_functions.len() as u32);
+            ctx.hir_functions.push(None);
             let sig = FnSig {
-                id: FnId(next_fn_id),
-                params,
+                id: fn_id,
+                params: params.clone(),
                 return_type,
                 effects,
             };
-            next_fn_id += 1;
             ctx.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
-            method_entries.push((
-                target_ty,
-                format!("{}::{}", imp.target_type, m.name),
-                sig,
-                m,
-            ));
+            impl_method_sigs.insert(m.name.clone(), (params, return_type));
+            method_entries.push((target_ty, full_name, sig, m));
+        }
+
+        // Verify trait conformance for `impl Trait for Type`
+        if let Some(ref trait_name) = imp.trait_name {
+            let Some(tr_decl) = ctx.traits.get(trait_name).cloned() else {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    imp.span,
+                    format!("trait no definido: '{trait_name}'"),
+                ));
+            };
+            if !ctx
+                .implemented_traits
+                .insert((target_ty, trait_name.clone()))
+            {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    imp.span,
+                    format!(
+                        "implementación duplicada de trait '{trait_name}' para '{}'",
+                        imp.target_type
+                    ),
+                ));
+            }
+            for req in &tr_decl.methods {
+                let Some((got_params, got_ret)) = impl_method_sigs.get(&req.name) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        imp.span,
+                        format!(
+                            "falta implementar método '{}' del trait '{trait_name}' para '{}'",
+                            req.name, imp.target_type
+                        ),
+                    ));
+                };
+                let mut exp_params = Vec::with_capacity(req.params.len());
+                for p in &req.params {
+                    if p.ty.name == "Self" && p.ty.args.is_empty() {
+                        exp_params.push(target_ty);
+                    } else {
+                        exp_params.push(ctx.resolve_type_ref(&p.ty)?);
+                    }
+                }
+                let exp_ret = match &req.return_type {
+                    Some(t) if t.name == "Self" && t.args.is_empty() => target_ty,
+                    Some(t) => ctx.resolve_type_ref(t)?,
+                    None => TypeId::Unit,
+                };
+                if *got_params != exp_params || *got_ret != exp_ret {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        imp.span,
+                        format!(
+                            "la firma de '{}::{}' no coincide con el trait '{trait_name}'",
+                            imp.target_type, req.name
+                        ),
+                    ));
+                }
+            }
         }
     }
 
-    // 4. Analyze function bodies (and desugared impl methods in exact FnId order)
-    let mut hir_functions = Vec::with_capacity(program.functions.len() + method_entries.len());
-    for f in &program.functions {
-        hir_functions.push(ctx.analyze_fn(f)?);
+    // 4. Analyze concrete function bodies & impl methods into their reserved FnId slots
+    for f in concrete_fns {
+        let hir_fn = ctx.analyze_fn(f)?;
+        let slot = hir_fn.id.0 as usize;
+        ctx.hir_functions[slot] = Some(hir_fn);
     }
     for (_tty, full_name, sig, m) in method_entries {
-        hir_functions.push(ctx.analyze_fn_with_sig(m, sig, full_name)?);
+        let slot = sig.id.0 as usize;
+        let hir_fn = ctx.analyze_fn_with_sig(m, sig, full_name)?;
+        ctx.hir_functions[slot] = Some(hir_fn);
     }
 
     // 4b. Analyze declarative UI views (FR-03: render must be pure, no I/O/net/fs effects!)
@@ -830,6 +891,8 @@ pub fn analyze_with_policy(
         }
     }
 
+    let hir_functions: Vec<HirFn> = ctx.hir_functions.into_iter().flatten().collect();
+
     Ok(HirProgram {
         declared_capabilities,
         inferred_effects: ctx.inferred_effects,
@@ -863,93 +926,366 @@ fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
     })
 }
 
-fn resolve_type_ref(
-    t: &TypeRef,
-    structs: &HashMap<String, StructId>,
-    enums: &HashMap<String, EnumId>,
-) -> Result<TypeId, Diagnostic> {
-    match (t.name.as_str(), t.args.as_slice()) {
-        ("i64" | "Int", []) => Ok(TypeId::I64),
-        ("f64" | "Float", []) => Ok(TypeId::F64),
-        ("bool" | "Bool", []) => Ok(TypeId::Bool),
-        ("String", []) => Ok(TypeId::String),
-        ("Unit", []) => Ok(TypeId::Unit),
-        ("Option", [inner]) => {
-            if resolve_type_ref(inner, structs, enums)? == TypeId::I64 {
-                Ok(TypeId::OptionI64)
-            } else {
-                Err(Diagnostic::error(
-                    "NX300",
-                    t.span,
-                    "en v0.1 Option solo soporta Option<i64>",
-                ))
-            }
-        }
-        ("Result", [ok_t, err_t]) => {
-            if resolve_type_ref(ok_t, structs, enums)? == TypeId::I64
-                && resolve_type_ref(err_t, structs, enums)? == TypeId::String
-            {
-                Ok(TypeId::ResultI64)
-            } else {
-                Err(Diagnostic::error(
-                    "NX300",
-                    t.span,
-                    "en v0.1 Result solo soporta Result<i64, String>",
-                ))
-            }
-        }
-        ("List", [inner]) => match resolve_type_ref(inner, structs, enums)? {
-            TypeId::I64 => Ok(TypeId::ListI64),
-            TypeId::String => Ok(TypeId::ListString),
-            _ => Err(Diagnostic::error(
-                "NX300",
-                t.span,
-                "en v0.1 List soporta List<i64> y List<String>",
-            )),
-        },
-        ("Map", [k_t, v_t]) => {
-            if resolve_type_ref(k_t, structs, enums)? == TypeId::String
-                && resolve_type_ref(v_t, structs, enums)? == TypeId::I64
-            {
-                Ok(TypeId::MapStringI64)
-            } else {
-                Err(Diagnostic::error(
-                    "NX300",
-                    t.span,
-                    "en v0.1 Map soporta Map<String, i64>",
-                ))
-            }
-        }
-        (name, []) if structs.contains_key(name) => Ok(TypeId::Struct(structs[name])),
-        (name, []) if enums.contains_key(name) => Ok(TypeId::Enum(enums[name])),
-        _ => Err(Diagnostic::error(
-            "NX300",
-            t.span,
-            format!(
-                "tipo desconocido o argumentos genéricos inválidos: '{}'",
-                t.name
-            ),
-        )),
-    }
-}
-
 struct SemaCtx<'a> {
     symbols: Vec<SymbolInfo>,
     structs: Vec<HirStruct>,
     struct_names: HashMap<String, StructId>,
+    generic_structs: HashMap<String, StructDecl>,
+    struct_instantiations: HashMap<(String, Vec<TypeId>), StructId>,
+    struct_instantiation_args: HashMap<StructId, (String, Vec<TypeId>)>,
     enums: Vec<HirEnum>,
     enum_names: HashMap<String, EnumId>,
+    traits: HashMap<String, TraitDecl>,
+    implemented_traits: HashSet<(TypeId, String)>,
     fn_sigs: HashMap<String, FnSig>,
+    generic_fns: HashMap<String, FnDecl>,
+    fn_instantiations: HashMap<(String, Vec<TypeId>), FnSig>,
+    hir_functions: Vec<Option<HirFn>>,
     method_sigs: HashMap<(TypeId, String), FnSig>,
+    type_subst: HashMap<String, TypeId>,
     scopes: Vec<HashMap<String, SymbolId>>,
     loop_depth: usize,
     in_app_handler: bool,
     in_app_view: bool,
+    current_return_type: Option<TypeId>,
     policy: &'a CompilePolicy,
     inferred_effects: EffectSet,
 }
 
 impl<'a> SemaCtx<'a> {
+    fn parse_effects(
+        &self,
+        owner: &str,
+        effects_raw: &[String],
+        span: Span,
+    ) -> Result<EffectSet, Diagnostic> {
+        let mut effects = EffectSet::default();
+        for eff_name in effects_raw {
+            let Some(eff) = Effect::from_name(eff_name) else {
+                return Err(Diagnostic::error(
+                    "NX500",
+                    span,
+                    format!("efecto desconocido en '{owner}': '{eff_name}'"),
+                ));
+            };
+            if !self.policy.allowed_capabilities.contains(&eff) {
+                return Err(Diagnostic::error(
+                    "NX500",
+                    span,
+                    format!(
+                        "'{owner}' declara efecto '{}' no concedido por el manifiesto",
+                        eff.as_str()
+                    ),
+                ));
+            }
+            effects.insert(eff);
+        }
+        Ok(effects)
+    }
+
+    fn resolve_type_ref(&mut self, t: &TypeRef) -> Result<TypeId, Diagnostic> {
+        if t.args.is_empty() {
+            if let Some(&sub) = self.type_subst.get(&t.name) {
+                return Ok(sub);
+            }
+        }
+        match (t.name.as_str(), t.args.as_slice()) {
+            ("i64" | "Int", []) => Ok(TypeId::I64),
+            ("f64" | "Float", []) => Ok(TypeId::F64),
+            ("bool" | "Bool", []) => Ok(TypeId::Bool),
+            ("String", []) => Ok(TypeId::String),
+            ("Unit", []) => Ok(TypeId::Unit),
+            ("Option", [inner]) => {
+                if self.resolve_type_ref(inner)? == TypeId::I64 {
+                    Ok(TypeId::OptionI64)
+                } else {
+                    Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        "en v0.1 Option solo soporta Option<i64>",
+                    ))
+                }
+            }
+            ("Result", [ok_t, err_t]) => {
+                if self.resolve_type_ref(ok_t)? == TypeId::I64
+                    && self.resolve_type_ref(err_t)? == TypeId::String
+                {
+                    Ok(TypeId::ResultI64)
+                } else {
+                    Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        "en v0.1 Result solo soporta Result<i64, String>",
+                    ))
+                }
+            }
+            ("List", [inner]) => match self.resolve_type_ref(inner)? {
+                TypeId::I64 => Ok(TypeId::ListI64),
+                TypeId::String => Ok(TypeId::ListString),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    t.span,
+                    "en v0.1 List soporta List<i64> y List<String>",
+                )),
+            },
+            ("Map", [k_t, v_t]) => {
+                if self.resolve_type_ref(k_t)? == TypeId::String
+                    && self.resolve_type_ref(v_t)? == TypeId::I64
+                {
+                    Ok(TypeId::MapStringI64)
+                } else {
+                    Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        "en v0.1 Map soporta Map<String, i64>",
+                    ))
+                }
+            }
+            (name, []) if self.struct_names.contains_key(name) => {
+                Ok(TypeId::Struct(self.struct_names[name]))
+            }
+            (name, []) if self.enum_names.contains_key(name) => {
+                Ok(TypeId::Enum(self.enum_names[name]))
+            }
+            (name, args) if self.generic_structs.contains_key(name) => {
+                let mut resolved_args = Vec::with_capacity(args.len());
+                for a in args {
+                    resolved_args.push(self.resolve_type_ref(a)?);
+                }
+                let sid = self.instantiate_generic_struct(name, resolved_args, t.span)?;
+                Ok(TypeId::Struct(sid))
+            }
+            _ => Err(Diagnostic::error(
+                "NX300",
+                t.span,
+                format!(
+                    "tipo desconocido o argumentos genéricos inválidos: '{}'",
+                    t.name
+                ),
+            )),
+        }
+    }
+
+    fn instantiate_generic_struct(
+        &mut self,
+        name: &str,
+        type_args: Vec<TypeId>,
+        span: Span,
+    ) -> Result<StructId, Diagnostic> {
+        let key = (name.to_string(), type_args.clone());
+        if let Some(&existing) = self.struct_instantiations.get(&key) {
+            return Ok(existing);
+        }
+        let decl = self.generic_structs.get(name).cloned().ok_or_else(|| {
+            Diagnostic::error(
+                "NX300",
+                span,
+                format!("struct genérico no definido: '{name}'"),
+            )
+        })?;
+        if decl.type_params.len() != type_args.len() {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "struct '{}' espera {} parámetros genéricos, se recibieron {}",
+                    name,
+                    decl.type_params.len(),
+                    type_args.len()
+                ),
+            ));
+        }
+        let mut next_subst = HashMap::new();
+        for (tp, &ty) in decl.type_params.iter().zip(type_args.iter()) {
+            if let Some(ref bound) = tp.bound {
+                if !self.implemented_traits.contains(&(ty, bound.clone())) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "el tipo '{}' no implementa el trait requerido '{bound}'",
+                            ty.display_name()
+                        ),
+                    ));
+                }
+            }
+            next_subst.insert(tp.name.clone(), ty);
+        }
+        let sid = StructId(self.structs.len() as u32);
+        let mangled = format!("{name}__mono_{}", sid.0);
+        self.struct_instantiations.insert(key, sid);
+        self.struct_instantiation_args
+            .insert(sid, (name.to_string(), type_args));
+        self.structs.push(HirStruct {
+            id: sid,
+            name: mangled,
+            fields: Vec::new(),
+            span: decl.span,
+        });
+
+        let saved_subst = std::mem::replace(&mut self.type_subst, next_subst);
+        let mut fields = Vec::with_capacity(decl.fields.len());
+        let mut seen = BTreeSet::new();
+        for f in &decl.fields {
+            if !seen.insert(f.name.clone()) {
+                self.type_subst = saved_subst;
+                return Err(Diagnostic::error(
+                    "NX300",
+                    f.span,
+                    format!("campo duplicado '{}' en struct '{name}'", f.name),
+                ));
+            }
+            match self.resolve_type_ref(&f.ty) {
+                Ok(fty) => fields.push((f.name.clone(), fty)),
+                Err(d) => {
+                    self.type_subst = saved_subst;
+                    return Err(d);
+                }
+            }
+        }
+        self.type_subst = saved_subst;
+        self.structs[sid.0 as usize].fields = fields;
+        Ok(sid)
+    }
+
+    fn unify_type_ref(
+        &self,
+        pattern: &TypeRef,
+        concrete: TypeId,
+        param_names: &HashSet<String>,
+        inferred: &mut HashMap<String, TypeId>,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if pattern.args.is_empty() && param_names.contains(&pattern.name) {
+            if let Some(&prev) = inferred.get(&pattern.name) {
+                if prev != concrete {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "conflicto de tipo genérico '{}': '{}' vs '{}'",
+                            pattern.name,
+                            prev.display_name(),
+                            concrete.display_name()
+                        ),
+                    ));
+                }
+            } else {
+                inferred.insert(pattern.name.clone(), concrete);
+            }
+            return Ok(());
+        }
+        if !pattern.args.is_empty() {
+            if let TypeId::Struct(sid) = concrete {
+                if let Some((gname, gargs)) = self.struct_instantiation_args.get(&sid) {
+                    if gname == &pattern.name && gargs.len() == pattern.args.len() {
+                        for (p_arg, &c_arg) in pattern.args.iter().zip(gargs.iter()) {
+                            self.unify_type_ref(p_arg, c_arg, param_names, inferred, span)?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn instantiate_generic_fn(
+        &mut self,
+        name: &str,
+        type_args: Vec<TypeId>,
+        span: Span,
+    ) -> Result<FnSig, Diagnostic> {
+        let key = (name.to_string(), type_args.clone());
+        if let Some(existing) = self.fn_instantiations.get(&key).cloned() {
+            return Ok(existing);
+        }
+        let decl = self.generic_fns.get(name).cloned().ok_or_else(|| {
+            Diagnostic::error(
+                "NX300",
+                span,
+                format!("función genérica no definida: '{name}'"),
+            )
+        })?;
+        if decl.type_params.len() != type_args.len() {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "función genérica '{name}' espera {} tipos, se infirieron {}",
+                    decl.type_params.len(),
+                    type_args.len()
+                ),
+            ));
+        }
+        let mut next_subst = HashMap::new();
+        for (tp, &ty) in decl.type_params.iter().zip(type_args.iter()) {
+            if let Some(ref bound) = tp.bound {
+                if !self.implemented_traits.contains(&(ty, bound.clone())) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "el tipo '{}' no implementa el trait '{bound}' requerido por '{name}'",
+                            ty.display_name()
+                        ),
+                    ));
+                }
+            }
+            next_subst.insert(tp.name.clone(), ty);
+        }
+
+        let saved_subst = std::mem::replace(&mut self.type_subst, next_subst);
+        let mut params = Vec::with_capacity(decl.params.len());
+        for p in &decl.params {
+            match self.resolve_type_ref(&p.ty) {
+                Ok(pt) => params.push(pt),
+                Err(d) => {
+                    self.type_subst = saved_subst;
+                    return Err(d);
+                }
+            }
+        }
+        let return_type = match &decl.return_type {
+            Some(t) => match self.resolve_type_ref(t) {
+                Ok(rt) => rt,
+                Err(d) => {
+                    self.type_subst = saved_subst;
+                    return Err(d);
+                }
+            },
+            None => TypeId::Unit,
+        };
+        let effects = match self.parse_effects(name, &decl.effects, decl.span) {
+            Ok(e) => e,
+            Err(d) => {
+                self.type_subst = saved_subst;
+                return Err(d);
+            }
+        };
+
+        let fn_id = FnId(self.hir_functions.len() as u32);
+        self.hir_functions.push(None);
+        let sig = FnSig {
+            id: fn_id,
+            params,
+            return_type,
+            effects,
+        };
+        self.fn_instantiations.insert(key, sig.clone());
+
+        let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        let saved_loop = self.loop_depth;
+        self.loop_depth = 0;
+        let full_name = format!("{name}__mono_{}", fn_id.0);
+        let res = self.analyze_fn_with_sig(&decl, sig.clone(), full_name);
+        self.loop_depth = saved_loop;
+        self.scopes = saved_scopes;
+        self.type_subst = saved_subst;
+
+        let hir_fn = res?;
+        self.hir_functions[fn_id.0 as usize] = Some(hir_fn);
+        Ok(sig)
+    }
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
     }
@@ -1014,16 +1350,32 @@ impl<'a> SemaCtx<'a> {
         display_name: String,
     ) -> Result<HirFn, Diagnostic> {
         self.push_scope();
+        let saved_ret = self.current_return_type.replace(sig.return_type);
         let mut params = Vec::with_capacity(f.params.len());
         for (p, &pty) in f.params.iter().zip(sig.params.iter()) {
-            let sid = self.define_symbol(p.name.clone(), pty, false, p.span)?;
+            let sid = match self.define_symbol(p.name.clone(), pty, false, p.span) {
+                Ok(s) => s,
+                Err(d) => {
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(d);
+                }
+            };
             params.push((sid, pty));
         }
 
         let mut body = Vec::with_capacity(f.body.statements.len());
         for stmt in &f.body.statements {
-            body.push(self.analyze_stmt(stmt, Some(sig.return_type))?);
+            match self.analyze_stmt(stmt, Some(sig.return_type)) {
+                Ok(hs) => body.push(hs),
+                Err(d) => {
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(d);
+                }
+            }
         }
+        self.current_return_type = saved_ret;
         self.pop_scope();
 
         if sig.return_type != TypeId::Unit && !stmts_definitely_return(&body) {
@@ -1065,7 +1417,7 @@ impl<'a> SemaCtx<'a> {
         self.push_scope();
         let mut states = Vec::with_capacity(a.states.len());
         for s in &a.states {
-            let expected_ty = resolve_type_ref(&s.ty, &self.struct_names, &self.enum_names)?;
+            let expected_ty = self.resolve_type_ref(&s.ty)?;
             let init = self.analyze_expr(&s.init)?;
             if init.ty != expected_ty {
                 self.pop_scope();
@@ -1301,7 +1653,8 @@ impl<'a> SemaCtx<'a> {
             | HirExprKind::ToString(operand)
             | HirExprKind::Some(operand)
             | HirExprKind::Ok(operand)
-            | HirExprKind::Err(operand) => self.find_impure_effect(operand),
+            | HirExprKind::Err(operand)
+            | HirExprKind::Try(operand) => self.find_impure_effect(operand),
             HirExprKind::Binary { left, right, .. }
             | HirExprKind::Index {
                 target: left,
@@ -1327,7 +1680,12 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::HttpStatus(_) => Some(Effect::Net),
             HirExprKind::Call { callee, args } => {
-                for sig in self.fn_sigs.values().chain(self.method_sigs.values()) {
+                for sig in self
+                    .fn_sigs
+                    .values()
+                    .chain(self.method_sigs.values())
+                    .chain(self.fn_instantiations.values())
+                {
                     if sig.id == *callee {
                         if let Some(&eff) = sig.effects.effects.iter().find(|&&e| e != Effect::Ui) {
                             return Some(eff);
@@ -1374,7 +1732,7 @@ impl<'a> SemaCtx<'a> {
                 let mut hir_expr = self.analyze_expr(expr)?;
                 let declared_ty = match ty {
                     Some(t) => {
-                        let resolved = resolve_type_ref(t, &self.struct_names, &self.enum_names)?;
+                        let resolved = self.resolve_type_ref(t)?;
                         if resolved == TypeId::ListString
                             && matches!(&hir_expr.kind, HirExprKind::ListLit(v) if v.is_empty())
                         {
@@ -2117,6 +2475,65 @@ impl<'a> SemaCtx<'a> {
                         },
                         sig.return_type,
                     )
+                } else if let Some(gdecl) = self.generic_fns.get(callee).cloned() {
+                    if args.len() != gdecl.params.len() {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!(
+                                "función genérica '{}' espera {} argumentos, se recibieron {}",
+                                callee,
+                                gdecl.params.len(),
+                                args.len()
+                            ),
+                        ));
+                    }
+                    let mut hir_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        hir_args.push(self.analyze_expr(arg)?);
+                    }
+                    let param_names: HashSet<String> =
+                        gdecl.type_params.iter().map(|tp| tp.name.clone()).collect();
+                    let mut inferred = HashMap::new();
+                    for (p, ha) in gdecl.params.iter().zip(hir_args.iter()) {
+                        self.unify_type_ref(&p.ty, ha.ty, &param_names, &mut inferred, ha.span)?;
+                    }
+                    let mut type_args = Vec::with_capacity(gdecl.type_params.len());
+                    for tp in &gdecl.type_params {
+                        let Some(&ty) = inferred.get(&tp.name) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "no se pudo inferir el tipo genérico '{}' al llamar '{callee}'",
+                                    tp.name
+                                ),
+                            ));
+                        };
+                        type_args.push(ty);
+                    }
+                    let sig = self.instantiate_generic_fn(callee, type_args, expr.span)?;
+                    for (ha, &expected) in hir_args.iter().zip(sig.params.iter()) {
+                        if ha.ty != expected {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                ha.span,
+                                format!(
+                                    "argumento incompatible para '{callee}': se esperaba '{}', se encontró '{}'",
+                                    expected.display_name(),
+                                    ha.ty.display_name()
+                                ),
+                            ));
+                        }
+                    }
+                    self.inferred_effects.union_with(&sig.effects);
+                    (
+                        HirExprKind::Call {
+                            callee: sig.id,
+                            args: hir_args,
+                        },
+                        sig.return_type,
+                    )
                 } else {
                     self.analyze_builtin_call(callee, args, expr.span)?
                 }
@@ -2369,63 +2786,140 @@ impl<'a> SemaCtx<'a> {
                 (HirExprKind::HttpStatus(Box::new(hu)), TypeId::ResultI64)
             }
             ExprKind::StructInit { name, fields } => {
-                let Some(&sid) = self.struct_names.get(name) else {
+                if let Some(&sid) = self.struct_names.get(name) {
+                    let expected_fields = self.structs[sid.0 as usize].fields.clone();
+                    let mut provided: HashMap<String, HirExpr> = HashMap::new();
+                    for (fname, fexpr) in fields {
+                        if provided.contains_key(fname) {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                fexpr.span,
+                                format!("campo duplicado '{fname}' en inicialización de '{name}'"),
+                            ));
+                        }
+                        let Some((_, expected_ty)) =
+                            expected_fields.iter().find(|(n, _)| n == fname)
+                        else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                fexpr.span,
+                                format!("campo desconocido '{fname}' en struct '{name}'"),
+                            ));
+                        };
+                        let hf = self.analyze_expr(fexpr)?;
+                        if hf.ty != *expected_ty {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                fexpr.span,
+                                format!(
+                                    "campo '{fname}' esperaba '{}', se encontró '{}'",
+                                    expected_ty.display_name(),
+                                    hf.ty.display_name()
+                                ),
+                            ));
+                        }
+                        provided.insert(fname.clone(), hf);
+                    }
+                    let mut ordered = Vec::with_capacity(expected_fields.len());
+                    for (fname, _) in &expected_fields {
+                        let Some(val) = provided.remove(fname) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("falta el campo '{fname}' en struct '{name}'"),
+                            ));
+                        };
+                        ordered.push((fname.clone(), val));
+                    }
+                    (
+                        HirExprKind::StructInit {
+                            struct_id: sid,
+                            fields: ordered,
+                        },
+                        TypeId::Struct(sid),
+                    )
+                } else if let Some(gdecl) = self.generic_structs.get(name).cloned() {
+                    let mut provided: HashMap<String, HirExpr> = HashMap::new();
+                    let param_names: HashSet<String> =
+                        gdecl.type_params.iter().map(|tp| tp.name.clone()).collect();
+                    let mut inferred = HashMap::new();
+                    for (fname, fexpr) in fields {
+                        if provided.contains_key(fname) {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                fexpr.span,
+                                format!("campo duplicado '{fname}' en inicialización de '{name}'"),
+                            ));
+                        }
+                        let Some(fdecl) = gdecl.fields.iter().find(|f| f.name == *fname) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                fexpr.span,
+                                format!("campo desconocido '{fname}' en struct '{name}'"),
+                            ));
+                        };
+                        let hf = self.analyze_expr(fexpr)?;
+                        self.unify_type_ref(
+                            &fdecl.ty,
+                            hf.ty,
+                            &param_names,
+                            &mut inferred,
+                            hf.span,
+                        )?;
+                        provided.insert(fname.clone(), hf);
+                    }
+                    let mut type_args = Vec::with_capacity(gdecl.type_params.len());
+                    for tp in &gdecl.type_params {
+                        let Some(&ty) = inferred.get(&tp.name) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "no se pudo inferir el tipo genérico '{}' para struct '{name}'",
+                                    tp.name
+                                ),
+                            ));
+                        };
+                        type_args.push(ty);
+                    }
+                    let sid = self.instantiate_generic_struct(name, type_args, expr.span)?;
+                    let expected_fields = self.structs[sid.0 as usize].fields.clone();
+                    let mut ordered = Vec::with_capacity(expected_fields.len());
+                    for (fname, expected_ty) in &expected_fields {
+                        let Some(val) = provided.remove(fname) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("falta el campo '{fname}' en struct '{name}'"),
+                            ));
+                        };
+                        if val.ty != *expected_ty {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                val.span,
+                                format!(
+                                    "campo '{fname}' esperaba '{}', se encontró '{}'",
+                                    expected_ty.display_name(),
+                                    val.ty.display_name()
+                                ),
+                            ));
+                        }
+                        ordered.push((fname.clone(), val));
+                    }
+                    (
+                        HirExprKind::StructInit {
+                            struct_id: sid,
+                            fields: ordered,
+                        },
+                        TypeId::Struct(sid),
+                    )
+                } else {
                     return Err(Diagnostic::error(
                         "NX300",
                         expr.span,
                         format!("struct no definido: '{name}'"),
                     ));
-                };
-                let expected_fields = self.structs[sid.0 as usize].fields.clone();
-                let mut provided: HashMap<String, HirExpr> = HashMap::new();
-                for (fname, fexpr) in fields {
-                    if provided.contains_key(fname) {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            fexpr.span,
-                            format!("campo duplicado '{fname}' en inicialización de '{name}'"),
-                        ));
-                    }
-                    let Some((_, expected_ty)) = expected_fields.iter().find(|(n, _)| n == fname)
-                    else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            fexpr.span,
-                            format!("campo desconocido '{fname}' en struct '{name}'"),
-                        ));
-                    };
-                    let hf = self.analyze_expr(fexpr)?;
-                    if hf.ty != *expected_ty {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            fexpr.span,
-                            format!(
-                                "campo '{fname}' esperaba '{}', se encontró '{}'",
-                                expected_ty.display_name(),
-                                hf.ty.display_name()
-                            ),
-                        ));
-                    }
-                    provided.insert(fname.clone(), hf);
                 }
-                let mut ordered = Vec::with_capacity(expected_fields.len());
-                for (fname, _) in &expected_fields {
-                    let Some(val) = provided.remove(fname) else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            expr.span,
-                            format!("falta el campo '{fname}' en struct '{name}'"),
-                        ));
-                    };
-                    ordered.push((fname.clone(), val));
-                }
-                (
-                    HirExprKind::StructInit {
-                        struct_id: sid,
-                        fields: ordered,
-                    },
-                    TypeId::Struct(sid),
-                )
             }
             ExprKind::FieldAccess { target, field } => {
                 let ht = self.analyze_expr(target)?;
@@ -2508,6 +3002,25 @@ impl<'a> SemaCtx<'a> {
                     },
                     sig.return_type,
                 )
+            }
+            ExprKind::Try(inner) => {
+                let hi = self.analyze_expr(inner)?;
+                match (hi.ty, self.current_return_type) {
+                    (TypeId::OptionI64, Some(TypeId::OptionI64))
+                    | (TypeId::ResultI64, Some(TypeId::ResultI64)) => {
+                        (HirExprKind::Try(Box::new(hi)), TypeId::I64)
+                    }
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!(
+                                "operador '?' requiere Option<i64> o Result<i64, String> compatible con el tipo de retorno de la función (recibido '{}')",
+                                hi.ty.display_name()
+                            ),
+                        ));
+                    }
+                }
             }
             ExprKind::EnumVariant {
                 enum_name,

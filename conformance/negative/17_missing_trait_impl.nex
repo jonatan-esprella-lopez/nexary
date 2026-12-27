@@ -1,0 +1,14 @@
+trait Printable {
+    fn fmt_line(self) -> String;
+}
+
+struct Plain {
+    x: i64,
+}
+
+fn render<T: Printable>(v: T) -> String {
+    return v.fmt_line();
+}
+
+let p = Plain { x: 1 };
+print(render(p));

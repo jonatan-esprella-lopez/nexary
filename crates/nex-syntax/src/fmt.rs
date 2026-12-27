@@ -24,7 +24,9 @@ pub fn format_program(prog: &Program) -> String {
         out.push('\n');
     }
     for st in &prog.structs {
-        out.push_str(&format!("struct {} {{\n", st.name));
+        out.push_str(&format!("struct {}", st.name));
+        format_type_params(&st.type_params, &mut out);
+        out.push_str(" {\n");
         for f in &st.fields {
             out.push_str(&format!("    {}: ", f.name));
             format_type_ref(&f.ty, &mut out);
@@ -45,8 +47,42 @@ pub fn format_program(prog: &Program) -> String {
         }
         out.push_str("}\n\n");
     }
+    for tr in &prog.traits {
+        out.push_str(&format!("trait {} {{\n", tr.name));
+        for m in &tr.methods {
+            out.push_str("    fn ");
+            out.push_str(&m.name);
+            out.push('(');
+            for (i, p) in m.params.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if i == 0 && p.name == "self" && p.ty.name == "Self" {
+                    out.push_str("self");
+                } else {
+                    out.push_str(&p.name);
+                    out.push_str(": ");
+                    format_type_ref(&p.ty, &mut out);
+                }
+            }
+            out.push(')');
+            if let Some(ret) = &m.return_type {
+                out.push_str(" -> ");
+                format_type_ref(ret, &mut out);
+            }
+            if !m.effects.is_empty() {
+                out.push_str(&format!(" effects({})", m.effects.join(", ")));
+            }
+            out.push_str(";\n");
+        }
+        out.push_str("}\n\n");
+    }
     for imp in &prog.impls {
-        out.push_str(&format!("impl {} {{\n", imp.target_type));
+        if let Some(ref tr) = imp.trait_name {
+            out.push_str(&format!("impl {} for {} {{\n", tr, imp.target_type));
+        } else {
+            out.push_str(&format!("impl {} {{\n", imp.target_type));
+        }
         for m in &imp.methods {
             out.push_str("    fn ");
             out.push_str(&m.name);
@@ -234,6 +270,7 @@ fn format_view(view: &ViewDecl, out: &mut String) {
 fn format_fn(func: &FnDecl, out: &mut String) {
     out.push_str("fn ");
     out.push_str(&func.name);
+    format_type_params(&func.type_params, out);
     out.push('(');
     for (i, p) in func.params.iter().enumerate() {
         if i > 0 {
@@ -614,6 +651,10 @@ fn format_expr(expr: &Expr, out: &mut String) {
             }
             out.push(')');
         }
+        ExprKind::Try(inner) => {
+            format_expr(inner, out);
+            out.push('?');
+        }
         ExprKind::EnumVariant {
             enum_name,
             variant,
@@ -629,6 +670,24 @@ fn format_expr(expr: &Expr, out: &mut String) {
             }
         }
     }
+}
+
+fn format_type_params(params: &[TypeParam], out: &mut String) {
+    if params.is_empty() {
+        return;
+    }
+    out.push('<');
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&p.name);
+        if let Some(ref b) = p.bound {
+            out.push_str(": ");
+            out.push_str(b);
+        }
+    }
+    out.push('>');
 }
 
 fn format_type_ref(t: &TypeRef, out: &mut String) {

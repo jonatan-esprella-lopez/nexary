@@ -171,6 +171,7 @@ impl Parser {
         let mut capabilities = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
+        let mut traits = Vec::new();
         let mut impls = Vec::new();
         let mut functions = Vec::new();
         let mut views = Vec::new();
@@ -184,6 +185,7 @@ impl Parser {
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
                 TokenKind::Struct => structs.push(self.parse_struct(0)?),
                 TokenKind::Enum => enums.push(self.parse_enum(0)?),
+                TokenKind::Trait => traits.push(self.parse_trait(0)?),
                 TokenKind::Impl => impls.push(self.parse_impl(0)?),
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
@@ -198,6 +200,7 @@ impl Parser {
             capabilities,
             structs,
             enums,
+            traits,
             impls,
             functions,
             views,
@@ -273,9 +276,40 @@ impl Parser {
         })
     }
 
+    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, Diagnostic> {
+        let mut params = Vec::new();
+        if self.peek().kind != TokenKind::Lt {
+            return Ok(params);
+        }
+        self.bump(); // '<'
+        loop {
+            let (name, pspan) = self.expect_ident("parámetro genérico")?;
+            let (bound, end_span) = if self.peek().kind == TokenKind::Colon {
+                self.bump();
+                let (bname, bspan) = self.expect_ident("nombre de trait en cota genérica")?;
+                (Some(bname), bspan)
+            } else {
+                (None, pspan)
+            };
+            params.push(TypeParam {
+                name,
+                bound,
+                span: pspan.merge(end_span),
+            });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::Gt, "'>'")?;
+        Ok(params)
+    }
+
     fn parse_struct(&mut self, depth: usize) -> Result<StructDecl, Diagnostic> {
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de struct")?;
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -297,7 +331,99 @@ impl Parser {
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(StructDecl {
             name,
+            type_params,
             fields,
+            span: kw.span.merge(close.span),
+        })
+    }
+
+    fn parse_trait(&mut self, depth: usize) -> Result<TraitDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de trait")?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            if self.peek().kind != TokenKind::Fn {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "se esperaba firma 'fn' dentro de bloque 'trait'",
+                ));
+            }
+            let fn_kw = self.bump();
+            let (mname, _) = self.expect_ident("nombre de método en trait")?;
+            self.expect(TokenKind::LParen, "'('")?;
+            let mut params = Vec::new();
+            if self.peek().kind != TokenKind::RParen {
+                loop {
+                    let (pname, pspan) = self.expect_ident("parámetro de método en trait")?;
+                    let (ty, span) = if params.is_empty()
+                        && pname == "self"
+                        && self.peek().kind != TokenKind::Colon
+                    {
+                        (
+                            TypeRef {
+                                name: "Self".to_string(),
+                                args: Vec::new(),
+                                span: pspan,
+                            },
+                            pspan,
+                        )
+                    } else {
+                        self.expect(TokenKind::Colon, "':'")?;
+                        let ty = self.parse_type_ref(depth + 1)?;
+                        let span = pspan.merge(ty.span);
+                        (ty, span)
+                    };
+                    params.push(Param {
+                        name: pname,
+                        ty,
+                        span,
+                    });
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(TokenKind::RParen, "')'")?;
+            let return_type = if self.peek().kind == TokenKind::Arrow {
+                self.bump();
+                Some(self.parse_type_ref(depth + 1)?)
+            } else {
+                None
+            };
+            let mut effects = Vec::new();
+            if self.peek().kind == TokenKind::Effects {
+                self.bump();
+                self.expect(TokenKind::LParen, "'('")?;
+                if self.peek().kind != TokenKind::RParen {
+                    loop {
+                        let (eff, _) = self.expect_ident("efecto")?;
+                        effects.push(eff);
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(TokenKind::RParen, "')'")?;
+            }
+            let semi = self.expect(TokenKind::Semi, "';'")?;
+            methods.push(TraitMethodSig {
+                name: mname,
+                params,
+                return_type,
+                effects,
+                span: fn_kw.span.merge(semi.span),
+            });
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(TraitDecl {
+            name,
+            methods,
             span: kw.span.merge(close.span),
         })
     }
@@ -517,7 +643,14 @@ impl Parser {
 
     fn parse_impl(&mut self, depth: usize) -> Result<ImplDecl, Diagnostic> {
         let kw = self.bump();
-        let (target_type, _) = self.expect_ident("nombre de tipo en 'impl'")?;
+        let (first_ident, _) = self.expect_ident("nombre de tipo o trait en 'impl'")?;
+        let (trait_name, target_type) = if self.peek().kind == TokenKind::For {
+            self.bump();
+            let (target, _) = self.expect_ident("nombre de tipo tras 'for'")?;
+            (Some(first_ident), target)
+        } else {
+            (None, first_ident)
+        };
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -532,6 +665,7 @@ impl Parser {
         }
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(ImplDecl {
+            trait_name,
             target_type,
             methods,
             span: kw.span.merge(close.span),
@@ -556,6 +690,7 @@ impl Parser {
         }
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de función")?;
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
         if self.peek().kind != TokenKind::RParen {
@@ -624,6 +759,7 @@ impl Parser {
         let span = kw.span.merge(body.span);
         Ok(FnDecl {
             name,
+            type_params,
             params,
             return_type,
             effects,
@@ -1056,8 +1192,11 @@ impl Parser {
             }
         };
 
-        // Postfix indexing, field access & method calls
-        if matches!(self.peek().kind, TokenKind::LBracket | TokenKind::Dot) {
+        // Postfix indexing, field access, method calls & try (?)
+        if matches!(
+            self.peek().kind,
+            TokenKind::LBracket | TokenKind::Dot | TokenKind::Question
+        ) {
             lhs = self.parse_postfix(lhs, depth)?;
         }
 
@@ -1274,6 +1413,13 @@ impl Parser {
                         span,
                     };
                 }
+            } else if self.peek().kind == TokenKind::Question {
+                let q = self.bump();
+                let span = lhs.span.merge(q.span);
+                lhs = Expr {
+                    kind: ExprKind::Try(Box::new(lhs)),
+                    span,
+                };
             } else {
                 break;
             }

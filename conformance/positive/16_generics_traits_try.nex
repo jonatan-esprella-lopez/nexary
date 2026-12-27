@@ -1,0 +1,71 @@
+// Conformance 16: monomorphized generics (<T>), static-dispatch traits (<T: Trait>), and `?` propagation
+trait Describable {
+    fn describe(self) -> String;
+}
+
+struct Boxed<T> {
+    value: T,
+}
+
+struct Order {
+    id: i64,
+    code: String,
+}
+
+enum Alert {
+    Info(String),
+    Critical(i64),
+}
+
+impl Describable for Order {
+    fn describe(self) -> String {
+        return "Order#" + to_string(self.id) + ":" + self.code;
+    }
+}
+
+impl Describable for Alert {
+    fn describe(self) -> String {
+        match self {
+            Alert::Info(msg) => {
+                return "INFO:" + msg;
+            }
+            Alert::Critical(code) => {
+                return "CRIT:" + to_string(code);
+            }
+        }
+    }
+}
+
+fn unbox<T>(b: Boxed<T>) -> T {
+    return b.value;
+}
+
+fn format_tagged<T: Describable>(item: T) -> String {
+    return "[" + item.describe() + "]";
+}
+
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("division por cero");
+    }
+    return Ok(a / b);
+}
+
+fn chained_calc(x: i64, d1: i64, d2: i64) -> Result<i64, String> {
+    let step1 = safe_div(x, d1)?;
+    let step2 = safe_div(step1 + 10, d2)?;
+    return Ok(step2 * 2);
+}
+
+let bi: Boxed<i64> = Boxed { value: 42 };
+let bs = Boxed { value: "nexary" };
+print(unbox(bi));
+print(unbox(bs));
+
+let ord = Order { id: 7, code: "NX" };
+let al = Alert::Critical(503);
+print(format_tagged(ord));
+print(format_tagged(al));
+
+print(chained_calc(100, 5, 3));
+print(chained_calc(100, 0, 3));
