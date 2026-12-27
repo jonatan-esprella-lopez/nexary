@@ -27,7 +27,7 @@ use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, VerifyReport};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -92,7 +92,7 @@ fn print_help() {
          \n\
          USO:\n\
            nexary new <dir> [--template counter|inventory] [--json]\n\
-           nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
            nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
@@ -364,6 +364,47 @@ fn cmd_new(args: &[String], json_mode: bool) -> u8 {
     0
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedCheckEntry {
+    functions: usize,
+    symbols: usize,
+    effects: Vec<String>,
+}
+
+fn compute_check_fingerprint(file: &Path, args: &[String]) -> Result<String, String> {
+    let mut material = Vec::new();
+    let src =
+        fs::read_to_string(file).map_err(|e| format!("no se pudo leer {}: {e}", file.display()))?;
+    material.extend_from_slice(src.as_bytes());
+    material.push(0);
+    // Include any directly imported relative `.nex` files in the content hash so edits invalidate cache
+    let base_dir = file.parent().unwrap_or_else(|| Path::new("."));
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("import \"") {
+            if let Some(end) = rest.find('"') {
+                let rel = &rest[..end];
+                if let Ok(imp_bytes) = fs::read(base_dir.join(rel)) {
+                    material.extend_from_slice(rel.as_bytes());
+                    material.push(0);
+                    material.extend_from_slice(&imp_bytes);
+                    material.push(0);
+                }
+            }
+        }
+    }
+    if let Some(mpath) = flag_value(args, "--manifest") {
+        if let Ok(mbytes) = fs::read(mpath) {
+            material.extend_from_slice(&mbytes);
+        }
+    }
+    material.push(0);
+    if let Some(t) = flag_value(args, "--target") {
+        material.extend_from_slice(t.as_bytes());
+    }
+    Ok(sha256_hex(&material))
+}
+
 fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     let Some(file) = first_positional(args) else {
         emit_err(
@@ -374,6 +415,51 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         );
         return 1;
     };
+    let incremental = args.iter().any(|a| a == "--incremental");
+    let cache_path = env::temp_dir().join("nexary_incremental_check_cache_v1.json");
+
+    #[derive(Serialize)]
+    struct CheckOut {
+        file: String,
+        functions: usize,
+        symbols: usize,
+        effects: Vec<String>,
+        cache_hit: bool,
+    }
+
+    let mut cache_map: HashMap<String, CachedCheckEntry> = HashMap::new();
+    let mut fingerprint: Option<String> = None;
+
+    if incremental {
+        if let Ok(fp) = compute_check_fingerprint(Path::new(file), args) {
+            if let Ok(raw) = fs::read_to_string(&cache_path) {
+                if let Ok(parsed) = serde_json::from_str::<HashMap<String, CachedCheckEntry>>(&raw)
+                {
+                    cache_map = parsed;
+                }
+            }
+            if let Some(hit) = cache_map.get(&fp) {
+                emit_ok(
+                    "check",
+                    json_mode,
+                    CheckOut {
+                        file: file.to_string(),
+                        functions: hit.functions,
+                        symbols: hit.symbols,
+                        effects: hit.effects.clone(),
+                        cache_hit: true,
+                    },
+                    &format!(
+                        "OK (cache hit): {file} (effects: [{}])",
+                        hit.effects.join(", ")
+                    ),
+                );
+                return 0;
+            }
+            fingerprint = Some(fp);
+        }
+    }
+
     let policy = match load_policy(args) {
         Ok(p) => p,
         Err(e) => {
@@ -383,13 +469,6 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     };
     match compile_file(Path::new(file), &policy) {
         Ok(mir) => {
-            #[derive(Serialize)]
-            struct CheckOut {
-                file: String,
-                functions: usize,
-                symbols: usize,
-                effects: Vec<String>,
-            }
             let effects: Vec<String> = mir
                 .hir
                 .inferred_effects
@@ -397,6 +476,23 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 .iter()
                 .map(|e| e.as_str().to_string())
                 .collect();
+            if let Some(fp) = fingerprint {
+                // Keep cache bounded to 512 entries
+                if cache_map.len() >= 512 {
+                    cache_map.clear();
+                }
+                cache_map.insert(
+                    fp,
+                    CachedCheckEntry {
+                        functions: mir.functions.len(),
+                        symbols: mir.hir.symbols.len(),
+                        effects: effects.clone(),
+                    },
+                );
+                if let Ok(serialized) = serde_json::to_string(&cache_map) {
+                    let _ = fs::write(&cache_path, serialized);
+                }
+            }
             emit_ok(
                 "check",
                 json_mode,
@@ -405,6 +501,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                     functions: mir.functions.len(),
                     symbols: mir.hir.symbols.len(),
                     effects: effects.clone(),
+                    cache_hit: false,
                 },
                 &format!("OK: {file} (effects: [{}])", effects.join(", ")),
             );
