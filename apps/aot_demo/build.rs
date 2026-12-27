@@ -88,5 +88,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "system_monitor.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../incident_board.nex",
+        None,
+        "incident_board.rs",
+    )?;
     Ok(())
 }

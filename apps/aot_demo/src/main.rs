@@ -96,6 +96,21 @@ pub mod system_monitor {
     include!(concat!(env!("OUT_DIR"), "/system_monitor.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod incident_board {
+    include!(concat!(env!("OUT_DIR"), "/incident_board.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -425,5 +440,79 @@ mod tests {
                 .any(|(_, n)| n.role()
                     == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ProgressBar))
         );
+    }
+
+    #[test]
+    fn aot_incident_board_list_struct_ime_and_accesskit() {
+        let mut session =
+            HeadlessSession::new(incident_board::IncidentBoardApp::default(), 720, 640);
+        let labels = semantic_labels(&session);
+        assert!(labels
+            .iter()
+            .any(|l| l == "NEXARY Incident Board (2 abiertos / 2 total)"));
+        assert!(labels.iter().any(|l| l == "INC-1: Latencia WGPU"));
+        assert!(labels.iter().any(|l| l == "INC-2: Firma SBOM"));
+        assert!(labels.iter().any(|l| l == "CRITICO"));
+
+        // Focus `title` input via Tab, type UTF-8 text, and add a new typed Incident struct
+        let mut focused = false;
+        for _ in 0..16 {
+            if session.focus_next().as_deref() == Some("title") {
+                focused = true;
+                break;
+            }
+        }
+        assert!(focused, "expected Tab focus to reach 'title' input");
+        assert!(session.type_text("  Fuga TLS  "));
+        session.app.on_action("add");
+        session.render_frame();
+
+        let after_add = semantic_labels(&session);
+        assert!(after_add
+            .iter()
+            .any(|l| l == "NEXARY Incident Board (3 abiertos / 3 total)"));
+        assert!(after_add.iter().any(|l| l == "INC-3: Fuga TLS"));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.key == "title" && n.value.as_deref() == Some("")));
+
+        // Advance progress +35% twice: INC-2 reaches 100% ("RESUELTO") and INC-1 reaches 100%
+        session.app.on_action("advance");
+        session.app.on_action("advance");
+        session.render_frame();
+        let after_adv = semantic_labels(&session);
+        assert!(after_adv
+            .iter()
+            .any(|l| l == "NEXARY Incident Board (1 abiertos / 3 total)"));
+        assert!(after_adv.iter().any(|l| l == "RESUELTO"));
+
+        // Prune resolved incidents via `list_filter` over `List<Incident>`
+        session.app.on_action("prune");
+        session.render_frame();
+        let after_prune = semantic_labels(&session);
+        assert!(after_prune
+            .iter()
+            .any(|l| l == "NEXARY Incident Board (1 abiertos / 1 total)"));
+        assert!(after_prune.iter().any(|l| l == "INC-3: Fuga TLS"));
+        assert!(!after_prune.iter().any(|l| l == "INC-2: Firma SBOM"));
+
+        // Verify AccessKit exports Group + ProgressIndicator + TextInput natively
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Group)));
+        assert!(
+            a11y.nodes
+                .iter()
+                .any(|(_, n)| n.role()
+                    == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ProgressBar))
+        );
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TextInput)));
     }
 }

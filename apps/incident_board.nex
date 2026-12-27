@@ -1,0 +1,134 @@
+// NEXARY Reactive Incident Board — 7th AOT CanvasApp
+// Showcases typed `struct Incident` inside reactive `state incidents: List<Incident>`,
+// functional `list_map` / `list_filter` / `append`, IME text input, Design-by-Contract,
+// and declarative `for inc in incidents { card(...) { row { badge(...); } progress(...); } }`.
+
+struct Incident {
+    id: i64,
+    title: String,
+    severity: String,
+    progress_pct: i64,
+}
+
+fn clamp_pct(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+fn advance_incident(inc: Incident, delta: i64) -> Incident {
+    let next_pct = clamp_pct(inc.progress_pct + delta);
+    let next_sev = if_resolved_label(inc.severity, next_pct);
+    return Incident {
+        id: inc.id,
+        title: inc.title,
+        severity: next_sev,
+        progress_pct: next_pct,
+    };
+}
+
+fn if_resolved_label(sev: String, pct: i64) -> String {
+    if pct >= 100 {
+        return "RESUELTO";
+    }
+    return sev;
+}
+
+app IncidentBoard {
+    state next_id: i64 = 3;
+    state incidents: List<Incident> = [
+        Incident {
+            id: 1,
+            title: "INC-1: Latencia WGPU",
+            severity: "CRITICO",
+            progress_pct: 30,
+        },
+        Incident {
+            id: 2,
+            title: "INC-2: Firma SBOM",
+            severity: "ALTO",
+            progress_pct: 60,
+        },
+    ];
+
+    on "add" {
+        let draft = trim(input_value("title"));
+        let label = if_non_empty(draft, "Incidente #" + to_string(next_id));
+        let item = Incident {
+            id: next_id,
+            title: "INC-" + to_string(next_id) + ": " + label,
+            severity: "MEDIO",
+            progress_pct: 10,
+        };
+        incidents = append(incidents, item);
+        next_id += 1;
+        clear_input("title");
+    }
+
+    on "advance" {
+        incidents = list_map(incidents, |inc| advance_incident(inc, 35));
+    }
+
+    on "prune" {
+        incidents = list_filter(incidents, |inc| inc.progress_pct < 100);
+    }
+
+    view {
+        heading(
+            "NEXARY Incident Board ("
+                + to_string(len(list_filter(incidents, |inc| inc.progress_pct < 100)))
+                + " abiertos / "
+                + to_string(len(incidents))
+                + " total)"
+        );
+        if len(list_filter(incidents, |inc| inc.progress_pct < 100)) == 0 {
+            badge("OPERACION NOMINAL: CERO INCIDENTES ABIERTOS");
+        } else {
+            badge("ALERTA ACTIVA: MITIGACION EN CURSO");
+        }
+        divider();
+        for inc in incidents {
+            card(inc.title) {
+                row {
+                    badge(inc.severity);
+                    text("ID #" + to_string(inc.id));
+                }
+                progress("Mitigacion", inc.progress_pct);
+            }
+        }
+        divider();
+        input("Nuevo incidente", "Describe el incidente...", "title");
+        row {
+            button("Registrar", "add");
+            button("Avanzar +35%", "advance");
+            button("Archivar Resueltos", "prune");
+        }
+    }
+}
+
+fn if_non_empty(val: String, fallback: String) -> String {
+    if len(val) > 0 {
+        return val;
+    }
+    return fallback;
+}
+
+test "incident_board_list_struct_transitions" {
+    let mut xs: List<Incident> = [
+        Incident { id: 1, title: "A", severity: "CRITICO", progress_pct: 70 },
+        Incident { id: 2, title: "B", severity: "ALTO", progress_pct: 20 },
+    ];
+    xs = list_map(xs, |inc| advance_incident(inc, 35));
+    assert_eq(xs[0].progress_pct, 100);
+    assert_eq(xs[0].severity, "RESUELTO");
+    assert_eq(xs[1].progress_pct, 55);
+    let open = list_filter(xs, |inc| inc.progress_pct < 100);
+    assert_eq(len(open), 1);
+    assert_eq(open[0].id, 2);
+}
