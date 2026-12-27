@@ -209,6 +209,17 @@ impl LspServer {
             ("match", 14, "Coincidencia de patrones exhaustiva"),
             ("return", 14, "Retorno de función"),
             ("print", 3, "Salida estándar (efecto io)"),
+            (
+                "assert",
+                3,
+                "Aserción booleana en tiempo de ejecución / tests",
+            ),
+            ("assert_eq", 3, "Aserción de igualdad estructural"),
+            (
+                "test",
+                14,
+                "Bloque de prueba unitaria integrada test \"nombre\" { ... }",
+            ),
             ("len", 3, "Longitud en i64 de List o String"),
             ("to_string", 3, "Convierte i64, f64, bool o String a String"),
             ("i64", 25, "Entero checked de 64 bits"),

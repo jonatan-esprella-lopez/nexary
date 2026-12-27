@@ -11,7 +11,15 @@ pub struct Program {
     pub functions: Vec<FnDecl>,
     pub views: Vec<ViewDecl>,
     pub apps: Vec<AppDecl>,
+    pub tests: Vec<TestDecl>,
     pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestDecl {
+    pub name: String,
+    pub body: Block,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +154,11 @@ pub enum StmtKind {
         expr: Expr,
     },
     Print(Expr),
+    Assert(Expr),
+    AssertEq {
+        left: Expr,
+        right: Expr,
+    },
     If {
         cond: Expr,
         then_block: Block,

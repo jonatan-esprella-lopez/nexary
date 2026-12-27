@@ -10,7 +10,8 @@ use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
-    eval_pure_string, evaluate, lower_and_check, AppRuntime, MirProgram, RenderedViewItem,
+    eval_pure_string, evaluate, lower_and_check, run_unit_tests, AppRuntime, MirProgram,
+    RenderedViewItem, UnitTestResult,
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
@@ -88,7 +89,7 @@ fn print_help() {
            nexary check <file.nex> [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary build <file.nex> [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run <file.nex> [--eval|--native] [--manifest manifest.json]\n\
-           nexary test [conformance_dir] [--json]\n\
+           nexary test [file.nex | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
@@ -931,8 +932,64 @@ fn run_conformance_suite(dir: &Path, differential: bool) -> Result<(usize, usize
 }
 
 fn cmd_test(args: &[String], json_mode: bool) -> u8 {
-    let dir = PathBuf::from(first_positional(args).unwrap_or("conformance"));
-    match run_conformance_suite(&dir, false) {
+    let target = PathBuf::from(first_positional(args).unwrap_or("conformance"));
+    if target.is_file() && target.extension().is_some_and(|e| e == "nex") {
+        let policy = match load_policy(args) {
+            Ok(p) => p,
+            Err(e) => {
+                emit_err("test", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let mir = match compile_file(&target, &policy) {
+            Ok(m) => m,
+            Err((diags, msg)) => {
+                emit_err("test", json_mode, diags, msg);
+                return 1;
+            }
+        };
+        let results = run_unit_tests(&mir);
+        let passed = results.iter().filter(|r| r.passed).count();
+        let failed = results.len().saturating_sub(passed);
+        #[derive(Serialize)]
+        struct NexUnitTestOut {
+            file: String,
+            passed: usize,
+            failed: usize,
+            results: Vec<UnitTestResult>,
+        }
+        let summary = format!(
+            "NEXARY unit tests ({}): {passed} passed, {failed} failed",
+            target.display()
+        );
+        if failed == 0 {
+            emit_ok(
+                "test",
+                json_mode,
+                NexUnitTestOut {
+                    file: target.display().to_string(),
+                    passed,
+                    failed,
+                    results,
+                },
+                &summary,
+            );
+            return 0;
+        } else {
+            let errs: Vec<String> = results
+                .iter()
+                .filter_map(|r| {
+                    r.error
+                        .as_ref()
+                        .map(|e| format!("test '{}' FAILED: {e}", r.name))
+                })
+                .collect();
+            emit_err("test", json_mode, vec![], errs.join("; "));
+            return 1;
+        }
+    }
+
+    match run_conformance_suite(&target, false) {
         Ok((pos, neg)) => {
             #[derive(Serialize)]
             struct TestOut {

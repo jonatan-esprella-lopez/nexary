@@ -152,6 +152,7 @@ impl Parser {
         let mut functions = Vec::new();
         let mut views = Vec::new();
         let mut apps = Vec::new();
+        let mut tests = Vec::new();
         let mut statements = Vec::new();
 
         while self.peek().kind != TokenKind::Eof {
@@ -162,6 +163,7 @@ impl Parser {
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
                 TokenKind::App => apps.push(self.parse_app(0)?),
+                TokenKind::TestKw => tests.push(self.parse_test(0)?),
                 _ => statements.push(self.parse_stmt(0)?),
             }
         }
@@ -173,8 +175,24 @@ impl Parser {
             functions,
             views,
             apps,
+            tests,
             statements,
         })
+    }
+
+    fn parse_test(&mut self, depth: usize) -> Result<TestDecl, Diagnostic> {
+        let kw = self.bump();
+        let tok = self.bump();
+        let TokenKind::String(name) = tok.kind else {
+            return Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                "se esperaba nombre de cadena en 'test \"...\"'",
+            ));
+        };
+        let body = self.parse_block(depth + 1)?;
+        let span = kw.span.merge(body.span);
+        Ok(TestDecl { name, body, span })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, Diagnostic> {
@@ -552,6 +570,30 @@ impl Parser {
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 Ok(Stmt {
                     kind: StmtKind::Print(expr),
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::AssertKw => {
+                let start = self.bump().span;
+                self.expect(TokenKind::LParen, "'('")?;
+                let expr = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::RParen, "')'")?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::Assert(expr),
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::AssertEqKw => {
+                let start = self.bump().span;
+                self.expect(TokenKind::LParen, "'('")?;
+                let left = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let right = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::RParen, "')'")?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::AssertEq { left, right },
                     span: start.merge(semi.span),
                 })
             }

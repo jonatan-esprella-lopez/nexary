@@ -76,6 +76,13 @@ pub fn format_program(prog: &Program) -> String {
         }
         out.push_str("}\n\n");
     }
+    for t in &prog.tests {
+        out.push_str(&format!("test \"{}\" {{\n", t.name));
+        for s in &t.body.statements {
+            format_stmt(s, 1, &mut out);
+        }
+        out.push_str("}\n\n");
+    }
     for stmt in &prog.statements {
         format_stmt(stmt, 0, &mut out);
     }
@@ -229,6 +236,20 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("print(");
             format_expr(expr, out);
+            out.push_str(");\n");
+        }
+        StmtKind::Assert(expr) => {
+            out.push_str(&pad);
+            out.push_str("assert(");
+            format_expr(expr, out);
+            out.push_str(");\n");
+        }
+        StmtKind::AssertEq { left, right } => {
+            out.push_str(&pad);
+            out.push_str("assert_eq(");
+            format_expr(left, out);
+            out.push_str(", ");
+            format_expr(right, out);
             out.push_str(");\n");
         }
         StmtKind::If {

@@ -24,6 +24,9 @@ pub fn optimize_hir(hir: &mut HirProgram, fuel: usize) -> OptStats {
     for f in &mut hir.functions {
         ctx.opt_stmts(&mut f.body);
     }
+    for t in &mut hir.tests {
+        ctx.opt_stmts(&mut t.body);
+    }
     ctx.opt_stmts(&mut hir.main_stmts);
     OptStats {
         rewrites_applied: ctx.rewrites,
@@ -68,8 +71,14 @@ impl OptCtx {
                 HirStmtKind::Let { expr, .. }
                 | HirStmtKind::Assign { expr, .. }
                 | HirStmtKind::Print(expr)
+                | HirStmtKind::Assert(expr)
                 | HirStmtKind::Expr(expr) => {
                     self.opt_expr(expr);
+                    out.push(stmt);
+                }
+                HirStmtKind::AssertEq { left, right } => {
+                    self.opt_expr(left);
+                    self.opt_expr(right);
                     out.push(stmt);
                 }
                 HirStmtKind::IndexAssign { index, expr, .. } => {

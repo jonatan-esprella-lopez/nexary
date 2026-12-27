@@ -127,6 +127,10 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
         });
     }
 
+    for t in &optimized_hir.tests {
+        let _ = check_and_build_cfg(&optimized_hir, &[], &t.body)?;
+    }
+
     let main_cfg = check_and_build_cfg(&optimized_hir, &[], &optimized_hir.main_stmts)?;
     Ok(MirProgram {
         functions,
@@ -252,6 +256,13 @@ impl<'a> MoveState<'a> {
                 // while still rejecting use-after-move.
                 self.check_expr(expr, UseMode::BorrowRead)?;
                 self.push_op(MirOp::Print);
+            }
+            HirStmtKind::Assert(expr) => {
+                self.check_expr(expr, UseMode::MoveOrCopy)?;
+            }
+            HirStmtKind::AssertEq { left, right } => {
+                self.check_expr(left, UseMode::BorrowRead)?;
+                self.check_expr(right, UseMode::BorrowRead)?;
             }
             HirStmtKind::If {
                 cond,
@@ -509,6 +520,48 @@ pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
     Ok(rt.output)
 }
 
+/// Result of executing a single built-in `.nex` `test "..." { ... }` block.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitTestResult {
+    pub name: String,
+    pub passed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub duration_us: f64,
+}
+
+/// Executes all built-in `test "..." { ... }` blocks in `mir` in isolated environments.
+pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
+    let mut results = Vec::with_capacity(mir.hir.tests.len());
+    for t in &mir.hir.tests {
+        let t0 = std::time::Instant::now();
+        let mut rt = Runtime {
+            hir: &mir.hir,
+            output: Vec::new(),
+            steps: 0,
+            max_steps: 100_000,
+        };
+        let mut env = HashMap::new();
+        let res = rt.exec_stmts(&t.body, &mut env);
+        let duration_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        match res {
+            Ok(_) => results.push(UnitTestResult {
+                name: t.name.clone(),
+                passed: true,
+                error: None,
+                duration_us,
+            }),
+            Err(d) => results.push(UnitTestResult {
+                name: t.name.clone(),
+                passed: false,
+                error: Some(d.to_string()),
+                duration_us,
+            }),
+        }
+    }
+    results
+}
+
 /// Evaluates a pure String expression (used when lowering declarative `view` blocks to UI IR).
 pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
     let mut rt = Runtime {
@@ -710,6 +763,37 @@ impl<'a> Runtime<'a> {
                 HirStmtKind::Print(expr) => {
                     let v = self.eval_expr(expr, env)?;
                     self.output.push(v.format_output());
+                }
+                HirStmtKind::Assert(expr) => {
+                    let Value::Bool(cond) = self.eval_expr(expr, env)? else {
+                        return Err(Diagnostic::error("NX300", expr.span, "assert espera bool"));
+                    };
+                    if !cond {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            "asercíon fallida: assert(false)",
+                        ));
+                    }
+                }
+                HirStmtKind::AssertEq { left, right } => {
+                    let lv = self.eval_expr(left, env)?;
+                    let rv = self.eval_expr(right, env)?;
+                    let equal = match (&lv, &rv) {
+                        (Value::F64(a), Value::F64(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+                        _ => lv == rv,
+                    };
+                    if !equal {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            format!(
+                                "assert_eq falló: '{}' != '{}'",
+                                lv.format_output(),
+                                rv.format_output()
+                            ),
+                        ));
+                    }
                 }
                 HirStmtKind::If {
                     cond,

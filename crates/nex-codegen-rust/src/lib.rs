@@ -86,6 +86,21 @@ pub fn emit_rust(mir: &MirProgram) -> String {
         emit_stmt(stmt, 1, &ctx, &mut out);
     }
     out.push_str("}\n");
+
+    if !mir.hir.tests.is_empty() {
+        out.push_str("\n#[cfg(test)]\nmod nex_tests {\n    use super::*;\n");
+        for (i, t) in mir.hir.tests.iter().enumerate() {
+            out.push_str(&format!(
+                "    // test {}\n    #[test]\n    fn nex_test_{i}() {{\n",
+                t.name
+            ));
+            for stmt in &t.body {
+                emit_stmt(stmt, 2, &ctx, &mut out);
+            }
+            out.push_str("    }\n");
+        }
+        out.push_str("}\n");
+    }
     out
 }
 
@@ -338,6 +353,29 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 "{pad}println!(\"{fmt_str}\", {e}); // @nex {}:{}\n",
                 stmt.span.line, stmt.span.col
             ));
+        }
+        HirStmtKind::Assert(expr) => {
+            let e = emit_expr(expr, false, ctx);
+            out.push_str(&format!(
+                "{pad}assert!({e}); // @nex {}:{}\n",
+                stmt.span.line, stmt.span.col
+            ));
+        }
+        HirStmtKind::AssertEq { left, right } => {
+            let borrow = !left.ty.is_copy();
+            let l = emit_expr(left, borrow, ctx);
+            let r = emit_expr(right, borrow, ctx);
+            if left.ty == TypeId::String {
+                out.push_str(&format!(
+                    "{pad}assert_eq!(({l}).as_str(), ({r}).as_str()); // @nex {}:{}\n",
+                    stmt.span.line, stmt.span.col
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{pad}assert_eq!({l}, {r}); // @nex {}:{}\n",
+                    stmt.span.line, stmt.span.col
+                ));
+            }
         }
         HirStmtKind::If {
             cond,

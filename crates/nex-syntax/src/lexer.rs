@@ -48,6 +48,9 @@ pub enum TokenKind {
     App,
     StateKw,
     OnKw,
+    TestKw,
+    AssertKw,
+    AssertEqKw,
 
     // Literals & identifiers
     Int(String),
@@ -206,6 +209,9 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     "app" => TokenKind::App,
                     "state" => TokenKind::StateKw,
                     "on" => TokenKind::OnKw,
+                    "test" => TokenKind::TestKw,
+                    "assert" => TokenKind::AssertKw,
+                    "assert_eq" => TokenKind::AssertEqKw,
                     ident => TokenKind::Ident(ident.to_string()),
                 }
             }

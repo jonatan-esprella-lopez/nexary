@@ -39,11 +39,11 @@
         },
         {
           "name": "keyword.other.nex",
-          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|map|capability|effects)\\b"
+          "match": "\\b(let|mut|fn|struct|import|app|state|on|view|map|test|capability|effects)\\b"
         },
         {
           "name": "support.function.builtin.nex",
-          "match": "\\b(print|len|to_string|heading|text|button|input)\\b"
+          "match": "\\b(print|len|to_string|assert|assert_eq|heading|text|button|input)\\b"
         }
       ]
     },

@@ -1,0 +1,8 @@
+// Built-in NEXARY unit tests for `apps/reactive_counter.nex`
+import "reactive_counter.nex";
+
+test "double_step_increments_by_two" {
+    assert_eq(double_step(0), 2);
+    assert_eq(double_step(40), 42);
+    assert(double_step(-2) == 0);
+}

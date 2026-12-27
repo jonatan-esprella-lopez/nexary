@@ -21,6 +21,7 @@ pub fn load_program_with_imports(entry: &Path) -> Result<Program, Diagnostic> {
         functions: Vec::new(),
         views: Vec::new(),
         apps: Vec::new(),
+        tests: Vec::new(),
         statements: Vec::new(),
     };
     load_recursive(entry, true, &mut visiting, &mut visited, &mut merged)?;
@@ -85,6 +86,7 @@ fn load_recursive(
     merged.views.extend(prog.views);
     merged.apps.extend(prog.apps);
     if is_entry {
+        merged.tests.extend(prog.tests);
         merged.statements.extend(prog.statements);
     }
 

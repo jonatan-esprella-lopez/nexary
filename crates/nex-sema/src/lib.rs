@@ -238,6 +238,13 @@ pub struct HirApp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirTest {
+    pub name: String,
+    pub body: Vec<HirStmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirProgram {
     pub declared_capabilities: BTreeSet<Effect>,
     pub inferred_effects: EffectSet,
@@ -246,6 +253,7 @@ pub struct HirProgram {
     pub functions: Vec<HirFn>,
     pub views: Vec<HirView>,
     pub apps: Vec<HirApp>,
+    pub tests: Vec<HirTest>,
     pub main_stmts: Vec<HirStmt>,
 }
 
@@ -285,6 +293,11 @@ pub enum HirStmtKind {
         expr: HirExpr,
     },
     Print(HirExpr),
+    Assert(HirExpr),
+    AssertEq {
+        left: HirExpr,
+        right: HirExpr,
+    },
     If {
         cond: HirExpr,
         then_stmts: Vec<HirStmt>,
@@ -548,6 +561,17 @@ pub fn analyze_with_policy(
         hir_apps.push(ctx.analyze_app(a)?);
     }
 
+    // 4d. Analyze built-in unit test blocks (`test "..." { ... }`)
+    let mut hir_tests = Vec::with_capacity(program.tests.len());
+    for t in &program.tests {
+        let body = ctx.analyze_block(&t.body, None)?;
+        hir_tests.push(HirTest {
+            name: t.name.clone(),
+            body,
+            span: t.span,
+        });
+    }
+
     // 5. Analyze top-level statements
     let mut main_stmts = Vec::with_capacity(program.statements.len());
     for stmt in &program.statements {
@@ -576,6 +600,7 @@ pub fn analyze_with_policy(
         functions: hir_functions,
         views: hir_views,
         apps: hir_apps,
+        tests: hir_tests,
         main_stmts,
     })
 }
@@ -1100,6 +1125,39 @@ impl<'a> SemaCtx<'a> {
                 }
                 self.inferred_effects.insert(Effect::Io);
                 HirStmtKind::Print(hir_expr)
+            }
+            StmtKind::Assert(expr) => {
+                let hir_expr = self.analyze_expr(expr)?;
+                if hir_expr.ty != TypeId::Bool {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "assert(...) requiere bool (recibido '{}')",
+                            hir_expr.ty.display_name()
+                        ),
+                    ));
+                }
+                HirStmtKind::Assert(hir_expr)
+            }
+            StmtKind::AssertEq { left, right } => {
+                let hl = self.analyze_expr(left)?;
+                let hr = self.analyze_expr(right)?;
+                if hl.ty != hr.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "assert_eq requiere operandos del mismo tipo ('{}' vs '{}')",
+                            hl.ty.display_name(),
+                            hr.ty.display_name()
+                        ),
+                    ));
+                }
+                HirStmtKind::AssertEq {
+                    left: hl,
+                    right: hr,
+                }
             }
             StmtKind::If {
                 cond,

@@ -1,0 +1,22 @@
+// Built-in unit tests (`test "..." { ... }`) + `assert` / `assert_eq`
+fn square(n: i64) -> i64 {
+    return n * n;
+}
+
+test "square_basic" {
+    assert_eq(square(0), 0);
+    assert_eq(square(-5), 25);
+    assert(square(7) == 49);
+}
+
+test "string_and_map_assertions" {
+    let mut m: Map<String, i64> = map { "a": 1 };
+    m["b"] = 2;
+    assert_eq(len(m), 2);
+    let label = "ok:" + to_string(len(m));
+    assert_eq(label, "ok:2");
+}
+
+assert_eq(square(6), 36);
+assert(true);
+print("asserts_ok");
