@@ -1058,6 +1058,37 @@ fn eval_view_items_into(
                 eval_view_items_into(rt, items, env, &mut row_children)?;
                 out.push(RenderedViewItem::Row(row_children));
             }
+            HirViewItem::Card { title, items } => {
+                let title_str = rt.eval_expr(title, env)?.format_output();
+                let mut card_children = Vec::new();
+                eval_view_items_into(rt, items, env, &mut card_children)?;
+                out.push(RenderedViewItem::Card {
+                    title: title_str,
+                    items: card_children,
+                });
+            }
+            HirViewItem::Badge(e) => {
+                out.push(RenderedViewItem::Badge(
+                    rt.eval_expr(e, env)?.format_output(),
+                ));
+            }
+            HirViewItem::Divider => {
+                out.push(RenderedViewItem::Divider);
+            }
+            HirViewItem::Progress { label, percent } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::I64(pct) = rt.eval_expr(percent, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        percent.span,
+                        "progress(...) requiere porcentaje i64",
+                    ));
+                };
+                out.push(RenderedViewItem::Progress {
+                    label: lbl,
+                    percent: pct.clamp(0, 100),
+                });
+            }
         }
     }
     Ok(())
@@ -1097,6 +1128,16 @@ pub enum RenderedViewItem {
         input_id: String,
     },
     Row(Vec<RenderedViewItem>),
+    Card {
+        title: String,
+        items: Vec<RenderedViewItem>,
+    },
+    Badge(String),
+    Divider,
+    Progress {
+        label: String,
+        percent: i64,
+    },
 }
 
 /// Live reactive runtime executing a `.nex` `app` block's `state`, `on` handlers, and pure `view`.

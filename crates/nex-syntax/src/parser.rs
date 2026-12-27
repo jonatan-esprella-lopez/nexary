@@ -557,8 +557,9 @@ impl Parser {
                 span: kw.span.merge(close.span),
             });
         }
-        let (elem, elem_span) =
-            self.expect_ident("elemento de vista (heading/text/button/input/row/if/for)")?;
+        let (elem, elem_span) = self.expect_ident(
+            "elemento de vista (heading/text/button/input/row/card/badge/divider/progress/if/for)",
+        )?;
         if elem == "row" {
             self.expect(TokenKind::LBrace, "'{'")?;
             let mut items = Vec::new();
@@ -571,6 +572,21 @@ impl Parser {
                 span: elem_span.merge(close.span),
             });
         }
+        if elem == "card" {
+            self.expect(TokenKind::LParen, "'('")?;
+            let title = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                items.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::Card { title, items },
+                span: elem_span.merge(close.span),
+            });
+        }
         self.expect(TokenKind::LParen, "'('")?;
         let kind = match elem.as_str() {
             "heading" => {
@@ -580,6 +596,17 @@ impl Parser {
             "text" => {
                 let e = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::Text(e)
+            }
+            "badge" => {
+                let e = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Badge(e)
+            }
+            "divider" => ViewItemKind::Divider,
+            "progress" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let percent = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Progress { label, percent }
             }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;

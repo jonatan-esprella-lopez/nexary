@@ -828,7 +828,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
     out.push_str("    fn on_text_input(&mut self, input_id: &str, text: &str) {\n");
     out.push_str("        let entry = self.inputs.entry(input_id.to_string()).or_default();\n");
     out.push_str("        if text == \"\\x08\" {\n");
-    out.push_str("            entry.pop();\n");
+    out.push_str("            let _ = nex_ui_ir::text::pop_last_grapheme(entry);\n");
     out.push_str("        } else {\n");
     out.push_str("            entry.push_str(text);\n");
     out.push_str("        }\n");
@@ -996,6 +996,37 @@ fn emit_app_view_items(
                 out.push_str(&format!(
                     "{pad}__nex_key_seq += 1;\n\
                      {pad}{target_vec}.push(UiNode::row(format!(\"row_{idx}_{{__nex_key_seq}}\"), {row_vec}));\n"
+                ));
+            }
+            HirViewItem::Card { title, items } => {
+                let card_vec = format!("card_children_{idx}");
+                let ttl = emit_display_string(title, ctx);
+                out.push_str(&format!("{pad}let mut {card_vec} = Vec::new();\n"));
+                emit_app_view_items(items, &card_vec, indent, counter, ctx, out);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::card(format!(\"card_{idx}_{{__nex_key_seq}}\"), {ttl}, {card_vec}));\n"
+                ));
+            }
+            HirViewItem::Badge(e) => {
+                let rendered = emit_display_string(e, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::badge(format!(\"badge_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
+                ));
+            }
+            HirViewItem::Divider => {
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::divider(format!(\"div_{idx}_{{__nex_key_seq}}\")));\n"
+                ));
+            }
+            HirViewItem::Progress { label, percent } => {
+                let lbl = emit_display_string(label, ctx);
+                let pct = emit_expr(percent, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::progress(format!(\"prog_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
                 ));
             }
         }

@@ -81,6 +81,21 @@ pub mod persistent_counter {
     include!(concat!(env!("OUT_DIR"), "/persistent_counter.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod system_monitor {
+    include!(concat!(env!("OUT_DIR"), "/system_monitor.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -369,5 +384,46 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn aot_system_monitor_card_badge_divider_progress_and_accesskit() {
+        let mut session =
+            HeadlessSession::new(system_monitor::SystemMonitorApp::default(), 640, 480);
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY System Monitor"));
+        assert!(labels.iter().any(|l| l == "ESTADO: SALUDABLE"));
+        assert!(labels.iter().any(|l| l == "Telemetría en Tiempo Real"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "CPU Forge"
+                && n.value.as_deref() == Some("35%")
+        }));
+
+        // Trigger two load spikes (35 -> 60 -> 85%) -> badge flips to alert!
+        session.app.on_action("spike");
+        session.app.on_action("spike");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "ALERTA: CARGA ALTA"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "CPU Forge"
+                && n.value.as_deref() == Some("85%")
+        }));
+
+        // Verify AccessKit maps Group and ProgressIndicator roles natively
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Group)));
+        assert!(
+            a11y.nodes
+                .iter()
+                .any(|(_, n)| n.role()
+                    == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ProgressBar))
+        );
     }
 }

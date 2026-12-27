@@ -109,6 +109,23 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
         UiNodeKind::Text { .. } => 22.0 * scale,
         UiNodeKind::Button { .. } => (38.0 * scale).max(36.0),
         UiNodeKind::TextInput { .. } => (40.0 * scale).max(36.0),
+        UiNodeKind::Badge { .. } => (26.0 * scale).max(24.0),
+        UiNodeKind::Divider => 10.0 * scale,
+        UiNodeKind::ProgressBar { .. } => 38.0 * scale,
+        UiNodeKind::Card { title, children } => {
+            let pad = 12.0 * scale;
+            let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };
+            let sum: f32 = children
+                .iter()
+                .map(|c| estimate_node_height(c, avail_h, font_scale))
+                .sum();
+            let gaps = if children.len() > 1 {
+                8.0 * ((children.len() - 1) as f32)
+            } else {
+                0.0
+            };
+            sum + gaps + 2.0 * pad + header_h
+        }
         UiNodeKind::VirtualList {
             viewport_height,
             row_height,

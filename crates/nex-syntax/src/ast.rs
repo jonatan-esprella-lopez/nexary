@@ -152,6 +152,16 @@ pub enum ViewItemKind {
         items: Vec<ViewItem>,
     },
     Row(Vec<ViewItem>),
+    Card {
+        title: Expr,
+        items: Vec<ViewItem>,
+    },
+    Badge(Expr),
+    Divider,
+    Progress {
+        label: Expr,
+        percent: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

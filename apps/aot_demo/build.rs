@@ -81,5 +81,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("../persistent_counter_manifest.json"),
         "persistent_counter.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../system_monitor.nex",
+        None,
+        "system_monitor.rs",
+    )?;
     Ok(())
 }

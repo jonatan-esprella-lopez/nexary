@@ -276,6 +276,35 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        ViewItemKind::Card { title, items } => {
+            out.push_str(&pad);
+            out.push_str("card(");
+            format_expr(title, out);
+            out.push_str(") {\n");
+            for sub in items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        ViewItemKind::Badge(e) => {
+            out.push_str(&pad);
+            out.push_str("badge(");
+            format_expr(e, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Divider => {
+            out.push_str(&pad);
+            out.push_str("divider();\n");
+        }
+        ViewItemKind::Progress { label, percent } => {
+            out.push_str(&pad);
+            out.push_str("progress(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(percent, out);
+            out.push_str(");\n");
+        }
     }
 }
 

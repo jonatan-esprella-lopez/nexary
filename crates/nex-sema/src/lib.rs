@@ -232,6 +232,16 @@ pub enum HirViewItem {
         items: Vec<HirViewItem>,
     },
     Row(Vec<HirViewItem>),
+    Card {
+        title: HirExpr,
+        items: Vec<HirViewItem>,
+    },
+    Badge(HirExpr),
+    Divider,
+    Progress {
+        label: HirExpr,
+        percent: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1937,6 +1947,47 @@ impl<'a> SemaCtx<'a> {
                     }
                 }
                 ViewItemKind::Row(items) => HirViewItem::Row(self.analyze_view_items(items)?),
+                ViewItemKind::Card { title, items } => {
+                    let ht = self.analyze_pure_view_printable(title)?;
+                    let hi = self.analyze_view_items(items)?;
+                    HirViewItem::Card {
+                        title: ht,
+                        items: hi,
+                    }
+                }
+                ViewItemKind::Badge(e) => {
+                    let he = self.analyze_pure_view_printable(e)?;
+                    HirViewItem::Badge(he)
+                }
+                ViewItemKind::Divider => HirViewItem::Divider,
+                ViewItemKind::Progress { label, percent } => {
+                    let hl = self.analyze_pure_view_printable(label)?;
+                    let hp = self.analyze_expr(percent)?;
+                    if let Some(impure) = self.find_impure_effect(&hp) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            percent.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hp.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            percent.span,
+                            format!(
+                                "el porcentaje de progress(...) requiere i64 (recibido '{}')",
+                                hp.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Progress {
+                        label: hl,
+                        percent: hp,
+                    }
+                }
             };
             out.push(hir_item);
         }

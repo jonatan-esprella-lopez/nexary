@@ -57,6 +57,8 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Text => Role::Label,
         SemanticRole::Button => Role::Button,
         SemanticRole::TextInput => Role::TextInput,
+        SemanticRole::ProgressBar => Role::ProgressIndicator,
+        SemanticRole::Group => Role::Group,
         SemanticRole::List => Role::List,
         SemanticRole::ListItem => Role::ListItem,
     }

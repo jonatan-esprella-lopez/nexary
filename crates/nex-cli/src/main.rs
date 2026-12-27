@@ -1951,6 +1951,17 @@ fn rendered_to_ui_node(
                 .collect();
             UiNode::row(key, children)
         }
+        RenderedViewItem::Card { title, items } => {
+            let children = items
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs))
+                .collect();
+            UiNode::card(key, title, children)
+        }
+        RenderedViewItem::Badge(label) => UiNode::badge(key, label),
+        RenderedViewItem::Divider => UiNode::divider(key),
+        RenderedViewItem::Progress { label, percent } => UiNode::progress(key, label, percent),
     }
 }
 
@@ -2330,7 +2341,7 @@ impl CanvasApp for NexPreviewApp {
     fn on_text_input(&mut self, input_id: &str, text: &str) {
         let entry = self.inputs.entry(input_id.to_string()).or_default();
         if text == "\x08" {
-            entry.pop();
+            let _ = nex_ui_ir::text::pop_last_grapheme(entry);
         } else {
             entry.push_str(text);
         }

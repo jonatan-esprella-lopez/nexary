@@ -1,0 +1,53 @@
+// NEXARY Reactive System Monitor showcasing advanced Canvas UI widgets:
+// card(...), badge(...), divider(), progress(...), row { ... }, if/else
+
+fn clamp_pct(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+app SystemMonitor {
+    state cpu: i64 = 35;
+    state mem: i64 = 50;
+
+    on "spike" {
+        cpu = clamp_pct(cpu + 25);
+        mem = clamp_pct(mem + 15);
+    }
+
+    on "cool" {
+        cpu = clamp_pct(cpu - 20);
+        mem = clamp_pct(mem - 10);
+    }
+
+    on "reset" {
+        cpu = 35;
+        mem = 50;
+    }
+
+    view {
+        heading("NEXARY System Monitor");
+        if cpu >= 80 {
+            badge("ALERTA: CARGA ALTA");
+        } else {
+            badge("ESTADO: SALUDABLE");
+        }
+        divider();
+        card("Telemetría en Tiempo Real") {
+            progress("CPU Forge", cpu);
+            progress("Memoria Perceus", mem);
+        }
+        row {
+            button("+Carga", "spike");
+            button("-Enfriar", "cool");
+            button("Reset", "reset");
+        }
+    }
+}

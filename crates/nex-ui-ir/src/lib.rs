@@ -8,6 +8,7 @@
 //! - `SemanticsTree` accesible (roles, nombres, foco teclado, acciones).
 
 pub mod layout;
+pub mod text;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -180,6 +181,42 @@ impl UiNode {
             },
         }
     }
+
+    pub fn card(key: impl Into<String>, title: impl Into<String>, children: Vec<UiNode>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Card {
+                title: title.into(),
+                children,
+            },
+        }
+    }
+
+    pub fn badge(key: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Badge {
+                label: label.into(),
+            },
+        }
+    }
+
+    pub fn divider(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Divider,
+        }
+    }
+
+    pub fn progress(key: impl Into<String>, label: impl Into<String>, percent: i64) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::ProgressBar {
+                label: label.into(),
+                percent: percent.clamp(0, 100),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -210,6 +247,18 @@ pub enum UiNodeKind {
         value: String,
         placeholder: String,
         input_id: String,
+    },
+    Card {
+        title: String,
+        children: Vec<UiNode>,
+    },
+    Badge {
+        label: String,
+    },
+    Divider,
+    ProgressBar {
+        label: String,
+        percent: i64,
     },
     /// Virtualized list: only rows inside `[visible_start..visible_end)` are materialized!
     VirtualList {
@@ -263,6 +312,8 @@ pub enum SemanticRole {
     Text,
     Button,
     TextInput,
+    ProgressBar,
+    Group,
     List,
     ListItem,
 }
@@ -638,6 +689,185 @@ fn layout_node(
                 value: Some(value.clone()),
                 focusable: true,
                 focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Card { title, children } => {
+            let pad = 12.0 * scale;
+            let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };
+            let child_heights: Vec<f32> = children
+                .iter()
+                .map(|c| layout::estimate_node_height(c, avail.h, theme.font_scale))
+                .collect();
+            let est_h = layout::estimate_node_height(node, avail.h, theme.font_scale);
+            let card_rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: est_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: card_rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: card_rect,
+                color: theme.border,
+                thickness: 1.5,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Group,
+                name: title.clone(),
+                value: None,
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: card_rect,
+                action_id: None,
+            });
+            if !title.is_empty() {
+                dl.commands.push(DrawCmd::DrawText {
+                    x: card_rect.x + pad,
+                    y: card_rect.y + pad * 0.75,
+                    text: title.clone(),
+                    color: theme.primary,
+                    scale: 1.2 * scale,
+                });
+            }
+            let inner_avail = Rect {
+                x: card_rect.x + pad,
+                y: card_rect.y + pad + header_h,
+                w: (card_rect.w - 2.0 * pad).max(1.0),
+                h: (est_h - 2.0 * pad - header_h).max(1.0),
+            };
+            let rects = layout::solve_flex_children(
+                false,
+                inner_avail,
+                8.0,
+                0.0,
+                theme.direction,
+                &child_heights,
+            );
+            let mut max_bottom = inner_avail.y;
+            for (child, child_rect) in children.iter().zip(rects) {
+                let ch = layout_node(child, child_rect, theme, focused_key, dl);
+                max_bottom = max_bottom.max(child_rect.y + ch);
+            }
+            (max_bottom + pad - avail.y).max(est_h)
+        }
+        UiNodeKind::Badge { label } => {
+            let h = (26.0 * scale).max(24.0);
+            let badge_w =
+                ((text::visual_columns(label) as f32) * 9.0 * scale + 24.0).clamp(64.0, avail.w);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: badge_w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.primary,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let fg = if theme.high_contrast {
+                Color::rgb(0, 0, 0)
+            } else {
+                theme.text
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: label.clone(),
+                color: fg,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Text,
+                name: label.clone(),
+                value: Some("badge".to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Divider => {
+            let h = 10.0 * scale;
+            let bar = Rect {
+                x: avail.x,
+                y: avail.y + (h * 0.5) - 1.0,
+                w: avail.w,
+                h: 2.0,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: bar,
+                color: theme.border,
+            });
+            h
+        }
+        UiNodeKind::ProgressBar { label, percent } => {
+            let pct = (*percent).clamp(0, 100);
+            let h = 38.0 * scale;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let title_text = format!("{label} ({pct}%)");
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x,
+                y: rect.y + 2.0,
+                text: title_text,
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            let track = Rect {
+                x: rect.x,
+                y: rect.y + 20.0 * scale,
+                w: rect.w,
+                h: (12.0 * scale).max(10.0),
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let fill_w = track.w * (pct as f32 / 100.0);
+            if fill_w > 0.5 {
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: track.x,
+                        y: track.y,
+                        w: fill_w,
+                        h: track.h,
+                    },
+                    color: theme.primary,
+                });
+            }
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::ProgressBar,
+                name: label.clone(),
+                value: Some(format!("{pct}%")),
+                focusable: false,
+                focused: false,
                 enabled: true,
                 bounds: rect,
                 action_id: None,
