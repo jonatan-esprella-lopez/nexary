@@ -139,10 +139,23 @@ impl Parser {
             TokenKind::Ident(ref s) if s == "_" => Ok((Pattern::Wildcard, tok.span)),
             TokenKind::Ident(enum_name) if self.peek().kind == TokenKind::ColonColon => {
                 self.bump();
-                let (variant, vspan) = self.expect_ident("variante de enum en patrón")?;
+                let (variant, mut end_span) = self.expect_ident("variante de enum en patrón")?;
+                let bind = if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let (bname, _) = self.expect_ident("variable de enlace en variante de enum")?;
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    end_span = close.span;
+                    Some(bname)
+                } else {
+                    None
+                };
                 Ok((
-                    Pattern::EnumVariant { enum_name, variant },
-                    tok.span.merge(vspan),
+                    Pattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        bind,
+                    },
+                    tok.span.merge(end_span),
                 ))
             }
             _ => Err(Diagnostic::error(
@@ -169,7 +182,7 @@ impl Parser {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
                 TokenKind::Struct => structs.push(self.parse_struct(0)?),
-                TokenKind::Enum => enums.push(self.parse_enum()?),
+                TokenKind::Enum => enums.push(self.parse_enum(0)?),
                 TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
                 TokenKind::App => apps.push(self.parse_app(0)?),
@@ -191,14 +204,26 @@ impl Parser {
         })
     }
 
-    fn parse_enum(&mut self) -> Result<EnumDecl, Diagnostic> {
+    fn parse_enum(&mut self, depth: usize) -> Result<EnumDecl, Diagnostic> {
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de enum")?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut variants = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            let (vname, _) = self.expect_ident("nombre de variante")?;
-            variants.push(vname);
+            let (vname, vspan) = self.expect_ident("nombre de variante")?;
+            let (payload, end_span) = if self.peek().kind == TokenKind::LParen {
+                self.bump();
+                let ty = self.parse_type_ref(depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                (Some(ty), close.span)
+            } else {
+                (None, vspan)
+            };
+            variants.push(EnumVariantDecl {
+                name: vname,
+                payload,
+                span: vspan.merge(end_span),
+            });
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
             } else {
@@ -1017,13 +1042,24 @@ impl Parser {
                     }
                 } else if self.peek().kind == TokenKind::ColonColon {
                     self.bump();
-                    let (variant, vspan) = self.expect_ident("nombre de variante de enum")?;
+                    let (variant, mut end_span) =
+                        self.expect_ident("nombre de variante de enum")?;
+                    let payload = if self.peek().kind == TokenKind::LParen {
+                        self.bump();
+                        let val = self.parse_expr(0, depth + 1)?;
+                        let close = self.expect(TokenKind::RParen, "')'")?;
+                        end_span = close.span;
+                        Some(Box::new(val))
+                    } else {
+                        None
+                    };
                     Expr {
                         kind: ExprKind::EnumVariant {
                             enum_name: name,
                             variant,
+                            payload,
                         },
-                        span: tok.span.merge(vspan),
+                        span: tok.span.merge(end_span),
                     }
                 } else {
                     Expr {

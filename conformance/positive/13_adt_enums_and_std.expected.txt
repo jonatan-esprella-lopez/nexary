@@ -1,0 +1,8 @@
+Event::Delta(-7)
+delta:7
+NEXARY FORGE
+reset
+-5
+3.25
+true
+true

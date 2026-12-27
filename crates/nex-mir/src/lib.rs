@@ -6,7 +6,7 @@
 pub mod opt;
 
 use nex_sema::{
-    EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
+    BuiltinOp, EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
     HirStmtKind, HirViewItem, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
@@ -80,6 +80,7 @@ pub enum Value {
     Enum {
         id: EnumId,
         variant_idx: u32,
+        payload: Option<Box<Value>>,
         display: String,
     },
     Unit,
@@ -106,7 +107,12 @@ impl Value {
                     .collect();
                 format!("{{ {} }}", parts.join(", "))
             }
-            Value::Enum { display, .. } => display.clone(),
+            Value::Enum {
+                payload, display, ..
+            } => match payload {
+                Some(inner) => format!("{display}({})", inner.format_output()),
+                None => display.clone(),
+            },
             Value::Unit => "()".to_string(),
         }
     }
@@ -398,9 +404,24 @@ impl<'a> MoveState<'a> {
                                 ty: TypeId::String,
                             });
                         }
+                        HirPattern::EnumVariant {
+                            enum_id,
+                            variant_idx,
+                            bind: Some(sid),
+                        } => {
+                            let pty = self.hir.enums[enum_id.0 as usize].variants
+                                [variant_idx as usize]
+                                .payload
+                                .unwrap_or(TypeId::Unit);
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: pty,
+                            });
+                        }
                         HirPattern::None
                         | HirPattern::Bool(_)
-                        | HirPattern::EnumVariant { .. }
+                        | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
                     self.check_stmts(&arm.body)?;
@@ -430,8 +451,26 @@ impl<'a> MoveState<'a> {
             | HirExprKind::FloatLit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
-            | HirExprKind::EnumVariant { .. }
             | HirExprKind::NoneLit => Ok(()),
+            HirExprKind::EnumVariant { payload, .. } => {
+                if let Some(p) = payload {
+                    self.check_expr(p, UseMode::MoveOrCopy)?;
+                }
+                Ok(())
+            }
+            HirExprKind::Builtin { op, args } => {
+                let arg_mode = match op {
+                    BuiltinOp::Contains
+                    | BuiltinOp::Trim
+                    | BuiltinOp::ToUpper
+                    | BuiltinOp::ToLower => UseMode::BorrowRead,
+                    _ => UseMode::MoveOrCopy,
+                };
+                for a in args {
+                    self.check_expr(a, arg_mode)?;
+                }
+                Ok(())
+            }
             HirExprKind::Some(inner) | HirExprKind::Ok(inner) | HirExprKind::Err(inner) => {
                 self.check_expr(inner, UseMode::MoveOrCopy)
             }
@@ -488,7 +527,11 @@ impl<'a> MoveState<'a> {
                     )
                     .with_help("los valores String tienen semántica de movimiento afín"));
                 }
-                if !info.ty.is_copy() && mode == UseMode::MoveOrCopy {
+                let is_copy = match info.ty {
+                    TypeId::Enum(eid) => self.hir.enums[eid.0 as usize].is_unit_only(),
+                    other => other.is_copy(),
+                };
+                if !is_copy && mode == UseMode::MoveOrCopy {
                     self.moved.insert(*sid);
                     self.push_op(MirOp::Move { symbol: *sid });
                 } else {
@@ -999,13 +1042,24 @@ impl<'a> Runtime<'a> {
                                 Value::Enum {
                                     id: vid,
                                     variant_idx: vv,
+                                    payload,
                                     ..
                                 },
                                 HirPattern::EnumVariant {
                                     enum_id: pid,
                                     variant_idx: pv,
+                                    bind,
                                 },
-                            ) => vid == pid && vv == pv,
+                            ) => {
+                                if vid == pid && vv == pv {
+                                    if let (Some(sid), Some(pv_val)) = (bind, payload) {
+                                        env.insert(*sid, (**pv_val).clone());
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
                             (_, HirPattern::Wildcard) => true,
                             _ => false,
                         };
@@ -1224,15 +1278,89 @@ impl<'a> Runtime<'a> {
             HirExprKind::EnumVariant {
                 enum_id,
                 variant_idx,
+                payload,
             } => {
                 let en = &self.hir.enums[enum_id.0 as usize];
-                let vname = &en.variants[*variant_idx as usize];
+                let vname = &en.variants[*variant_idx as usize].name;
+                let pv = match payload {
+                    Some(pe) => Some(Box::new(self.eval_expr(pe, env)?)),
+                    None => None,
+                };
                 Ok(Value::Enum {
                     id: *enum_id,
                     variant_idx: *variant_idx,
+                    payload: pv,
                     display: format!("{}::{vname}", en.name),
                 })
             }
+            HirExprKind::Builtin { op, args } => match op {
+                BuiltinOp::Abs => match self.eval_expr(&args[0], env)? {
+                    Value::I64(n) => n.checked_abs().map(Value::I64).ok_or_else(|| {
+                        Diagnostic::error("NX300", expr.span, "overflow i64 en abs")
+                    }),
+                    Value::F64(b) => Ok(Value::F64(f64::from_bits(b).abs().to_bits())),
+                    _ => Err(Diagnostic::error("NX300", expr.span, "abs inválido")),
+                },
+                BuiltinOp::Min => {
+                    let a = self.eval_expr(&args[0], env)?;
+                    let b = self.eval_expr(&args[1], env)?;
+                    match (a, b) {
+                        (Value::I64(x), Value::I64(y)) => Ok(Value::I64(x.min(y))),
+                        (Value::F64(x), Value::F64(y)) => Ok(Value::F64(
+                            f64::from_bits(x).min(f64::from_bits(y)).to_bits(),
+                        )),
+                        _ => Err(Diagnostic::error("NX300", expr.span, "min inválido")),
+                    }
+                }
+                BuiltinOp::Max => {
+                    let a = self.eval_expr(&args[0], env)?;
+                    let b = self.eval_expr(&args[1], env)?;
+                    match (a, b) {
+                        (Value::I64(x), Value::I64(y)) => Ok(Value::I64(x.max(y))),
+                        (Value::F64(x), Value::F64(y)) => Ok(Value::F64(
+                            f64::from_bits(x).max(f64::from_bits(y)).to_bits(),
+                        )),
+                        _ => Err(Diagnostic::error("NX300", expr.span, "max inválido")),
+                    }
+                }
+                BuiltinOp::Contains => {
+                    let target = self.eval_expr(&args[0], env)?;
+                    let Value::String(needle) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error("NX300", expr.span, "needle no String"));
+                    };
+                    match target {
+                        Value::String(s) => Ok(Value::Bool(s.contains(&needle))),
+                        Value::MapStringI64(m) => Ok(Value::Bool(m.contains_key(&needle))),
+                        _ => Err(Diagnostic::error("NX300", expr.span, "contains inválido")),
+                    }
+                }
+                BuiltinOp::Trim => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error("NX300", expr.span, "trim espera String"));
+                    };
+                    Ok(Value::String(s.trim().to_string()))
+                }
+                BuiltinOp::ToUpper => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "to_upper espera String",
+                        ));
+                    };
+                    Ok(Value::String(s.to_uppercase()))
+                }
+                BuiltinOp::ToLower => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "to_lower espera String",
+                        ));
+                    };
+                    Ok(Value::String(s.to_lowercase()))
+                }
+            },
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),

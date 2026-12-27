@@ -37,9 +37,16 @@ pub struct StructFieldDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumVariantDecl {
+    pub name: String,
+    pub payload: Option<TypeRef>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnumDecl {
     pub name: String,
-    pub variants: Vec<String>,
+    pub variants: Vec<EnumVariantDecl>,
     pub span: Span,
 }
 
@@ -205,7 +212,11 @@ pub enum Pattern {
     Ok(String),
     Err(String),
     Bool(bool),
-    EnumVariant { enum_name: String, variant: String },
+    EnumVariant {
+        enum_name: String,
+        variant: String,
+        bind: Option<String>,
+    },
     Wildcard,
 }
 
@@ -264,6 +275,7 @@ pub enum ExprKind {
     EnumVariant {
         enum_name: String,
         variant: String,
+        payload: Option<Box<Expr>>,
     },
 }
 

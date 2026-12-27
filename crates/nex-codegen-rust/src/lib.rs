@@ -6,8 +6,8 @@
 
 use nex_mir::MirProgram;
 use nex_sema::{
-    Effect, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, HirStruct,
-    HirViewItem, SymbolId, TypeId,
+    BuiltinOp, Effect, HirApp, HirEnum, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt,
+    HirStmtKind, HirStruct, HirViewItem, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use std::collections::HashSet;
@@ -27,27 +27,50 @@ impl EmitCtx {
     }
 }
 
-fn struct_derives(st: &HirStruct, all_structs: &[HirStruct]) -> &'static str {
-    fn has_f64(ty: TypeId, all: &[HirStruct], depth: usize) -> bool {
-        if depth > 16 {
-            return true;
-        }
-        match ty {
-            TypeId::F64 => true,
-            TypeId::Struct(sid) => all
-                .get(sid.0 as usize)
-                .is_some_and(|s| s.fields.iter().any(|(_, ft)| has_f64(*ft, all, depth + 1))),
-            _ => false,
-        }
+fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usize) -> bool {
+    if depth > 16 {
+        return true;
     }
+    match ty {
+        TypeId::F64 => true,
+        TypeId::Struct(sid) => structs.get(sid.0 as usize).is_some_and(|s| {
+            s.fields
+                .iter()
+                .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
+        }),
+        TypeId::Enum(eid) => enums.get(eid.0 as usize).is_some_and(|e| {
+            e.variants
+                .iter()
+                .filter_map(|v| v.payload)
+                .any(|pt| type_has_f64(pt, structs, enums, depth + 1))
+        }),
+        _ => false,
+    }
+}
+
+fn struct_derives(st: &HirStruct, structs: &[HirStruct], enums: &[HirEnum]) -> &'static str {
     if st
         .fields
         .iter()
-        .any(|(_, fty)| has_f64(*fty, all_structs, 0))
+        .any(|(_, fty)| type_has_f64(*fty, structs, enums, 0))
     {
         "#[derive(Debug, Clone, PartialEq)]"
     } else {
         "#[derive(Debug, Clone, PartialEq, Eq)]"
+    }
+}
+
+fn enum_derives(en: &HirEnum, structs: &[HirStruct], enums: &[HirEnum]) -> &'static str {
+    let is_unit = en.is_unit_only();
+    let has_f64 = en
+        .variants
+        .iter()
+        .filter_map(|v| v.payload)
+        .any(|pt| type_has_f64(pt, structs, enums, 0));
+    match (is_unit, has_f64) {
+        (true, _) => "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
+        (false, true) => "#[derive(Debug, Clone, PartialEq)]",
+        (false, false) => "#[derive(Debug, Clone, PartialEq, Eq)]",
     }
 }
 
@@ -62,22 +85,45 @@ fn emit_structs_and_fns(mir: &MirProgram, out: &mut String) {
     let empty_ctx = EmitCtx::default();
     for en in &mir.hir.enums {
         out.push_str(&format!(
-            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\nenum NexEnum{} {{\n",
+            "{}\nenum NexEnum{} {{\n",
+            enum_derives(en, &mir.hir.structs, &mir.hir.enums),
             en.id.0
         ));
-        for (vidx, _) in en.variants.iter().enumerate() {
-            out.push_str(&format!("    V{vidx},\n"));
+        for (vidx, v) in en.variants.iter().enumerate() {
+            match v.payload {
+                Some(pty) => out.push_str(&format!("    V{vidx}({}),\n", pty.rust_name())),
+                None => out.push_str(&format!("    V{vidx},\n")),
+            }
         }
         out.push_str("}\n");
         out.push_str(&format!(
             "impl std::fmt::Display for NexEnum{} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        match self {{\n",
             en.id.0
         ));
-        for (vidx, vname) in en.variants.iter().enumerate() {
-            out.push_str(&format!(
-                "            Self::V{vidx} => write!(f, \"{}::{vname}\"),\n",
-                en.name
-            ));
+        for (vidx, v) in en.variants.iter().enumerate() {
+            match v.payload {
+                Some(pty) => {
+                    let fmt_spec = match pty {
+                        TypeId::OptionI64
+                        | TypeId::ResultI64
+                        | TypeId::ListI64
+                        | TypeId::ListString
+                        | TypeId::MapStringI64
+                        | TypeId::Struct(_) => "{val:?}",
+                        _ => "{val}",
+                    };
+                    out.push_str(&format!(
+                        "            Self::V{vidx}(val) => write!(f, \"{}::{}({fmt_spec})\"),\n",
+                        en.name, v.name
+                    ));
+                }
+                None => {
+                    out.push_str(&format!(
+                        "            Self::V{vidx} => write!(f, \"{}::{}\"),\n",
+                        en.name, v.name
+                    ));
+                }
+            }
         }
         out.push_str("        }\n    }\n}\n\n");
     }
@@ -85,7 +131,7 @@ fn emit_structs_and_fns(mir: &MirProgram, out: &mut String) {
     for st in &mir.hir.structs {
         out.push_str(&format!(
             "{}\nstruct NexStruct{} {{\n",
-            struct_derives(st, &mir.hir.structs),
+            struct_derives(st, &mir.hir.structs, &mir.hir.enums),
             st.id.0
         ));
         for (fname, fty) in &st.fields {
@@ -391,20 +437,12 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             ));
         }
         HirStmtKind::AssertEq { left, right } => {
-            let borrow = !left.ty.is_copy();
-            let l = emit_expr(left, borrow, ctx);
-            let r = emit_expr(right, borrow, ctx);
-            if left.ty == TypeId::String {
-                out.push_str(&format!(
-                    "{pad}assert_eq!(({l}).as_str(), ({r}).as_str()); // @nex {}:{}\n",
-                    stmt.span.line, stmt.span.col
-                ));
-            } else {
-                out.push_str(&format!(
-                    "{pad}assert_eq!({l}, {r}); // @nex {}:{}\n",
-                    stmt.span.line, stmt.span.col
-                ));
-            }
+            let l = emit_ref(left, ctx);
+            let r = emit_ref(right, ctx);
+            out.push_str(&format!(
+                "{pad}assert_eq!({l}, {r}); // @nex {}:{}\n",
+                stmt.span.line, stmt.span.col
+            ));
         }
         HirStmtKind::If {
             cond,
@@ -469,7 +507,11 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                     HirPattern::EnumVariant {
                         enum_id,
                         variant_idx,
-                    } => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+                        bind,
+                    } => match bind {
+                        Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
+                        None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+                    },
                     HirPattern::Wildcard => "_".to_string(),
                 };
                 out.push_str(&format!("{arm_pad}{pat} => {{\n"));
@@ -500,6 +542,14 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
     }
 }
 
+fn emit_ref(expr: &HirExpr, ctx: &EmitCtx) -> String {
+    if let HirExprKind::Var(sid) = expr.kind {
+        format!("(&{})", ctx.var_expr(sid))
+    } else {
+        format!("(&({}))", emit_expr(expr, false, ctx))
+    }
+}
+
 fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
     match &expr.kind {
         HirExprKind::IntLit(v) => {
@@ -522,10 +572,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ListString
                         | TypeId::MapStringI64
                         | TypeId::Struct(_)
+                        | TypeId::Enum(_)
                 )
             {
                 format!("(&{name})")
-            } else if ctx.state_symbols.contains(sid) && !expr.ty.is_copy() {
+            } else if ctx.state_symbols.contains(sid)
+                && (!expr.ty.is_copy() || matches!(expr.ty, TypeId::Enum(_)))
+            {
                 format!("({name}).clone()")
             } else {
                 name
@@ -545,8 +598,16 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Binary { op, left, right } => {
-            let borrow_str = matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Add)
-                && left.ty == TypeId::String;
+            if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                let l = emit_ref(left, ctx);
+                let r = emit_ref(right, ctx);
+                return if *op == BinaryOp::Eq {
+                    format!("({l} == {r})")
+                } else {
+                    format!("({l} != {r})")
+                };
+            }
+            let borrow_str = *op == BinaryOp::Add && left.ty == TypeId::String;
             let l = emit_expr(left, borrow_str, ctx);
             let r = emit_expr(right, borrow_str, ctx);
             let is_f64 = left.ty == TypeId::F64;
@@ -582,20 +643,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     }
                 }
                 BinaryOp::Rem => format!("({l}).checked_rem({r}).expect(\"i64 arithmetic error\")"),
-                BinaryOp::Eq => {
-                    if left.ty == TypeId::String {
-                        format!("(({l}).as_str() == ({r}).as_str())")
-                    } else {
-                        format!("({l} == {r})")
-                    }
-                }
-                BinaryOp::Ne => {
-                    if left.ty == TypeId::String {
-                        format!("(({l}).as_str() != ({r}).as_str())")
-                    } else {
-                        format!("({l} != {r})")
-                    }
-                }
+                BinaryOp::Eq | BinaryOp::Ne => unreachable!(),
                 BinaryOp::Lt => format!("({l} < {r})"),
                 BinaryOp::Le => format!("({l} <= {r})"),
                 BinaryOp::Gt => format!("({l} > {r})"),
@@ -608,6 +656,47 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let rendered: Vec<String> = args.iter().map(|a| emit_expr(a, false, ctx)).collect();
             format!("nex_fn_{}({})", callee.0, rendered.join(", "))
         }
+        HirExprKind::Builtin { op, args } => match op {
+            BuiltinOp::Abs => {
+                let a = emit_expr(&args[0], false, ctx);
+                if args[0].ty == TypeId::F64 {
+                    format!("({a}).abs()")
+                } else {
+                    format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
+                }
+            }
+            BuiltinOp::Min => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("({a}).min({b})")
+            }
+            BuiltinOp::Max => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("({a}).max({b})")
+            }
+            BuiltinOp::Contains => {
+                let t = emit_expr(&args[0], true, ctx);
+                let n = emit_expr(&args[1], true, ctx);
+                if args[0].ty == TypeId::MapStringI64 {
+                    format!("({t}).contains_key(({n}).as_str())")
+                } else {
+                    format!("({t}).contains(({n}).as_str())")
+                }
+            }
+            BuiltinOp::Trim => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).trim().to_string()")
+            }
+            BuiltinOp::ToUpper => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).to_uppercase()")
+            }
+            BuiltinOp::ToLower => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).to_lowercase()")
+            }
+        },
         HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false, ctx)),
         HirExprKind::NoneLit => "None::<i64>".to_string(),
         HirExprKind::Ok(inner) => format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx)),
@@ -688,7 +777,15 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::EnumVariant {
             enum_id,
             variant_idx,
-        } => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+            payload,
+        } => match payload {
+            Some(p) => format!(
+                "NexEnum{}::V{variant_idx}({})",
+                enum_id.0,
+                emit_expr(p, false, ctx)
+            ),
+            None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+        },
     }
 }
 

@@ -151,10 +151,15 @@ impl OptCtx {
                 self.opt_expr(left);
                 self.opt_expr(right);
             }
-            HirExprKind::Call { args, .. } => {
+            HirExprKind::Call { args, .. } | HirExprKind::Builtin { args, .. } => {
                 for a in args {
                     self.opt_expr(a);
                 }
+            }
+            HirExprKind::EnumVariant {
+                payload: Some(p), ..
+            } => {
+                self.opt_expr(p);
             }
             HirExprKind::Some(inner)
             | HirExprKind::Ok(inner)

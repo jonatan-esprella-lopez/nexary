@@ -35,7 +35,13 @@ pub fn format_program(prog: &Program) -> String {
     for en in &prog.enums {
         out.push_str(&format!("enum {} {{\n", en.name));
         for v in &en.variants {
-            out.push_str(&format!("    {v},\n"));
+            out.push_str(&format!("    {}", v.name));
+            if let Some(ref pty) = v.payload {
+                out.push('(');
+                format_type_ref(pty, &mut out);
+                out.push(')');
+            }
+            out.push_str(",\n");
         }
         out.push_str("}\n\n");
     }
@@ -329,8 +335,15 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
                     Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
                     Pattern::Err(b) => out.push_str(&format!("Err({b})")),
                     Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
-                    Pattern::EnumVariant { enum_name, variant } => {
+                    Pattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        bind,
+                    } => {
                         out.push_str(&format!("{enum_name}::{variant}"));
+                        if let Some(b) = bind {
+                            out.push_str(&format!("({b})"));
+                        }
                     }
                     Pattern::Wildcard => out.push('_'),
                 }
@@ -532,10 +545,19 @@ fn format_expr(expr: &Expr, out: &mut String) {
             out.push('.');
             out.push_str(field);
         }
-        ExprKind::EnumVariant { enum_name, variant } => {
+        ExprKind::EnumVariant {
+            enum_name,
+            variant,
+            payload,
+        } => {
             out.push_str(enum_name);
             out.push_str("::");
             out.push_str(variant);
+            if let Some(p) = payload {
+                out.push('(');
+                format_expr(p, out);
+                out.push(')');
+            }
         }
     }
 }

@@ -1,0 +1,35 @@
+// Payload-bearing Algebraic Data Types (ADTs) + pure std builtins (abs/min/max/contains/trim/to_upper/to_lower)
+enum Event {
+    Reset,
+    Delta(i64),
+    Rename(String),
+}
+
+fn describe(ev: Event) -> String {
+    match ev {
+        Event::Reset => {
+            return "reset";
+        }
+        Event::Delta(n) => {
+            return "delta:" + to_string(abs(n));
+        }
+        Event::Rename(raw) => {
+            return to_upper(trim(raw));
+        }
+    }
+}
+
+let e1 = Event::Delta(-7);
+print(e1);
+assert_eq(e1, Event::Delta(-7));
+print(describe(e1));
+print(describe(Event::Rename("  nexary forge  ")));
+print(describe(Event::Reset));
+
+let low = min(42, -5);
+let high = max(1.5, 3.25);
+let m: Map<String, i64> = map { "sku": 9 };
+print(low);
+print(high);
+print(contains(m, "sku"));
+print(contains(to_lower("NEXARY"), "xar"));

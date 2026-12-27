@@ -226,7 +226,22 @@ impl LspServer {
             ),
             ("assert_eq", 3, "Aserción de igualdad estructural"),
             ("len", 3, "Longitud en i64 de List, Map o String"),
-            ("to_string", 3, "Convierte i64, f64, bool o String a String"),
+            (
+                "to_string",
+                3,
+                "Convierte i64, f64, bool, String o enum a String",
+            ),
+            ("abs", 3, "Valor absoluto checked (i64/f64)"),
+            ("min", 3, "Mínimo entre dos i64 o f64"),
+            ("max", 3, "Máximo entre dos i64 o f64"),
+            (
+                "contains",
+                3,
+                "Comprueba subcadena en String o clave en Map<String, i64>",
+            ),
+            ("trim", 3, "Elimina espacios iniciales y finales de String"),
+            ("to_upper", 3, "Convierte String a mayúsculas UTF-8"),
+            ("to_lower", 3, "Convierte String a minúsculas UTF-8"),
             (
                 "db_put",
                 3,

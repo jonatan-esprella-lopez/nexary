@@ -217,11 +217,23 @@ pub struct SymbolInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirEnumVariant {
+    pub name: String,
+    pub payload: Option<TypeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirEnum {
     pub id: EnumId,
     pub name: String,
-    pub variants: Vec<String>,
+    pub variants: Vec<HirEnumVariant>,
     pub span: Span,
+}
+
+impl HirEnum {
+    pub fn is_unit_only(&self) -> bool {
+        self.variants.iter().all(|v| v.payload.is_none())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,7 +369,11 @@ pub enum HirPattern {
     Ok(SymbolId),
     Err(SymbolId),
     Bool(bool),
-    EnumVariant { enum_id: EnumId, variant_idx: u32 },
+    EnumVariant {
+        enum_id: EnumId,
+        variant_idx: u32,
+        bind: Option<SymbolId>,
+    },
     Wildcard,
 }
 
@@ -366,6 +382,17 @@ pub struct HirExpr {
     pub kind: HirExprKind,
     pub ty: TypeId,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BuiltinOp {
+    Abs,
+    Min,
+    Max,
+    Contains,
+    Trim,
+    ToUpper,
+    ToLower,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,6 +414,10 @@ pub enum HirExprKind {
     },
     Call {
         callee: FnId,
+        args: Vec<HirExpr>,
+    },
+    Builtin {
+        op: BuiltinOp,
         args: Vec<HirExpr>,
     },
     Some(Box<HirExpr>),
@@ -419,6 +450,7 @@ pub enum HirExprKind {
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
+        payload: Option<Box<HirExpr>>,
     },
 }
 
@@ -495,7 +527,7 @@ pub fn analyze_with_policy(
         inferred_effects: EffectSet::default(),
     };
 
-    // 2a. Pre-register enum names and variants
+    // 2a. Pre-register enum names and struct names first so payloads & fields can reference both
     for (idx, en) in program.enums.iter().enumerate() {
         if ctx.enum_names.contains_key(&en.name) {
             return Err(Diagnostic::error(
@@ -511,27 +543,11 @@ pub fn analyze_with_policy(
                 format!("enum '{}' debe declarar al menos una variante", en.name),
             ));
         }
-        let mut seen = BTreeSet::new();
-        for v in &en.variants {
-            if !seen.insert(v.clone()) {
-                return Err(Diagnostic::error(
-                    "NX300",
-                    en.span,
-                    format!("variante duplicada '{v}' en enum '{}'", en.name),
-                ));
-            }
-        }
         let id = EnumId(idx as u32);
         ctx.enum_names.insert(en.name.clone(), id);
-        ctx.enums.push(HirEnum {
-            id,
-            name: en.name.clone(),
-            variants: en.variants.clone(),
-            span: en.span,
-        });
     }
 
-    // 2b. Pre-register struct names and resolve fields
+    // 2b. Pre-register struct names
     for (idx, st) in program.structs.iter().enumerate() {
         if ctx.struct_names.contains_key(&st.name) || ctx.enum_names.contains_key(&st.name) {
             return Err(Diagnostic::error(
@@ -542,6 +558,45 @@ pub fn analyze_with_policy(
         }
         ctx.struct_names
             .insert(st.name.clone(), StructId(idx as u32));
+    }
+
+    // 2c. Resolve enum variant payloads
+    for (idx, en) in program.enums.iter().enumerate() {
+        let mut seen = BTreeSet::new();
+        let mut variants = Vec::with_capacity(en.variants.len());
+        for v in &en.variants {
+            if !seen.insert(v.name.clone()) {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    v.span,
+                    format!("variante duplicada '{}' en enum '{}'", v.name, en.name),
+                ));
+            }
+            let payload = match &v.payload {
+                Some(pty) => {
+                    let resolved = resolve_type_ref(pty, &ctx.struct_names, &ctx.enum_names)?;
+                    if resolved == TypeId::Enum(EnumId(idx as u32)) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            v.span,
+                            format!("enum recursivo directo no permitido en '{}'", en.name),
+                        ));
+                    }
+                    Some(resolved)
+                }
+                None => None,
+            };
+            variants.push(HirEnumVariant {
+                name: v.name.clone(),
+                payload,
+            });
+        }
+        ctx.enums.push(HirEnum {
+            id: EnumId(idx as u32),
+            name: en.name.clone(),
+            variants,
+            span: en.span,
+        });
     }
     for (idx, st) in program.structs.iter().enumerate() {
         let mut fields = Vec::with_capacity(st.fields.len());
@@ -1045,6 +1100,12 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::StructInit { fields, .. } => {
                 fields.iter().find_map(|(_, e)| self.find_impure_effect(e))
             }
+            HirExprKind::EnumVariant { payload, .. } => {
+                payload.as_deref().and_then(|p| self.find_impure_effect(p))
+            }
+            HirExprKind::Builtin { args, .. } => {
+                args.iter().find_map(|a| self.find_impure_effect(a))
+            }
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::HttpStatus(_) => Some(Effect::Net),
             HirExprKind::Call { callee, args } => {
@@ -1464,7 +1525,14 @@ impl<'a> SemaCtx<'a> {
                             seen_false = true;
                             HirPattern::Bool(false)
                         }
-                        (TypeId::Enum(eid), Pattern::EnumVariant { enum_name, variant }) => {
+                        (
+                            TypeId::Enum(eid),
+                            Pattern::EnumVariant {
+                                enum_name,
+                                variant,
+                                bind,
+                            },
+                        ) => {
                             let en_name = self.enums[eid.0 as usize].name.clone();
                             if en_name != *enum_name {
                                 self.pop_scope();
@@ -1476,11 +1544,13 @@ impl<'a> SemaCtx<'a> {
                                     ),
                                 ));
                             }
-                            let vidx_opt = self.enums[eid.0 as usize]
+                            let variant_info = self.enums[eid.0 as usize]
                                 .variants
                                 .iter()
-                                .position(|v| v == variant);
-                            let Some(vidx) = vidx_opt else {
+                                .enumerate()
+                                .find(|(_, v)| v.name == *variant)
+                                .map(|(i, v)| (i as u32, v.payload));
+                            let Some((vidx, expected_payload)) = variant_info else {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
                                     "NX300",
@@ -1488,7 +1558,6 @@ impl<'a> SemaCtx<'a> {
                                     format!("variante desconocida '{variant}' en enum '{en_name}'"),
                                 ));
                             };
-                            let vidx = vidx as u32;
                             if !seen_enum_variants.insert(vidx) {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -1497,9 +1566,36 @@ impl<'a> SemaCtx<'a> {
                                     format!("rama duplicada '{enum_name}::{variant}' en match"),
                                 ));
                             }
+                            let bound_sid = match (expected_payload, bind) {
+                                (Some(pty), Some(bname)) => {
+                                    Some(self.define_symbol(bname.clone(), pty, false, arm.span)?)
+                                }
+                                (None, None) => None,
+                                (Some(_), None) => {
+                                    self.pop_scope();
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        arm.span,
+                                        format!(
+                                            "la variante '{enum_name}::{variant}' espera enlace de datos en match"
+                                        ),
+                                    ));
+                                }
+                                (None, Some(_)) => {
+                                    self.pop_scope();
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        arm.span,
+                                        format!(
+                                            "la variante unitaria '{enum_name}::{variant}' no acepta enlace de datos"
+                                        ),
+                                    ));
+                                }
+                            };
                             HirPattern::EnumVariant {
                                 enum_id: *eid,
                                 variant_idx: vidx,
+                                bind: bound_sid,
                             }
                         }
                         (_, Pattern::Wildcard) => {
@@ -1765,50 +1861,47 @@ impl<'a> SemaCtx<'a> {
                 )
             }
             ExprKind::Call { callee, args } => {
-                let sig = self.fn_sigs.get(callee).cloned().ok_or_else(|| {
-                    Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        format!("función no definida: '{callee}'"),
-                    )
-                })?;
-                if args.len() != sig.params.len() {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        format!(
-                            "función '{}' espera {} argumentos, se recibieron {}",
-                            callee,
-                            sig.params.len(),
-                            args.len()
-                        ),
-                    ));
-                }
-                let mut hir_args = Vec::with_capacity(args.len());
-                for (arg, &expected) in args.iter().zip(sig.params.iter()) {
-                    let ha = self.analyze_expr(arg)?;
-                    if ha.ty != expected {
+                if let Some(sig) = self.fn_sigs.get(callee).cloned() {
+                    if args.len() != sig.params.len() {
                         return Err(Diagnostic::error(
                             "NX300",
-                            arg.span,
+                            expr.span,
                             format!(
-                                "argumento incompatible para '{}': se esperaba '{}', se encontró '{}'",
+                                "función '{}' espera {} argumentos, se recibieron {}",
                                 callee,
-                                expected.display_name(),
-                                ha.ty.display_name()
+                                sig.params.len(),
+                                args.len()
                             ),
                         ));
                     }
-                    hir_args.push(ha);
+                    let mut hir_args = Vec::with_capacity(args.len());
+                    for (arg, &expected) in args.iter().zip(sig.params.iter()) {
+                        let ha = self.analyze_expr(arg)?;
+                        if ha.ty != expected {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                arg.span,
+                                format!(
+                                    "argumento incompatible para '{}': se esperaba '{}', se encontró '{}'",
+                                    callee,
+                                    expected.display_name(),
+                                    ha.ty.display_name()
+                                ),
+                            ));
+                        }
+                        hir_args.push(ha);
+                    }
+                    self.inferred_effects.union_with(&sig.effects);
+                    (
+                        HirExprKind::Call {
+                            callee: sig.id,
+                            args: hir_args,
+                        },
+                        sig.return_type,
+                    )
+                } else {
+                    self.analyze_builtin_call(callee, args, expr.span)?
                 }
-                self.inferred_effects.union_with(&sig.effects);
-                (
-                    HirExprKind::Call {
-                        callee: sig.id,
-                        args: hir_args,
-                    },
-                    sig.return_type,
-                )
             }
             ExprKind::Some(inner) => {
                 let hi = self.analyze_expr(inner)?;
@@ -2145,7 +2238,11 @@ impl<'a> SemaCtx<'a> {
                     *fty,
                 )
             }
-            ExprKind::EnumVariant { enum_name, variant } => {
+            ExprKind::EnumVariant {
+                enum_name,
+                variant,
+                payload,
+            } => {
                 let Some(&eid) = self.enum_names.get(enum_name) else {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -2153,18 +2250,61 @@ impl<'a> SemaCtx<'a> {
                         format!("enum no definido: '{enum_name}'"),
                     ));
                 };
-                let en = &self.enums[eid.0 as usize];
-                let Some(vidx) = en.variants.iter().position(|v| v == variant) else {
+                let variant_info = self.enums[eid.0 as usize]
+                    .variants
+                    .iter()
+                    .enumerate()
+                    .find(|(_, v)| v.name == *variant)
+                    .map(|(i, v)| (i as u32, v.payload));
+                let Some((vidx, expected_pty)) = variant_info else {
                     return Err(Diagnostic::error(
                         "NX300",
                         expr.span,
                         format!("el enum '{enum_name}' no tiene variante '{variant}'"),
                     ));
                 };
+                let hir_payload = match (expected_pty, payload) {
+                    (Some(pty), Some(pexpr)) => {
+                        let hp = self.analyze_expr(pexpr)?;
+                        if hp.ty != pty {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                pexpr.span,
+                                format!(
+                                    "variante '{enum_name}::{variant}' esperaba '{}', se encontró '{}'",
+                                    pty.display_name(),
+                                    hp.ty.display_name()
+                                ),
+                            ));
+                        }
+                        Some(Box::new(hp))
+                    }
+                    (None, None) => None,
+                    (Some(pty), None) => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!(
+                                "variante '{enum_name}::{variant}' requiere argumento de tipo '{}'",
+                                pty.display_name()
+                            ),
+                        ));
+                    }
+                    (None, Some(pexpr)) => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            pexpr.span,
+                            format!(
+                                "variante unitaria '{enum_name}::{variant}' no acepta argumentos"
+                            ),
+                        ));
+                    }
+                };
                 (
                     HirExprKind::EnumVariant {
                         enum_id: eid,
-                        variant_idx: vidx as u32,
+                        variant_idx: vidx,
+                        payload: hir_payload,
                     },
                     TypeId::Enum(eid),
                 )
@@ -2176,6 +2316,123 @@ impl<'a> SemaCtx<'a> {
             ty,
             span: expr.span,
         })
+    }
+
+    fn analyze_builtin_call(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
+            "abs" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error("NX300", span, "abs espera 1 argumento"));
+                }
+                let ha = self.analyze_expr(&args[0])?;
+                if !matches!(ha.ty, TypeId::I64 | TypeId::F64) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "abs requiere i64 o f64",
+                    ));
+                }
+                let ty = ha.ty;
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Abs,
+                        args: vec![ha],
+                    },
+                    ty,
+                ))
+            }
+            "min" | "max" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos"),
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != b.ty || !matches!(a.ty, TypeId::I64 | TypeId::F64) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere dos operandos homogéneos i64 o f64"),
+                    ));
+                }
+                let ty = a.ty;
+                let op = if callee == "min" {
+                    BuiltinOp::Min
+                } else {
+                    BuiltinOp::Max
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![a, b],
+                    },
+                    ty,
+                ))
+            }
+            "contains" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "contains espera 2 argumentos (objetivo, clave/subcadena)",
+                    ));
+                }
+                let target = self.analyze_expr(&args[0])?;
+                let needle = self.analyze_expr(&args[1])?;
+                if !matches!(target.ty, TypeId::String | TypeId::MapStringI64)
+                    || needle.ty != TypeId::String
+                {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "contains requiere (String, String) o (Map<String, i64>, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Contains,
+                        args: vec![target, needle],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "trim" | "to_upper" | "to_lower" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento String"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!("{callee} requiere String"),
+                    ));
+                }
+                let op = match callee {
+                    "trim" => BuiltinOp::Trim,
+                    "to_upper" => BuiltinOp::ToUpper,
+                    _ => BuiltinOp::ToLower,
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![s] }, TypeId::String))
+            }
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
+        }
     }
 }
 
