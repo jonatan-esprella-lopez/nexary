@@ -27,8 +27,8 @@ use nex_query::{check_file_dag_incremental, run_e10_scaling, BuildStats, E10Scal
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
 use nex_shield::{
-    build_sbom, sha256_hex, AppManifest, CapabilityBroker, NetworkGrant, ProvenanceAttestation,
-    SbomComponent,
+    build_sbom, sha256_hex, sign_bundle, verify_bundle_signature, AppManifest, BundleSignature,
+    CapabilityBroker, NetworkGrant, ProvenanceAttestation, SbomComponent,
 };
 use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
@@ -110,10 +110,10 @@ fn print_help() {
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
-           nexary audit [--manifest manifest.json] [--workspace .] [--json]\n\
+           nexary audit [--manifest manifest.json] [--workspace .] [--verify-bundle sig.json --sign-key key] [--json]\n\
            nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
            nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--reproducible <file.nex>] [--json]\n\
-           nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
+           nexary package <app_dir> [--out dist] [--target windows] [--sign-key key] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--watch] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
            nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--json]\n\
@@ -154,6 +154,8 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--conformance"
                 | "--contracts"
                 | "--reproducible"
+                | "--sign-key"
+                | "--verify-bundle"
                 | "--out"
         ) {
             skip_next = true;
@@ -1352,10 +1354,67 @@ fn cmd_audit(args: &[String], json_mode: bool) -> u8 {
         }
     }
 
+    let mut bundle_verified = None;
+    if let Some(sig_path_str) = flag_value(args, "--verify-bundle") {
+        let Some(sign_key) = flag_value(args, "--sign-key") else {
+            findings.push("--verify-bundle requiere --sign-key <clave>".to_string());
+            bundle_verified = Some(false);
+            // Fall through to report failure
+            let _ = sig_path_str;
+            return emit_audit_result(&ws, findings, bundle_verified, json_mode);
+        };
+        let sig_path = Path::new(sig_path_str);
+        let base = sig_path.parent().unwrap_or_else(|| Path::new("."));
+        match fs::read_to_string(sig_path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| {
+                serde_json::from_str::<BundleSignature>(&raw).map_err(|e| e.to_string())
+            }) {
+            Ok(sig) => {
+                let art = fs::read(base.join(&sig.artifact_name));
+                let sbom = fs::read(base.join(&sig.sbom_name));
+                let prov = fs::read(base.join(&sig.provenance_name));
+                match (art, sbom, prov) {
+                    (Ok(ab), Ok(sb), Ok(pb)) => {
+                        match verify_bundle_signature(&sig, sign_key.as_bytes(), &ab, &sb, &pb) {
+                            Ok(()) => bundle_verified = Some(true),
+                            Err(e) => {
+                                findings.push(format!("firma de bundle inválida: {e}"));
+                                bundle_verified = Some(false);
+                            }
+                        }
+                    }
+                    _ => {
+                        findings.push(
+                            "faltan archivos referenciados por la firma (artefacto/SBOM/provenance)"
+                                .to_string(),
+                        );
+                        bundle_verified = Some(false);
+                    }
+                }
+            }
+            Err(e) => {
+                findings.push(format!("no se pudo leer firma '{sig_path_str}': {e}"));
+                bundle_verified = Some(false);
+            }
+        }
+    }
+
+    emit_audit_result(&ws, findings, bundle_verified, json_mode)
+}
+
+fn emit_audit_result(
+    ws: &Path,
+    findings: Vec<String>,
+    bundle_verified: Option<bool>,
+    json_mode: bool,
+) -> u8 {
     #[derive(Serialize)]
     struct AuditOut {
         workspace: String,
         passed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bundle_signature_verified: Option<bool>,
         findings: Vec<String>,
     }
 
@@ -1363,6 +1422,7 @@ fn cmd_audit(args: &[String], json_mode: bool) -> u8 {
     let out = AuditOut {
         workspace: ws.display().to_string(),
         passed,
+        bundle_signature_verified: bundle_verified,
         findings: findings.clone(),
     };
     if passed {
@@ -1883,16 +1943,33 @@ fn cmd_package(args: &[String], json_mode: bool) -> u8 {
         reproducible_flags: vec!["--edition=2021".to_string(), "--locked".to_string()],
     };
 
-    let sbom_path = out_dir.join(format!("{}.sbom.cdx.json", manifest.application.id));
-    let prov_path = out_dir.join(format!("{}.provenance.json", manifest.application.id));
-    let _ = fs::write(
-        &sbom_path,
-        serde_json::to_string_pretty(&sbom).unwrap_or_default(),
-    );
-    let _ = fs::write(
-        &prov_path,
-        serde_json::to_string_pretty(&provenance).unwrap_or_default(),
-    );
+    let sbom_name = format!("{}.sbom.cdx.json", manifest.application.id);
+    let prov_name = format!("{}.provenance.json", manifest.application.id);
+    let sbom_path = out_dir.join(&sbom_name);
+    let prov_path = out_dir.join(&prov_name);
+    let sbom_json = serde_json::to_string_pretty(&sbom).unwrap_or_default();
+    let prov_json = serde_json::to_string_pretty(&provenance).unwrap_or_default();
+    let _ = fs::write(&sbom_path, &sbom_json);
+    let _ = fs::write(&prov_path, &prov_json);
+
+    let signature_path = if let Some(sign_key) = flag_value(args, "--sign-key") {
+        let sig = sign_bundle(
+            sign_key.as_bytes(),
+            &artifact_name,
+            &sbom_name,
+            &prov_name,
+            rust_code.as_bytes(),
+            sbom_json.as_bytes(),
+            prov_json.as_bytes(),
+        );
+        let sig_path = out_dir.join(format!("{}.signature.json", manifest.application.id));
+        if let Ok(sig_json) = serde_json::to_string_pretty(&sig) {
+            let _ = fs::write(&sig_path, sig_json);
+        }
+        Some(sig_path.display().to_string())
+    } else {
+        None
+    };
 
     #[derive(Serialize)]
     struct PackageOut {
@@ -1900,6 +1977,8 @@ fn cmd_package(args: &[String], json_mode: bool) -> u8 {
         sha256: String,
         sbom: String,
         provenance: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     }
     emit_ok(
         "package",
@@ -1909,6 +1988,7 @@ fn cmd_package(args: &[String], json_mode: bool) -> u8 {
             sha256: artifact_sha,
             sbom: sbom_path.display().to_string(),
             provenance: prov_path.display().to_string(),
+            signature: signature_path,
         },
         &format!(
             "Empaquetado OK: {} + SBOM + Provenance en {}",

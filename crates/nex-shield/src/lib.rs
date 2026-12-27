@@ -415,6 +415,156 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Computes RFC 2104 HMAC-SHA256 lowercase hex MAC over `message` using `key` (`#![forbid(unsafe_code)]`).
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK: usize = 64;
+    let mut key_block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let mut h = Sha256::new();
+        h.update(key);
+        let d = h.finalize();
+        key_block[..32].copy_from_slice(&d);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for i in 0..BLOCK {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let mac = outer.finalize();
+
+    let mut out = String::with_capacity(64);
+    for b in mac {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleSignature {
+    pub algorithm: String,
+    pub key_id: String,
+    pub artifact_name: String,
+    pub sbom_name: String,
+    pub provenance_name: String,
+    pub artifact_sha256: String,
+    pub sbom_sha256: String,
+    pub provenance_sha256: String,
+    pub signature_hex: String,
+    pub note: String,
+}
+
+fn bundle_canonical_payload(
+    artifact_name: &str,
+    artifact_sha256: &str,
+    sbom_sha256: &str,
+    provenance_sha256: &str,
+) -> String {
+    format!(
+        "nexary-bundle-v1\nartifact={artifact_name}\nartifact_sha256={artifact_sha256}\nsbom_sha256={sbom_sha256}\nprovenance_sha256={provenance_sha256}\n"
+    )
+}
+
+/// Signs a packaged bundle `(artifact, SBOM, provenance)` with RFC 2104 HMAC-SHA256.
+pub fn sign_bundle(
+    key: &[u8],
+    artifact_name: &str,
+    sbom_name: &str,
+    provenance_name: &str,
+    artifact_bytes: &[u8],
+    sbom_bytes: &[u8],
+    provenance_bytes: &[u8],
+) -> BundleSignature {
+    let artifact_sha256 = sha256_hex(artifact_bytes);
+    let sbom_sha256 = sha256_hex(sbom_bytes);
+    let provenance_sha256 = sha256_hex(provenance_bytes);
+    let payload = bundle_canonical_payload(
+        artifact_name,
+        &artifact_sha256,
+        &sbom_sha256,
+        &provenance_sha256,
+    );
+    let signature_hex = hmac_sha256_hex(key, payload.as_bytes());
+    let key_id = format!("hmac-key-{}", &sha256_hex(key)[..12]);
+    BundleSignature {
+        algorithm: "HMAC-SHA256-RFC2104".to_string(),
+        key_id,
+        artifact_name: artifact_name.to_string(),
+        sbom_name: sbom_name.to_string(),
+        provenance_name: provenance_name.to_string(),
+        artifact_sha256,
+        sbom_sha256,
+        provenance_sha256,
+        signature_hex,
+        note: "Integridad local/CI verificada por HMAC-SHA256; release público requiere firma asimétrica HSM/Sigstore externa.".to_string(),
+    }
+}
+
+/// Verifies all SHA-256 digests and constant-time HMAC-SHA256 signature of a packaged bundle.
+pub fn verify_bundle_signature(
+    sig: &BundleSignature,
+    key: &[u8],
+    artifact_bytes: &[u8],
+    sbom_bytes: &[u8],
+    provenance_bytes: &[u8],
+) -> Result<(), ShieldError> {
+    if sig.algorithm != "HMAC-SHA256-RFC2104" {
+        return Err(ShieldError::InvalidManifest(format!(
+            "algoritmo de firma no soportado: '{}'",
+            sig.algorithm
+        )));
+    }
+    let art_sha = sha256_hex(artifact_bytes);
+    if !constant_time_eq(art_sha.as_bytes(), sig.artifact_sha256.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 del artefacto alterado".to_string(),
+        ));
+    }
+    let sbom_sha = sha256_hex(sbom_bytes);
+    if !constant_time_eq(sbom_sha.as_bytes(), sig.sbom_sha256.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 del SBOM alterado".to_string(),
+        ));
+    }
+    let prov_sha = sha256_hex(provenance_bytes);
+    if !constant_time_eq(prov_sha.as_bytes(), sig.provenance_sha256.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 de provenance alterado".to_string(),
+        ));
+    }
+    let payload = bundle_canonical_payload(&sig.artifact_name, &art_sha, &sbom_sha, &prov_sha);
+    let expected_sig = hmac_sha256_hex(key, payload.as_bytes());
+    if !constant_time_eq(expected_sig.as_bytes(), sig.signature_hex.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "firma HMAC-SHA256 inválida (clave incorrecta o firma alterada)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SbomDocument {
     pub bom_format: String,
@@ -507,5 +657,35 @@ mod tests {
 
         let bad_json = r#"{"schema_version":1,"unknown_cap":true}"#;
         assert!(AppManifest::parse_json(bad_json).is_err());
+    }
+
+    #[test]
+    fn rfc4231_hmac_sha256_and_tamper_evident_bundle_signing() {
+        // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        assert_eq!(
+            hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+
+        let key = b"ci-release-integrity-secret";
+        let art = b"fn main() {}";
+        let sbom = b"{\"bom_format\":\"CycloneDX\"}";
+        let prov = b"{\"predicate_type\":\"slsa\"}";
+        let sig = sign_bundle(
+            key,
+            "app-0.1.0.rs",
+            "app.sbom.cdx.json",
+            "app.provenance.json",
+            art,
+            sbom,
+            prov,
+        );
+        assert!(verify_bundle_signature(&sig, key, art, sbom, prov).is_ok());
+        assert!(verify_bundle_signature(&sig, b"wrong-key", art, sbom, prov).is_err());
+        assert!(
+            verify_bundle_signature(&sig, key, b"fn main() { /* tampered */ }", sbom, prov)
+                .is_err()
+        );
+        assert!(verify_bundle_signature(&sig, key, art, b"{}", prov).is_err());
     }
 }

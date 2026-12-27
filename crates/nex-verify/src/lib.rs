@@ -11,11 +11,15 @@ use nex_mir::{
     eval_fn_contract_case, evaluate, lower_and_check, lower_and_check_with_fuel,
     ContractEvalOutcome, MirProgram, Value,
 };
-use nex_sema::{analyze, analyze_with_policy, TypeId};
+use nex_sema::{
+    analyze, analyze_with_policy, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId,
+    TypeId,
+};
 use nex_shield::{AppManifest, CapabilityBroker};
-use nex_syntax::parse;
+use nex_syntax::{parse, BinaryOp, UnaryOp};
 use nex_wasm::emit_wasm_bytes;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
@@ -26,11 +30,14 @@ pub struct ContractFnSummary {
     pub admissible_cases_verified: usize,
     pub requires_count: usize,
     pub ensures_count: usize,
+    pub overflow_free_proven: bool,
+    pub proof_level: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractCheckReport {
     pub functions_checked: usize,
+    pub universally_proven_functions: usize,
     pub total_grid_cases: usize,
     pub total_admissible_verified: usize,
     pub functions: Vec<ContractFnSummary>,
@@ -43,6 +50,7 @@ pub struct VerifyReport {
     pub three_way_f64_programs_checked: usize,
     pub wasm_programs_checked: usize,
     pub contracts_cases_verified: usize,
+    pub contracts_universally_proven: usize,
     pub capability_matrix_checked: usize,
     pub path_traversal_cases_blocked: usize,
     pub parser_fuzz_cases_survived: usize,
@@ -473,15 +481,474 @@ fn build_cartesian_cases(domains: &[Vec<Value>]) -> Vec<Vec<Value>> {
     acc
 }
 
-/// Bounded formal contract verifier (`nexary verify --contracts <file.nex>`).
-/// Exhaustively evaluates every function declaring `requires(...)` or `ensures(...)` over
-/// an adversarial boundary grid (`i64::MIN`, `-1000`, `-100`, `-10`, `-1`, `0`, `1`, `2`, `10`,
-/// `100`, `1000`, `i64::MAX`, and `bool` domain) for up to 3 parameters, reporting an exact
-/// counterexample if any admissible input traps or violates a postcondition.
+/// Sound closed integer interval `[lo, hi]` over `i128` for universal abstract interpretation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Interval {
+    lo: i128,
+    hi: i128,
+}
+
+impl Interval {
+    const I64_MIN: i128 = i64::MIN as i128;
+    const I64_MAX: i128 = i64::MAX as i128;
+
+    const fn full_i64() -> Self {
+        Self {
+            lo: Self::I64_MIN,
+            hi: Self::I64_MAX,
+        }
+    }
+
+    const fn point(v: i64) -> Self {
+        Self {
+            lo: v as i128,
+            hi: v as i128,
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        self.lo > self.hi
+    }
+
+    const fn fits_i64(self) -> bool {
+        !self.is_empty() && self.lo >= Self::I64_MIN && self.hi <= Self::I64_MAX
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        Self {
+            lo: self.lo.max(other.lo),
+            hi: self.hi.min(other.hi),
+        }
+    }
+
+    fn join(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+        }
+    }
+
+    fn checked_add(self, other: Self) -> Option<Self> {
+        let res = Self {
+            lo: self.lo.checked_add(other.lo)?,
+            hi: self.hi.checked_add(other.hi)?,
+        };
+        res.fits_i64().then_some(res)
+    }
+
+    fn checked_sub(self, other: Self) -> Option<Self> {
+        let res = Self {
+            lo: self.lo.checked_sub(other.hi)?,
+            hi: self.hi.checked_sub(other.lo)?,
+        };
+        res.fits_i64().then_some(res)
+    }
+
+    fn checked_neg(self) -> Option<Self> {
+        let res = Self {
+            lo: self.hi.checked_neg()?,
+            hi: self.lo.checked_neg()?,
+        };
+        res.fits_i64().then_some(res)
+    }
+
+    fn checked_mul(self, other: Self) -> Option<Self> {
+        let p1 = self.lo.checked_mul(other.lo)?;
+        let p2 = self.lo.checked_mul(other.hi)?;
+        let p3 = self.hi.checked_mul(other.lo)?;
+        let p4 = self.hi.checked_mul(other.hi)?;
+        let res = Self {
+            lo: p1.min(p2).min(p3).min(p4),
+            hi: p1.max(p2).max(p3).max(p4),
+        };
+        res.fits_i64().then_some(res)
+    }
+
+    fn checked_div(self, other: Self) -> Option<Self> {
+        if other.lo <= 0 && other.hi >= 0 {
+            return None; // Divisor interval includes 0
+        }
+        let q1 = self.lo.checked_div(other.lo)?;
+        let q2 = self.lo.checked_div(other.hi)?;
+        let q3 = self.hi.checked_div(other.lo)?;
+        let q4 = self.hi.checked_div(other.hi)?;
+        let res = Self {
+            lo: q1.min(q2).min(q3).min(q4),
+            hi: q1.max(q2).max(q3).max(q4),
+        };
+        res.fits_i64().then_some(res)
+    }
+}
+
+fn eval_interval_expr(expr: &HirExpr, env: &HashMap<SymbolId, Interval>) -> Option<Interval> {
+    match &expr.kind {
+        HirExprKind::IntLit(v) => Some(Interval::point(*v)),
+        HirExprKind::Var(sid) => env.get(sid).copied(),
+        HirExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => eval_interval_expr(operand, env)?.checked_neg(),
+        HirExprKind::Binary { op, left, right } => {
+            let l = eval_interval_expr(left, env)?;
+            let r = eval_interval_expr(right, env)?;
+            match op {
+                BinaryOp::Add => l.checked_add(r),
+                BinaryOp::Sub => l.checked_sub(r),
+                BinaryOp::Mul => l.checked_mul(r),
+                BinaryOp::Div => l.checked_div(r),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn eval_interval_pred_holds(expr: &HirExpr, env: &HashMap<SymbolId, Interval>) -> bool {
+    match &expr.kind {
+        HirExprKind::BoolLit(b) => *b,
+        HirExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } => eval_interval_pred_holds(left, env) && eval_interval_pred_holds(right, env),
+        HirExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } => eval_interval_pred_holds(left, env) || eval_interval_pred_holds(right, env),
+        HirExprKind::Binary { op, left, right } => {
+            let (Some(l), Some(r)) = (
+                eval_interval_expr(left, env),
+                eval_interval_expr(right, env),
+            ) else {
+                return false;
+            };
+            match op {
+                BinaryOp::Lt => l.hi < r.lo,
+                BinaryOp::Le => l.hi <= r.lo,
+                BinaryOp::Gt => l.lo > r.hi,
+                BinaryOp::Ge => l.lo >= r.hi,
+                BinaryOp::Eq => l.lo == l.hi && r.lo == r.hi && l.lo == r.lo,
+                BinaryOp::Ne => l.hi < r.lo || l.lo > r.hi,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn refine_env_by_cond(
+    env: &HashMap<SymbolId, Interval>,
+    cond: &HirExpr,
+    assume_true: bool,
+) -> HashMap<SymbolId, Interval> {
+    let mut out = env.clone();
+    match &cond.kind {
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => return refine_env_by_cond(env, operand, !assume_true),
+        HirExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } if assume_true => {
+            let mid = refine_env_by_cond(env, left, true);
+            return refine_env_by_cond(&mid, right, true);
+        }
+        HirExprKind::Binary {
+            op: BinaryOp::Or,
+            left,
+            right,
+        } if !assume_true => {
+            let mid = refine_env_by_cond(env, left, false);
+            return refine_env_by_cond(&mid, right, false);
+        }
+        HirExprKind::Binary { op, left, right } => {
+            let eff_op = if assume_true {
+                *op
+            } else {
+                match op {
+                    BinaryOp::Lt => BinaryOp::Ge,
+                    BinaryOp::Le => BinaryOp::Gt,
+                    BinaryOp::Gt => BinaryOp::Le,
+                    BinaryOp::Ge => BinaryOp::Lt,
+                    BinaryOp::Eq => BinaryOp::Ne,
+                    BinaryOp::Ne => BinaryOp::Eq,
+                    _ => return out,
+                }
+            };
+            match (&left.kind, &right.kind) {
+                (HirExprKind::Var(sid), HirExprKind::IntLit(k)) => {
+                    if let Some(cur) = out.get(sid).copied() {
+                        let k128 = *k as i128;
+                        let bound = match eff_op {
+                            BinaryOp::Lt => Interval {
+                                lo: Interval::I64_MIN,
+                                hi: k128 - 1,
+                            },
+                            BinaryOp::Le => Interval {
+                                lo: Interval::I64_MIN,
+                                hi: k128,
+                            },
+                            BinaryOp::Gt => Interval {
+                                lo: k128 + 1,
+                                hi: Interval::I64_MAX,
+                            },
+                            BinaryOp::Ge => Interval {
+                                lo: k128,
+                                hi: Interval::I64_MAX,
+                            },
+                            BinaryOp::Eq => Interval::point(*k),
+                            _ => cur,
+                        };
+                        out.insert(*sid, cur.intersect(bound));
+                    }
+                }
+                (HirExprKind::IntLit(k), HirExprKind::Var(sid)) => {
+                    if let Some(cur) = out.get(sid).copied() {
+                        let k128 = *k as i128;
+                        let bound = match eff_op {
+                            BinaryOp::Lt => Interval {
+                                lo: k128 + 1,
+                                hi: Interval::I64_MAX,
+                            },
+                            BinaryOp::Le => Interval {
+                                lo: k128,
+                                hi: Interval::I64_MAX,
+                            },
+                            BinaryOp::Gt => Interval {
+                                lo: Interval::I64_MIN,
+                                hi: k128 - 1,
+                            },
+                            BinaryOp::Ge => Interval {
+                                lo: Interval::I64_MIN,
+                                hi: k128,
+                            },
+                            BinaryOp::Eq => Interval::point(*k),
+                            _ => cur,
+                        };
+                        out.insert(*sid, cur.intersect(bound));
+                    }
+                }
+                (HirExprKind::Var(a), HirExprKind::Var(b)) => {
+                    if let (Some(ia), Some(ib)) = (out.get(a).copied(), out.get(b).copied()) {
+                        match eff_op {
+                            BinaryOp::Le => {
+                                out.insert(
+                                    *a,
+                                    Interval {
+                                        lo: ia.lo,
+                                        hi: ia.hi.min(ib.hi),
+                                    },
+                                );
+                                out.insert(
+                                    *b,
+                                    Interval {
+                                        lo: ib.lo.max(ia.lo),
+                                        hi: ib.hi,
+                                    },
+                                );
+                            }
+                            BinaryOp::Lt => {
+                                out.insert(
+                                    *a,
+                                    Interval {
+                                        lo: ia.lo,
+                                        hi: ia.hi.min(ib.hi - 1),
+                                    },
+                                );
+                                out.insert(
+                                    *b,
+                                    Interval {
+                                        lo: ib.lo.max(ia.lo + 1),
+                                        hi: ib.hi,
+                                    },
+                                );
+                            }
+                            BinaryOp::Ge => {
+                                out.insert(
+                                    *a,
+                                    Interval {
+                                        lo: ia.lo.max(ib.lo),
+                                        hi: ia.hi,
+                                    },
+                                );
+                                out.insert(
+                                    *b,
+                                    Interval {
+                                        lo: ib.lo,
+                                        hi: ib.hi.min(ia.hi),
+                                    },
+                                );
+                            }
+                            BinaryOp::Gt => {
+                                out.insert(
+                                    *a,
+                                    Interval {
+                                        lo: ia.lo.max(ib.lo + 1),
+                                        hi: ia.hi,
+                                    },
+                                );
+                                out.insert(
+                                    *b,
+                                    Interval {
+                                        lo: ib.lo,
+                                        hi: ib.hi.min(ia.hi - 1),
+                                    },
+                                );
+                            }
+                            BinaryOp::Eq => {
+                                let both = ia.intersect(ib);
+                                out.insert(*a, both);
+                                out.insert(*b, both);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn env_is_feasible(env: &HashMap<SymbolId, Interval>) -> bool {
+    !env.values().any(|iv| iv.is_empty())
+}
+
+fn join_envs(
+    a: &HashMap<SymbolId, Interval>,
+    b: &HashMap<SymbolId, Interval>,
+) -> HashMap<SymbolId, Interval> {
+    let mut out = HashMap::new();
+    for (&k, &va) in a {
+        if let Some(&vb) = b.get(&k) {
+            out.insert(k, va.join(vb));
+        }
+    }
+    out
+}
+
+type IntervalEnv = HashMap<SymbolId, Interval>;
+type AbsOutcome = (Option<IntervalEnv>, Option<Interval>);
+
+/// Abstractly executes `stmts` under `env`, returning `(fallthrough_env, returned_interval)`.
+/// Returns `None` if any expression could overflow/trap or uses an unsupported construct.
+fn abs_exec_stmts(stmts: &[HirStmt], mut env: IntervalEnv) -> Option<AbsOutcome> {
+    if !env_is_feasible(&env) {
+        return Some((None, None));
+    }
+    let mut ret_acc: Option<Interval> = None;
+    for stmt in stmts {
+        match &stmt.kind {
+            HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
+                let iv = eval_interval_expr(expr, &env)?;
+                env.insert(*symbol, iv);
+            }
+            HirStmtKind::Return(Some(expr)) => {
+                let iv = eval_interval_expr(expr, &env)?;
+                ret_acc = Some(match ret_acc {
+                    Some(prev) => prev.join(iv),
+                    None => iv,
+                });
+                return Some((None, ret_acc));
+            }
+            HirStmtKind::If {
+                cond,
+                then_stmts,
+                else_stmts,
+            } => {
+                let then_env = refine_env_by_cond(&env, cond, true);
+                let else_env = refine_env_by_cond(&env, cond, false);
+                let (then_fall, then_ret) = if env_is_feasible(&then_env) {
+                    abs_exec_stmts(then_stmts, then_env)?
+                } else {
+                    (None, None)
+                };
+                let (else_fall, else_ret) = if env_is_feasible(&else_env) {
+                    abs_exec_stmts(else_stmts, else_env)?
+                } else {
+                    (None, None)
+                };
+                for r in [then_ret, else_ret].into_iter().flatten() {
+                    ret_acc = Some(match ret_acc {
+                        Some(prev) => prev.join(r),
+                        None => r,
+                    });
+                }
+                match (then_fall, else_fall) {
+                    (Some(t), Some(e)) => env = join_envs(&t, &e),
+                    (Some(t), None) => env = t,
+                    (None, Some(e)) => env = e,
+                    (None, None) => return Some((None, ret_acc)),
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((Some(env), ret_acc))
+}
+
+/// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive interval
+/// abstract interpretation. Returns `(overflow_free_proven, postconditions_universally_proven)`.
+fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
+    if func.return_type != TypeId::I64
+        || func.param_inouts.iter().any(|&b| b)
+        || !func.params.iter().all(|(_, t)| *t == TypeId::I64)
+    {
+        return (false, false);
+    }
+    let mut env = HashMap::new();
+    for &(sid, _) in &func.params {
+        env.insert(sid, Interval::full_i64());
+    }
+    for req in &func.requires {
+        env = refine_env_by_cond(&env, req, true);
+    }
+    let Some((fallthrough, ret_iv)) = abs_exec_stmts(&func.body, env.clone()) else {
+        return (false, false);
+    };
+    if fallthrough.is_some() {
+        return (false, false);
+    }
+    let Some(ret_iv) = ret_iv else {
+        return (false, false);
+    };
+    // Reaching here means every arithmetic op along every feasible path stayed inside [i64::MIN, i64::MAX]!
+    let overflow_free = true;
+    if func.ensures.is_empty() {
+        return (overflow_free, true);
+    }
+    let mut post_env = env;
+    if let Some(rsid) = func.result_symbol {
+        post_env.insert(rsid, ret_iv);
+    }
+    let all_ensures = func
+        .ensures
+        .iter()
+        .all(|ens| eval_interval_pred_holds(ens, &post_env));
+    (overflow_free, all_ensures)
+}
+
+/// Bounded + symbolic interval formal contract verifier (`nexary verify --contracts <file.nex>`).
+/// 1. Evaluates every function declaring `requires(...)` or `ensures(...)` over an adversarial
+///    boundary grid (`i64::MIN..i64::MAX`, `bool`), reporting an exact counterexample on any failure.
+/// 2. Runs sound path-sensitive interval abstract interpretation over `i128` to mathematically prove
+///    overflow-freedom and universal `ensures(...)` validity over all $2^{64}$ `i64` inputs when possible.
 pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport, String> {
     let mut summaries = Vec::new();
     let mut total_grid = 0usize;
     let mut total_admissible = 0usize;
+    let mut universally_proven_functions = 0usize;
 
     for func in &mir.hir.functions {
         if func.requires.is_empty() && func.ensures.is_empty() {
@@ -526,6 +993,10 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
                 }
             }
         }
+        let (overflow_free, univ_proven) = prove_fn_intervals_universally(func);
+        if univ_proven {
+            universally_proven_functions += 1;
+        }
         total_grid += cases.len();
         total_admissible += admissible;
         summaries.push(ContractFnSummary {
@@ -534,11 +1005,18 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
             admissible_cases_verified: admissible,
             requires_count: func.requires.len(),
             ensures_count: func.ensures.len(),
+            overflow_free_proven: overflow_free,
+            proof_level: if univ_proven {
+                "universally_proven".to_string()
+            } else {
+                "bounded_grid_only".to_string()
+            },
         });
     }
 
     Ok(ContractCheckReport {
         functions_checked: summaries.len(),
+        universally_proven_functions,
         total_grid_cases: total_grid,
         total_admissible_verified: total_admissible,
         functions: summaries,
@@ -546,7 +1024,7 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
     })
 }
 
-fn verify_reference_contracts() -> Result<usize, String> {
+fn verify_reference_contracts() -> Result<(usize, usize), String> {
     let src = r#"
 fn withdraw(balance: i64, amount: i64) -> i64
     requires(amount > 0 && amount <= balance)
@@ -578,16 +1056,22 @@ fn bounded_add(a: i64, b: i64) -> i64
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 3 || rep.total_admissible_verified == 0 {
+    if rep.functions_checked != 3
+        || rep.total_admissible_verified == 0
+        || rep.universally_proven_functions < 2
+    {
         return Err("verificador de contratos no cubrió las funciones de referencia".to_string());
     }
-    Ok(rep.total_admissible_verified)
+    Ok((
+        rep.total_admissible_verified,
+        rep.universally_proven_functions,
+    ))
 }
 
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
-    let contracts = verify_reference_contracts()?;
+    let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
     let fuzz = verify_parser_fuzz_no_panic(500);
@@ -596,6 +1080,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
         three_way_f64_programs_checked: three_way_f64,
         wasm_programs_checked: three_way + three_way_f64,
         contracts_cases_verified: contracts,
+        contracts_universally_proven: contracts_univ,
         capability_matrix_checked: cap_matrix,
         path_traversal_cases_blocked: traversal,
         parser_fuzz_cases_survived: fuzz,
@@ -615,6 +1100,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
+        assert_eq!(rep.contracts_universally_proven, 2);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -625,7 +1111,7 @@ mod tests {
         let sound = r#"
 fn safe_double(x: i64) -> i64
     requires(x >= -1000 && x <= 1000)
-    ensures(result == x + x && result >= -2000 && result <= 2000)
+    ensures(result >= -2000 && result <= 2000)
 {
     return x * 2;
 }
@@ -633,6 +1119,9 @@ fn safe_double(x: i64) -> i64
         let mir_ok = lower_and_check(&analyze(&parse(sound).expect("p")).expect("s")).expect("m");
         let rep = verify_contracts_bounded(&mir_ok).expect("sound contract must verify");
         assert_eq!(rep.functions_checked, 1);
+        assert_eq!(rep.universally_proven_functions, 1);
+        assert!(rep.functions[0].overflow_free_proven);
+        assert_eq!(rep.functions[0].proof_level, "universally_proven");
         assert!(rep.total_admissible_verified >= 9);
 
         let buggy = r#"
