@@ -239,6 +239,19 @@ fn main() {
         return;
     }
 
+    let use_gpu = std::env::args().any(|a| a == "--gpu");
+    if use_gpu {
+        if let Err(e) = nex_gpu::surface::run_gpu_window(app, 900, 620) {
+            eprintln!("GPU swapchain no disponible ({e}); usando fallback CPU");
+            if let Ok(fallback) = InventoryApp::new() {
+                if let Err(cpu_err) = run_desktop_window(fallback, 900, 620) {
+                    eprintln!("Error abriendo ventana nativa: {cpu_err}");
+                }
+            }
+        }
+        return;
+    }
+
     if let Err(e) = run_desktop_window(app, 900, 620) {
         eprintln!("Error abriendo ventana nativa: {e}");
     }

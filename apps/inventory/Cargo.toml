@@ -10,6 +10,7 @@ nex-core = { workspace = true }
 nex-shield = { workspace = true }
 nex-ui-ir = { workspace = true }
 nex-ui = { workspace = true }
+nex-gpu = { workspace = true }
 nex-platform = { workspace = true }
 
 [lints]

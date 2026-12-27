@@ -272,6 +272,17 @@ fn main() {
         return;
     }
 
+    let use_gpu = std::env::args().any(|a| a == "--gpu");
+    if use_gpu {
+        if let Err(e) = nex_gpu::surface::run_gpu_window(CounterCanvasApp::new(), 860, 620) {
+            eprintln!("GPU swapchain no disponible ({e}); usando fallback CPU softbuffer");
+            if let Err(cpu_err) = run_desktop_window(CounterCanvasApp::new(), 860, 620) {
+                eprintln!("Error abriendo ventana nativa: {cpu_err}");
+            }
+        }
+        return;
+    }
+
     if let Err(e) = run_desktop_window(CounterCanvasApp::new(), 860, 620) {
         eprintln!("Error abriendo ventana nativa: {e}");
     }

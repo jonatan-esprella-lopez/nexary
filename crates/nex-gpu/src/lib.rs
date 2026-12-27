@@ -6,6 +6,7 @@
 //! - Fallback seguro a CPU si el entorno no expone adaptador GPU.
 
 pub mod canvas;
+pub mod surface;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

@@ -1257,10 +1257,12 @@ dependencies = [
 name = "nex-gpu"
 version = "0.1.0"
 dependencies = [
+ "nex-ui",
  "nex-ui-ir",
  "pollster",
  "serde",
  "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -1379,6 +1381,7 @@ name = "nexary-app-counter"
 version = "0.1.0"
 dependencies = [
  "nex-core",
+ "nex-gpu",
  "nex-platform",
  "nex-shield",
  "nex-ui",
@@ -1390,6 +1393,7 @@ name = "nexary-app-inventory"
 version = "0.1.0"
 dependencies = [
  "nex-core",
+ "nex-gpu",
  "nex-platform",
  "nex-shield",
  "nex-ui",

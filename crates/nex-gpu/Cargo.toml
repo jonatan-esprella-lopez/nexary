@@ -7,7 +7,9 @@ description = "NEXARY Canvas wgpu compute/render backend spike and E07 CPU vs GP
 
 [dependencies]
 nex-ui-ir = { workspace = true }
+nex-ui = { workspace = true }
 wgpu = { workspace = true }
+winit = { workspace = true }
 pollster = { workspace = true }
 serde = { workspace = true }
 

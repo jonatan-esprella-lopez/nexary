@@ -1599,6 +1599,14 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
             &format!("Preview headless OK para vista '{}'", first_view.name),
         );
         0
+    } else if use_gpu {
+        match nex_gpu::surface::run_gpu_window(app, 760, 520) {
+            Ok(()) => 0,
+            Err(e) => {
+                emit_err("preview", json_mode, vec![], e);
+                2
+            }
+        }
     } else {
         match run_desktop_window(app, 760, 520) {
             Ok(()) => 0,
