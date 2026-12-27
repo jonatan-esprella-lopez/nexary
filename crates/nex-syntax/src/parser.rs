@@ -213,6 +213,7 @@ impl Parser {
     fn parse_enum(&mut self, depth: usize) -> Result<EnumDecl, Diagnostic> {
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de enum")?;
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut variants = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -239,6 +240,7 @@ impl Parser {
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(EnumDecl {
             name,
+            type_params,
             variants,
             span: kw.span.merge(close.span),
         })
@@ -1499,6 +1501,20 @@ impl Parser {
             })
         } else if self.peek().kind == TokenKind::ColonColon {
             self.bump();
+            let mut type_args = Vec::new();
+            if self.peek().kind == TokenKind::Lt {
+                self.bump();
+                loop {
+                    type_args.push(self.parse_type_ref(depth + 1)?);
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                self.expect(TokenKind::Gt, "'>'")?;
+                self.expect(TokenKind::ColonColon, "'::'")?;
+            }
             let (variant, mut end_span) = self.expect_ident("nombre de variante de enum")?;
             let payload = if self.peek().kind == TokenKind::LParen {
                 self.bump();
@@ -1512,6 +1528,7 @@ impl Parser {
             Ok(Expr {
                 kind: ExprKind::EnumVariant {
                     enum_name: name,
+                    type_args,
                     variant,
                     payload,
                 },

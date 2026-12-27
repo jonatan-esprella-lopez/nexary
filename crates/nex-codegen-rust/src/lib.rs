@@ -34,7 +34,7 @@ fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usi
         return true;
     }
     match ty {
-        TypeId::F64 => true,
+        TypeId::F64 | TypeId::OptionF64 | TypeId::ListF64 => true,
         TypeId::Struct(sid) => structs.get(sid.0 as usize).is_some_and(|s| {
             s.fields
                 .iter()
@@ -654,12 +654,15 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                 Some(pty) => {
                     let fmt_spec = match pty {
                         TypeId::OptionI64
+                        | TypeId::OptionF64
                         | TypeId::OptionString
                         | TypeId::ResultI64
                         | TypeId::ResultString
                         | TypeId::ListI64
+                        | TypeId::ListF64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::MapStringString
                         | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::ChannelString
@@ -971,7 +974,7 @@ fn emit_app_view_items(
                 items,
             } => {
                 let it = emit_expr(iter, true, ctx);
-                if iter.ty == TypeId::MapStringI64 {
+                if matches!(iter.ty, TypeId::MapStringI64 | TypeId::MapStringString) {
                     out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
                     out.push_str(&format!(
                         "{pad}    let v{}: String = v{}_ref.clone();\n",
@@ -1040,12 +1043,15 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
             format!("({e}).to_string()")
         }
         TypeId::OptionI64
+        | TypeId::OptionF64
         | TypeId::OptionString
         | TypeId::ResultI64
         | TypeId::ResultString
         | TypeId::ListI64
+        | TypeId::ListF64
         | TypeId::ListString
         | TypeId::MapStringI64
+        | TypeId::MapStringString
         | TypeId::Bytes
         | TypeId::ChannelI64
         | TypeId::ChannelString
@@ -1180,7 +1186,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let lhs = ctx.var_expr(*symbol);
             let val = emit_expr(expr, false, ctx);
             match target_ty {
-                TypeId::MapStringI64 => {
+                TypeId::MapStringI64 | TypeId::MapStringString => {
                     let key = emit_expr(index, true, ctx);
                     out.push_str(&format!(
                         "{pad}{lhs}.insert(({key}).to_string(), {val}); // @nex {}:{}\n",
@@ -1200,12 +1206,15 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let e = emit_expr(expr, true, ctx);
             let fmt_str = match expr.ty {
                 TypeId::OptionI64
+                | TypeId::OptionF64
                 | TypeId::OptionString
                 | TypeId::ResultI64
                 | TypeId::ResultString
                 | TypeId::ListI64
+                | TypeId::ListF64
                 | TypeId::ListString
                 | TypeId::MapStringI64
+                | TypeId::MapStringString
                 | TypeId::Bytes
                 | TypeId::Struct(_) => "{:?}",
                 _ => "{}",
@@ -1265,7 +1274,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             body,
         } => {
             let it = emit_expr(iter, true, ctx);
-            if iter.ty == TypeId::MapStringI64 {
+            if matches!(iter.ty, TypeId::MapStringI64 | TypeId::MapStringString) {
                 out.push_str(&format!("{pad}for v{}_ref in ({it}).keys() {{\n", var.0));
                 out.push_str(&format!(
                     "{pad}    let v{}: String = v{}_ref.clone();\n",
@@ -1412,8 +1421,10 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ResultI64
                         | TypeId::ResultString
                         | TypeId::ListI64
+                        | TypeId::ListF64
                         | TypeId::ListString
                         | TypeId::MapStringI64
+                        | TypeId::MapStringString
                         | TypeId::Bytes
                         | TypeId::ChannelI64
                         | TypeId::ChannelString
@@ -1502,229 +1513,233 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let rendered: Vec<String> = args.iter().map(|a| emit_expr(a, false, ctx)).collect();
             format!("nex_fn_{}({})", callee.0, rendered.join(", "))
         }
-        HirExprKind::Builtin { op, args } => {
-            match op {
-                BuiltinOp::Abs => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    if args[0].ty == TypeId::F64 {
-                        format!("({a}).abs()")
-                    } else {
-                        format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
-                    }
-                }
-                BuiltinOp::Min => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let b = emit_expr(&args[1], false, ctx);
-                    format!("({a}).min({b})")
-                }
-                BuiltinOp::Max => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let b = emit_expr(&args[1], false, ctx);
-                    format!("({a}).max({b})")
-                }
-                BuiltinOp::Contains => {
-                    let t = emit_expr(&args[0], true, ctx);
-                    let n = emit_expr(&args[1], true, ctx);
-                    if args[0].ty == TypeId::MapStringI64 {
-                        format!("({t}).contains_key(({n}).as_str())")
-                    } else {
-                        format!("({t}).contains(({n}).as_str())")
-                    }
-                }
-                BuiltinOp::Trim => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    format!("({s}).trim().to_string()")
-                }
-                BuiltinOp::ToUpper => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    format!("({s}).to_uppercase()")
-                }
-                BuiltinOp::ToLower => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    format!("({s}).to_lowercase()")
-                }
-                BuiltinOp::Split => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    let sep = emit_expr(&args[1], true, ctx);
-                    format!(
-                    "({s}).split(({sep}).as_str()).map(|__p| __p.to_string()).collect::<Vec<String>>()"
-                )
-                }
-                BuiltinOp::Join => {
-                    let xs = emit_expr(&args[0], true, ctx);
-                    let sep = emit_expr(&args[1], true, ctx);
-                    format!("({xs}).join(({sep}).as_str())")
-                }
-                BuiltinOp::Replace => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    let from = emit_expr(&args[1], true, ctx);
-                    let to = emit_expr(&args[2], true, ctx);
-                    format!("({s}).replace(({from}).as_str(), ({to}).as_str())")
-                }
-                BuiltinOp::Append => {
-                    let xs = emit_expr(&args[0], true, ctx);
-                    if args[1].ty == TypeId::String {
-                        let elem = emit_expr(&args[1], true, ctx);
-                        format!("{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).to_string()); __v }}")
-                    } else {
-                        let elem = emit_expr(&args[1], false, ctx);
-                        format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
-                    }
-                }
-                BuiltinOp::Sort => {
-                    let xs = emit_expr(&args[0], true, ctx);
-                    format!("{{ let mut __v = ({xs}).to_vec(); __v.sort(); __v }}")
-                }
-                BuiltinOp::Reverse => {
-                    let xs = emit_expr(&args[0], true, ctx);
-                    format!("{{ let mut __v = ({xs}).to_vec(); __v.reverse(); __v }}")
-                }
-                BuiltinOp::StartsWith => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    let p = emit_expr(&args[1], true, ctx);
-                    format!("({s}).starts_with(({p}).as_str())")
-                }
-                BuiltinOp::EndsWith => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    let p = emit_expr(&args[1], true, ctx);
-                    format!("({s}).ends_with(({p}).as_str())")
-                }
-                BuiltinOp::ParseI64 => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    format!(
-                        "({s}).trim().parse::<i64>().map_err(|_| String::from(\"entero i64 inválido\"))"
-                    )
-                }
-                BuiltinOp::InputValue => {
-                    let id = emit_expr(&args[0], true, ctx);
-                    format!("self.inputs.get(({id}).as_str()).cloned().unwrap_or_default()")
-                }
-                BuiltinOp::ClearInput => {
-                    let id = emit_expr(&args[0], true, ctx);
-                    format!("{{ self.inputs.remove(({id}).as_str()); }}")
-                }
-                BuiltinOp::ChannelNew => {
-                    let cap = emit_expr(&args[0], false, ctx);
-                    if expr.ty == TypeId::ChannelString {
-                        format!("NexChannel::<String>::new({cap})")
-                    } else {
-                        format!("NexChannel::<i64>::new({cap})")
-                    }
-                }
-                BuiltinOp::ChannelStrNew => {
-                    let cap = emit_expr(&args[0], false, ctx);
-                    format!("NexChannel::<String>::new({cap})")
-                }
-                BuiltinOp::ChanSend => {
-                    let ch = emit_expr(&args[0], true, ctx);
-                    if args[1].ty == TypeId::String {
-                        let val = emit_expr(&args[1], true, ctx);
-                        format!("({ch}).send(({val}).to_string())")
-                    } else {
-                        let val = emit_expr(&args[1], false, ctx);
-                        format!("({ch}).send({val})")
-                    }
-                }
-                BuiltinOp::ChanRecv => {
-                    let ch = emit_expr(&args[0], true, ctx);
-                    format!("({ch}).recv()")
-                }
-                BuiltinOp::ChanClose => {
-                    let ch = emit_expr(&args[0], true, ctx);
-                    format!("({ch}).close()")
-                }
-                BuiltinOp::BytesNew => "Vec::<u8>::new()".to_string(),
-                BuiltinOp::BytesFromStr => {
-                    let s = emit_expr(&args[0], true, ctx);
-                    format!("({s}).as_bytes().to_vec()")
-                }
-                BuiltinOp::BytesToStr => {
-                    let b = emit_expr(&args[0], true, ctx);
-                    format!(
-                        "String::from_utf8(({b}).to_vec()).map_err(|_| String::from(\"UTF-8 inválido\"))"
-                    )
-                }
-                BuiltinOp::BytesToHex => {
-                    let b = emit_expr(&args[0], true, ctx);
-                    format!(
-                        "{{ const __HEX: &[u8; 16] = b\"0123456789abcdef\"; let __src = {b}; let __bs: &[u8] = __src.as_slice(); let mut __out = String::with_capacity(__bs.len() * 2); for &__x in __bs {{ __out.push(__HEX[(__x >> 4) as usize] as char); __out.push(__HEX[(__x & 0x0f) as usize] as char); }} __out }}"
-                    )
-                }
-                BuiltinOp::BytesPush => {
-                    let b = emit_expr(&args[0], true, ctx);
-                    let v = emit_expr(&args[1], false, ctx);
-                    format!(
-                        "{{ let mut __bs = ({b}).to_vec(); let __byte = u8::try_from({v}).expect(\"byte out of range 0..=255\"); __bs.push(__byte); __bs }}"
-                    )
-                }
-                BuiltinOp::BytesGet => {
-                    let b = emit_expr(&args[0], true, ctx);
-                    let i = emit_expr(&args[1], false, ctx);
-                    format!(
-                        "usize::try_from({i}).ok().and_then(|__u| ({b}).get(__u).copied()).map(i64::from)"
-                    )
-                }
-                BuiltinOp::BytesSlice => {
-                    let b = emit_expr(&args[0], true, ctx);
-                    let s = emit_expr(&args[1], false, ctx);
-                    let e = emit_expr(&args[2], false, ctx);
-                    format!(
-                        "{{ let __src = {b}; let __bs: &[u8] = __src.as_slice(); let __s = usize::try_from({s}).expect(\"bytes_slice start\"); let __e = usize::try_from({e}).expect(\"bytes_slice end\"); assert!(__s <= __e && __e <= __bs.len(), \"bytes_slice bounds\"); __bs[__s..__e].to_vec() }}"
-                    )
-                }
-                BuiltinOp::BytesConcat => {
-                    let a = emit_expr(&args[0], true, ctx);
-                    let b = emit_expr(&args[1], true, ctx);
-                    format!(
-                        "{{ let mut __out = ({a}).to_vec(); __out.extend_from_slice(({b}).as_slice()); __out }}"
-                    )
-                }
-                BuiltinOp::BytesXor => {
-                    let a = emit_expr(&args[0], true, ctx);
-                    let b = emit_expr(&args[1], true, ctx);
-                    format!(
-                        "{{ let __sa = {a}; let __sb = {b}; let __a: &[u8] = __sa.as_slice(); let __b: &[u8] = __sb.as_slice(); assert_eq!(__a.len(), __b.len(), \"bytes_xor length mismatch\"); __a.iter().zip(__b.iter()).map(|(__x, __y)| __x ^ __y).collect::<Vec<u8>>() }}"
-                    )
-                }
-                BuiltinOp::Sha256Hex => {
-                    let inp = emit_expr(&args[0], true, ctx);
-                    if args[0].ty == TypeId::String {
-                        format!("nex_sha256_hex(({inp}).as_bytes())")
-                    } else {
-                        format!("nex_sha256_hex(({inp}).as_slice())")
-                    }
-                }
-                BuiltinOp::BitAnd => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let b = emit_expr(&args[1], false, ctx);
-                    format!("(({a}) & ({b}))")
-                }
-                BuiltinOp::BitOr => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let b = emit_expr(&args[1], false, ctx);
-                    format!("(({a}) | ({b}))")
-                }
-                BuiltinOp::BitXor => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let b = emit_expr(&args[1], false, ctx);
-                    format!("(({a}) ^ ({b}))")
-                }
-                BuiltinOp::Shl => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let s = emit_expr(&args[1], false, ctx);
-                    format!(
-                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) << (__s as u32)) as i64 }}"
-                    )
-                }
-                BuiltinOp::Shr => {
-                    let a = emit_expr(&args[0], false, ctx);
-                    let s = emit_expr(&args[1], false, ctx);
-                    format!(
-                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
-                    )
+        HirExprKind::Builtin { op, args } => match op {
+            BuiltinOp::Abs => {
+                let a = emit_expr(&args[0], false, ctx);
+                if args[0].ty == TypeId::F64 {
+                    format!("({a}).abs()")
+                } else {
+                    format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
                 }
             }
-        }
+            BuiltinOp::Min => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("({a}).min({b})")
+            }
+            BuiltinOp::Max => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("({a}).max({b})")
+            }
+            BuiltinOp::Contains => {
+                let t = emit_expr(&args[0], true, ctx);
+                let n = emit_expr(&args[1], true, ctx);
+                if matches!(args[0].ty, TypeId::MapStringI64 | TypeId::MapStringString) {
+                    format!("({t}).contains_key(({n}).as_str())")
+                } else {
+                    format!("({t}).contains(({n}).as_str())")
+                }
+            }
+            BuiltinOp::Trim => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).trim().to_string()")
+            }
+            BuiltinOp::ToUpper => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).to_uppercase()")
+            }
+            BuiltinOp::ToLower => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).to_lowercase()")
+            }
+            BuiltinOp::Split => {
+                let s = emit_expr(&args[0], true, ctx);
+                let sep = emit_expr(&args[1], true, ctx);
+                format!(
+                    "({s}).split(({sep}).as_str()).map(|__p| __p.to_string()).collect::<Vec<String>>()"
+                )
+            }
+            BuiltinOp::Join => {
+                let xs = emit_expr(&args[0], true, ctx);
+                let sep = emit_expr(&args[1], true, ctx);
+                format!("({xs}).join(({sep}).as_str())")
+            }
+            BuiltinOp::Replace => {
+                let s = emit_expr(&args[0], true, ctx);
+                let from = emit_expr(&args[1], true, ctx);
+                let to = emit_expr(&args[2], true, ctx);
+                format!("({s}).replace(({from}).as_str(), ({to}).as_str())")
+            }
+            BuiltinOp::Append => {
+                let xs = emit_expr(&args[0], true, ctx);
+                if args[1].ty == TypeId::String {
+                    let elem = emit_expr(&args[1], true, ctx);
+                    format!(
+                        "{{ let mut __v = ({xs}).to_vec(); __v.push(({elem}).to_string()); __v }}"
+                    )
+                } else {
+                    let elem = emit_expr(&args[1], false, ctx);
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
+                }
+            }
+            BuiltinOp::Sort => {
+                let xs = emit_expr(&args[0], true, ctx);
+                if args[0].ty == TypeId::ListF64 {
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.sort_by(f64::total_cmp); __v }}")
+                } else {
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.sort(); __v }}")
+                }
+            }
+            BuiltinOp::Reverse => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("{{ let mut __v = ({xs}).to_vec(); __v.reverse(); __v }}")
+            }
+            BuiltinOp::StartsWith => {
+                let s = emit_expr(&args[0], true, ctx);
+                let p = emit_expr(&args[1], true, ctx);
+                format!("({s}).starts_with(({p}).as_str())")
+            }
+            BuiltinOp::EndsWith => {
+                let s = emit_expr(&args[0], true, ctx);
+                let p = emit_expr(&args[1], true, ctx);
+                format!("({s}).ends_with(({p}).as_str())")
+            }
+            BuiltinOp::ParseI64 => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!(
+                        "({s}).trim().parse::<i64>().map_err(|_| String::from(\"entero i64 inválido\"))"
+                    )
+            }
+            BuiltinOp::InputValue => {
+                let id = emit_expr(&args[0], true, ctx);
+                format!("self.inputs.get(({id}).as_str()).cloned().unwrap_or_default()")
+            }
+            BuiltinOp::ClearInput => {
+                let id = emit_expr(&args[0], true, ctx);
+                format!("{{ self.inputs.remove(({id}).as_str()); }}")
+            }
+            BuiltinOp::ChannelNew => {
+                let cap = emit_expr(&args[0], false, ctx);
+                if expr.ty == TypeId::ChannelString {
+                    format!("NexChannel::<String>::new({cap})")
+                } else {
+                    format!("NexChannel::<i64>::new({cap})")
+                }
+            }
+            BuiltinOp::ChannelStrNew => {
+                let cap = emit_expr(&args[0], false, ctx);
+                format!("NexChannel::<String>::new({cap})")
+            }
+            BuiltinOp::ChanSend => {
+                let ch = emit_expr(&args[0], true, ctx);
+                if args[1].ty == TypeId::String {
+                    let val = emit_expr(&args[1], true, ctx);
+                    format!("({ch}).send(({val}).to_string())")
+                } else {
+                    let val = emit_expr(&args[1], false, ctx);
+                    format!("({ch}).send({val})")
+                }
+            }
+            BuiltinOp::ChanRecv => {
+                let ch = emit_expr(&args[0], true, ctx);
+                format!("({ch}).recv()")
+            }
+            BuiltinOp::ChanClose => {
+                let ch = emit_expr(&args[0], true, ctx);
+                format!("({ch}).close()")
+            }
+            BuiltinOp::BytesNew => "Vec::<u8>::new()".to_string(),
+            BuiltinOp::BytesFromStr => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).as_bytes().to_vec()")
+            }
+            BuiltinOp::BytesToStr => {
+                let b = emit_expr(&args[0], true, ctx);
+                format!(
+                        "String::from_utf8(({b}).to_vec()).map_err(|_| String::from(\"UTF-8 inválido\"))"
+                    )
+            }
+            BuiltinOp::BytesToHex => {
+                let b = emit_expr(&args[0], true, ctx);
+                format!(
+                        "{{ const __HEX: &[u8; 16] = b\"0123456789abcdef\"; let __src = {b}; let __bs: &[u8] = __src.as_slice(); let mut __out = String::with_capacity(__bs.len() * 2); for &__x in __bs {{ __out.push(__HEX[(__x >> 4) as usize] as char); __out.push(__HEX[(__x & 0x0f) as usize] as char); }} __out }}"
+                    )
+            }
+            BuiltinOp::BytesPush => {
+                let b = emit_expr(&args[0], true, ctx);
+                let v = emit_expr(&args[1], false, ctx);
+                format!(
+                        "{{ let mut __bs = ({b}).to_vec(); let __byte = u8::try_from({v}).expect(\"byte out of range 0..=255\"); __bs.push(__byte); __bs }}"
+                    )
+            }
+            BuiltinOp::BytesGet => {
+                let b = emit_expr(&args[0], true, ctx);
+                let i = emit_expr(&args[1], false, ctx);
+                format!(
+                        "usize::try_from({i}).ok().and_then(|__u| ({b}).get(__u).copied()).map(i64::from)"
+                    )
+            }
+            BuiltinOp::BytesSlice => {
+                let b = emit_expr(&args[0], true, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                let e = emit_expr(&args[2], false, ctx);
+                format!(
+                        "{{ let __src = {b}; let __bs: &[u8] = __src.as_slice(); let __s = usize::try_from({s}).expect(\"bytes_slice start\"); let __e = usize::try_from({e}).expect(\"bytes_slice end\"); assert!(__s <= __e && __e <= __bs.len(), \"bytes_slice bounds\"); __bs[__s..__e].to_vec() }}"
+                    )
+            }
+            BuiltinOp::BytesConcat => {
+                let a = emit_expr(&args[0], true, ctx);
+                let b = emit_expr(&args[1], true, ctx);
+                format!(
+                        "{{ let mut __out = ({a}).to_vec(); __out.extend_from_slice(({b}).as_slice()); __out }}"
+                    )
+            }
+            BuiltinOp::BytesXor => {
+                let a = emit_expr(&args[0], true, ctx);
+                let b = emit_expr(&args[1], true, ctx);
+                format!(
+                        "{{ let __sa = {a}; let __sb = {b}; let __a: &[u8] = __sa.as_slice(); let __b: &[u8] = __sb.as_slice(); assert_eq!(__a.len(), __b.len(), \"bytes_xor length mismatch\"); __a.iter().zip(__b.iter()).map(|(__x, __y)| __x ^ __y).collect::<Vec<u8>>() }}"
+                    )
+            }
+            BuiltinOp::Sha256Hex => {
+                let inp = emit_expr(&args[0], true, ctx);
+                if args[0].ty == TypeId::String {
+                    format!("nex_sha256_hex(({inp}).as_bytes())")
+                } else {
+                    format!("nex_sha256_hex(({inp}).as_slice())")
+                }
+            }
+            BuiltinOp::BitAnd => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}) & ({b}))")
+            }
+            BuiltinOp::BitOr => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}) | ({b}))")
+            }
+            BuiltinOp::BitXor => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}) ^ ({b}))")
+            }
+            BuiltinOp::Shl => {
+                let a = emit_expr(&args[0], false, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) << (__s as u32)) as i64 }}"
+                    )
+            }
+            BuiltinOp::Shr => {
+                let a = emit_expr(&args[0], false, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
+                    )
+            }
+        },
         HirExprKind::ListMap {
             list,
             param,
@@ -1755,6 +1770,11 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     "({xs}).iter().filter(|v{}_ref| {{ let v{}: String = (*v{}_ref).clone(); {b} }}).cloned().collect::<Vec<String>>()",
                     param.0, param.0, param.0
                 )
+            } else if *param_ty == TypeId::F64 {
+                format!(
+                    "({xs}).iter().filter(|&&v{}| {b}).copied().collect::<Vec<f64>>()",
+                    param.0
+                )
             } else {
                 format!(
                     "({xs}).iter().filter(|&&v{}| {b}).copied().collect::<Vec<i64>>()",
@@ -1783,13 +1803,11 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false, ctx)),
-        HirExprKind::NoneLit => {
-            if expr.ty == TypeId::OptionString {
-                "None::<String>".to_string()
-            } else {
-                "None::<i64>".to_string()
-            }
-        }
+        HirExprKind::NoneLit => match expr.ty {
+            TypeId::OptionString => "None::<String>".to_string(),
+            TypeId::OptionF64 => "None::<f64>".to_string(),
+            _ => "None::<i64>".to_string(),
+        },
         HirExprKind::Ok(inner) => {
             if expr.ty == TypeId::ResultString {
                 format!("Ok::<String, String>({})", emit_expr(inner, false, ctx))
@@ -1805,11 +1823,25 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::ListLit(elems) => {
-            let items: Vec<String> = elems.iter().map(|e| emit_expr(e, false, ctx)).collect();
-            format!("vec![{}]", items.join(", "))
+            if elems.is_empty() {
+                match expr.ty {
+                    TypeId::ListString => "Vec::<String>::new()".to_string(),
+                    TypeId::ListF64 => "Vec::<f64>::new()".to_string(),
+                    _ => "Vec::<i64>::new()".to_string(),
+                }
+            } else {
+                let items: Vec<String> = elems.iter().map(|e| emit_expr(e, false, ctx)).collect();
+                format!("vec![{}]", items.join(", "))
+            }
         }
         HirExprKind::MapLit(entries) => {
-            let mut s = String::from("{ let mut __m = std::collections::BTreeMap::new(); ");
+            let mut s = if expr.ty == TypeId::MapStringString {
+                String::from(
+                    "{ let mut __m = std::collections::BTreeMap::<String, String>::new(); ",
+                )
+            } else {
+                String::from("{ let mut __m = std::collections::BTreeMap::<String, i64>::new(); ")
+            };
             for (k, v) in entries {
                 let ke = emit_expr(k, true, ctx);
                 let ve = emit_expr(v, false, ctx);
@@ -1823,6 +1855,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             if target.ty == TypeId::MapStringI64 {
                 let k = emit_expr(index, true, ctx);
                 format!("({t}).get(({k}).as_str()).copied()")
+            } else if target.ty == TypeId::MapStringString {
+                let k = emit_expr(index, true, ctx);
+                format!("({t}).get(({k}).as_str()).cloned()")
             } else {
                 let i = emit_expr(index, false, ctx);
                 if expr.ty == TypeId::String {

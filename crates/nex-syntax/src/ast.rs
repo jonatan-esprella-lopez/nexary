@@ -48,6 +48,7 @@ pub struct EnumVariantDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnumDecl {
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<EnumVariantDecl>,
     pub span: Span,
 }
@@ -351,6 +352,7 @@ pub enum ExprKind {
     },
     EnumVariant {
         enum_name: String,
+        type_args: Vec<TypeRef>,
         variant: String,
         payload: Option<Box<Expr>>,
     },

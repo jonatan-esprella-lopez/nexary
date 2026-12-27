@@ -1,0 +1,13 @@
+// EXPECT: NX300
+// Conformidad negativa: match no exhaustivo sobre enum genérico monomorfizado
+enum Maybe<T> {
+    Just(T),
+    Nothing,
+}
+
+let x = Maybe::Just(10);
+match x {
+    Maybe::Just(v) => {
+        print(v);
+    }
+}

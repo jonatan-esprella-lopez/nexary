@@ -69,12 +69,15 @@ pub enum Value {
     Bool(bool),
     String(String),
     OptionI64(Option<i64>),
+    OptionF64(Option<u64>),
     OptionString(Option<String>),
     ResultI64(Result<i64, String>),
     ResultString(Result<String, String>),
     ListI64(Vec<i64>),
+    ListF64(Vec<u64>),
     ListString(Vec<String>),
     MapStringI64(BTreeMap<String, i64>),
+    MapStringString(BTreeMap<String, String>),
     Bytes(Vec<u8>),
     ChannelI64(usize),
     ChannelString(usize),
@@ -100,6 +103,8 @@ impl Value {
             Value::String(s) => s.clone(),
             Value::OptionI64(Some(v)) => format!("Some({v})"),
             Value::OptionI64(None) => "None".to_string(),
+            Value::OptionF64(Some(bits)) => format!("Some({:?})", f64::from_bits(*bits)),
+            Value::OptionF64(None) => "None".to_string(),
             Value::OptionString(Some(s)) => format!("Some({s:?})"),
             Value::OptionString(None) => "None".to_string(),
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
@@ -107,8 +112,13 @@ impl Value {
             Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
             Value::ResultString(Err(e)) => format!("Err({e:?})"),
             Value::ListI64(xs) => format!("{xs:?}"),
+            Value::ListF64(xs) => {
+                let floats: Vec<f64> = xs.iter().map(|b| f64::from_bits(*b)).collect();
+                format!("{floats:?}")
+            }
             Value::ListString(xs) => format!("{xs:?}"),
             Value::MapStringI64(m) => format!("{m:?}"),
+            Value::MapStringString(m) => format!("{m:?}"),
             Value::Bytes(bs) => format!("{bs:?}"),
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
             Value::ChannelString(_) => "Channel<String>".to_string(),
@@ -425,6 +435,7 @@ impl<'a> MoveState<'a> {
                         HirPattern::Some(sid) | HirPattern::Ok(sid) => {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
+                                TypeId::OptionF64 => TypeId::F64,
                                 _ => TypeId::I64,
                             };
                             self.initialized.insert(sid);
@@ -1037,8 +1048,10 @@ fn eval_view_items_into(
             } => {
                 let elems: Vec<Value> = match rt.eval_expr(iter, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
+                    Value::MapStringString(m) => m.into_keys().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -1409,7 +1422,44 @@ impl<'a> Runtime<'a> {
                         (Value::MapStringI64(m), Value::String(k), Value::I64(v)) => {
                             m.insert(k, v);
                         }
+                        (Value::MapStringString(m), Value::String(k), Value::String(v)) => {
+                            m.insert(k, v);
+                        }
                         (Value::ListI64(xs), Value::I64(i), Value::I64(v)) => {
+                            let Ok(u) = usize::try_from(i) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice negativo fuera de rango: {i}"),
+                                ));
+                            };
+                            let Some(elem) = xs.get_mut(u) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice {i} fuera de rango (len={})", xs.len()),
+                                ));
+                            };
+                            *elem = v;
+                        }
+                        (Value::ListF64(xs), Value::I64(i), Value::F64(v)) => {
+                            let Ok(u) = usize::try_from(i) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice negativo fuera de rango: {i}"),
+                                ));
+                            };
+                            let Some(elem) = xs.get_mut(u) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice {i} fuera de rango (len={})", xs.len()),
+                                ));
+                            };
+                            *elem = v;
+                        }
+                        (Value::ListString(xs), Value::I64(i), Value::String(v)) => {
                             let Ok(u) = usize::try_from(i) else {
                                 return Err(Diagnostic::error(
                                     "NX300",
@@ -1522,8 +1572,10 @@ impl<'a> Runtime<'a> {
                 } => {
                     let items: Vec<Value> = match self.eval_expr(iter, env)? {
                         Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                        Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
                         Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                         Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
+                        Value::MapStringString(m) => m.into_keys().map(Value::String).collect(),
                         _ => {
                             return Err(Diagnostic::error(
                                 "NX300",
@@ -1553,6 +1605,11 @@ impl<'a> Runtime<'a> {
                                 true
                             }
                             (Value::OptionI64(None), HirPattern::None) => true,
+                            (Value::OptionF64(Some(v)), HirPattern::Some(sid)) => {
+                                env.insert(*sid, Value::F64(*v));
+                                true
+                            }
+                            (Value::OptionF64(None), HirPattern::None) => true,
                             (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
                                 env.insert(*sid, Value::String(s.clone()));
                                 true
@@ -1643,20 +1700,19 @@ impl<'a> Runtime<'a> {
             HirExprKind::FloatLit(bits) => Ok(Value::F64(*bits)),
             HirExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             HirExprKind::StringLit(s) => Ok(Value::String(s.clone())),
-            HirExprKind::NoneLit => {
-                if expr.ty == TypeId::OptionString {
-                    Ok(Value::OptionString(None))
-                } else {
-                    Ok(Value::OptionI64(None))
-                }
-            }
+            HirExprKind::NoneLit => match expr.ty {
+                TypeId::OptionString => Ok(Value::OptionString(None)),
+                TypeId::OptionF64 => Ok(Value::OptionF64(None)),
+                _ => Ok(Value::OptionI64(None)),
+            },
             HirExprKind::Some(inner) => match self.eval_expr(inner, env)? {
                 Value::I64(v) => Ok(Value::OptionI64(Some(v))),
+                Value::F64(b) => Ok(Value::OptionF64(Some(b))),
                 Value::String(s) => Ok(Value::OptionString(Some(s))),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "Some espera i64 o String",
+                    "Some espera i64, f64 o String",
                 )),
             },
             HirExprKind::Ok(inner) => match self.eval_expr(inner, env)? {
@@ -1680,9 +1736,14 @@ impl<'a> Runtime<'a> {
             }
             HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
                 Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
+                Value::OptionF64(Some(b)) => Ok(Value::F64(b)),
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionI64(None) => {
                     self.pending_return = Some(Value::OptionI64(None));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::OptionF64(None) => {
+                    self.pending_return = Some(Value::OptionF64(None));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 Value::OptionString(None) => {
@@ -1703,8 +1764,8 @@ impl<'a> Runtime<'a> {
                     "operador '?' requiere Option o Result",
                 )),
             },
-            HirExprKind::ListLit(elems) => {
-                if expr.ty == TypeId::ListString {
+            HirExprKind::ListLit(elems) => match expr.ty {
+                TypeId::ListString => {
                     let mut out = Vec::with_capacity(elems.len());
                     for el in elems {
                         let Value::String(s) = self.eval_expr(el, env)? else {
@@ -1717,7 +1778,22 @@ impl<'a> Runtime<'a> {
                         out.push(s);
                     }
                     Ok(Value::ListString(out))
-                } else {
+                }
+                TypeId::ListF64 => {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        let Value::F64(b) = self.eval_expr(el, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                el.span,
+                                "elemento de lista no f64",
+                            ));
+                        };
+                        out.push(b);
+                    }
+                    Ok(Value::ListF64(out))
+                }
+                _ => {
                     let mut out = Vec::with_capacity(elems.len());
                     for el in elems {
                         let Value::I64(v) = self.eval_expr(el, env)? else {
@@ -1731,19 +1807,45 @@ impl<'a> Runtime<'a> {
                     }
                     Ok(Value::ListI64(out))
                 }
-            }
+            },
             HirExprKind::MapLit(entries) => {
-                let mut m = BTreeMap::new();
-                for (k, v) in entries {
-                    let Value::String(ks) = self.eval_expr(k, env)? else {
-                        return Err(Diagnostic::error("NX300", k.span, "clave map no es String"));
-                    };
-                    let Value::I64(vi) = self.eval_expr(v, env)? else {
-                        return Err(Diagnostic::error("NX300", v.span, "valor map no es i64"));
-                    };
-                    m.insert(ks, vi);
+                if expr.ty == TypeId::MapStringString {
+                    let mut m = BTreeMap::new();
+                    for (k, v) in entries {
+                        let Value::String(ks) = self.eval_expr(k, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                k.span,
+                                "clave map no es String",
+                            ));
+                        };
+                        let Value::String(vs) = self.eval_expr(v, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                v.span,
+                                "valor map no es String",
+                            ));
+                        };
+                        m.insert(ks, vs);
+                    }
+                    Ok(Value::MapStringString(m))
+                } else {
+                    let mut m = BTreeMap::new();
+                    for (k, v) in entries {
+                        let Value::String(ks) = self.eval_expr(k, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                k.span,
+                                "clave map no es String",
+                            ));
+                        };
+                        let Value::I64(vi) = self.eval_expr(v, env)? else {
+                            return Err(Diagnostic::error("NX300", v.span, "valor map no es i64"));
+                        };
+                        m.insert(ks, vi);
+                    }
+                    Ok(Value::MapStringI64(m))
                 }
-                Ok(Value::MapStringI64(m))
             }
             HirExprKind::Index { target, index } => {
                 let target_val = self.eval_expr(target, env)?;
@@ -1751,6 +1853,9 @@ impl<'a> Runtime<'a> {
                 match (target_val, idx_val) {
                     (Value::MapStringI64(m), Value::String(k)) => {
                         Ok(Value::OptionI64(m.get(&k).copied()))
+                    }
+                    (Value::MapStringString(m), Value::String(k)) => {
+                        Ok(Value::OptionString(m.get(&k).cloned()))
                     }
                     (Value::ListI64(xs), Value::I64(idx)) => {
                         let Ok(u) = usize::try_from(idx) else {
@@ -1761,6 +1866,22 @@ impl<'a> Runtime<'a> {
                             ));
                         };
                         xs.get(u).copied().map(Value::I64).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice {idx} fuera de rango (len={})", xs.len()),
+                            )
+                        })
+                    }
+                    (Value::ListF64(xs), Value::I64(idx)) => {
+                        let Ok(u) = usize::try_from(idx) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice negativo fuera de rango: {idx}"),
+                            ));
+                        };
+                        xs.get(u).copied().map(Value::F64).ok_or_else(|| {
                             Diagnostic::error(
                                 "NX300",
                                 expr.span,
@@ -1793,8 +1914,10 @@ impl<'a> Runtime<'a> {
             }
             HirExprKind::Len(inner) => match self.eval_expr(inner, env)? {
                 Value::ListI64(xs) => Ok(Value::I64(xs.len() as i64)),
+                Value::ListF64(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::ListString(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::MapStringI64(m) => Ok(Value::I64(m.len() as i64)),
+                Value::MapStringString(m) => Ok(Value::I64(m.len() as i64)),
                 Value::String(s) => Ok(Value::I64(s.len() as i64)),
                 Value::Bytes(bs) => Ok(Value::I64(bs.len() as i64)),
                 _ => Err(Diagnostic::error(
@@ -1888,6 +2011,7 @@ impl<'a> Runtime<'a> {
             } => {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
@@ -1897,36 +2021,55 @@ impl<'a> Runtime<'a> {
                         ));
                     }
                 };
-                if expr.ty == TypeId::ListString {
-                    let mut out = Vec::with_capacity(elems.len());
-                    for el in elems {
-                        self.tick(body.span)?;
-                        env.insert(*param, el);
-                        let Value::String(s) = self.eval_expr(body, env)? else {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                body.span,
-                                "list_map esperaba String",
-                            ));
-                        };
-                        out.push(s);
+                match expr.ty {
+                    TypeId::ListString => {
+                        let mut out = Vec::with_capacity(elems.len());
+                        for el in elems {
+                            self.tick(body.span)?;
+                            env.insert(*param, el);
+                            let Value::String(s) = self.eval_expr(body, env)? else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    body.span,
+                                    "list_map esperaba String",
+                                ));
+                            };
+                            out.push(s);
+                        }
+                        Ok(Value::ListString(out))
                     }
-                    Ok(Value::ListString(out))
-                } else {
-                    let mut out = Vec::with_capacity(elems.len());
-                    for el in elems {
-                        self.tick(body.span)?;
-                        env.insert(*param, el);
-                        let Value::I64(n) = self.eval_expr(body, env)? else {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                body.span,
-                                "list_map esperaba i64",
-                            ));
-                        };
-                        out.push(n);
+                    TypeId::ListF64 => {
+                        let mut out = Vec::with_capacity(elems.len());
+                        for el in elems {
+                            self.tick(body.span)?;
+                            env.insert(*param, el);
+                            let Value::F64(b) = self.eval_expr(body, env)? else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    body.span,
+                                    "list_map esperaba f64",
+                                ));
+                            };
+                            out.push(b);
+                        }
+                        Ok(Value::ListF64(out))
                     }
-                    Ok(Value::ListI64(out))
+                    _ => {
+                        let mut out = Vec::with_capacity(elems.len());
+                        for el in elems {
+                            self.tick(body.span)?;
+                            env.insert(*param, el);
+                            let Value::I64(n) = self.eval_expr(body, env)? else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    body.span,
+                                    "list_map esperaba i64",
+                                ));
+                            };
+                            out.push(n);
+                        }
+                        Ok(Value::ListI64(out))
+                    }
                 }
             }
             HirExprKind::ListFilter {
@@ -1949,6 +2092,24 @@ impl<'a> Runtime<'a> {
                         }
                     }
                     Ok(Value::ListI64(out))
+                }
+                Value::ListF64(xs) => {
+                    let mut out = Vec::new();
+                    for x in xs {
+                        self.tick(body.span)?;
+                        env.insert(*param, Value::F64(x));
+                        let Value::Bool(keep) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_filter esperaba bool",
+                            ));
+                        };
+                        if keep {
+                            out.push(x);
+                        }
+                    }
+                    Ok(Value::ListF64(out))
                 }
                 Value::ListString(xs) => {
                     let mut out = Vec::new();
@@ -1984,6 +2145,7 @@ impl<'a> Runtime<'a> {
             } => {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
@@ -2232,6 +2394,7 @@ impl<'a> Runtime<'a> {
                 match target {
                     Value::String(s) => Ok(Value::Bool(s.contains(&needle))),
                     Value::MapStringI64(m) => Ok(Value::Bool(m.contains_key(&needle))),
+                    Value::MapStringString(m) => Ok(Value::Bool(m.contains_key(&needle))),
                     _ => Err(Diagnostic::error("NX300", span, "contains inválido")),
                 }
             }
@@ -2308,6 +2471,10 @@ impl<'a> Runtime<'a> {
                         xs.push(v);
                         Ok(Value::ListI64(xs))
                     }
+                    (Value::ListF64(mut xs), Value::F64(v)) => {
+                        xs.push(v);
+                        Ok(Value::ListF64(xs))
+                    }
                     (Value::ListString(mut xs), Value::String(v)) => {
                         xs.push(v);
                         Ok(Value::ListString(xs))
@@ -2320,6 +2487,10 @@ impl<'a> Runtime<'a> {
                     xs.sort();
                     Ok(Value::ListI64(xs))
                 }
+                Value::ListF64(mut xs) => {
+                    xs.sort_by(|a, b| f64::from_bits(*a).total_cmp(&f64::from_bits(*b)));
+                    Ok(Value::ListF64(xs))
+                }
                 Value::ListString(mut xs) => {
                     xs.sort();
                     Ok(Value::ListString(xs))
@@ -2330,6 +2501,10 @@ impl<'a> Runtime<'a> {
                 Value::ListI64(mut xs) => {
                     xs.reverse();
                     Ok(Value::ListI64(xs))
+                }
+                Value::ListF64(mut xs) => {
+                    xs.reverse();
+                    Ok(Value::ListF64(xs))
                 }
                 Value::ListString(mut xs) => {
                     xs.reverse();

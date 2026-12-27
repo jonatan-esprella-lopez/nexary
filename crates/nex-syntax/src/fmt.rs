@@ -35,7 +35,9 @@ pub fn format_program(prog: &Program) -> String {
         out.push_str("}\n\n");
     }
     for en in &prog.enums {
-        out.push_str(&format!("enum {} {{\n", en.name));
+        out.push_str(&format!("enum {}", en.name));
+        format_type_params(&en.type_params, &mut out);
+        out.push_str(" {\n");
         for v in &en.variants {
             out.push_str(&format!("    {}", v.name));
             if let Some(ref pty) = v.payload {
@@ -758,10 +760,21 @@ fn format_expr(expr: &Expr, out: &mut String) {
         }
         ExprKind::EnumVariant {
             enum_name,
+            type_args,
             variant,
             payload,
         } => {
             out.push_str(enum_name);
+            if !type_args.is_empty() {
+                out.push_str("::<");
+                for (i, a) in type_args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    format_type_ref(a, out);
+                }
+                out.push('>');
+            }
             out.push_str("::");
             out.push_str(variant);
             if let Some(p) = payload {

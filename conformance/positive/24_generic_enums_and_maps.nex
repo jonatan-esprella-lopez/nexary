@@ -1,0 +1,97 @@
+// Conformidad positiva: enums genéricos monomorfizados, Option<f64>, List<f64> y Map<String, String>
+enum Maybe<T> {
+    Just(T),
+    Nothing,
+}
+
+enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+fn unwrap_or<T>(m: Maybe<T>, fallback: T) -> T {
+    match m {
+        Maybe::Just(v) => {
+            return v;
+        }
+        Maybe::Nothing => {
+            return fallback;
+        }
+    }
+}
+
+fn make_empty_maybe<T>(seed: T) -> Maybe<T> {
+    let keep = seed;
+    return Maybe::Nothing;
+}
+
+fn safe_div_f64(a: f64, b: f64) -> Option<f64> {
+    if b == 0.0 {
+        return None;
+    }
+    return Some(a / b);
+}
+
+fn half_ratio(a: f64, b: f64) -> Option<f64> {
+    let r = safe_div_f64(a, b)?;
+    return Some(r * 0.5);
+}
+
+let m_num = Maybe::Just(42);
+let m_empty: Maybe<i64> = Maybe::Nothing;
+let m_str = Maybe::Just("nexary");
+let m_str_empty = Maybe::<String>::Nothing;
+
+print(m_num);
+print(unwrap_or(m_num, 0));
+print(unwrap_or(m_empty, 99));
+print(unwrap_or(m_str, "fallback"));
+print(unwrap_or(m_str_empty, "default"));
+print(unwrap_or(make_empty_maybe(1), 123));
+
+let e1: Either<i64, String> = Either::Left(7);
+let e2 = Either::<i64, String>::Right("ok");
+match e1 {
+    Either::Left(n) => {
+        print(n);
+    }
+    Either::Right(s) => {
+        print(s);
+    }
+}
+match e2 {
+    Either::Left(n) => {
+        print(n);
+    }
+    Either::Right(s) => {
+        print(s);
+    }
+}
+
+let mut temps: List<f64> = [3.5, 1.25, 2.0];
+temps = append(temps, 0.5);
+temps[1] = 4.25;
+let sorted_temps = sort(temps);
+let scaled = list_map(sorted_temps, |x| x * 2.0);
+let high = list_filter(scaled, |x| x > 4.0);
+let total = list_fold(high, 0.0, |acc, x| acc + x);
+print(sorted_temps);
+print(high);
+print(total);
+
+let ratio_ok = half_ratio(10.0, 2.0);
+let ratio_none = half_ratio(10.0, 0.0);
+print(ratio_ok);
+print(ratio_none);
+
+let mut cfg: Map<String, String> = map {
+    "host": "api.nexary.dev",
+    "mode": "release",
+};
+cfg["region"] = "eu-west";
+print(len(cfg));
+print(contains(cfg, "host"));
+print(cfg["region"]);
+for k in cfg {
+    print(k);
+}
