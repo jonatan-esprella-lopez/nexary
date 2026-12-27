@@ -6,19 +6,22 @@
 use nex_arena::{run_e04_experiment, E04Report};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
+use nex_core::http::{CancelToken, HttpMethod, HttpRequest, HttpTransport, LiveHttpsClient};
 use nex_core::storage::SqliteKvStore;
 use nex_cranelift::{compile_unary_i64_fn, emit_object_bytes, E11BackendReport};
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_mir::{
-    eval_pure_string, evaluate, evaluate_with_store, lower_and_check, run_unit_tests, AppRuntime,
-    KvStore, MirProgram, RenderedViewItem, UnitTestResult,
+    eval_pure_string, evaluate, evaluate_with_host, lower_and_check, run_unit_tests, AppRuntime,
+    KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
+    UnitTestResult,
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{
-    build_sbom, sha256_hex, AppManifest, CapabilityBroker, ProvenanceAttestation, SbomComponent,
+    build_sbom, sha256_hex, AppManifest, CapabilityBroker, NetworkGrant, ProvenanceAttestation,
+    SbomComponent,
 };
 use nex_syntax::{format_program, load_program_with_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
@@ -229,6 +232,46 @@ fn open_cli_sqlite_kv(args: &[String]) -> Result<Option<CliSqliteKv>, String> {
     let sqlite =
         SqliteKvStore::open_with_grant(&grant, Path::new(db_rel)).map_err(|e| e.to_string())?;
     Ok(Some(CliSqliteKv(sqlite)))
+}
+
+#[derive(Debug)]
+struct CliLiveNet {
+    client: LiveHttpsClient,
+    grant: NetworkGrant,
+}
+
+impl NetClient for CliLiveNet {
+    fn get_status(&self, url: &str) -> Result<i64, String> {
+        let req = HttpRequest {
+            method: HttpMethod::Get,
+            url: url.to_string(),
+            body: Vec::new(),
+            timeout: std::time::Duration::from_secs(5),
+            max_response_bytes: 1_048_576,
+            cancel: CancelToken::default(),
+        };
+        let resp = self
+            .client
+            .execute(&self.grant, &req)
+            .map_err(|e| e.to_string())?;
+        Ok(i64::from(resp.status))
+    }
+}
+
+fn open_cli_net_client(args: &[String]) -> Result<Box<dyn NetClient>, String> {
+    let Some(mpath) = flag_value(args, "--manifest") else {
+        return Ok(Box::new(OfflineNetClient));
+    };
+    let raw = fs::read_to_string(mpath).map_err(|e| e.to_string())?;
+    let manifest = AppManifest::parse_json(&raw).map_err(|e| e.to_string())?;
+    let broker = CapabilityBroker::new(manifest).map_err(|e| e.to_string())?;
+    match broker.grant_network() {
+        Ok(grant) => Ok(Box::new(CliLiveNet {
+            client: LiveHttpsClient::new(),
+            grant,
+        })),
+        Err(_) => Ok(Box::new(OfflineNetClient)),
+    }
 }
 
 fn compile_file(
@@ -634,14 +677,22 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
             }
         }
     } else {
-        let eval_res = match open_cli_sqlite_kv(args) {
-            Ok(Some(mut kv)) => evaluate_with_store(&mir, &mut kv),
-            Ok(None) => evaluate(&mir),
+        let mut store: Box<dyn KvStore> = match open_cli_sqlite_kv(args) {
+            Ok(Some(kv)) => Box::new(kv),
+            Ok(None) => Box::new(MemoryKvStore::default()),
             Err(e) => {
                 emit_err("run", json_mode, vec![], e);
                 return 1;
             }
         };
+        let net = match open_cli_net_client(args) {
+            Ok(n) => n,
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let eval_res = evaluate_with_host(&mir, store.as_mut(), net.as_ref());
         match eval_res {
             Ok(lines) => {
                 let human = lines.join("\n");
@@ -1681,15 +1732,22 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
         }
     };
     let (view_name, app) = if !mir.hir.apps.is_empty() {
-        let rt_res = match open_cli_sqlite_kv(args) {
-            Ok(Some(kv)) => AppRuntime::with_store(mir, 0, Box::new(kv)),
-            Ok(None) => AppRuntime::new(mir, 0),
+        let store: Box<dyn KvStore> = match open_cli_sqlite_kv(args) {
+            Ok(Some(kv)) => Box::new(kv),
+            Ok(None) => Box::new(MemoryKvStore::default()),
             Err(e) => {
                 emit_err("preview", json_mode, vec![], e);
                 return 1;
             }
         };
-        let rt = match rt_res {
+        let net = match open_cli_net_client(args) {
+            Ok(n) => n,
+            Err(e) => {
+                emit_err("preview", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let rt = match AppRuntime::with_host(mir, 0, store, net) {
             Ok(r) => r,
             Err(d) => {
                 emit_err("preview", json_mode, vec![d.clone()], d.to_string());

@@ -442,9 +442,10 @@ impl<'a> MoveState<'a> {
                 self.check_expr(target, UseMode::BorrowRead)?;
                 self.check_expr(index, UseMode::BorrowRead)
             }
-            HirExprKind::Len(inner) | HirExprKind::ToString(inner) | HirExprKind::DbGet(inner) => {
-                self.check_expr(inner, UseMode::BorrowRead)
-            }
+            HirExprKind::Len(inner)
+            | HirExprKind::ToString(inner)
+            | HirExprKind::DbGet(inner)
+            | HirExprKind::HttpStatus(inner) => self.check_expr(inner, UseMode::BorrowRead),
             HirExprKind::DbPut { key, value } => {
                 self.check_expr(key, UseMode::BorrowRead)?;
                 self.check_expr(value, UseMode::MoveOrCopy)
@@ -534,10 +535,26 @@ impl KvStore for MemoryKvStore {
     }
 }
 
+/// Capability-gated HTTP/TLS client interface backing `.nex` `http_status(url) -> Result<i64, String>`.
+pub trait NetClient: std::fmt::Debug {
+    fn get_status(&self, url: &str) -> Result<i64, String>;
+}
+
+/// Default offline/sandboxed `NetClient` when no host network grant is attached.
+#[derive(Debug, Default, Clone)]
+pub struct OfflineNetClient;
+
+impl NetClient for OfflineNetClient {
+    fn get_status(&self, _url: &str) -> Result<i64, String> {
+        Err("sin transporte de red autorizado en este host".to_string())
+    }
+}
+
 /// Reference interpreter for differential testing against generated Rust binaries.
 pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
     let mut store = MemoryKvStore::default();
-    evaluate_with_store(mir, &mut store)
+    let net = OfflineNetClient;
+    evaluate_with_host(mir, &mut store, &net)
 }
 
 /// Evaluates `mir` against an explicit capability-scoped `KvStore` (e.g., `SqliteKvStore`).
@@ -545,12 +562,23 @@ pub fn evaluate_with_store(
     mir: &MirProgram,
     store: &mut dyn KvStore,
 ) -> Result<Vec<String>, Diagnostic> {
+    let net = OfflineNetClient;
+    evaluate_with_host(mir, store, &net)
+}
+
+/// Evaluates `mir` against capability-scoped `KvStore` (fs) and `NetClient` (net/TLS).
+pub fn evaluate_with_host(
+    mir: &MirProgram,
+    store: &mut dyn KvStore,
+    net: &dyn NetClient,
+) -> Result<Vec<String>, Diagnostic> {
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
         steps: 0,
         max_steps: 100_000,
         store,
+        net,
     };
     let mut env = HashMap::new();
     let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
@@ -573,12 +601,14 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
     for t in &mir.hir.tests {
         let t0 = std::time::Instant::now();
         let mut store = MemoryKvStore::default();
+        let net = OfflineNetClient;
         let mut rt = Runtime {
             hir: &mir.hir,
             output: Vec::new(),
             steps: 0,
             max_steps: 100_000,
             store: &mut store,
+            net: &net,
         };
         let mut env = HashMap::new();
         let res = rt.exec_stmts(&t.body, &mut env);
@@ -604,12 +634,14 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
 /// Evaluates a pure String expression (used when lowering declarative `view` blocks to UI IR).
 pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diagnostic> {
     let mut store = MemoryKvStore::default();
+    let net = OfflineNetClient;
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
         steps: 0,
         max_steps: 10_000,
         store: &mut store,
+        net: &net,
     };
     let mut env = HashMap::new();
     Ok(rt.eval_expr(expr, &mut env)?.format_output())
@@ -637,17 +669,32 @@ pub struct AppRuntime {
     app_index: usize,
     env: HashMap<SymbolId, Value>,
     store: Box<dyn KvStore>,
+    net: Box<dyn NetClient>,
 }
 
 impl AppRuntime {
     pub fn new(mir: MirProgram, app_index: usize) -> Result<Self, Diagnostic> {
-        Self::with_store(mir, app_index, Box::new(MemoryKvStore::default()))
+        Self::with_host(
+            mir,
+            app_index,
+            Box::new(MemoryKvStore::default()),
+            Box::new(OfflineNetClient),
+        )
     }
 
     pub fn with_store(
         mir: MirProgram,
         app_index: usize,
+        store: Box<dyn KvStore>,
+    ) -> Result<Self, Diagnostic> {
+        Self::with_host(mir, app_index, store, Box::new(OfflineNetClient))
+    }
+
+    pub fn with_host(
+        mir: MirProgram,
+        app_index: usize,
         mut store: Box<dyn KvStore>,
+        net: Box<dyn NetClient>,
     ) -> Result<Self, Diagnostic> {
         let app: &HirApp = mir.hir.apps.get(app_index).ok_or_else(|| {
             Diagnostic::error("NX300", Span::zero(), "bloque 'app' no encontrado")
@@ -660,6 +707,7 @@ impl AppRuntime {
                 steps: 0,
                 max_steps: 50_000,
                 store: store.as_mut(),
+                net: net.as_ref(),
             };
             for st in &app.states {
                 let val = rt.eval_expr(&st.init, &mut env)?;
@@ -671,6 +719,7 @@ impl AppRuntime {
             app_index,
             env,
             store,
+            net,
         })
     }
 
@@ -690,6 +739,7 @@ impl AppRuntime {
             steps: 0,
             max_steps: 50_000,
             store: self.store.as_mut(),
+            net: self.net.as_ref(),
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
         Ok(true)
@@ -698,14 +748,16 @@ impl AppRuntime {
     /// Evaluates the pure `.nex` `view` block against the current live reactive state.
     pub fn render_view(&self) -> Result<Vec<RenderedViewItem>, Diagnostic> {
         let app = &self.mir.hir.apps[self.app_index];
-        // Pure views cannot call db_put/db_get (enforced by sema FR-03)
+        // Pure views cannot call db_put/db_get/http_status (enforced by sema FR-03)
         let mut dummy_store = MemoryKvStore::default();
+        let dummy_net = OfflineNetClient;
         let mut rt = Runtime {
             hir: &self.mir.hir,
             output: Vec::new(),
             steps: 0,
             max_steps: 50_000,
             store: &mut dummy_store,
+            net: &dummy_net,
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
@@ -745,6 +797,7 @@ struct Runtime<'a> {
     steps: usize,
     max_steps: usize,
     store: &'a mut dyn KvStore,
+    net: &'a dyn NetClient,
 }
 
 impl<'a> Runtime<'a> {
@@ -1097,6 +1150,16 @@ impl<'a> Runtime<'a> {
                     .get(&k)
                     .map_err(|e| Diagnostic::error("NX500", expr.span, e))?;
                 Ok(Value::OptionI64(val))
+            }
+            HirExprKind::HttpStatus(url) => {
+                let Value::String(u) = self.eval_expr(url, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        url.span,
+                        "http_status espera String",
+                    ));
+                };
+                Ok(Value::ResultI64(self.net.get_status(&u)))
             }
             HirExprKind::StructInit { struct_id, fields } => {
                 let mut map = BTreeMap::new();

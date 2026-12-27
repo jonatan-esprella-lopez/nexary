@@ -383,6 +383,7 @@ pub enum HirExprKind {
         value: Box<HirExpr>,
     },
     DbGet(Box<HirExpr>),
+    HttpStatus(Box<HirExpr>),
     StructInit {
         struct_id: StructId,
         fields: Vec<(String, HirExpr)>,
@@ -973,6 +974,7 @@ impl<'a> SemaCtx<'a> {
                 fields.iter().find_map(|(_, e)| self.find_impure_effect(e))
             }
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
+            HirExprKind::HttpStatus(_) => Some(Effect::Net),
             HirExprKind::Call { callee, args } => {
                 for sig in self.fn_sigs.values() {
                     if sig.id == *callee {
@@ -1882,6 +1884,26 @@ impl<'a> SemaCtx<'a> {
                 }
                 self.inferred_effects.insert(Effect::Fs);
                 (HirExprKind::DbGet(Box::new(hk)), TypeId::OptionI64)
+            }
+            ExprKind::HttpStatus(url) => {
+                if !self.policy.allowed_capabilities.contains(&Effect::Net) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        expr.span,
+                        "http_status requiere capacidad 'net' autorizada en manifest.json (deny-by-default)",
+                    )
+                    .with_help("declara network.allowed_hosts en manifest.json y 'capability net;'"));
+                }
+                let hu = self.analyze_expr(url)?;
+                if hu.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        url.span,
+                        "http_status requiere URL String",
+                    ));
+                }
+                self.inferred_effects.insert(Effect::Net);
+                (HirExprKind::HttpStatus(Box::new(hu)), TypeId::ResultI64)
             }
             ExprKind::StructInit { name, fields } => {
                 let Some(&sid) = self.struct_names.get(name) else {

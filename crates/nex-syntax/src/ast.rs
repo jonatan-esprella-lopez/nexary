@@ -241,6 +241,7 @@ pub enum ExprKind {
         value: Box<Expr>,
     },
     DbGet(Box<Expr>),
+    HttpStatus(Box<Expr>),
     StructInit {
         name: String,
         fields: Vec<(String, Expr)>,

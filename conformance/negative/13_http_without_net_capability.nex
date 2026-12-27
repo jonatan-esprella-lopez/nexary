@@ -1,0 +1,3 @@
+// Calling http_status without authorized `net` capability must fail with NX500 (deny-by-default)
+let res = http_status("https://api.example.com/health");
+print(res);

@@ -832,6 +832,15 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
+            TokenKind::HttpStatusKw => {
+                self.expect(TokenKind::LParen, "'('")?;
+                let url = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                Expr {
+                    kind: ExprKind::HttpStatus(Box::new(url)),
+                    span: tok.span.merge(close.span),
+                }
+            }
             TokenKind::MapKw => {
                 self.expect(TokenKind::LBrace, "'{'")?;
                 let mut entries = Vec::new();

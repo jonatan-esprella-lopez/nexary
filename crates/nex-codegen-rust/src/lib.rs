@@ -631,6 +631,12 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let k = emit_expr(key, true, ctx);
             format!("NEX_KV.with(|m| m.borrow().get(({k}).as_str()).copied())")
         }
+        HirExprKind::HttpStatus(url) => {
+            let u = emit_expr(url, true, ctx);
+            format!(
+                "{{ let _ = {u}; Err::<i64, String>(String::from(\"http_status requiere host runtime con capability net\")) }}"
+            )
+        }
         HirExprKind::StructInit { struct_id, fields } => {
             let parts: Vec<String> = fields
                 .iter()

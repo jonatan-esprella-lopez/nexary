@@ -491,6 +491,11 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(key, out);
             out.push(')');
         }
+        ExprKind::HttpStatus(url) => {
+            out.push_str("http_status(");
+            format_expr(url, out);
+            out.push(')');
+        }
         ExprKind::StructInit { name, fields } => {
             out.push_str(name);
             out.push_str(" { ");
