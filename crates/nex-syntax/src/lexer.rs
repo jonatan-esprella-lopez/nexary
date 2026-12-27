@@ -97,6 +97,7 @@ pub enum TokenKind {
     GtEq,
     AndAnd,
     OrOr,
+    Pipe,
     Bang,
     Question,
 
@@ -289,10 +290,16 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 col += 2;
                 TokenKind::AndAnd
             }
-            b'|' if pos + 1 < bytes.len() && bytes[pos + 1] == b'|' => {
-                pos += 2;
-                col += 2;
-                TokenKind::OrOr
+            b'|' => {
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'|' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::OrOr
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Pipe
+                }
             }
             b'-' => {
                 if pos + 1 < bytes.len() && bytes[pos + 1] == b'>' {

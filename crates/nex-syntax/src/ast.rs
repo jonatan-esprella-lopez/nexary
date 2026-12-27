@@ -324,6 +324,10 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Try(Box<Expr>),
+    Closure {
+        params: Vec<String>,
+        body: Box<Expr>,
+    },
     EnumVariant {
         enum_name: String,
         variant: String,

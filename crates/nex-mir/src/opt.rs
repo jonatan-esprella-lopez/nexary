@@ -156,6 +156,18 @@ impl OptCtx {
                     self.opt_expr(a);
                 }
             }
+            HirExprKind::ListMap { list, body, .. }
+            | HirExprKind::ListFilter { list, body, .. } => {
+                self.opt_expr(list);
+                self.opt_expr(body);
+            }
+            HirExprKind::ListFold {
+                list, init, body, ..
+            } => {
+                self.opt_expr(list);
+                self.opt_expr(init);
+                self.opt_expr(body);
+            }
             HirExprKind::EnumVariant {
                 payload: Some(p), ..
             } => {

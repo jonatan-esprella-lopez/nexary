@@ -409,6 +409,11 @@ pub enum BuiltinOp {
     Join,
     Replace,
     Append,
+    Sort,
+    Reverse,
+    StartsWith,
+    EndsWith,
+    ParseI64,
     InputValue,
     ClearInput,
 }
@@ -437,6 +442,26 @@ pub enum HirExprKind {
     Builtin {
         op: BuiltinOp,
         args: Vec<HirExpr>,
+    },
+    ListMap {
+        list: Box<HirExpr>,
+        param: SymbolId,
+        param_ty: TypeId,
+        body: Box<HirExpr>,
+    },
+    ListFilter {
+        list: Box<HirExpr>,
+        param: SymbolId,
+        param_ty: TypeId,
+        body: Box<HirExpr>,
+    },
+    ListFold {
+        list: Box<HirExpr>,
+        init: Box<HirExpr>,
+        acc: SymbolId,
+        elem: SymbolId,
+        elem_ty: TypeId,
+        body: Box<HirExpr>,
     },
     Some(Box<HirExpr>),
     NoneLit,
@@ -1677,6 +1702,16 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::Builtin { args, .. } => {
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }
+            HirExprKind::ListMap { list, body, .. }
+            | HirExprKind::ListFilter { list, body, .. } => self
+                .find_impure_effect(list)
+                .or_else(|| self.find_impure_effect(body)),
+            HirExprKind::ListFold {
+                list, init, body, ..
+            } => self
+                .find_impure_effect(list)
+                .or_else(|| self.find_impure_effect(init))
+                .or_else(|| self.find_impure_effect(body)),
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::HttpStatus(_) => Some(Effect::Net),
             HirExprKind::Call { callee, args } => {
@@ -3022,6 +3057,13 @@ impl<'a> SemaCtx<'a> {
                     }
                 }
             }
+            ExprKind::Closure { .. } => {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    "en v0.2 los closures '|x| ...' se pasan directamente a list_map, list_filter o list_fold",
+                ));
+            }
             ExprKind::EnumVariant {
                 enum_name,
                 variant,
@@ -3318,6 +3360,293 @@ impl<'a> SemaCtx<'a> {
                         args: vec![list, elem],
                     },
                     out_ty,
+                ))
+            }
+            "sort" | "reverse" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento List<i64> o List<String>"),
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                if !matches!(list.ty, TypeId::ListI64 | TypeId::ListString) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!("{callee} requiere List<i64> o List<String>"),
+                    ));
+                }
+                let out_ty = list.ty;
+                let op = if callee == "sort" {
+                    BuiltinOp::Sort
+                } else {
+                    BuiltinOp::Reverse
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![list],
+                    },
+                    out_ty,
+                ))
+            }
+            "starts_with" | "ends_with" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (String, String)"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let pat = self.analyze_expr(&args[1])?;
+                if s.ty != TypeId::String || pat.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (String, String)"),
+                    ));
+                }
+                let op = if callee == "starts_with" {
+                    BuiltinOp::StartsWith
+                } else {
+                    BuiltinOp::EndsWith
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![s, pat],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "parse_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "parse_i64 espera 1 argumento String",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        "parse_i64 requiere String",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ParseI64,
+                        args: vec![s],
+                    },
+                    TypeId::ResultI64,
+                ))
+            }
+            "list_map" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_map espera 2 argumentos (lista, |x| expr)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let param_ty = match list.ty {
+                    TypeId::ListI64 => TypeId::I64,
+                    TypeId::ListString => TypeId::String,
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "list_map requiere List<i64> o List<String> (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                let ExprKind::Closure { params, body } = &args[1].kind else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        "list_map requiere un closure '|x| ...' como segundo argumento",
+                    ));
+                };
+                if params.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        "el closure de list_map espera exactamente 1 parámetro",
+                    ));
+                }
+                self.push_scope();
+                let sid = self.define_symbol(params[0].clone(), param_ty, false, args[1].span)?;
+                let hbody = self.analyze_expr(body);
+                self.pop_scope();
+                let hbody = hbody?;
+                let out_ty = match hbody.ty {
+                    TypeId::I64 => TypeId::ListI64,
+                    TypeId::String => TypeId::ListString,
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            body.span,
+                            format!(
+                                "list_map soporta resultados i64 o String (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                Ok((
+                    HirExprKind::ListMap {
+                        list: Box::new(list),
+                        param: sid,
+                        param_ty,
+                        body: Box::new(hbody),
+                    },
+                    out_ty,
+                ))
+            }
+            "list_filter" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_filter espera 2 argumentos (lista, |x| pred)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let (param_ty, out_ty) = match list.ty {
+                    TypeId::ListI64 => (TypeId::I64, TypeId::ListI64),
+                    TypeId::ListString => (TypeId::String, TypeId::ListString),
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "list_filter requiere List<i64> o List<String> (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                let ExprKind::Closure { params, body } = &args[1].kind else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        "list_filter requiere un closure '|x| ...' como segundo argumento",
+                    ));
+                };
+                if params.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        "el closure de list_filter espera exactamente 1 parámetro",
+                    ));
+                }
+                self.push_scope();
+                let sid = self.define_symbol(params[0].clone(), param_ty, false, args[1].span)?;
+                let hbody = self.analyze_expr(body);
+                self.pop_scope();
+                let hbody = hbody?;
+                if hbody.ty != TypeId::Bool {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        body.span,
+                        format!(
+                            "el predicado de list_filter debe retornar bool (recibido '{}')",
+                            hbody.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::ListFilter {
+                        list: Box::new(list),
+                        param: sid,
+                        param_ty,
+                        body: Box::new(hbody),
+                    },
+                    out_ty,
+                ))
+            }
+            "list_fold" => {
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_fold espera 3 argumentos (lista, inicial, |acc, x| expr)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let elem_ty = match list.ty {
+                    TypeId::ListI64 => TypeId::I64,
+                    TypeId::ListString => TypeId::String,
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "list_fold requiere List<i64> o List<String> (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                let init = self.analyze_expr(&args[1])?;
+                let acc_ty = init.ty;
+                let ExprKind::Closure { params, body } = &args[2].kind else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[2].span,
+                        "list_fold requiere un closure '|acc, x| ...' como tercer argumento",
+                    ));
+                };
+                if params.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[2].span,
+                        "el closure de list_fold espera exactamente 2 parámetros (acc, elem)",
+                    ));
+                }
+                self.push_scope();
+                let acc_sid = self.define_symbol(params[0].clone(), acc_ty, false, args[2].span)?;
+                let elem_sid =
+                    match self.define_symbol(params[1].clone(), elem_ty, false, args[2].span) {
+                        Ok(s) => s,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
+                let hbody = self.analyze_expr(body);
+                self.pop_scope();
+                let hbody = hbody?;
+                if hbody.ty != acc_ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        body.span,
+                        format!(
+                            "list_fold esperaba tipo de acumulador '{}', se encontró '{}'",
+                            acc_ty.display_name(),
+                            hbody.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::ListFold {
+                        list: Box::new(list),
+                        init: Box::new(init),
+                        acc: acc_sid,
+                        elem: elem_sid,
+                        elem_ty,
+                        body: Box::new(hbody),
+                    },
+                    acc_ty,
                 ))
             }
             "input_value" => {

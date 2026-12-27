@@ -1152,6 +1152,7 @@ impl Parser {
             }
             TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
             TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
+            TokenKind::Pipe => self.parse_closure(tok.span, depth)?,
             TokenKind::Ident(name) => self.parse_ident_expr(name, tok.span, depth)?,
             TokenKind::LParen => {
                 let inner = self.parse_expr(0, depth + 1)?;
@@ -1227,6 +1228,32 @@ impl Parser {
         }
 
         Ok(lhs)
+    }
+
+    #[inline(never)]
+    fn parse_closure(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        let mut params = Vec::new();
+        if self.peek().kind != TokenKind::Pipe {
+            loop {
+                let (pname, _) = self.expect_ident("parámetro de closure")?;
+                params.push(pname);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::Pipe, "'|'")?;
+        let body = self.parse_expr(0, depth + 1)?;
+        let span = start.merge(body.span);
+        Ok(Expr {
+            kind: ExprKind::Closure {
+                params,
+                body: Box::new(body),
+            },
+            span,
+        })
     }
 
     #[inline(never)]

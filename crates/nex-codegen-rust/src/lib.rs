@@ -904,6 +904,30 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         format!("{{ let mut __v = ({xs}).to_vec(); __v.push({elem}); __v }}")
                     }
                 }
+                BuiltinOp::Sort => {
+                    let xs = emit_expr(&args[0], true, ctx);
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.sort(); __v }}")
+                }
+                BuiltinOp::Reverse => {
+                    let xs = emit_expr(&args[0], true, ctx);
+                    format!("{{ let mut __v = ({xs}).to_vec(); __v.reverse(); __v }}")
+                }
+                BuiltinOp::StartsWith => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    let p = emit_expr(&args[1], true, ctx);
+                    format!("({s}).starts_with(({p}).as_str())")
+                }
+                BuiltinOp::EndsWith => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    let p = emit_expr(&args[1], true, ctx);
+                    format!("({s}).ends_with(({p}).as_str())")
+                }
+                BuiltinOp::ParseI64 => {
+                    let s = emit_expr(&args[0], true, ctx);
+                    format!(
+                        "({s}).trim().parse::<i64>().map_err(|_| String::from(\"entero i64 inválido\"))"
+                    )
+                }
                 BuiltinOp::InputValue => {
                     let id = emit_expr(&args[0], true, ctx);
                     format!("self.inputs.get(({id}).as_str()).cloned().unwrap_or_default()")
@@ -912,6 +936,63 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     let id = emit_expr(&args[0], true, ctx);
                     format!("{{ self.inputs.remove(({id}).as_str()); }}")
                 }
+            }
+        }
+        HirExprKind::ListMap {
+            list,
+            param,
+            param_ty,
+            body,
+        } => {
+            let xs = emit_expr(list, true, ctx);
+            let b = emit_expr(body, false, ctx);
+            if *param_ty == TypeId::String {
+                format!(
+                    "({xs}).iter().map(|v{}_ref| {{ let v{}: String = v{}_ref.clone(); {b} }}).collect::<Vec<_>>()",
+                    param.0, param.0, param.0
+                )
+            } else {
+                format!("({xs}).iter().map(|&v{}| {b}).collect::<Vec<_>>()", param.0)
+            }
+        }
+        HirExprKind::ListFilter {
+            list,
+            param,
+            param_ty,
+            body,
+        } => {
+            let xs = emit_expr(list, true, ctx);
+            let b = emit_expr(body, false, ctx);
+            if *param_ty == TypeId::String {
+                format!(
+                    "({xs}).iter().filter(|v{}_ref| {{ let v{}: String = (*v{}_ref).clone(); {b} }}).cloned().collect::<Vec<String>>()",
+                    param.0, param.0, param.0
+                )
+            } else {
+                format!(
+                    "({xs}).iter().filter(|&&v{}| {b}).copied().collect::<Vec<i64>>()",
+                    param.0
+                )
+            }
+        }
+        HirExprKind::ListFold {
+            list,
+            init,
+            acc,
+            elem,
+            elem_ty,
+            body,
+        } => {
+            let xs = emit_expr(list, true, ctx);
+            let iv = emit_expr(init, false, ctx);
+            let b = emit_expr(body, false, ctx);
+            if *elem_ty == TypeId::String {
+                format!(
+                    "({xs}).iter().fold({iv}, |v{}, v{}_ref| {{ let v{}: String = v{}_ref.clone(); {b} }})",
+                    acc.0, elem.0, elem.0, elem.0
+                )
+            } else {
+                format!("({xs}).iter().fold({iv}, |v{}, &v{}| {b})", acc.0, elem.0)
             }
         }
         HirExprKind::Some(inner) => format!("Some({})", emit_expr(inner, false, ctx)),

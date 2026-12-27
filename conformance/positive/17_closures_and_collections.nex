@@ -1,0 +1,25 @@
+// Conformance 17: closures (list_map/list_filter/list_fold), sort, reverse, starts_with, ends_with, parse_i64
+fn sum_parsed(a: String, b: String) -> Result<i64, String> {
+    let x = parse_i64(a)?;
+    let y = parse_i64(b)?;
+    return Ok(x + y);
+}
+
+let nums = [5, 1, 4, 2, 3];
+let factor = 10;
+let scaled = list_map(nums, |n| n * factor);
+let big = list_filter(scaled, |n| n >= 30);
+let ordered = sort(big);
+let rev = reverse(ordered);
+print(rev);
+print(list_fold(rev, 0, |acc, n| acc + n));
+
+let tags = ["nex-core", "rust-std", "nex-ui", "nex-gpu"];
+let nex_only = list_filter(tags, |t| starts_with(t, "nex-"));
+let gpu_only = list_filter(nex_only, |t| ends_with(t, "gpu"));
+let loud = list_map(nex_only, |t| to_upper(t));
+print(join(sort(loud), ", "));
+print(gpu_only);
+
+print(sum_parsed(" 18 ", "24"));
+print(sum_parsed("18", "nan"));

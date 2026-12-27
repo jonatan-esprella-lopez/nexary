@@ -655,6 +655,12 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(inner, out);
             out.push('?');
         }
+        ExprKind::Closure { params, body } => {
+            out.push('|');
+            out.push_str(&params.join(", "));
+            out.push_str("| ");
+            format_expr(body, out);
+        }
         ExprKind::EnumVariant {
             enum_name,
             variant,

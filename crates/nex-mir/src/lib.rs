@@ -468,6 +468,11 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::Join
                     | BuiltinOp::Replace
                     | BuiltinOp::Append
+                    | BuiltinOp::Sort
+                    | BuiltinOp::Reverse
+                    | BuiltinOp::StartsWith
+                    | BuiltinOp::EndsWith
+                    | BuiltinOp::ParseI64
                     | BuiltinOp::InputValue
                     | BuiltinOp::ClearInput => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
@@ -475,6 +480,80 @@ impl<'a> MoveState<'a> {
                 for a in args {
                     self.check_expr(a, arg_mode)?;
                 }
+                Ok(())
+            }
+            HirExprKind::ListMap {
+                list,
+                param,
+                param_ty,
+                body,
+            }
+            | HirExprKind::ListFilter {
+                list,
+                param,
+                param_ty,
+                body,
+            } => {
+                self.check_expr(list, UseMode::BorrowRead)?;
+                let before_moved = self.moved.clone();
+                self.initialized.insert(*param);
+                self.push_op(MirOp::Init {
+                    symbol: *param,
+                    ty: *param_ty,
+                });
+                self.check_expr(body, UseMode::MoveOrCopy)?;
+                for sid in self.moved.difference(&before_moved) {
+                    if sid != param {
+                        let info = &self.hir.symbols[sid.0 as usize];
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            body.span,
+                            format!(
+                                "variable externa '{}' no puede moverse dentro de un closure repetido",
+                                info.name
+                            ),
+                        ));
+                    }
+                }
+                self.moved = before_moved;
+                Ok(())
+            }
+            HirExprKind::ListFold {
+                list,
+                init,
+                acc,
+                elem,
+                elem_ty,
+                body,
+            } => {
+                self.check_expr(list, UseMode::BorrowRead)?;
+                self.check_expr(init, UseMode::MoveOrCopy)?;
+                let before_moved = self.moved.clone();
+                self.initialized.insert(*acc);
+                self.initialized.insert(*elem);
+                self.push_op(MirOp::Init {
+                    symbol: *acc,
+                    ty: init.ty,
+                });
+                self.push_op(MirOp::Init {
+                    symbol: *elem,
+                    ty: *elem_ty,
+                });
+                self.check_expr(body, UseMode::MoveOrCopy)?;
+                for sid in self.moved.difference(&before_moved) {
+                    if sid != acc && sid != elem {
+                        let info = &self.hir.symbols[sid.0 as usize];
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            body.span,
+                            format!(
+                                "variable externa '{}' no puede moverse dentro de list_fold",
+                                info.name
+                            ),
+                        ));
+                    }
+                }
+                self.moved = before_moved;
                 Ok(())
             }
             HirExprKind::Some(inner)
@@ -1584,6 +1663,76 @@ impl<'a> Runtime<'a> {
                         _ => Err(Diagnostic::error("NX300", expr.span, "append inválido")),
                     }
                 }
+                BuiltinOp::Sort => match self.eval_expr(&args[0], env)? {
+                    Value::ListI64(mut xs) => {
+                        xs.sort();
+                        Ok(Value::ListI64(xs))
+                    }
+                    Value::ListString(mut xs) => {
+                        xs.sort();
+                        Ok(Value::ListString(xs))
+                    }
+                    _ => Err(Diagnostic::error("NX300", expr.span, "sort inválido")),
+                },
+                BuiltinOp::Reverse => match self.eval_expr(&args[0], env)? {
+                    Value::ListI64(mut xs) => {
+                        xs.reverse();
+                        Ok(Value::ListI64(xs))
+                    }
+                    Value::ListString(mut xs) => {
+                        xs.reverse();
+                        Ok(Value::ListString(xs))
+                    }
+                    _ => Err(Diagnostic::error("NX300", expr.span, "reverse inválido")),
+                },
+                BuiltinOp::StartsWith => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "starts_with espera String",
+                        ));
+                    };
+                    let Value::String(p) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "prefijo starts_with espera String",
+                        ));
+                    };
+                    Ok(Value::Bool(s.starts_with(&p)))
+                }
+                BuiltinOp::EndsWith => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "ends_with espera String",
+                        ));
+                    };
+                    let Value::String(p) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "sufijo ends_with espera String",
+                        ));
+                    };
+                    Ok(Value::Bool(s.ends_with(&p)))
+                }
+                BuiltinOp::ParseI64 => {
+                    let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "parse_i64 espera String",
+                        ));
+                    };
+                    let parsed = s
+                        .trim()
+                        .parse::<i64>()
+                        .map_err(|_| "entero i64 inválido".to_string());
+                    Ok(Value::ResultI64(parsed))
+                }
                 BuiltinOp::InputValue => {
                     let Value::String(id) = self.eval_expr(&args[0], env)? else {
                         return Err(Diagnostic::error(
@@ -1608,6 +1757,125 @@ impl<'a> Runtime<'a> {
                     Ok(Value::Unit)
                 }
             },
+            HirExprKind::ListMap {
+                list, param, body, ..
+            } => {
+                let elems: Vec<Value> = match self.eval_expr(list, env)? {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            list.span,
+                            "list_map espera List",
+                        ));
+                    }
+                };
+                if expr.ty == TypeId::ListString {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        self.tick(body.span)?;
+                        env.insert(*param, el);
+                        let Value::String(s) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_map esperaba String",
+                            ));
+                        };
+                        out.push(s);
+                    }
+                    Ok(Value::ListString(out))
+                } else {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        self.tick(body.span)?;
+                        env.insert(*param, el);
+                        let Value::I64(n) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_map esperaba i64",
+                            ));
+                        };
+                        out.push(n);
+                    }
+                    Ok(Value::ListI64(out))
+                }
+            }
+            HirExprKind::ListFilter {
+                list, param, body, ..
+            } => match self.eval_expr(list, env)? {
+                Value::ListI64(xs) => {
+                    let mut out = Vec::new();
+                    for x in xs {
+                        self.tick(body.span)?;
+                        env.insert(*param, Value::I64(x));
+                        let Value::Bool(keep) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_filter esperaba bool",
+                            ));
+                        };
+                        if keep {
+                            out.push(x);
+                        }
+                    }
+                    Ok(Value::ListI64(out))
+                }
+                Value::ListString(xs) => {
+                    let mut out = Vec::new();
+                    for s in xs {
+                        self.tick(body.span)?;
+                        env.insert(*param, Value::String(s.clone()));
+                        let Value::Bool(keep) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_filter esperaba bool",
+                            ));
+                        };
+                        if keep {
+                            out.push(s);
+                        }
+                    }
+                    Ok(Value::ListString(out))
+                }
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    list.span,
+                    "list_filter espera List",
+                )),
+            },
+            HirExprKind::ListFold {
+                list,
+                init,
+                acc,
+                elem,
+                body,
+                ..
+            } => {
+                let elems: Vec<Value> = match self.eval_expr(list, env)? {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            list.span,
+                            "list_fold espera List",
+                        ));
+                    }
+                };
+                let mut cur = self.eval_expr(init, env)?;
+                for el in elems {
+                    self.tick(body.span)?;
+                    env.insert(*acc, cur);
+                    env.insert(*elem, el);
+                    cur = self.eval_expr(body, env)?;
+                }
+                Ok(cur)
+            }
             HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
             }),
