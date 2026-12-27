@@ -692,6 +692,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirStmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 let header_bb = self.builder.create_block();
@@ -714,12 +715,46 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 self.builder.switch_to_block(body_bb);
                 self.builder.seal_block(body_bb);
+                let dec_before = if let Some(dec) = decreases {
+                    let vb = self.lower_expr(dec)?;
+                    let ge0 = self
+                        .builder
+                        .ins()
+                        .icmp_imm(IntCC::SignedGreaterThanOrEqual, vb, 0);
+                    let run_bb = self.builder.create_block();
+                    self.builder
+                        .ins()
+                        .brif(ge0, run_bb, &[], self.overflow_bb, &[]);
+                    self.builder.switch_to_block(run_bb);
+                    self.builder.seal_block(run_bb);
+                    Some(vb)
+                } else {
+                    None
+                };
+
+                let latch_bb = if decreases.is_some() {
+                    Some(self.builder.create_block())
+                } else {
+                    None
+                };
+                let cont_target = latch_bb.unwrap_or(header_bb);
+
                 self.terminated = false;
-                self.loop_stack.push((header_bb, exit_bb));
+                self.loop_stack.push((cont_target, exit_bb));
                 self.lower_stmts(body)?;
                 self.loop_stack.pop();
                 if !self.terminated {
-                    self.builder.ins().jump(header_bb, &[]);
+                    self.builder.ins().jump(cont_target, &[]);
+                }
+
+                if let (Some(lbb), Some(dec), Some(vb)) = (latch_bb, decreases, dec_before) {
+                    self.builder.switch_to_block(lbb);
+                    self.builder.seal_block(lbb);
+                    let va = self.lower_expr(dec)?;
+                    let lt = self.builder.ins().icmp(IntCC::SignedLessThan, va, vb);
+                    self.builder
+                        .ins()
+                        .brif(lt, header_bb, &[], self.overflow_bb, &[]);
                 }
 
                 self.builder.seal_block(header_bb);

@@ -111,14 +111,19 @@ impl OptCtx {
                 HirStmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
                 } => {
                     self.opt_expr(cond);
                     for inv in invariants.iter_mut() {
                         self.opt_expr(inv);
                     }
+                    if let Some(dec) = decreases.as_mut() {
+                        self.opt_expr(dec);
+                    }
                     self.opt_stmts(body);
                     if invariants.is_empty()
+                        && decreases.is_none()
                         && matches!(cond.kind, HirExprKind::BoolLit(false))
                         && self.consume_fuel()
                     {

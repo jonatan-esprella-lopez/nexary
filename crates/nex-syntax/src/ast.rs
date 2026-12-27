@@ -249,6 +249,7 @@ pub enum StmtKind {
     While {
         cond: Expr,
         invariants: Vec<Expr>,
+        decreases: Option<Expr>,
         body: Block,
     },
     For {

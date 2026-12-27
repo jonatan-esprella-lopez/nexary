@@ -1,0 +1,38 @@
+// Conformance 28: Formal loop termination (`decreases(expr)`) verified mathematically
+// by SSA relational induction AND enforced across MIR, Rust AOT, Cranelift, and Wasm.
+
+fn countdown_sum(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut rem = n;
+    let mut acc = 0;
+    while rem > 0
+        invariant(rem >= 0 && rem <= n && acc >= 0 && acc <= (n - rem) * 1000)
+        decreases(rem)
+    {
+        acc += rem;
+        rem -= 1;
+    }
+    return acc;
+}
+
+fn step_to(limit: i64) -> i64
+    requires(limit >= 0 && limit <= 100000)
+    ensures(result == limit)
+{
+    let mut i = 0;
+    while i < limit
+        invariant(i >= 0 && i <= limit)
+        decreases(limit - i)
+    {
+        i += 1;
+    }
+    return i;
+}
+
+print(countdown_sum(0));
+print(countdown_sum(10));
+print(countdown_sum(100));
+print(step_to(0));
+print(step_to(75));

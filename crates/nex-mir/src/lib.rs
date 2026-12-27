@@ -359,6 +359,7 @@ impl<'a> MoveState<'a> {
             HirStmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 let cond_bb = self.new_block();
@@ -369,6 +370,9 @@ impl<'a> MoveState<'a> {
                 self.current = cond_bb;
                 for inv in invariants {
                     self.check_expr(inv, UseMode::BorrowRead)?;
+                }
+                if let Some(dec) = decreases {
+                    self.check_expr(dec, UseMode::BorrowRead)?;
                 }
                 self.check_expr(cond, UseMode::MoveOrCopy)?;
                 self.blocks[self.current.0].terminator = Terminator::Branch {
@@ -1615,6 +1619,7 @@ impl<'a> Runtime<'a> {
                 HirStmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
                 } => loop {
                     self.tick(stmt.span)?;
@@ -1636,8 +1641,40 @@ impl<'a> Runtime<'a> {
                     if !c {
                         break;
                     }
+                    let dec_before = if let Some(dec) = decreases {
+                        let Value::I64(v) = self.eval_expr(dec, env)? else {
+                            return Err(Diagnostic::error("NX300", dec.span, "decreases no i64"));
+                        };
+                        if v < 0 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                dec.span,
+                                "violación de contrato 'decreases' (< 0) en bucle while",
+                            ));
+                        }
+                        Some(v)
+                    } else {
+                        None
+                    };
                     match self.exec_stmts(body, env)? {
-                        ExecFlow::Next | ExecFlow::Continue => {}
+                        ExecFlow::Next | ExecFlow::Continue => {
+                            if let (Some(dec), Some(prev)) = (decreases, dec_before) {
+                                let Value::I64(after) = self.eval_expr(dec, env)? else {
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        dec.span,
+                                        "decreases no i64",
+                                    ));
+                                };
+                                if after >= prev {
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        dec.span,
+                                        "violación de contrato 'decreases' (no decrece estrictamente) en bucle while",
+                                    ));
+                                }
+                            }
+                        }
                         ExecFlow::Break => break,
                         ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
                     }

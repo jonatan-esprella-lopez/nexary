@@ -509,6 +509,7 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::While {
                     cond,
                     invariants,
+                    decreases,
                     body,
                 } => {
                     self.code.push(0x02); // block (break target)
@@ -535,9 +536,36 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0D); // br_if 1 (exit block)
                     write_uleb128(&mut self.code, 1);
 
+                    let dec_local = if let Some(dec) = decreases {
+                        let loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(dec)?;
+                        self.emit_local_set(loc);
+                        self.emit_local_get(loc);
+                        self.code.push(0x42); // i64.const 0
+                        self.code.push(0x00); // sleb128(0)
+                        self.code.push(0x53); // i64.lt_s (v_before < 0)
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable (decreases < 0 trap)
+                        self.code.push(0x0B); // end if
+                        Some(loc)
+                    } else {
+                        None
+                    };
+
                     self.loop_stack.push((break_depth, cont_depth));
                     self.emit_stmts(body)?;
                     self.loop_stack.pop();
+
+                    if let (Some(dec), Some(loc)) = (decreases, dec_local) {
+                        self.emit_expr(dec)?;
+                        self.emit_local_get(loc);
+                        self.code.push(0x59); // i64.ge_s (v_after >= v_before)
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable (decreases did not strictly decrease)
+                        self.code.push(0x0B); // end if
+                    }
 
                     self.code.push(0x0C); // br 0 (repeat loop)
                     write_uleb128(&mut self.code, 0);

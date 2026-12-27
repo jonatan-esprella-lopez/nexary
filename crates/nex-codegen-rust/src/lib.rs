@@ -109,10 +109,12 @@ fn stmts_use_sha256(stmts: &[HirStmt]) -> bool {
         HirStmtKind::While {
             cond,
             invariants,
+            decreases,
             body,
         } => {
             expr_uses_sha256(cond)
                 || invariants.iter().any(expr_uses_sha256)
+                || decreases.as_ref().is_some_and(expr_uses_sha256)
                 || stmts_use_sha256(body)
         }
         HirStmtKind::For { iter, body, .. } => expr_uses_sha256(iter) || stmts_use_sha256(body),
@@ -214,10 +216,12 @@ fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
         HirStmtKind::While {
             cond,
             invariants,
+            decreases,
             body,
         } => {
             expr_uses_channel(cond)
                 || invariants.iter().any(expr_uses_channel)
+                || decreases.as_ref().is_some_and(expr_uses_channel)
                 || stmts_use_channel(body)
         }
         HirStmtKind::For { iter, body, .. } => expr_uses_channel(iter) || stmts_use_channel(body),
@@ -337,10 +341,12 @@ fn stmts_use_cancel_token(stmts: &[HirStmt]) -> bool {
         HirStmtKind::While {
             cond,
             invariants,
+            decreases,
             body,
         } => {
             expr_uses_cancel_token(cond)
                 || invariants.iter().any(expr_uses_cancel_token)
+                || decreases.as_ref().is_some_and(expr_uses_cancel_token)
                 || stmts_use_cancel_token(body)
         }
         HirStmtKind::For { iter, body, .. } => {
@@ -475,11 +481,15 @@ fn collect_stmts_vars(
             HirStmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 collect_expr_vars(cond, defined, used);
                 for inv in invariants {
                     collect_expr_vars(inv, defined, used);
+                }
+                if let Some(dec) = decreases {
+                    collect_expr_vars(dec, defined, used);
                 }
                 let mut body_def = defined.clone();
                 collect_stmts_vars(body, &mut body_def, used);
@@ -1493,10 +1503,11 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         HirStmtKind::While {
             cond,
             invariants,
+            decreases,
             body,
         } => {
             let c = emit_expr(cond, false, ctx);
-            if invariants.is_empty() {
+            if invariants.is_empty() && decreases.is_none() {
                 out.push_str(&format!("{pad}while {c} {{\n"));
                 for s in body {
                     emit_stmt(s, indent + 1, ctx, out);
@@ -1514,8 +1525,22 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 out.push_str(&format!(
                     "{inner_pad}if !({c}) {{\n{inner_pad}    break;\n{inner_pad}}}\n"
                 ));
+                if let Some(dec) = decreases {
+                    let de = emit_expr(dec, false, ctx);
+                    out.push_str(&format!(
+                        "{inner_pad}let __nex_dec_before: i64 = {de};\n\
+                         {inner_pad}assert!(__nex_dec_before >= 0, \"violación de contrato decreases (< 0) en while\");\n"
+                    ));
+                }
                 for s in body {
                     emit_stmt(s, indent + 1, ctx, out);
+                }
+                if let Some(dec) = decreases {
+                    let de = emit_expr(dec, false, ctx);
+                    out.push_str(&format!(
+                        "{inner_pad}let __nex_dec_after: i64 = {de};\n\
+                         {inner_pad}assert!(__nex_dec_after < __nex_dec_before, \"violación de contrato decreases (no decrece) en while\");\n"
+                    ));
                 }
                 out.push_str(&format!("{pad}}}\n"));
             }

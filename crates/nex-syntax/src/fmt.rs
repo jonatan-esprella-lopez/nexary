@@ -470,6 +470,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
         StmtKind::While {
             cond,
             invariants,
+            decreases,
             body,
         } => {
             out.push_str(&pad);
@@ -478,6 +479,11 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             for inv in invariants {
                 out.push_str(" invariant(");
                 format_expr(inv, out);
+                out.push(')');
+            }
+            if let Some(dec) = decreases {
+                out.push_str(" decreases(");
+                format_expr(dec, out);
                 out.push(')');
             }
             out.push_str(" {\n");

@@ -405,6 +405,7 @@ pub enum HirStmtKind {
     While {
         cond: HirExpr,
         invariants: Vec<HirExpr>,
+        decreases: Option<HirExpr>,
         body: Vec<HirStmt>,
     },
     For {
@@ -2976,6 +2977,7 @@ impl<'a> SemaCtx<'a> {
             StmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 let hir_cond = self.analyze_expr(cond)?;
@@ -3008,6 +3010,30 @@ impl<'a> SemaCtx<'a> {
                     }
                     hir_invariants.push(hinv);
                 }
+                let hir_decreases = match decreases {
+                    Some(dec) => {
+                        let hdec = self.analyze_expr(dec)?;
+                        if hdec.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                dec.span,
+                                "la cláusula 'decreases(...)' debe evaluar a i64",
+                            ));
+                        }
+                        if let Some(impure) = self.find_impure_effect(&hdec) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                dec.span,
+                                format!(
+                                    "efecto impuro '{}' no permitido dentro de 'decreases(...)'",
+                                    impure.as_str()
+                                ),
+                            ));
+                        }
+                        Some(hdec)
+                    }
+                    None => None,
+                };
                 self.loop_depth += 1;
                 let res = self.analyze_block(body, expected_ret);
                 self.loop_depth -= 1;
@@ -3015,6 +3041,7 @@ impl<'a> SemaCtx<'a> {
                 HirStmtKind::While {
                     cond: hir_cond,
                     invariants: hir_invariants,
+                    decreases: hir_decreases,
                     body: body_stmts,
                 }
             }

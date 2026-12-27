@@ -31,6 +31,7 @@ pub struct ContractFnSummary {
     pub requires_count: usize,
     pub ensures_count: usize,
     pub overflow_free_proven: bool,
+    pub termination_proven: bool,
     pub proof_level: String,
 }
 
@@ -38,6 +39,7 @@ pub struct ContractFnSummary {
 pub struct ContractCheckReport {
     pub functions_checked: usize,
     pub universally_proven_functions: usize,
+    pub termination_proven_functions: usize,
     pub total_grid_cases: usize,
     pub total_admissible_verified: usize,
     pub functions: Vec<ContractFnSummary>,
@@ -1343,7 +1345,12 @@ const MAX_REL_PATHS: usize = 32;
 /// Path-sensitive sound relational abstract execution over `i128` returning
 /// `(fallthrough_state, return_paths)`. Returns `None` if ANY feasible operation
 /// could overflow/trap or uses an unsupported construct.
-fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecOutcome> {
+/// Sets `*all_loops_terminating = false` if any loop omits a proven `decreases(...)` variant.
+fn abs_exec_stmts_rel(
+    stmts: &[HirStmt],
+    mut state: RelState,
+    all_loops_terminating: &mut bool,
+) -> Option<RelExecOutcome> {
     if !state.is_feasible() {
         return Some((None, Vec::new()));
     }
@@ -1375,12 +1382,12 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
                 let then_state = refine_rel_state(&state, cond, true);
                 let else_state = refine_rel_state(&state, cond, false);
                 let (then_fall, then_rets) = if then_state.is_feasible() {
-                    abs_exec_stmts_rel(then_stmts, then_state)?
+                    abs_exec_stmts_rel(then_stmts, then_state, all_loops_terminating)?
                 } else {
                     (None, Vec::new())
                 };
                 let (else_fall, else_rets) = if else_state.is_feasible() {
-                    abs_exec_stmts_rel(else_stmts, else_state)?
+                    abs_exec_stmts_rel(else_stmts, else_state, all_loops_terminating)?
                 } else {
                     (None, Vec::new())
                 };
@@ -1408,10 +1415,14 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
             HirStmtKind::While {
                 cond,
                 invariants,
+                decreases,
                 body,
             } => {
                 if invariants.is_empty() || stmts_have_break_or_continue(body) {
                     return None;
+                }
+                if decreases.is_none() {
+                    *all_loops_terminating = false;
                 }
                 // 1. Base case: prove every invariant is overflow-free and holds at loop entry
                 for inv in invariants {
@@ -1437,16 +1448,40 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
                 if !eval_rel_pred_safe(cond, &inv_state) {
                     return None;
                 }
-                // 3. Inductive step: assume `inv && cond`, execute body, prove `inv` preserved
+                // 3. Inductive step: assume `inv && cond`, check `decreases >= 0`, execute body,
+                //    prove `inv` preserved AND `decreases_after < decreases_before`
                 let body_in = refine_rel_state(&inv_state, cond, true);
                 if body_in.is_feasible() {
-                    let (body_fall, body_rets) = abs_exec_stmts_rel(body, body_in)?;
+                    let dec_before = if let Some(dec) = decreases {
+                        let (b_iv, b_lin) = eval_rel_expr(dec, &body_in)?;
+                        if b_iv.lo < 0 {
+                            return None; // Cannot universally prove variant >= 0 on iteration entry
+                        }
+                        Some((b_iv, b_lin))
+                    } else {
+                        None
+                    };
+                    let (body_fall, body_rets) =
+                        abs_exec_stmts_rel(body, body_in, all_loops_terminating)?;
                     returns.extend(body_rets);
                     if let Some(after_body) = body_fall {
                         for inv in invariants {
                             if !eval_rel_pred_safe(inv, &after_body)
                                 || !eval_rel_pred_holds(inv, &after_body)
                             {
+                                return None;
+                            }
+                        }
+                        if let (Some(dec), Some((b_iv, b_lin))) = (decreases, dec_before) {
+                            let (a_iv, a_lin) = eval_rel_expr(dec, &after_body)?;
+                            let strictly_decreases = if let (Some(al), Some(bl)) = (a_lin, b_lin) {
+                                al.sub(&bl)
+                                    .and_then(|d| d.bound_in(&after_body))
+                                    .is_some_and(|iv| iv.hi < 0)
+                            } else {
+                                false
+                            } || a_iv.hi < b_iv.lo;
+                            if !strictly_decreases {
                                 return None;
                             }
                         }
@@ -1466,29 +1501,33 @@ fn abs_exec_stmts_rel(stmts: &[HirStmt], mut state: RelState) -> Option<RelExecO
 }
 
 /// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive
-/// relational linear + difference-bound abstract interpretation.
-/// Returns `(overflow_free_proven, postconditions_universally_proven)`.
-fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
+/// relational linear + difference-bound abstract interpretation + loop induction/termination.
+/// Returns `(overflow_free_proven, postconditions_universally_proven, termination_proven)`.
+fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
     if func.return_type != TypeId::I64
         || func.param_inouts.iter().any(|&b| b)
         || !func.params.iter().all(|(_, t)| *t == TypeId::I64)
     {
-        return (false, false);
+        return (false, false, false);
     }
     let mut state = RelState::from_params(&func.params);
     for req in &func.requires {
         state = refine_rel_state(&state, req, true);
     }
-    let Some((fallthrough, return_paths)) = abs_exec_stmts_rel(&func.body, state) else {
-        return (false, false);
+    let mut all_loops_terminating = true;
+    let Some((fallthrough, return_paths)) =
+        abs_exec_stmts_rel(&func.body, state, &mut all_loops_terminating)
+    else {
+        return (false, false, false);
     };
     if fallthrough.is_some() || return_paths.is_empty() {
-        return (false, false);
+        return (false, false, false);
     }
     // Reaching here guarantees EVERY arithmetic op along EVERY feasible path fits in [i64::MIN, i64::MAX]!
     let overflow_free = true;
+    let termination_proven = all_loops_terminating;
     if func.ensures.is_empty() {
-        return (overflow_free, true);
+        return (overflow_free, true, termination_proven);
     }
     let all_ensures = return_paths.iter().all(|(path_state, ret_iv, ret_lin)| {
         let mut post = path_state.clone();
@@ -1504,7 +1543,7 @@ fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool) {
             .iter()
             .all(|ens| eval_rel_pred_holds(ens, &post))
     });
-    (overflow_free, all_ensures)
+    (overflow_free, all_ensures, termination_proven)
 }
 
 /// Bounded + symbolic interval formal contract verifier (`nexary verify --contracts <file.nex>`).
@@ -1517,6 +1556,7 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
     let mut total_grid = 0usize;
     let mut total_admissible = 0usize;
     let mut universally_proven_functions = 0usize;
+    let mut termination_proven_functions = 0usize;
 
     for func in &mir.hir.functions {
         if func.requires.is_empty() && func.ensures.is_empty() {
@@ -1561,9 +1601,12 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
                 }
             }
         }
-        let (overflow_free, univ_proven) = prove_fn_intervals_universally(func);
+        let (overflow_free, univ_proven, termination_proven) = prove_fn_intervals_universally(func);
         if univ_proven {
             universally_proven_functions += 1;
+        }
+        if termination_proven {
+            termination_proven_functions += 1;
         }
         total_grid += cases.len();
         total_admissible += admissible;
@@ -1574,6 +1617,7 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
             requires_count: func.requires.len(),
             ensures_count: func.ensures.len(),
             overflow_free_proven: overflow_free,
+            termination_proven,
             proof_level: if univ_proven {
                 "universally_proven".to_string()
             } else {
@@ -1585,6 +1629,7 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
     Ok(ContractCheckReport {
         functions_checked: summaries.len(),
         universally_proven_functions,
+        termination_proven_functions,
         total_grid_cases: total_grid,
         total_admissible_verified: total_admissible,
         functions: summaries,
@@ -1628,6 +1673,7 @@ fn sum_range_proven(n: i64) -> i64
     let mut acc = 0;
     while i <= n
         invariant(i >= 1 && i <= n + 1 && acc >= 0 && acc <= (i - 1) * 1000)
+        decreases(n - i)
     {
         acc += i;
         i += 1;
@@ -1642,9 +1688,10 @@ fn sum_range_proven(n: i64) -> i64
     if rep.functions_checked != 4
         || rep.total_admissible_verified == 0
         || rep.universally_proven_functions != 4
+        || rep.termination_proven_functions != 4
     {
         return Err(
-            "verificador relacional inductivo no probó universalmente las 4 funciones de referencia"
+            "verificador relacional inductivo no probó universalmente (y terminación total) las 4 funciones de referencia"
                 .to_string(),
         );
     }
@@ -1780,7 +1827,7 @@ fn risky_add(a: i64, b: i64) -> i64
 }
 "#;
         let ov_mir = lower_and_check(&analyze(&parse(ov_src).expect("p")).expect("s")).expect("m");
-        let (ov_free, univ) = prove_fn_intervals_universally(&ov_mir.hir.functions[0]);
+        let (ov_free, univ, _) = prove_fn_intervals_universally(&ov_mir.hir.functions[0]);
         assert!(!ov_free, "risky_add MUST NOT be marked overflow-free");
         assert!(!univ, "risky_add MUST NOT be marked universally proven");
     }
@@ -1795,6 +1842,7 @@ fn count_up(n: i64) -> i64
     let mut i = 0;
     while i < n
         invariant(i >= 0 && i <= n)
+        decreases(n - i)
     {
         i += 1;
     }
@@ -1809,6 +1857,7 @@ fn sum_range(n: i64) -> i64
     let mut acc = 0;
     while i <= n
         invariant(i >= 1 && i <= n + 1 && acc >= 0 && acc <= (i - 1) * 1000)
+        decreases(n - i)
     {
         acc += i;
         i += 1;
@@ -1820,8 +1869,14 @@ fn sum_range(n: i64) -> i64
         let rep = verify_contracts_bounded(&mir).expect("inductive loops must verify");
         assert_eq!(rep.functions_checked, 2);
         assert_eq!(rep.universally_proven_functions, 2);
+        assert_eq!(rep.termination_proven_functions, 2);
         for f in &rep.functions {
             assert!(f.overflow_free_proven, "{} must be overflow-free", f.name);
+            assert!(
+                f.termination_proven,
+                "{} must prove total termination",
+                f.name
+            );
             assert_eq!(f.proof_level, "universally_proven");
         }
 
@@ -1842,11 +1897,38 @@ fn broken_loop(n: i64) -> i64
 "#;
         let bad_mir =
             lower_and_check(&analyze(&parse(bad_inv).expect("p")).expect("s")).expect("m");
-        let (ov, univ) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
-        assert!(!ov && !univ, "broken invariant MUST NOT be proven");
+        let (ov, univ, term) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(!ov && !univ && !term, "broken invariant MUST NOT be proven");
         let err = verify_contracts_bounded(&bad_mir)
             .expect_err("broken invariant must produce runtime counterexample");
         assert!(err.contains("CONTRAEJEMPLO"));
+
+        // Non-decreasing variant `decreases(i)` fails both formal prover and runtime counterexample!
+        let bad_dec = r#"
+fn non_decreasing(n: i64) -> i64
+    requires(n >= 1 && n <= 10)
+    ensures(result >= 0)
+{
+    let mut i = 0;
+    while i < n
+        invariant(i >= 0 && i <= n)
+        decreases(i)
+    {
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let bad_dec_mir =
+            lower_and_check(&analyze(&parse(bad_dec).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, term2) = prove_fn_intervals_universally(&bad_dec_mir.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2 && !term2,
+            "increasing variant MUST NOT be proven terminating"
+        );
+        let err2 = verify_contracts_bounded(&bad_dec_mir)
+            .expect_err("non-decreasing variant must trigger runtime counterexample");
+        assert!(err2.contains("CONTRAEJEMPLO"));
     }
 
     #[test]
