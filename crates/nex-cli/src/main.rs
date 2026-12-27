@@ -12,8 +12,8 @@ use nex_codegen_rust::{emit_rust, emit_rust_app};
 use nex_core::http::{CancelToken, HttpMethod, HttpRequest, HttpTransport, LiveHttpsClient};
 use nex_core::storage::SqliteKvStore;
 use nex_cranelift::{
-    compile_binary_i64_fn, compile_nullary_i64_fn, compile_unary_i64_fn, emit_object_bytes,
-    E11BackendReport,
+    compile_binary_i64_fn, compile_nullary_i64_fn, compile_quaternary_i64_fn,
+    compile_ternary_i64_fn, compile_unary_i64_fn, emit_object_bytes, E11BackendReport,
 };
 use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
@@ -109,7 +109,7 @@ fn print_help() {
            nexary new <dir> [--template counter|inventory] [--json]\n\
            nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
            nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--manifest manifest.json] [--db rel_name.db]\n\
+           nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doctor [--json]\n\
@@ -154,6 +154,8 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--fn"
                 | "--arg"
                 | "--arg2"
+                | "--arg3"
+                | "--arg4"
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
@@ -1096,7 +1098,8 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
             Some(name) => mir.hir.functions.iter().find(|f| f.name == name),
             None => mir.hir.functions.iter().find(|f| {
                 f.return_type == nex_sema::TypeId::I64
-                    && f.params.len() <= 2
+                    && f.params.len() <= 4
+                    && f.param_inouts.iter().all(|&b| !b)
                     && f.params.iter().all(|(_, ty)| *ty == nex_sema::TypeId::I64)
             }),
         };
@@ -1111,33 +1114,20 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
             return 1;
         };
         let mut fn_args = Vec::new();
-        if !func.params.is_empty() {
-            let raw = flag_value(args, "--arg").unwrap_or("0");
-            match raw.parse::<i64>() {
-                Ok(v) => fn_args.push(v),
-                Err(_) => {
-                    emit_err(
-                        "run",
-                        json_mode,
-                        vec![],
-                        format!("--arg inválido (se esperaba i64): '{raw}'"),
-                    );
-                    return 1;
-                }
-            }
-        }
-        if func.params.len() >= 2 {
-            let raw = flag_value(args, "--arg2").unwrap_or("0");
-            match raw.parse::<i64>() {
-                Ok(v) => fn_args.push(v),
-                Err(_) => {
-                    emit_err(
-                        "run",
-                        json_mode,
-                        vec![],
-                        format!("--arg2 inválido (se esperaba i64): '{raw}'"),
-                    );
-                    return 1;
+        for (idx, flag) in ["--arg", "--arg2", "--arg3", "--arg4"].iter().enumerate() {
+            if func.params.len() > idx {
+                let raw = flag_value(args, flag).unwrap_or("0");
+                match raw.parse::<i64>() {
+                    Ok(v) => fn_args.push(v),
+                    Err(_) => {
+                        emit_err(
+                            "run",
+                            json_mode,
+                            vec![],
+                            format!("{flag} inválido (se esperaba i64): '{raw}'"),
+                        );
+                        return 1;
+                    }
                 }
             }
         }
@@ -1184,12 +1174,38 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
                         return 1;
                     }
                 },
+                [a, b, c] => match compile_ternary_i64_fn(&mir, &func.name) {
+                    Ok(compiled) => match compiled.call(*a, *b, *c) {
+                        Ok(v) => (compiled.compile_us, v),
+                        Err(e) => {
+                            emit_err("run", json_mode, vec![], e.to_string());
+                            return 1;
+                        }
+                    },
+                    Err(e) => {
+                        emit_err("run", json_mode, vec![], e.to_string());
+                        return 1;
+                    }
+                },
+                [a, b, c, d] => match compile_quaternary_i64_fn(&mir, &func.name) {
+                    Ok(compiled) => match compiled.call(*a, *b, *c, *d) {
+                        Ok(v) => (compiled.compile_us, v),
+                        Err(e) => {
+                            emit_err("run", json_mode, vec![], e.to_string());
+                            return 1;
+                        }
+                    },
+                    Err(e) => {
+                        emit_err("run", json_mode, vec![], e.to_string());
+                        return 1;
+                    }
+                },
                 _ => {
                     emit_err(
                         "run",
                         json_mode,
                         vec![],
-                        "run --cranelift soporta funciones i64 de 0, 1 o 2 parámetros".to_string(),
+                        "run --cranelift soporta funciones i64 de 0 a 4 parámetros".to_string(),
                     );
                     return 1;
                 }

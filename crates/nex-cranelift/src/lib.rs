@@ -138,6 +138,60 @@ impl CompiledBinaryI64 {
     }
 }
 
+pub struct CompiledTernaryI64 {
+    _module: JITModule,
+    code_ptr: *const u8,
+    pub compile_us: f64,
+}
+
+impl fmt::Debug for CompiledTernaryI64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledTernaryI64")
+            .field("compile_us", &self.compile_us)
+            .finish()
+    }
+}
+
+impl CompiledTernaryI64 {
+    /// Invokes the compiled native machine-code function `fn(i64, i64, i64) -> Result<i64, CraneliftError>`.
+    pub fn call(&self, a: i64, b: i64, c: i64) -> Result<i64, CraneliftError> {
+        // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
+        // `extern "C" fn(i64, i64, i64, *mut i64) -> i64`.
+        let func: unsafe extern "C" fn(i64, i64, i64, *mut i64) -> i64 =
+            unsafe { std::mem::transmute(self.code_ptr) };
+        let mut out_val: i64 = 0;
+        let status = unsafe { func(a, b, c, &mut out_val) };
+        decode_status(status, out_val)
+    }
+}
+
+pub struct CompiledQuaternaryI64 {
+    _module: JITModule,
+    code_ptr: *const u8,
+    pub compile_us: f64,
+}
+
+impl fmt::Debug for CompiledQuaternaryI64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledQuaternaryI64")
+            .field("compile_us", &self.compile_us)
+            .finish()
+    }
+}
+
+impl CompiledQuaternaryI64 {
+    /// Invokes the compiled native machine-code function `fn(i64, i64, i64, i64) -> Result<i64, CraneliftError>`.
+    pub fn call(&self, a: i64, b: i64, c: i64, d: i64) -> Result<i64, CraneliftError> {
+        // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
+        // `extern "C" fn(i64, i64, i64, i64, *mut i64) -> i64`.
+        let func: unsafe extern "C" fn(i64, i64, i64, i64, *mut i64) -> i64 =
+            unsafe { std::mem::transmute(self.code_ptr) };
+        let mut out_val: i64 = 0;
+        let status = unsafe { func(a, b, c, d, &mut out_val) };
+        decode_status(status, out_val)
+    }
+}
+
 pub struct CompiledUnaryF64 {
     _module: JITModule,
     code_ptr: *const u8,
@@ -192,7 +246,10 @@ fn is_numeric_fn(f: &HirFn) -> bool {
     f.params
         .iter()
         .all(|(_, ty)| matches!(ty, TypeId::I64 | TypeId::F64 | TypeId::Bool))
-        && matches!(f.return_type, TypeId::I64 | TypeId::F64 | TypeId::Bool)
+        && matches!(
+            f.return_type,
+            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::Unit
+        )
 }
 
 fn build_host_isa() -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CraneliftError>
@@ -228,8 +285,10 @@ fn declare_and_define_numeric_module<M: Module>(
             continue;
         }
         let mut sig = module.make_signature();
-        for &(_, pty) in &f.params {
-            sig.params.push(AbiParam::new(clif_type(pty)?));
+        for (idx, &(_, pty)) in f.params.iter().enumerate() {
+            let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
+            let abi_ty = if is_inout { ptr_type } else { clif_type(pty)? };
+            sig.params.push(AbiParam::new(abi_ty));
         }
         sig.params.push(AbiParam::new(ptr_type));
         sig.returns.push(AbiParam::new(types::I64));
@@ -261,11 +320,10 @@ fn declare_and_define_numeric_module<M: Module>(
         let (fid, ret_ty) = declared[&f.id];
         ctx.func.signature.params.clear();
         ctx.func.signature.returns.clear();
-        for &(_, pty) in &f.params {
-            ctx.func
-                .signature
-                .params
-                .push(AbiParam::new(clif_type(pty)?));
+        for (idx, &(_, pty)) in f.params.iter().enumerate() {
+            let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
+            let abi_ty = if is_inout { ptr_type } else { clif_type(pty)? };
+            ctx.func.signature.params.push(AbiParam::new(abi_ty));
         }
         ctx.func.signature.params.push(AbiParam::new(ptr_type));
         ctx.func.signature.returns.push(AbiParam::new(types::I64));
@@ -296,31 +354,42 @@ fn declare_and_define_numeric_module<M: Module>(
             let mut lowerer = Lowerer {
                 builder: &mut builder,
                 vars: HashMap::new(),
+                var_types: HashMap::new(),
+                inout_ptrs: HashMap::new(),
                 next_var: 0,
                 out_ptr,
                 ptr_type,
                 callees,
                 overflow_bb,
                 div_zero_bb,
+                loop_stack: Vec::new(),
                 terminated: false,
             };
 
             for (idx, &(sid, pty)) in f.params.iter().enumerate() {
-                let var = lowerer.declare_var(sid, pty)?;
-                lowerer.builder.def_var(var, block_params[idx]);
+                let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
+                if is_inout {
+                    let cty = clif_type(pty)?;
+                    lowerer.inout_ptrs.insert(sid, (block_params[idx], cty));
+                } else {
+                    let var = lowerer.declare_var(sid, pty)?;
+                    lowerer.builder.def_var(var, block_params[idx]);
+                }
             }
 
             lowerer.lower_stmts(&f.body)?;
             if !lowerer.terminated {
-                let default_val = match ret_ty {
-                    TypeId::F64 => lowerer.builder.ins().f64const(0.0),
-                    TypeId::Bool => lowerer.builder.ins().iconst(types::I8, 0),
-                    _ => lowerer.builder.ins().iconst(types::I64, 0),
-                };
-                lowerer
-                    .builder
-                    .ins()
-                    .store(MemFlags::new(), default_val, out_ptr, 0);
+                if ret_ty != TypeId::Unit {
+                    let default_val = match ret_ty {
+                        TypeId::F64 => lowerer.builder.ins().f64const(0.0),
+                        TypeId::Bool => lowerer.builder.ins().iconst(types::I8, 0),
+                        _ => lowerer.builder.ins().iconst(types::I64, 0),
+                    };
+                    lowerer
+                        .builder
+                        .ins()
+                        .store(MemFlags::new(), default_val, out_ptr, 0);
+                }
                 let ok = lowerer.builder.ins().iconst(types::I64, STATUS_OK);
                 lowerer.builder.ins().return_(&[ok]);
             }
@@ -410,6 +479,11 @@ fn compile_target_fn(
             CraneliftError::UnsupportedFeature(format!("función '{fn_name}' no encontrada"))
         })?;
 
+    if target_hir.param_inouts.iter().any(|&b| b) {
+        return Err(CraneliftError::UnsupportedFeature(format!(
+            "la función de entrada '{fn_name}' no puede tomar 'inout' directamente desde CLI (úsala desde una función envolvente)"
+        )));
+    }
     let actual_params: Vec<TypeId> = target_hir.params.iter().map(|(_, t)| *t).collect();
     if actual_params != expected_params || target_hir.return_type != expected_ret {
         return Err(CraneliftError::UnsupportedFeature(format!(
@@ -475,6 +549,42 @@ pub fn compile_binary_i64_fn(
     })
 }
 
+/// Compiles a `fn(a: i64, b: i64, c: i64) -> i64` directly to native machine code.
+pub fn compile_ternary_i64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledTernaryI64, CraneliftError> {
+    let (module, code_ptr, compile_us) = compile_target_fn(
+        mir,
+        fn_name,
+        &[TypeId::I64, TypeId::I64, TypeId::I64],
+        TypeId::I64,
+    )?;
+    Ok(CompiledTernaryI64 {
+        _module: module,
+        code_ptr,
+        compile_us,
+    })
+}
+
+/// Compiles a `fn(a: i64, b: i64, c: i64, d: i64) -> i64` directly to native machine code.
+pub fn compile_quaternary_i64_fn(
+    mir: &MirProgram,
+    fn_name: &str,
+) -> Result<CompiledQuaternaryI64, CraneliftError> {
+    let (module, code_ptr, compile_us) = compile_target_fn(
+        mir,
+        fn_name,
+        &[TypeId::I64, TypeId::I64, TypeId::I64, TypeId::I64],
+        TypeId::I64,
+    )?;
+    Ok(CompiledQuaternaryI64 {
+        _module: module,
+        code_ptr,
+        compile_us,
+    })
+}
+
 /// Compiles a `fn(x: f64) -> f64` (IEEE-754 binary64, zero fast-math) directly to native code.
 pub fn compile_unary_f64_fn(
     mir: &MirProgram,
@@ -492,12 +602,15 @@ pub fn compile_unary_f64_fn(
 struct Lowerer<'a, 'b> {
     builder: &'a mut FunctionBuilder<'b>,
     vars: HashMap<SymbolId, Variable>,
+    var_types: HashMap<SymbolId, Type>,
+    inout_ptrs: HashMap<SymbolId, (Value, Type)>,
     next_var: u32,
     out_ptr: Value,
     ptr_type: Type,
     callees: HashMap<FnId, (FuncRef, TypeId)>,
     overflow_bb: Block,
     div_zero_bb: Block,
+    loop_stack: Vec<(Block, Block)>,
     terminated: bool,
 }
 
@@ -508,6 +621,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.next_var += 1;
         self.builder.declare_var(v, cty);
         self.vars.insert(sym, v);
+        self.var_types.insert(sym, cty);
         Ok(v)
     }
 
@@ -532,10 +646,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             HirStmtKind::Assign { symbol, expr } => {
                 let val = self.lower_expr(expr)?;
-                let var = *self.vars.get(symbol).ok_or_else(|| {
-                    CraneliftError::Backend("variable no declarada en lowering".to_string())
-                })?;
-                self.builder.def_var(var, val);
+                if let Some(&(ptr, _)) = self.inout_ptrs.get(symbol) {
+                    self.builder.ins().store(MemFlags::new(), val, ptr, 0);
+                } else {
+                    let var = *self.vars.get(symbol).ok_or_else(|| {
+                        CraneliftError::Backend("variable no declarada en lowering".to_string())
+                    })?;
+                    self.builder.def_var(var, val);
+                }
             }
             HirStmtKind::If {
                 cond,
@@ -584,7 +702,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.switch_to_block(body_bb);
                 self.builder.seal_block(body_bb);
                 self.terminated = false;
+                self.loop_stack.push((header_bb, exit_bb));
                 self.lower_stmts(body)?;
+                self.loop_stack.pop();
                 if !self.terminated {
                     self.builder.ins().jump(header_bb, &[]);
                 }
@@ -594,11 +714,34 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(exit_bb);
                 self.terminated = false;
             }
+            HirStmtKind::Break => {
+                let Some(&(_, exit_bb)) = self.loop_stack.last() else {
+                    return Err(CraneliftError::UnsupportedFeature(
+                        "break fuera de bucle".to_string(),
+                    ));
+                };
+                self.builder.ins().jump(exit_bb, &[]);
+                self.terminated = true;
+            }
+            HirStmtKind::Continue => {
+                let Some(&(header_bb, _)) = self.loop_stack.last() else {
+                    return Err(CraneliftError::UnsupportedFeature(
+                        "continue fuera de bucle".to_string(),
+                    ));
+                };
+                self.builder.ins().jump(header_bb, &[]);
+                self.terminated = true;
+            }
             HirStmtKind::Return(Some(expr)) => {
                 let val = self.lower_expr(expr)?;
                 self.builder
                     .ins()
                     .store(MemFlags::new(), val, self.out_ptr, 0);
+                let ok = self.builder.ins().iconst(types::I64, STATUS_OK);
+                self.builder.ins().return_(&[ok]);
+                self.terminated = true;
+            }
+            HirStmtKind::Return(None) => {
                 let ok = self.builder.ins().iconst(types::I64, STATUS_OK);
                 self.builder.ins().return_(&[ok]);
                 self.terminated = true;
@@ -621,10 +764,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirExprKind::FloatLit(bits) => Ok(self.builder.ins().f64const(f64::from_bits(*bits))),
             HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I8, i64::from(*b))),
             HirExprKind::Var(sid) => {
-                let var = *self.vars.get(sid).ok_or_else(|| {
-                    CraneliftError::Backend("variable no encontrada en lowering".to_string())
-                })?;
-                Ok(self.builder.use_var(var))
+                if let Some(&(ptr, cty)) = self.inout_ptrs.get(sid) {
+                    Ok(self.builder.ins().load(cty, MemFlags::new(), ptr, 0))
+                } else {
+                    let var = *self.vars.get(sid).ok_or_else(|| {
+                        CraneliftError::Backend("variable no encontrada en lowering".to_string())
+                    })?;
+                    Ok(self.builder.use_var(var))
+                }
             }
             HirExprKind::Unary { op, operand } => {
                 let v = self.lower_expr(operand)?;
@@ -764,8 +911,36 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     )
                 })?;
                 let mut call_args = Vec::with_capacity(args.len() + 1);
+                let mut writebacks: Vec<(Variable, Value, Type)> = Vec::new();
                 for a in args {
-                    call_args.push(self.lower_expr(a)?);
+                    if let HirExprKind::InoutVar(sid) = a.kind {
+                        if let Some(&(ptr, _)) = self.inout_ptrs.get(&sid) {
+                            call_args.push(ptr);
+                        } else {
+                            let var = *self.vars.get(&sid).ok_or_else(|| {
+                                CraneliftError::Backend(
+                                    "variable inout no encontrada en lowering".to_string(),
+                                )
+                            })?;
+                            let cty = *self.var_types.get(&sid).ok_or_else(|| {
+                                CraneliftError::Backend(
+                                    "tipo de variable inout no encontrado".to_string(),
+                                )
+                            })?;
+                            let cur_val = self.builder.use_var(var);
+                            let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                                StackSlotKind::ExplicitSlot,
+                                8,
+                                3,
+                            ));
+                            let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                            self.builder.ins().store(MemFlags::new(), cur_val, addr, 0);
+                            call_args.push(addr);
+                            writebacks.push((var, addr, cty));
+                        }
+                    } else {
+                        call_args.push(self.lower_expr(a)?);
+                    }
                 }
                 let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
                     StackSlotKind::ExplicitSlot,
@@ -789,10 +964,47 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 self.builder.switch_to_block(ok_bb);
                 self.builder.seal_block(ok_bb);
-                let rty = clif_type(ret_ty)?;
-                Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
+                for (var, addr, cty) in writebacks {
+                    let updated = self.builder.ins().load(cty, MemFlags::new(), addr, 0);
+                    self.builder.def_var(var, updated);
+                }
+                if ret_ty == TypeId::Unit {
+                    Ok(self.builder.ins().iconst(types::I64, 0))
+                } else {
+                    let rty = clif_type(ret_ty)?;
+                    Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
+                }
             }
             HirExprKind::Builtin { op, args } => match op {
+                BuiltinOp::Abs => {
+                    let a = self.lower_expr(&args[0])?;
+                    if args[0].ty == TypeId::F64 {
+                        Ok(self.builder.ins().fabs(a))
+                    } else {
+                        let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                        let is_min = self.builder.ins().icmp(IntCC::Equal, a, min_v);
+                        self.branch_if_overflow(is_min);
+                        Ok(self.builder.ins().iabs(a))
+                    }
+                }
+                BuiltinOp::Min => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    if args[0].ty == TypeId::F64 {
+                        Ok(self.builder.ins().fmin(a, b))
+                    } else {
+                        Ok(self.builder.ins().smin(a, b))
+                    }
+                }
+                BuiltinOp::Max => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    if args[0].ty == TypeId::F64 {
+                        Ok(self.builder.ins().fmax(a, b))
+                    } else {
+                        Ok(self.builder.ins().smax(a, b))
+                    }
+                }
                 BuiltinOp::BitAnd => {
                     let a = self.lower_expr(&args[0])?;
                     let b = self.lower_expr(&args[1])?;
@@ -1011,5 +1223,59 @@ fn scale_f64(x: f64) -> f64 {
             exported_names.iter().any(|n| n == "nex_scale_f64"),
             "missing nex_scale_f64 in symbol table: {exported_names:?}"
         );
+    }
+
+    #[test]
+    fn cranelift_compiles_inout_mutators_break_continue_and_4_arg_functions() {
+        let src = r#"
+fn add_in_place(inout target: i64, delta: i64) {
+    target = target + delta;
+}
+
+fn nested_bump(inout acc: i64, step: i64) {
+    add_in_place(inout acc, step);
+    add_in_place(inout acc, abs(step));
+}
+
+fn compute_4(a: i64, b: i64, c: i64, d: i64) -> i64 {
+    let mut acc = min(a, b);
+    let mut i = 0;
+    while i < 10 {
+        i = i + 1;
+        if i % 2 != 0 {
+            continue;
+        }
+        if i > 6 {
+            break;
+        }
+        nested_bump(inout acc, c);
+    }
+    return max(acc, d);
+}
+
+print(compute_4(10, 4, -3, 2));
+print(compute_4(10, 4, 5, 2));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+        let exp0: i64 = mir_out[0].parse().expect("i64");
+        let exp1: i64 = mir_out[1].parse().expect("i64");
+
+        let compiled = compile_quaternary_i64_fn(&mir, "compute_4").expect("compile 4-arg");
+        assert_eq!(compiled.call(10, 4, -3, 2).expect("call 0"), exp0);
+        assert_eq!(compiled.call(10, 4, 5, 2).expect("call 1"), exp1);
+        assert_eq!(exp0, 4);
+        assert_eq!(exp1, 34);
+        assert_eq!(
+            compiled.call(i64::MAX, i64::MAX, 1, 0),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+
+        let obj = emit_object_bytes(&mir, "nexary_inout_aot").expect("emit obj with inout");
+        assert!(obj.exported_symbols.contains(&"nex_compute_4".to_string()));
+        assert!(obj
+            .exported_symbols
+            .contains(&"nex_add_in_place".to_string()));
     }
 }

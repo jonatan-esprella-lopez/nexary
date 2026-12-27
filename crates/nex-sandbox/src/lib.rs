@@ -306,9 +306,21 @@ pub fn run_pure_wasm_i64(
                 .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
             f.call(&mut store, (*a, *b)).map_err(map_trap)?
         }
+        [a, b, c] => {
+            let f = instance
+                .get_typed_func::<(i64, i64, i64), i64>(&store, export_fn)
+                .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+            f.call(&mut store, (*a, *b, *c)).map_err(map_trap)?
+        }
+        [a, b, c, d] => {
+            let f = instance
+                .get_typed_func::<(i64, i64, i64, i64), i64>(&store, export_fn)
+                .map_err(|e| SandboxError::ExecutionTrap(e.to_string()))?;
+            f.call(&mut store, (*a, *b, *c, *d)).map_err(map_trap)?
+        }
         _ => {
             return Err(SandboxError::ExecutionTrap(format!(
-                "aridad no soportada en run --wasm: {} argumentos (soporta 0..=2)",
+                "aridad no soportada en run --wasm: {} argumentos (soporta 0..=4)",
                 args.len()
             )));
         }
