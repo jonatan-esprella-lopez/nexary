@@ -201,7 +201,11 @@ impl LspServer {
             ),
             ("for", 14, "Iteración acotada for x in coleccion"),
             ("in", 14, "Cláusula de iteración en for"),
-            ("map", 14, "Literal de mapa ordenado determinista map { k: v }"),
+            (
+                "map",
+                14,
+                "Literal de mapa ordenado determinista map { k: v }",
+            ),
             ("match", 14, "Coincidencia de patrones exhaustiva"),
             ("return", 14, "Retorno de función"),
             ("print", 3, "Salida estándar (efecto io)"),

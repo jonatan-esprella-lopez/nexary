@@ -908,5 +908,28 @@ fn scale_f64(x: f64) -> f64 {
         );
         #[cfg(target_os = "linux")]
         assert_eq!(&obj.bytes[0..4], b"\x7FELF", "expected ELF object magic");
+
+        // Parse the raw emitted binary using `object::File` to verify real executable sections & symbol table
+        use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
+        let parsed = object::File::parse(obj.bytes.as_slice()).expect("valid COFF/ELF/Mach-O");
+        let text_bytes: u64 = parsed
+            .sections()
+            .filter(|s| s.kind() == SectionKind::Text)
+            .map(|s| s.size())
+            .sum();
+        assert!(text_bytes > 16, "expected real native .text instructions");
+        let exported_names: Vec<String> = parsed
+            .symbols()
+            .filter(|s| s.is_definition() && s.is_global())
+            .filter_map(|s| s.name().ok().map(|n| n.trim_start_matches('_').to_string()))
+            .collect();
+        assert!(
+            exported_names.iter().any(|n| n == "nex_add_pair"),
+            "missing nex_add_pair in symbol table: {exported_names:?}"
+        );
+        assert!(
+            exported_names.iter().any(|n| n == "nex_scale_f64"),
+            "missing nex_scale_f64 in symbol table: {exported_names:?}"
+        );
     }
 }

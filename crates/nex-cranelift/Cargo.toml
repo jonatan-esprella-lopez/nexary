@@ -17,6 +17,9 @@ cranelift-object = { workspace = true }
 cranelift-native = { workspace = true }
 serde = { workspace = true }
 
+[dev-dependencies]
+object = { version = "0.36", default-features = false, features = ["read_core", "coff", "elf", "macho"] }
+
 # Isolated JIT execution boundary: unsafe strictly limited to documented function-pointer cast.
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

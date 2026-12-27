@@ -1742,6 +1742,7 @@ dependencies = [
  "nex-mir",
  "nex-sema",
  "nex-syntax",
+ "object",
  "serde",
 ]
 
