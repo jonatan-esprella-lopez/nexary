@@ -18,6 +18,7 @@ use nex_mir::{
 };
 use nex_platform::TargetOs;
 use nex_query::{run_e10_scaling, E10ScalingReport};
+use nex_sandbox::run_sandboxed_i64;
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, HirViewItem};
 use nex_shield::{
     build_sbom, sha256_hex, AppManifest, CapabilityBroker, NetworkGrant, ProvenanceAttestation,
@@ -71,6 +72,7 @@ fn main() -> ExitCode {
         "package" => cmd_package(rest, json_mode),
         "ui-ir" => cmd_ui_ir(rest, json_mode),
         "preview" => cmd_preview(rest, json_mode),
+        "plugin" => cmd_plugin(rest, json_mode),
         "experiments" => cmd_experiments(json_mode),
         _ => {
             emit_err(
@@ -104,6 +106,7 @@ fn print_help() {
            nexary package <app_dir> [--out dist] [--target windows] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
            nexary preview <file.nex> [--headless] [--gpu] [--manifest manifest.json] [--db rel_name.db] [--json]\n\
+           nexary plugin <plugin.wasm|wat> --manifest manifest.json --id <id> --fn <export> [--arg <i64>] [--json]\n\
            nexary experiments [--json]\n"
     );
 }
@@ -130,6 +133,9 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--output"
                 | "--emit-obj"
                 | "--db"
+                | "--id"
+                | "--fn"
+                | "--arg"
                 | "--reps"
                 | "--workspace"
                 | "--conformance"
@@ -2028,6 +2034,114 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 emit_err("preview", json_mode, vec![], e);
                 2
             }
+        }
+    }
+}
+
+fn cmd_plugin(args: &[String], json_mode: bool) -> u8 {
+    let Some(plugin_path) = first_positional(args) else {
+        emit_err(
+            "plugin",
+            json_mode,
+            vec![],
+            "especifica archivo .wasm o .wat del plugin".to_string(),
+        );
+        return 1;
+    };
+    let Some(mpath) = flag_value(args, "--manifest") else {
+        emit_err(
+            "plugin",
+            json_mode,
+            vec![],
+            "nexary plugin requiere --manifest <manifest.json> con digest SHA-256 autorizado"
+                .to_string(),
+        );
+        return 1;
+    };
+    let Some(plugin_id) = flag_value(args, "--id") else {
+        emit_err(
+            "plugin",
+            json_mode,
+            vec![],
+            "especifica --id <plugin_id> declarado en plugins.allow".to_string(),
+        );
+        return 1;
+    };
+    let export_fn = flag_value(args, "--fn").unwrap_or("run");
+    let arg_val: i64 = match flag_value(args, "--arg") {
+        Some(raw) => match raw.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                emit_err(
+                    "plugin",
+                    json_mode,
+                    vec![],
+                    format!("--arg inválido (se esperaba i64): '{raw}'"),
+                );
+                return 1;
+            }
+        },
+        None => 0,
+    };
+
+    let raw_manifest = match fs::read_to_string(mpath) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_err("plugin", json_mode, vec![], e.to_string());
+            return 1;
+        }
+    };
+    let manifest = match AppManifest::parse_json(&raw_manifest) {
+        Ok(m) => m,
+        Err(e) => {
+            emit_err("plugin", json_mode, vec![], e.to_string());
+            return 1;
+        }
+    };
+    let wasm_bytes = match fs::read(plugin_path) {
+        Ok(b) => b,
+        Err(e) => {
+            emit_err("plugin", json_mode, vec![], e.to_string());
+            return 1;
+        }
+    };
+
+    match run_sandboxed_i64(&manifest, plugin_id, &wasm_bytes, export_fn, arg_val) {
+        Ok(out) => {
+            #[derive(Serialize)]
+            struct PluginRunOut {
+                plugin_id: String,
+                export_fn: String,
+                arg: i64,
+                return_value: i64,
+                fuel_consumed: u64,
+                host_logs: Vec<i64>,
+                sha256: String,
+            }
+            let sha = sha256_hex(&wasm_bytes);
+            let human = format!(
+                "Plugin '{plugin_id}'::{export_fn}({arg_val}) = {} (fuel={}, logs={:?})",
+                out.return_value, out.fuel_consumed, out.host_logs
+            );
+            emit_ok(
+                "plugin",
+                json_mode,
+                PluginRunOut {
+                    plugin_id: plugin_id.to_string(),
+                    export_fn: export_fn.to_string(),
+                    arg: arg_val,
+                    return_value: out.return_value,
+                    fuel_consumed: out.fuel_consumed,
+                    host_logs: out.host_logs,
+                    sha256: sha,
+                },
+                &human,
+            );
+            0
+        }
+        Err(e) => {
+            emit_err("plugin", json_mode, vec![], e.to_string());
+            1
         }
     }
 }

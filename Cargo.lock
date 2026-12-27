@@ -1700,6 +1700,7 @@ dependencies = [
  "nex-mir",
  "nex-platform",
  "nex-query",
+ "nex-sandbox",
  "nex-sema",
  "nex-shield",
  "nex-syntax",

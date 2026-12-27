@@ -24,6 +24,7 @@ nex-arena = { workspace = true }
 nex-query = { workspace = true }
 nex-gpu = { workspace = true }
 nex-cranelift = { workspace = true }
+nex-sandbox = { workspace = true }
 nex-verify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
