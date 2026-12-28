@@ -869,42 +869,32 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 } else {
                     let mut hit_wildcard = false;
                     for arm in arms {
-                        match arm.pattern {
-                            HirPattern::Int(k) => {
-                                let kval = self.builder.ins().iconst(types::I64, k);
-                                let eq = self.builder.ins().icmp(IntCC::Equal, sc, kval);
-                                let arm_bb = self.builder.create_block();
-                                let next_bb = self.builder.create_block();
-                                self.builder.ins().brif(eq, arm_bb, &[], next_bb, &[]);
-
-                                self.builder.switch_to_block(arm_bb);
-                                self.builder.seal_block(arm_bb);
-                                self.terminated = false;
-                                self.lower_stmts(&arm.body)?;
-                                if !self.terminated {
-                                    self.builder.ins().jump(merge_bb, &[]);
-                                    any_reached_merge = true;
-                                }
-
-                                self.builder.switch_to_block(next_bb);
-                                self.builder.seal_block(next_bb);
+                        if matches!(arm.pattern, HirPattern::Wildcard) {
+                            self.terminated = false;
+                            self.lower_stmts(&arm.body)?;
+                            if !self.terminated {
+                                self.builder.ins().jump(merge_bb, &[]);
+                                any_reached_merge = true;
                             }
-                            HirPattern::Wildcard => {
-                                self.terminated = false;
-                                self.lower_stmts(&arm.body)?;
-                                if !self.terminated {
-                                    self.builder.ins().jump(merge_bb, &[]);
-                                    any_reached_merge = true;
-                                }
-                                hit_wildcard = true;
-                                break;
-                            }
-                            _ => {
-                                return Err(CraneliftError::UnsupportedFeature(
-                                    "patrón de match no soportado en Cranelift".to_string(),
-                                ));
-                            }
+                            hit_wildcard = true;
+                            break;
                         }
+                        let cond = self.lower_i64_pattern_cond(sc, &arm.pattern)?;
+                        let arm_bb = self.builder.create_block();
+                        let next_bb = self.builder.create_block();
+                        self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
+
+                        self.builder.switch_to_block(arm_bb);
+                        self.builder.seal_block(arm_bb);
+                        self.terminated = false;
+                        self.lower_stmts(&arm.body)?;
+                        if !self.terminated {
+                            self.builder.ins().jump(merge_bb, &[]);
+                            any_reached_merge = true;
+                        }
+
+                        self.builder.switch_to_block(next_bb);
+                        self.builder.seal_block(next_bb);
                     }
                     if !hit_wildcard {
                         self.builder.ins().jump(merge_bb, &[]);
@@ -1315,6 +1305,40 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         _ => Ok(self.builder.ins().rotr(a, s)),
                     }
                 }
+                BuiltinOp::SaturatingAdd => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    let (sum, ov) = self.builder.ins().sadd_overflow(a, b);
+                    let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
+                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                    let sat = self.builder.ins().select(a_neg, imin, imax);
+                    Ok(self.builder.ins().select(ov, sat, sum))
+                }
+                BuiltinOp::SaturatingSub => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    let (diff, ov) = self.builder.ins().ssub_overflow(a, b);
+                    let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
+                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                    let sat = self.builder.ins().select(a_neg, imin, imax);
+                    Ok(self.builder.ins().select(ov, sat, diff))
+                }
+                BuiltinOp::SaturatingMul => {
+                    let a = self.lower_expr(&args[0])?;
+                    let b = self.lower_expr(&args[1])?;
+                    let (prod, ov) = self.builder.ins().smul_overflow(a, b);
+                    let sign_xor = self.builder.ins().bxor(a, b);
+                    let neg = self
+                        .builder
+                        .ins()
+                        .icmp_imm(IntCC::SignedLessThan, sign_xor, 0);
+                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                    let sat = self.builder.ins().select(neg, imin, imax);
+                    Ok(self.builder.ins().select(ov, sat, prod))
+                }
                 BuiltinOp::PowI64 => {
                     let base_v = self.lower_expr(&args[0])?;
                     let exp_v = self.lower_expr(&args[1])?;
@@ -1474,36 +1498,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let merge_bb = self.builder.create_block();
                 let mut hit_wildcard = false;
                 for arm in arms {
-                    match arm.pattern {
-                        HirPattern::Int(k) => {
-                            let kval = self.builder.ins().iconst(types::I64, k);
-                            let eq = self.builder.ins().icmp(IntCC::Equal, sc, kval);
-                            let arm_bb = self.builder.create_block();
-                            let next_bb = self.builder.create_block();
-                            self.builder.ins().brif(eq, arm_bb, &[], next_bb, &[]);
-
-                            self.builder.switch_to_block(arm_bb);
-                            self.builder.seal_block(arm_bb);
-                            let av = self.lower_expr(&arm.body)?;
-                            self.builder.def_var(res_var, av);
-                            self.builder.ins().jump(merge_bb, &[]);
-
-                            self.builder.switch_to_block(next_bb);
-                            self.builder.seal_block(next_bb);
-                        }
-                        HirPattern::Wildcard => {
-                            let av = self.lower_expr(&arm.body)?;
-                            self.builder.def_var(res_var, av);
-                            self.builder.ins().jump(merge_bb, &[]);
-                            hit_wildcard = true;
-                            break;
-                        }
-                        _ => {
-                            return Err(CraneliftError::UnsupportedFeature(
-                                "patrón de match i64 no soportado en Cranelift".to_string(),
-                            ));
-                        }
+                    if matches!(arm.pattern, HirPattern::Wildcard) {
+                        let av = self.lower_expr(&arm.body)?;
+                        self.builder.def_var(res_var, av);
+                        self.builder.ins().jump(merge_bb, &[]);
+                        hit_wildcard = true;
+                        break;
                     }
+                    let cond = self.lower_i64_pattern_cond(sc, &arm.pattern)?;
+                    let arm_bb = self.builder.create_block();
+                    let next_bb = self.builder.create_block();
+                    self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
+
+                    self.builder.switch_to_block(arm_bb);
+                    self.builder.seal_block(arm_bb);
+                    let av = self.lower_expr(&arm.body)?;
+                    self.builder.def_var(res_var, av);
+                    self.builder.ins().jump(merge_bb, &[]);
+
+                    self.builder.switch_to_block(next_bb);
+                    self.builder.seal_block(next_bb);
                 }
                 if !hit_wildcard {
                     self.builder.ins().jump(self.overflow_bb, &[]);
@@ -1515,6 +1529,44 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "expresión {other:?} no soportada en backend Cranelift"
             ))),
+        }
+    }
+
+    fn lower_i64_pattern_cond(
+        &mut self,
+        sc: Value,
+        pat: &HirPattern,
+    ) -> Result<Value, CraneliftError> {
+        match pat {
+            HirPattern::Int(k) => {
+                let kval = self.builder.ins().iconst(types::I64, *k);
+                Ok(self.builder.ins().icmp(IntCC::Equal, sc, kval))
+            }
+            HirPattern::IntRange(lo, hi) => {
+                let lov = self.builder.ins().iconst(types::I64, *lo);
+                let hiv = self.builder.ins().iconst(types::I64, *hi);
+                let ge = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, sc, lov);
+                let le = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, sc, hiv);
+                Ok(self.builder.ins().band(ge, le))
+            }
+            HirPattern::Or(alts) => {
+                let mut acc = self.builder.ins().iconst(types::I8, 0);
+                for alt in alts {
+                    let c = self.lower_i64_pattern_cond(sc, alt)?;
+                    acc = self.builder.ins().bor(acc, c);
+                }
+                Ok(acc)
+            }
+            HirPattern::Wildcard => Ok(self.builder.ins().iconst(types::I8, 1)),
+            _ => Err(CraneliftError::UnsupportedFeature(
+                "patrón de match i64 no soportado en Cranelift".to_string(),
+            )),
         }
     }
 
@@ -2080,5 +2132,57 @@ fn rot_left_val(x: i64, n: i64) -> i64 {
         }
         assert_eq!(rl.call(1, -1), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(rl.call(1, 64), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_compiles_match_ranges_or_patterns_and_saturating_math() {
+        let src = r#"
+fn http_class(code: i64) -> i64 {
+    return match code {
+        -10..=-1 => -1,
+        200..=299 | 304 => 2,
+        400 | 401 | 403..=404 => 4,
+        500..=599 => 5,
+        _ => 0,
+    };
+}
+
+fn sat_add(a: i64, b: i64) -> i64 { return saturating_add(a, b); }
+fn sat_sub(a: i64, b: i64) -> i64 { return saturating_sub(a, b); }
+fn sat_mul(a: i64, b: i64) -> i64 { return saturating_mul(a, b); }
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let hc = compile_unary_i64_fn(&mir, "http_class").expect("http_class");
+        assert_eq!(hc.call(-5), Ok(-1));
+        assert_eq!(hc.call(204), Ok(2));
+        assert_eq!(hc.call(304), Ok(2));
+        assert_eq!(hc.call(403), Ok(4));
+        assert_eq!(hc.call(503), Ok(5));
+        assert_eq!(hc.call(302), Ok(0));
+
+        let sa = compile_binary_i64_fn(&mir, "sat_add").expect("sat_add");
+        let ss = compile_binary_i64_fn(&mir, "sat_sub").expect("sat_sub");
+        let sm = compile_binary_i64_fn(&mir, "sat_mul").expect("sat_mul");
+        let edges = [
+            i64::MIN,
+            i64::MIN + 1,
+            -100,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            100,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        for &a in &edges {
+            for &b in &edges {
+                assert_eq!(sa.call(a, b), Ok(a.saturating_add(b)), "add({a},{b})");
+                assert_eq!(ss.call(a, b), Ok(a.saturating_sub(b)), "sub({a},{b})");
+                assert_eq!(sm.call(a, b), Ok(a.saturating_mul(b)), "mul({a},{b})");
+            }
+        }
     }
 }

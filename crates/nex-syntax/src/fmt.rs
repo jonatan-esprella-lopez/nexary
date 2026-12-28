@@ -716,25 +716,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             let arm_pad = "    ".repeat(indent + 1);
             for arm in arms {
                 out.push_str(&arm_pad);
-                match &arm.pattern {
-                    Pattern::Some(b) => out.push_str(&format!("Some({b})")),
-                    Pattern::None => out.push_str("None"),
-                    Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
-                    Pattern::Err(b) => out.push_str(&format!("Err({b})")),
-                    Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
-                    Pattern::Int(raw) => out.push_str(raw),
-                    Pattern::EnumVariant {
-                        enum_name,
-                        variant,
-                        bind,
-                    } => {
-                        out.push_str(&format!("{enum_name}::{variant}"));
-                        if let Some(b) = bind {
-                            out.push_str(&format!("({b})"));
-                        }
-                    }
-                    Pattern::Wildcard => out.push('_'),
-                }
+                format_pattern(&arm.pattern, out);
                 out.push_str(" => {\n");
                 for s in &arm.body.statements {
                     format_stmt(s, indent + 2, out);
@@ -1033,30 +1015,43 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                match &arm.pattern {
-                    Pattern::Some(b) => out.push_str(&format!("Some({b})")),
-                    Pattern::None => out.push_str("None"),
-                    Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
-                    Pattern::Err(b) => out.push_str(&format!("Err({b})")),
-                    Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
-                    Pattern::Int(raw) => out.push_str(raw),
-                    Pattern::EnumVariant {
-                        enum_name,
-                        variant,
-                        bind,
-                    } => {
-                        out.push_str(&format!("{enum_name}::{variant}"));
-                        if let Some(b) = bind {
-                            out.push_str(&format!("({b})"));
-                        }
-                    }
-                    Pattern::Wildcard => out.push('_'),
-                }
+                format_pattern(&arm.pattern, out);
                 out.push_str(" => ");
                 format_expr(&arm.body, out);
             }
             out.push_str(" }");
         }
+    }
+}
+
+fn format_pattern(pat: &Pattern, out: &mut String) {
+    match pat {
+        Pattern::Some(b) => out.push_str(&format!("Some({b})")),
+        Pattern::None => out.push_str("None"),
+        Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
+        Pattern::Err(b) => out.push_str(&format!("Err({b})")),
+        Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+        Pattern::Int(raw) => out.push_str(raw),
+        Pattern::IntRange(lo, hi) => out.push_str(&format!("{lo}..={hi}")),
+        Pattern::Or(pats) => {
+            for (idx, p) in pats.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(" | ");
+                }
+                format_pattern(p, out);
+            }
+        }
+        Pattern::EnumVariant {
+            enum_name,
+            variant,
+            bind,
+        } => {
+            out.push_str(&format!("{enum_name}::{variant}"));
+            if let Some(b) = bind {
+                out.push_str(&format!("({b})"));
+            }
+        }
+        Pattern::Wildcard => out.push('_'),
     }
 }
 

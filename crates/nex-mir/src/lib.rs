@@ -524,7 +524,7 @@ impl<'a> MoveState<'a> {
                     let arm_bb = self.new_block();
                     self.current = arm_bb;
                     self.moved = before_moved.clone();
-                    match arm.pattern {
+                    match &arm.pattern {
                         HirPattern::Some(sid) | HirPattern::Ok(sid) => {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
@@ -536,16 +536,16 @@ impl<'a> MoveState<'a> {
                                 TypeId::OptionEnum(e) | TypeId::ResultEnum(e) => TypeId::Enum(e),
                                 _ => TypeId::I64,
                             };
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: bind_ty,
                             });
                         }
                         HirPattern::Err(sid) => {
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: TypeId::String,
                             });
                         }
@@ -555,18 +555,20 @@ impl<'a> MoveState<'a> {
                             bind: Some(sid),
                         } => {
                             let pty = self.hir.enums[enum_id.0 as usize].variants
-                                [variant_idx as usize]
+                                [*variant_idx as usize]
                                 .payload
                                 .unwrap_or(TypeId::Unit);
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: pty,
                             });
                         }
                         HirPattern::None
                         | HirPattern::Bool(_)
                         | HirPattern::Int(_)
+                        | HirPattern::IntRange(_, _)
+                        | HirPattern::Or(_)
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
@@ -810,7 +812,7 @@ impl<'a> MoveState<'a> {
                 let mut merged_moved: HashSet<SymbolId> = HashSet::new();
                 for arm in arms {
                     self.moved = before_moved.clone();
-                    match arm.pattern {
+                    match &arm.pattern {
                         HirPattern::Some(sid) | HirPattern::Ok(sid) => {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
@@ -822,16 +824,16 @@ impl<'a> MoveState<'a> {
                                 TypeId::OptionEnum(e) | TypeId::ResultEnum(e) => TypeId::Enum(e),
                                 _ => TypeId::I64,
                             };
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: bind_ty,
                             });
                         }
                         HirPattern::Err(sid) => {
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: TypeId::String,
                             });
                         }
@@ -841,18 +843,20 @@ impl<'a> MoveState<'a> {
                             bind: Some(sid),
                         } => {
                             let pty = self.hir.enums[enum_id.0 as usize].variants
-                                [variant_idx as usize]
+                                [*variant_idx as usize]
                                 .payload
                                 .unwrap_or(TypeId::Unit);
-                            self.initialized.insert(sid);
+                            self.initialized.insert(*sid);
                             self.push_op(MirOp::Init {
-                                symbol: sid,
+                                symbol: *sid,
                                 ty: pty,
                             });
                         }
                         HirPattern::None
                         | HirPattern::Bool(_)
                         | HirPattern::Int(_)
+                        | HirPattern::IntRange(_, _)
+                        | HirPattern::Or(_)
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
@@ -5034,6 +5038,20 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(res))
             }
+            BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let res = match op {
+                    BuiltinOp::SaturatingAdd => a.saturating_add(b),
+                    BuiltinOp::SaturatingSub => a.saturating_sub(b),
+                    _ => a.saturating_mul(b),
+                };
+                Ok(Value::I64(res))
+            }
             BuiltinOp::PowI64 => {
                 let Value::I64(base) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "pow_i64 espera base i64"));
@@ -5267,6 +5285,8 @@ fn bind_match_pattern(
         }
         (Value::Bool(b), HirPattern::Bool(p)) => b == p,
         (Value::I64(v), HirPattern::Int(p)) => v == p,
+        (Value::I64(v), HirPattern::IntRange(lo, hi)) => (*lo..=*hi).contains(v),
+        (v, HirPattern::Or(alts)) => alts.iter().any(|p| bind_match_pattern(v, p, env)),
         (
             Value::Enum {
                 id: vid,

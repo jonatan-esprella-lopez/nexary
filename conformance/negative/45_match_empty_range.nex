@@ -1,0 +1,8 @@
+// Conformance negative 45: Empty inclusive range pattern `10..=5` (lo > hi) rejected with NX300.
+fn bad_range(x: i64) -> i64 {
+    return match x {
+        10..=5 => 1,
+        _ => 0,
+    };
+}
+print(bad_range(7));

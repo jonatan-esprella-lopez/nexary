@@ -1,0 +1,45 @@
+// Conformance 49: Inclusive `a..=b` range patterns and `p1 | p2` alternative patterns in `match`
+// (on i64 and unit enums) + saturating arithmetic (`saturating_add`, `saturating_sub`, `saturating_mul`)
+// across MIR, Rust AOT, Cranelift native JIT, and Wasm.
+
+enum Mode {
+    Idle,
+    Running,
+    Paused,
+    Stopped,
+}
+
+fn http_class(code: i64) -> i64 {
+    return match code {
+        -10..=-1 => -1,
+        200..=299 | 304 => 2,
+        400 | 401 | 403..=404 => 4,
+        500..=599 => 5,
+        _ => 0,
+    };
+}
+
+fn mode_active(m: Mode) -> String {
+    return match m {
+        Mode::Idle | Mode::Stopped => "inactive",
+        Mode::Running | Mode::Paused => "active",
+    };
+}
+
+fn sat_demo(a: i64, b: i64) -> i64 {
+    return saturating_add(saturating_mul(a, b), saturating_sub(a, b));
+}
+
+print(http_class(-5));
+print(http_class(204));
+print(http_class(304));
+print(http_class(403));
+print(http_class(503));
+print(http_class(302));
+print(mode_active(Mode::Idle));
+print(mode_active(Mode::Paused));
+print(saturating_add(9223372036854775807, 100));
+print(saturating_sub(-9223372036854775807, 100));
+print(saturating_mul(9223372036854775807, 2));
+print(saturating_mul(-9223372036854775807 - 1, -1));
+print(sat_demo(1000000000000, 1000000000000));

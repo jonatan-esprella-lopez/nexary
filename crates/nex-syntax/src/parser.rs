@@ -112,7 +112,30 @@ impl Parser {
         Ok(TypeRef { name, args, span })
     }
 
-    fn parse_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
+    fn parse_int_pattern_lit(&mut self) -> Result<(String, Span), Diagnostic> {
+        let tok = self.bump();
+        match tok.kind {
+            TokenKind::Int(raw) => Ok((raw, tok.span)),
+            TokenKind::Minus => {
+                let num = self.bump();
+                match num.kind {
+                    TokenKind::Int(raw) => Ok((format!("-{raw}"), tok.span.merge(num.span))),
+                    _ => Err(Diagnostic::error(
+                        "NX200",
+                        num.span,
+                        "se esperaba literal entero tras '-' en patrón de match",
+                    )),
+                }
+            }
+            _ => Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                "se esperaba literal entero en límite de rango de patrón match",
+            )),
+        }
+    }
+
+    fn parse_atom_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
         let tok = self.bump();
         match tok.kind {
             TokenKind::SomeKw => {
@@ -136,12 +159,28 @@ impl Parser {
             }
             TokenKind::True => Ok((Pattern::Bool(true), tok.span)),
             TokenKind::False => Ok((Pattern::Bool(false), tok.span)),
-            TokenKind::Int(raw) => Ok((Pattern::Int(raw), tok.span)),
+            TokenKind::Int(raw) => {
+                if self.peek().kind == TokenKind::DotDotEq {
+                    self.bump();
+                    let (hi, hi_span) = self.parse_int_pattern_lit()?;
+                    Ok((Pattern::IntRange(raw, hi), tok.span.merge(hi_span)))
+                } else {
+                    Ok((Pattern::Int(raw), tok.span))
+                }
+            }
             TokenKind::Minus => {
                 let num = self.bump();
                 match num.kind {
                     TokenKind::Int(raw) => {
-                        Ok((Pattern::Int(format!("-{raw}")), tok.span.merge(num.span)))
+                        let lo = format!("-{raw}");
+                        let lo_span = tok.span.merge(num.span);
+                        if self.peek().kind == TokenKind::DotDotEq {
+                            self.bump();
+                            let (hi, hi_span) = self.parse_int_pattern_lit()?;
+                            Ok((Pattern::IntRange(lo, hi), lo_span.merge(hi_span)))
+                        } else {
+                            Ok((Pattern::Int(lo), lo_span))
+                        }
                     }
                     _ => Err(Diagnostic::error(
                         "NX200",
@@ -178,6 +217,21 @@ impl Parser {
                 format!("patrón de match inválido en offset {}", tok.span.start),
             )),
         }
+    }
+
+    fn parse_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
+        let (first, mut span) = self.parse_atom_pattern()?;
+        if self.peek().kind != TokenKind::Pipe {
+            return Ok((first, span));
+        }
+        let mut alts = vec![first];
+        while self.peek().kind == TokenKind::Pipe {
+            self.bump();
+            let (next, nspan) = self.parse_atom_pattern()?;
+            span = span.merge(nspan);
+            alts.push(next);
+        }
+        Ok((Pattern::Or(alts), span))
     }
 
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {

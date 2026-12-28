@@ -358,6 +358,8 @@ pub enum Pattern {
     Err(String),
     Bool(bool),
     Int(String),
+    IntRange(String, String),
+    Or(Vec<Pattern>),
     EnumVariant {
         enum_name: String,
         variant: String,

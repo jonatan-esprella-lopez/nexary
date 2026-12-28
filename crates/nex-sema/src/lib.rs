@@ -546,6 +546,8 @@ pub enum HirPattern {
     Err(SymbolId),
     Bool(bool),
     Int(i64),
+    IntRange(i64, i64),
+    Or(Vec<HirPattern>),
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
@@ -660,6 +662,9 @@ pub enum BuiltinOp {
     Shr,
     RotateLeft,
     RotateRight,
+    SaturatingAdd,
+    SaturatingSub,
+    SaturatingMul,
     PowI64,
 }
 
@@ -4089,6 +4094,48 @@ impl<'a> SemaCtx<'a> {
                             }
                             HirPattern::Int(v)
                         }
+                        (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
+                            let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>())
+                            else {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("rango i64 fuera de rango en patrón match: '{lo_s}..={hi_s}'"),
+                                ));
+                            };
+                            if lo > hi {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
+                                ));
+                            }
+                            if lo == i64::MIN && hi == i64::MAX {
+                                seen_wild = true;
+                            }
+                            HirPattern::IntRange(lo, hi)
+                        }
+                        (ty, Pattern::Or(alts)) => {
+                            let res = self.analyze_or_pattern(
+                                *ty,
+                                alts,
+                                arm.span,
+                                &mut seen_true,
+                                &mut seen_false,
+                                &mut seen_ints,
+                                &mut seen_enum_variants,
+                                &mut seen_wild,
+                            );
+                            match res {
+                                Ok(hp) => hp,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            }
+                        }
                         (
                             TypeId::Enum(eid),
                             Pattern::EnumVariant {
@@ -5595,6 +5642,159 @@ impl<'a> SemaCtx<'a> {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_or_pattern(
+        &self,
+        scrutinee_ty: TypeId,
+        alts: &[Pattern],
+        span: Span,
+        seen_true: &mut bool,
+        seen_false: &mut bool,
+        seen_ints: &mut BTreeSet<i64>,
+        seen_enum_variants: &mut BTreeSet<u32>,
+        seen_wild: &mut bool,
+    ) -> Result<HirPattern, Diagnostic> {
+        let mut hir_alts = Vec::with_capacity(alts.len());
+        for alt in alts {
+            match (scrutinee_ty, alt) {
+                (TypeId::I64, Pattern::Int(raw)) => {
+                    let Ok(v) = raw.parse::<i64>() else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("literal i64 fuera de rango en patrón '|': '{raw}'"),
+                        ));
+                    };
+                    if !seen_ints.insert(v) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("rama duplicada '{v}' en patrón '|'"),
+                        ));
+                    }
+                    hir_alts.push(HirPattern::Int(v));
+                }
+                (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
+                    let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>()) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("rango i64 fuera de rango en patrón '|': '{lo_s}..={hi_s}'"),
+                        ));
+                    };
+                    if lo > hi {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
+                        ));
+                    }
+                    if lo == i64::MIN && hi == i64::MAX {
+                        *seen_wild = true;
+                    }
+                    hir_alts.push(HirPattern::IntRange(lo, hi));
+                }
+                (TypeId::Bool, Pattern::Bool(true)) => {
+                    if *seen_true {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "rama duplicada 'true' en patrón '|'",
+                        ));
+                    }
+                    *seen_true = true;
+                    hir_alts.push(HirPattern::Bool(true));
+                }
+                (TypeId::Bool, Pattern::Bool(false)) => {
+                    if *seen_false {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "rama duplicada 'false' en patrón '|'",
+                        ));
+                    }
+                    *seen_false = true;
+                    hir_alts.push(HirPattern::Bool(false));
+                }
+                (
+                    TypeId::Enum(eid),
+                    Pattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        bind,
+                    },
+                ) => {
+                    if bind.is_some() {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "los patrones alternativos '|' solo soportan variantes unitarias sin enlace de datos",
+                        ));
+                    }
+                    let en = &self.enums[eid.0 as usize];
+                    if en.name != *enum_name {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!(
+                                "patrón '{enum_name}::{variant}' no coincide con enum '{}'",
+                                en.name
+                            ),
+                        ));
+                    }
+                    let Some((vidx, payload)) = en
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == *variant)
+                        .map(|(i, v)| (i as u32, v.payload))
+                    else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("variante desconocida '{variant}' en enum '{}'", en.name),
+                        ));
+                    };
+                    if payload.is_some() {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("variante '{enum_name}::{variant}' con payload no soportada dentro de patrón '|'"),
+                        ));
+                    }
+                    if !seen_enum_variants.insert(vidx) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("rama duplicada '{enum_name}::{variant}' en patrón '|'"),
+                        ));
+                    }
+                    hir_alts.push(HirPattern::EnumVariant {
+                        enum_id: eid,
+                        variant_idx: vidx,
+                        bind: None,
+                    });
+                }
+                (_, Pattern::Wildcard) => {
+                    *seen_wild = true;
+                    hir_alts.push(HirPattern::Wildcard);
+                }
+                _ => {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "patrón alternativo '|' incompatible con tipo '{}'",
+                            scrutinee_ty.display_name()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(HirPattern::Or(hir_alts))
+    }
+
+    #[inline(never)]
     fn analyze_match_expr(
         &mut self,
         scrutinee: &Expr,
@@ -5786,6 +5986,47 @@ impl<'a> SemaCtx<'a> {
                         ));
                     }
                     HirPattern::Int(v)
+                }
+                (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
+                    let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>()) else {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("rango i64 fuera de rango en patrón match: '{lo_s}..={hi_s}'"),
+                        ));
+                    };
+                    if lo > hi {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
+                        ));
+                    }
+                    if lo == i64::MIN && hi == i64::MAX {
+                        seen_wild = true;
+                    }
+                    HirPattern::IntRange(lo, hi)
+                }
+                (ty, Pattern::Or(alts)) => {
+                    let res = self.analyze_or_pattern(
+                        *ty,
+                        alts,
+                        arm.span,
+                        &mut seen_true,
+                        &mut seen_false,
+                        &mut seen_ints,
+                        &mut seen_enum_variants,
+                        &mut seen_wild,
+                    );
+                    match res {
+                        Ok(hp) => hp,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    }
                 }
                 (
                     TypeId::Enum(eid),
@@ -8357,7 +8598,7 @@ impl<'a> SemaCtx<'a> {
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
             }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
-            | "pow_i64" => {
+            | "saturating_add" | "saturating_sub" | "saturating_mul" | "pow_i64" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -8382,6 +8623,9 @@ impl<'a> SemaCtx<'a> {
                     "shr" => BuiltinOp::Shr,
                     "rotate_left" => BuiltinOp::RotateLeft,
                     "rotate_right" => BuiltinOp::RotateRight,
+                    "saturating_add" => BuiltinOp::SaturatingAdd,
+                    "saturating_sub" => BuiltinOp::SaturatingSub,
+                    "saturating_mul" => BuiltinOp::SaturatingMul,
                     _ => BuiltinOp::PowI64,
                 };
                 Ok((

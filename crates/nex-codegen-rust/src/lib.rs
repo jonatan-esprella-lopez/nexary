@@ -581,12 +581,12 @@ fn collect_stmts_vars(
                 collect_expr_vars(scrutinee, defined, used);
                 for arm in arms {
                     let mut arm_def = defined.clone();
-                    match arm.pattern {
+                    match &arm.pattern {
                         HirPattern::Some(s)
                         | HirPattern::Ok(s)
                         | HirPattern::Err(s)
                         | HirPattern::EnumVariant { bind: Some(s), .. } => {
-                            arm_def.insert(s);
+                            arm_def.insert(*s);
                         }
                         _ => {}
                     }
@@ -668,14 +668,14 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
             collect_expr_vars(scrutinee, defined, used);
             for arm in arms {
                 let mut sub_def = defined.clone();
-                match arm.pattern {
+                match &arm.pattern {
                     HirPattern::Some(sid)
                     | HirPattern::Ok(sid)
                     | HirPattern::Err(sid)
                     | HirPattern::EnumVariant {
                         bind: Some(sid), ..
                     } => {
-                        sub_def.insert(sid);
+                        sub_def.insert(*sid);
                     }
                     _ => {}
                 }
@@ -1969,29 +1969,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             out.push_str(&format!("{pad}match {s} {{\n"));
             let arm_pad = "    ".repeat(indent + 1);
             for arm in arms {
-                let pat = match arm.pattern {
-                    HirPattern::Some(sid) => format!("Some(v{})", sid.0),
-                    HirPattern::None => "None".to_string(),
-                    HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
-                    HirPattern::Err(sid) => format!("Err(v{})", sid.0),
-                    HirPattern::Bool(b) => b.to_string(),
-                    HirPattern::Int(v) => {
-                        if v == i64::MIN {
-                            "i64::MIN".to_string()
-                        } else {
-                            format!("{v}i64")
-                        }
-                    }
-                    HirPattern::EnumVariant {
-                        enum_id,
-                        variant_idx,
-                        bind,
-                    } => match bind {
-                        Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
-                        None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
-                    },
-                    HirPattern::Wildcard => "_".to_string(),
-                };
+                let pat = emit_pattern(&arm.pattern);
                 out.push_str(&format!("{arm_pad}{pat} => {{\n"));
                 for st in &arm.body {
                     emit_stmt(st, indent + 2, ctx, out);
@@ -2769,6 +2747,21 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"rotate out of range 0..=63\"); ((__a as u64).rotate_right(__s as u32)) as i64 }}"
                     )
             }
+            BuiltinOp::SaturatingAdd => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).saturating_add({b}))")
+            }
+            BuiltinOp::SaturatingSub => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).saturating_sub({b}))")
+            }
+            BuiltinOp::SaturatingMul => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).saturating_mul({b}))")
+            }
             BuiltinOp::PowI64 => {
                 let base = emit_expr(&args[0], false, ctx);
                 let exp = emit_expr(&args[1], false, ctx);
@@ -3098,29 +3091,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let s = emit_expr(scrutinee, false, ctx);
             let mut parts = Vec::with_capacity(arms.len());
             for arm in arms {
-                let pat = match arm.pattern {
-                    HirPattern::Some(sid) => format!("Some(v{})", sid.0),
-                    HirPattern::None => "None".to_string(),
-                    HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
-                    HirPattern::Err(sid) => format!("Err(v{})", sid.0),
-                    HirPattern::Bool(b) => b.to_string(),
-                    HirPattern::Int(v) => {
-                        if v == i64::MIN {
-                            "i64::MIN".to_string()
-                        } else {
-                            format!("{v}i64")
-                        }
-                    }
-                    HirPattern::EnumVariant {
-                        enum_id,
-                        variant_idx,
-                        bind,
-                    } => match bind {
-                        Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
-                        None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
-                    },
-                    HirPattern::Wildcard => "_".to_string(),
-                };
+                let pat = emit_pattern(&arm.pattern);
                 let b = emit_expr(&arm.body, false, ctx);
                 parts.push(format!("{pat} => {{ {b} }}"));
             }
@@ -3138,6 +3109,42 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             ),
             None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
         },
+    }
+}
+
+fn emit_i64_lit_pat(v: i64) -> String {
+    if v == i64::MIN {
+        "i64::MIN".to_string()
+    } else {
+        format!("{v}i64")
+    }
+}
+
+fn emit_pattern(pattern: &HirPattern) -> String {
+    match pattern {
+        HirPattern::Some(sid) => format!("Some(v{})", sid.0),
+        HirPattern::None => "None".to_string(),
+        HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
+        HirPattern::Err(sid) => format!("Err(v{})", sid.0),
+        HirPattern::Bool(b) => b.to_string(),
+        HirPattern::Int(v) => emit_i64_lit_pat(*v),
+        HirPattern::IntRange(lo, hi) => {
+            format!("{}..={}", emit_i64_lit_pat(*lo), emit_i64_lit_pat(*hi))
+        }
+        HirPattern::Or(pats) => pats
+            .iter()
+            .map(emit_pattern)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        HirPattern::EnumVariant {
+            enum_id,
+            variant_idx,
+            bind,
+        } => match bind {
+            Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
+            None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+        },
+        HirPattern::Wildcard => "_".to_string(),
     }
 }
 

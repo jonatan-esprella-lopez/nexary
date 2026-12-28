@@ -1668,10 +1668,10 @@ fn eval_rel_expr(
                 if !rem_st.is_feasible() {
                     break;
                 }
-                match arm.pattern {
+                match &arm.pattern {
                     HirPattern::Int(k) => {
-                        let mut arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
-                        rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                        let mut arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
+                        rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
                         if arm_st.is_feasible() {
                             let (a_iv, a_lin) = eval_rel_expr(
                                 &arm.body,
@@ -2290,10 +2290,10 @@ fn abs_return_expr_rel(
                 if !rem_st.is_feasible() {
                     break;
                 }
-                match arm.pattern {
+                match &arm.pattern {
                     HirPattern::Int(k) => {
-                        let arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
-                        rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                        let arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
+                        rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
                         if arm_st.is_feasible() {
                             abs_return_expr_rel(
                                 &arm.body,
@@ -2532,10 +2532,10 @@ fn abs_exec_stmts_rel(
                         if !rem_st.is_feasible() {
                             break;
                         }
-                        match arm.pattern {
+                        match &arm.pattern {
                             HirPattern::Int(k) => {
-                                let arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
-                                rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                                let arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
+                                rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
                                 if arm_st.is_feasible() {
                                     let res = abs_exec_stmts_rel(
                                         &arm.body,
