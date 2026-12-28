@@ -1,0 +1,48 @@
+// Conformance 41: Collections & Text Tier-5 — List<bool>, Map<String, bool>,
+// list_contains, str_lines, and UTF-8 str_chars with MIR == rustc parity.
+
+let mut flags: List<bool> = [true, false, true];
+flags = append(flags, false);
+flags[1] = true;
+print(len(flags));
+print(flags);
+print(list_contains(flags, false));
+print(list_all(flags, |b| b));
+print(list_any(flags, |b| !b));
+print(list_find(flags, |b| !b));
+print(list_filter(flags, |b| b));
+print(list_first(flags));
+print(list_last(flags));
+print(list_take(flags, 2));
+print(list_drop(flags, 2));
+
+let mut toggles: Map<String, bool> = map { "dark": true, "rtl": false };
+toggles["telemetry"] = true;
+print(contains(toggles, "dark"));
+print(toggles["rtl"]);
+print(toggles["missing"]);
+print(map_keys(toggles));
+print(map_values(toggles));
+toggles = map_remove(toggles, "rtl");
+print(len(toggles));
+
+// list_contains across i64, f64, String + list_map returning List<bool>
+let nums = [10, 20, 30];
+print(list_contains(nums, 20));
+print(list_contains(nums, 99));
+let big_flags: List<bool> = list_map(nums, |x| x >= 20);
+print(big_flags);
+
+let tags = ["alpha", "beta", "gamma"];
+print(list_contains(tags, "beta"));
+print(list_contains(tags, "delta"));
+
+// str_lines & UTF-8 str_chars
+let multiline = "uno\ndos\r\ntres";
+let lines = str_lines(multiline);
+print(len(lines));
+print(lines);
+
+let chars = str_chars("é🚀z");
+print(len(chars));
+print(chars);

@@ -80,11 +80,13 @@ pub enum Value {
     ResultStruct(Result<Box<Value>, String>),
     ListI64(Vec<i64>),
     ListF64(Vec<u64>),
+    ListBool(Vec<bool>),
     ListString(Vec<String>),
     ListStruct(Vec<Value>),
     ListEnum(Vec<Value>),
     MapStringI64(BTreeMap<String, i64>),
     MapStringF64(BTreeMap<String, u64>),
+    MapStringBool(BTreeMap<String, bool>),
     MapStringString(BTreeMap<String, String>),
     Bytes(Vec<u8>),
     ChannelI64(usize),
@@ -135,6 +137,7 @@ impl Value {
                 let floats: Vec<f64> = xs.iter().map(|b| f64::from_bits(*b)).collect();
                 format!("{floats:?}")
             }
+            Value::ListBool(xs) => format!("{xs:?}"),
             Value::ListString(xs) => format!("{xs:?}"),
             Value::ListStruct(xs) | Value::ListEnum(xs) => {
                 let parts: Vec<String> = xs.iter().map(Value::format_output).collect();
@@ -146,6 +149,7 @@ impl Value {
                     m.iter().map(|(k, b)| (k, f64::from_bits(*b))).collect();
                 format!("{floats:?}")
             }
+            Value::MapStringBool(m) => format!("{m:?}"),
             Value::MapStringString(m) => format!("{m:?}"),
             Value::Bytes(bs) => format!("{bs:?}"),
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
@@ -617,6 +621,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListDrop
                     | BuiltinOp::ListFirst
                     | BuiltinOp::ListLast
+                    | BuiltinOp::ListContains
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
@@ -630,6 +635,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrRepeat
                     | BuiltinOp::StrPadLeft
                     | BuiltinOp::StrPadRight
+                    | BuiltinOp::StrLines
+                    | BuiltinOp::StrChars
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
@@ -1207,10 +1214,12 @@ fn eval_view_items_into(
                 let elems: Vec<Value> = match rt.eval_expr(iter, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
                     Value::MapStringF64(m) => m.into_keys().map(Value::String).collect(),
+                    Value::MapStringBool(m) => m.into_keys().map(Value::String).collect(),
                     Value::MapStringString(m) => m.into_keys().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
@@ -1798,6 +1807,9 @@ impl<'a> Runtime<'a> {
                         (Value::MapStringF64(m), Value::String(k), Value::F64(v)) => {
                             m.insert(k, v);
                         }
+                        (Value::MapStringBool(m), Value::String(k), Value::Bool(v)) => {
+                            m.insert(k, v);
+                        }
                         (Value::MapStringString(m), Value::String(k), Value::String(v)) => {
                             m.insert(k, v);
                         }
@@ -1819,6 +1831,23 @@ impl<'a> Runtime<'a> {
                             *elem = v;
                         }
                         (Value::ListF64(xs), Value::I64(i), Value::F64(v)) => {
+                            let Ok(u) = usize::try_from(i) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice negativo fuera de rango: {i}"),
+                                ));
+                            };
+                            let Some(elem) = xs.get_mut(u) else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    stmt.span,
+                                    format!("índice {i} fuera de rango (len={})", xs.len()),
+                                ));
+                            };
+                            *elem = v;
+                        }
+                        (Value::ListBool(xs), Value::I64(i), Value::Bool(v)) => {
                             let Ok(u) = usize::try_from(i) else {
                                 return Err(Diagnostic::error(
                                     "NX300",
@@ -2055,10 +2084,12 @@ impl<'a> Runtime<'a> {
                 let items: Vec<Value> = match self.eval_expr(iter, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     Value::MapStringI64(m) => m.into_keys().map(Value::String).collect(),
                     Value::MapStringF64(m) => m.into_keys().map(Value::String).collect(),
+                    Value::MapStringBool(m) => m.into_keys().map(Value::String).collect(),
                     Value::MapStringString(m) => m.into_keys().map(Value::String).collect(),
                     _ => {
                         return Err(Diagnostic::error(
@@ -2363,6 +2394,20 @@ impl<'a> Runtime<'a> {
                     }
                     Ok(Value::ListF64(out))
                 }
+                TypeId::ListBool => {
+                    let mut out = Vec::with_capacity(elems.len());
+                    for el in elems {
+                        let Value::Bool(b) = self.eval_expr(el, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                el.span,
+                                "elemento de lista no bool",
+                            ));
+                        };
+                        out.push(b);
+                    }
+                    Ok(Value::ListBool(out))
+                }
                 TypeId::ListStruct(_) => {
                     let mut out = Vec::with_capacity(elems.len());
                     for el in elems {
@@ -2447,6 +2492,23 @@ impl<'a> Runtime<'a> {
                     }
                     Ok(Value::MapStringF64(m))
                 }
+                TypeId::MapStringBool => {
+                    let mut m = BTreeMap::new();
+                    for (k, v) in entries {
+                        let Value::String(ks) = self.eval_expr(k, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                k.span,
+                                "clave map no es String",
+                            ));
+                        };
+                        let Value::Bool(vb) = self.eval_expr(v, env)? else {
+                            return Err(Diagnostic::error("NX300", v.span, "valor map no es bool"));
+                        };
+                        m.insert(ks, vb);
+                    }
+                    Ok(Value::MapStringBool(m))
+                }
                 _ => {
                     let mut m = BTreeMap::new();
                     for (k, v) in entries {
@@ -2474,6 +2536,9 @@ impl<'a> Runtime<'a> {
                     }
                     (Value::MapStringF64(m), Value::String(k)) => {
                         Ok(Value::OptionF64(m.get(&k).copied()))
+                    }
+                    (Value::MapStringBool(m), Value::String(k)) => {
+                        Ok(Value::OptionBool(m.get(&k).copied()))
                     }
                     (Value::MapStringString(m), Value::String(k)) => {
                         Ok(Value::OptionString(m.get(&k).cloned()))
@@ -2503,6 +2568,22 @@ impl<'a> Runtime<'a> {
                             ));
                         };
                         xs.get(u).copied().map(Value::F64).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice {idx} fuera de rango (len={})", xs.len()),
+                            )
+                        })
+                    }
+                    (Value::ListBool(xs), Value::I64(idx)) => {
+                        let Ok(u) = usize::try_from(idx) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("índice negativo fuera de rango: {idx}"),
+                            ));
+                        };
+                        xs.get(u).copied().map(Value::Bool).ok_or_else(|| {
                             Diagnostic::error(
                                 "NX300",
                                 expr.span,
@@ -2552,10 +2633,12 @@ impl<'a> Runtime<'a> {
             HirExprKind::Len(inner) => match self.eval_expr(inner, env)? {
                 Value::ListI64(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::ListF64(xs) => Ok(Value::I64(xs.len() as i64)),
+                Value::ListBool(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::ListString(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::ListStruct(xs) | Value::ListEnum(xs) => Ok(Value::I64(xs.len() as i64)),
                 Value::MapStringI64(m) => Ok(Value::I64(m.len() as i64)),
                 Value::MapStringF64(m) => Ok(Value::I64(m.len() as i64)),
+                Value::MapStringBool(m) => Ok(Value::I64(m.len() as i64)),
                 Value::MapStringString(m) => Ok(Value::I64(m.len() as i64)),
                 Value::String(s) => Ok(Value::I64(s.len() as i64)),
                 Value::Bytes(bs) => Ok(Value::I64(bs.len() as i64)),
@@ -2864,6 +2947,7 @@ impl<'a> Runtime<'a> {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     _ => {
@@ -2906,6 +2990,22 @@ impl<'a> Runtime<'a> {
                             out.push(b);
                         }
                         Ok(Value::ListF64(out))
+                    }
+                    TypeId::ListBool => {
+                        let mut out = Vec::with_capacity(elems.len());
+                        for el in elems {
+                            self.tick(body.span)?;
+                            env.insert(*param, el);
+                            let Value::Bool(b) = self.eval_expr(body, env)? else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    body.span,
+                                    "list_map esperaba bool",
+                                ));
+                            };
+                            out.push(b);
+                        }
+                        Ok(Value::ListBool(out))
                     }
                     TypeId::ListStruct(_) => {
                         let mut out = Vec::with_capacity(elems.len());
@@ -2998,6 +3098,24 @@ impl<'a> Runtime<'a> {
                     }
                     Ok(Value::ListF64(out))
                 }
+                Value::ListBool(xs) => {
+                    let mut out = Vec::new();
+                    for x in xs {
+                        self.tick(body.span)?;
+                        env.insert(*param, Value::Bool(x));
+                        let Value::Bool(keep) = self.eval_expr(body, env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_filter esperaba bool",
+                            ));
+                        };
+                        if keep {
+                            out.push(x);
+                        }
+                    }
+                    Ok(Value::ListBool(out))
+                }
                 Value::ListString(xs) => {
                     let mut out = Vec::new();
                     for s in xs {
@@ -3064,6 +3182,7 @@ impl<'a> Runtime<'a> {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     _ => {
@@ -3096,6 +3215,7 @@ impl<'a> Runtime<'a> {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     _ => {
@@ -3129,6 +3249,7 @@ impl<'a> Runtime<'a> {
                 let elems: Vec<Value> = match raw {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     _ => {
@@ -3153,6 +3274,7 @@ impl<'a> Runtime<'a> {
                         return match elem {
                             Value::I64(n) => Ok(Value::OptionI64(Some(n))),
                             Value::F64(b) => Ok(Value::OptionF64(Some(b))),
+                            Value::Bool(b) => Ok(Value::OptionBool(Some(b))),
                             Value::String(s) => Ok(Value::OptionString(Some(s))),
                             v @ Value::Struct { .. } => Ok(Value::OptionStruct(Some(Box::new(v)))),
                             v @ Value::Enum { .. } => Ok(Value::OptionEnum(Some(Box::new(v)))),
@@ -3166,6 +3288,7 @@ impl<'a> Runtime<'a> {
                 }
                 match expr.ty {
                     TypeId::OptionF64 => Ok(Value::OptionF64(None)),
+                    TypeId::OptionBool => Ok(Value::OptionBool(None)),
                     TypeId::OptionString => Ok(Value::OptionString(None)),
                     TypeId::OptionStruct(_) => Ok(Value::OptionStruct(None)),
                     TypeId::OptionEnum(_) => Ok(Value::OptionEnum(None)),
@@ -3183,6 +3306,7 @@ impl<'a> Runtime<'a> {
                 let elems: Vec<Value> = match self.eval_expr(list, env)? {
                     Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
                     Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListBool(xs) => xs.into_iter().map(Value::Bool).collect(),
                     Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
                     Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
                     _ => {
@@ -3351,6 +3475,7 @@ impl<'a> Runtime<'a> {
                     Value::String(s) => Ok(Value::Bool(s.contains(&needle))),
                     Value::MapStringI64(m) => Ok(Value::Bool(m.contains_key(&needle))),
                     Value::MapStringF64(m) => Ok(Value::Bool(m.contains_key(&needle))),
+                    Value::MapStringBool(m) => Ok(Value::Bool(m.contains_key(&needle))),
                     Value::MapStringString(m) => Ok(Value::Bool(m.contains_key(&needle))),
                     _ => Err(Diagnostic::error("NX300", span, "contains inválido")),
                 }
@@ -3432,6 +3557,10 @@ impl<'a> Runtime<'a> {
                         xs.push(v);
                         Ok(Value::ListF64(xs))
                     }
+                    (Value::ListBool(mut xs), Value::Bool(v)) => {
+                        xs.push(v);
+                        Ok(Value::ListBool(xs))
+                    }
                     (Value::ListString(mut xs), Value::String(v)) => {
                         xs.push(v);
                         Ok(Value::ListString(xs))
@@ -3469,6 +3598,9 @@ impl<'a> Runtime<'a> {
                     Value::ListF64(xs) if su <= eu && eu <= xs.len() => {
                         Ok(Value::ListF64(xs[su..eu].to_vec()))
                     }
+                    Value::ListBool(xs) if su <= eu && eu <= xs.len() => {
+                        Ok(Value::ListBool(xs[su..eu].to_vec()))
+                    }
                     Value::ListString(xs) if su <= eu && eu <= xs.len() => {
                         Ok(Value::ListString(xs[su..eu].to_vec()))
                     }
@@ -3496,6 +3628,10 @@ impl<'a> Runtime<'a> {
                     (Value::ListF64(mut x), Value::ListF64(y)) => {
                         x.extend(y);
                         Ok(Value::ListF64(x))
+                    }
+                    (Value::ListBool(mut x), Value::ListBool(y)) => {
+                        x.extend(y);
+                        Ok(Value::ListBool(x))
                     }
                     (Value::ListString(mut x), Value::ListString(y)) => {
                         x.extend(y);
@@ -3537,6 +3673,14 @@ impl<'a> Runtime<'a> {
                     Value::ListF64(xs) => {
                         let k = clamp_n(xs.len());
                         Ok(Value::ListF64(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    Value::ListBool(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListBool(if take {
                             xs[..k].to_vec()
                         } else {
                             xs[k..].to_vec()
@@ -3587,6 +3731,11 @@ impl<'a> Runtime<'a> {
                     } else {
                         xs.last().copied()
                     })),
+                    Value::ListBool(xs) => Ok(Value::OptionBool(if first {
+                        xs.first().copied()
+                    } else {
+                        xs.last().copied()
+                    })),
                     Value::ListString(xs) => Ok(Value::OptionString(if first {
                         xs.first().cloned()
                     } else {
@@ -3609,15 +3758,49 @@ impl<'a> Runtime<'a> {
                     )),
                 }
             }
+            BuiltinOp::ListContains => {
+                let list = self.eval_expr(&args[0], env)?;
+                let item = self.eval_expr(&args[1], env)?;
+                match (list, item) {
+                    (Value::ListI64(xs), Value::I64(v)) => Ok(Value::Bool(xs.contains(&v))),
+                    (Value::ListF64(xs), Value::F64(vb)) => {
+                        let target = f64::from_bits(vb);
+                        Ok(Value::Bool(
+                            xs.iter().any(|&el| f64::from_bits(el) == target),
+                        ))
+                    }
+                    (Value::ListBool(xs), Value::Bool(v)) => Ok(Value::Bool(xs.contains(&v))),
+                    (Value::ListString(xs), Value::String(v)) => Ok(Value::Bool(xs.contains(&v))),
+                    _ => Err(Diagnostic::error("NX300", span, "list_contains inválido")),
+                }
+            }
+            BuiltinOp::StrLines => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_lines espera String"));
+                };
+                Ok(Value::ListString(
+                    s.lines().map(str::to_string).collect::<Vec<String>>(),
+                ))
+            }
+            BuiltinOp::StrChars => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_chars espera String"));
+                };
+                Ok(Value::ListString(
+                    s.chars().map(|c| c.to_string()).collect::<Vec<String>>(),
+                ))
+            }
             BuiltinOp::MapKeys => match self.eval_expr(&args[0], env)? {
                 Value::MapStringI64(m) => Ok(Value::ListString(m.into_keys().collect())),
                 Value::MapStringF64(m) => Ok(Value::ListString(m.into_keys().collect())),
+                Value::MapStringBool(m) => Ok(Value::ListString(m.into_keys().collect())),
                 Value::MapStringString(m) => Ok(Value::ListString(m.into_keys().collect())),
                 _ => Err(Diagnostic::error("NX300", span, "map_keys espera Map")),
             },
             BuiltinOp::MapValues => match self.eval_expr(&args[0], env)? {
                 Value::MapStringI64(m) => Ok(Value::ListI64(m.into_values().collect())),
                 Value::MapStringF64(m) => Ok(Value::ListF64(m.into_values().collect())),
+                Value::MapStringBool(m) => Ok(Value::ListBool(m.into_values().collect())),
                 Value::MapStringString(m) => Ok(Value::ListString(m.into_values().collect())),
                 _ => Err(Diagnostic::error("NX300", span, "map_values espera Map")),
             },
@@ -3639,6 +3822,10 @@ impl<'a> Runtime<'a> {
                         map.remove(&k);
                         Ok(Value::MapStringF64(map))
                     }
+                    Value::MapStringBool(mut map) => {
+                        map.remove(&k);
+                        Ok(Value::MapStringBool(map))
+                    }
                     Value::MapStringString(mut map) => {
                         map.remove(&k);
                         Ok(Value::MapStringString(map))
@@ -3655,6 +3842,10 @@ impl<'a> Runtime<'a> {
                     xs.sort_by(|a, b| f64::from_bits(*a).total_cmp(&f64::from_bits(*b)));
                     Ok(Value::ListF64(xs))
                 }
+                Value::ListBool(mut xs) => {
+                    xs.sort();
+                    Ok(Value::ListBool(xs))
+                }
                 Value::ListString(mut xs) => {
                     xs.sort();
                     Ok(Value::ListString(xs))
@@ -3669,6 +3860,10 @@ impl<'a> Runtime<'a> {
                 Value::ListF64(mut xs) => {
                     xs.reverse();
                     Ok(Value::ListF64(xs))
+                }
+                Value::ListBool(mut xs) => {
+                    xs.reverse();
+                    Ok(Value::ListBool(xs))
                 }
                 Value::ListString(mut xs) => {
                     xs.reverse();

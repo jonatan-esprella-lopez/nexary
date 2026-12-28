@@ -171,6 +171,7 @@ fn wit_type_name(
         }
         TypeId::ListI64 => Ok("list<s64>".to_string()),
         TypeId::ListF64 => Ok("list<f64>".to_string()),
+        TypeId::ListBool => Ok("list<bool>".to_string()),
         TypeId::ListString => Ok("list<string>".to_string()),
         TypeId::ListStruct(sid) => {
             let inner = struct_names.get(&sid).ok_or_else(|| {
@@ -186,6 +187,7 @@ fn wit_type_name(
         }
         TypeId::MapStringI64 => Ok("list<tuple<string, s64>>".to_string()),
         TypeId::MapStringF64 => Ok("list<tuple<string, f64>>".to_string()),
+        TypeId::MapStringBool => Ok("list<tuple<string, bool>>".to_string()),
         TypeId::MapStringString => Ok("list<tuple<string, string>>".to_string()),
         TypeId::Struct(sid) => struct_names.get(&sid).cloned().ok_or_else(|| {
             WasmError::Unsupported(format!("struct {:?} no registrado en WIT", sid))
