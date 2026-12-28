@@ -111,7 +111,7 @@ fn print_help() {
         "nexary 0.1.0 — NEXARY Platform CLI\n\
          \n\
          USO:\n\
-           nexary new <dir> [--template counter|inventory] [--json]\n\
+           nexary new <dir> [--template counter|inventory|app] [--json]\n\
            nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
            nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
@@ -346,6 +346,88 @@ fn cmd_new(args: &[String], json_mode: bool) -> u8 {
     }
 
     let (nex_src, manifest_json) = match template {
+        "app" => (
+            r#"// NEXARY reactive Canvas app template (WCAG 2.2 + Shield deny-by-default)
+fn clamp_step(v: i64) -> i64
+    requires(v >= -1000 && v <= 1000)
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+fn status_kind(level: i64) -> String {
+    if level >= 80 {
+        return "warning";
+    }
+    return "info";
+}
+
+app StarterApp {
+    theme high_contrast(hc_mode);
+
+    state level: i64 = 25;
+    state mode_idx: i64 = 0;
+    state hc_mode: bool = false;
+
+    on "inc" {
+        level = clamp_step(level + 25);
+    }
+
+    on "reset" {
+        level = 0;
+    }
+
+    on "mode_0" {
+        mode_idx = 0;
+    }
+
+    on "mode_1" {
+        mode_idx = 1;
+    }
+
+    on "toggle_hc" {
+        hc_mode = !hc_mode;
+    }
+
+    view {
+        heading("NEXARY Starter App");
+        banner(status_kind(level), "Nivel actual: " + to_string(level) + "%");
+        progress("Progreso", level);
+        select("Modo", ["Estandar", "Diagnostico"], mode_idx, "mode_");
+        row {
+            button("+25%", "inc");
+            button("Reiniciar", "reset");
+        }
+        checkbox("Alto Contraste", hc_mode, "toggle_hc");
+    }
+}
+
+test "starter_app_clamp_step" {
+    assert_eq(clamp_step(-10), 0);
+    assert_eq(clamp_step(50), 50);
+    assert_eq(clamp_step(200), 100);
+}
+"#,
+            r#"{
+  "schema_version": 1,
+  "application": {"id": "org.example.nexary.app", "version": "0.1.0"},
+  "targets": ["windows", "linux"],
+  "capabilities": {
+    "camera": false,
+    "microphone": false,
+    "location": false
+  },
+  "plugins": {"default_policy": "deny", "allow": []},
+  "resources": {"cache_budget_bytes": 16777216}
+}
+"#,
+        ),
         "inventory" => (
             "// NEXARY inventory template\nfn total_cents(qty: i64, unit_cents: i64) -> i64 {\n    return qty * unit_cents;\n}\nlet total = total_cents(12, 450);\nprint(\"Inventory total cents:\");\nprint(total);\n",
             r#"{

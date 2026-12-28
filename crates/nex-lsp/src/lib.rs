@@ -71,6 +71,25 @@ impl LspServer {
                         "signatureHelpProvider": {
                             "triggerCharacters": ["(", ","]
                         },
+                        "semanticTokensProvider": {
+                            "legend": {
+                                "tokenTypes": [
+                                    "keyword",
+                                    "type",
+                                    "function",
+                                    "variable",
+                                    "number",
+                                    "string",
+                                    "comment",
+                                    "operator",
+                                    "parameter",
+                                    "struct",
+                                    "enum"
+                                ],
+                                "tokenModifiers": ["declaration", "readonly"]
+                            },
+                            "full": true
+                        },
                         "completionProvider": {
                             "triggerCharacters": [".", ":"]
                         }
@@ -162,6 +181,10 @@ impl LspServer {
             }
             "textDocument/signatureHelp" => {
                 let res = self.compute_signature_help(&params).unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "textDocument/semanticTokens/full" => {
+                let res = self.compute_semantic_tokens_full(&params);
                 vec![json_response(id, res)]
             }
             _ => {
@@ -1465,6 +1488,49 @@ impl LspServer {
         }))
     }
 
+    fn compute_semantic_tokens_full(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return json!({ "data": [] });
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return json!({ "data": [] });
+        };
+
+        // Best-effort AST symbol catalog so declarations/types/functions highlight semantically
+        let mut struct_names = HashSet::new();
+        let mut enum_names = HashSet::new();
+        let mut fn_names = HashSet::new();
+        let mut param_names = HashSet::new();
+        if let Ok(ast) = parse(src) {
+            for s in &ast.structs {
+                struct_names.insert(s.name.clone());
+            }
+            for e in &ast.enums {
+                enum_names.insert(e.name.clone());
+            }
+            for f in &ast.functions {
+                fn_names.insert(f.name.clone());
+                for p in &f.params {
+                    param_names.insert(p.name.clone());
+                }
+            }
+            for imp in &ast.impls {
+                for m in &imp.methods {
+                    fn_names.insert(m.name.clone());
+                    for p in &m.params {
+                        param_names.insert(p.name.clone());
+                    }
+                }
+            }
+            for app in &ast.apps {
+                struct_names.insert(app.name.clone());
+            }
+        }
+
+        let data = encode_semantic_tokens(src, &struct_names, &enum_names, &fn_names, &param_names);
+        json!({ "data": data })
+    }
+
     fn load_workspace_ast(
         &self,
         uri: &str,
@@ -1693,6 +1759,18 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bit_and" => Some("```nex\nfn bit_and(a: i64, b: i64) -> i64 [pure]\n```\nOperación AND bit a bit (soportada en MIR, Rust AOT, Cranelift y Wasm)."),
         "bit_or" => Some("```nex\nfn bit_or(a: i64, b: i64) -> i64 [pure]\n```\nOperación OR bit a bit (soportada en MIR, Rust AOT, Cranelift y Wasm)."),
         "bit_xor" => Some("```nex\nfn bit_xor(a: i64, b: i64) -> i64 [pure]\n```\nOperación XOR bit a bit (soportada en MIR, Rust AOT, Cranelift y Wasm)."),
+        "bit_not" => Some("```nex\nfn bit_not(x: i64) -> i64 [pure]\n```\nComplemento bit a bit (`!x` en complemento a dos, 4-vías + probado exacto `-x - 1` en `nex-verify`)."),
+        "pow_i64" => Some("```nex\nfn pow_i64(base: i64, exp: i64) -> i64 [pure]\n```\nPotenciación entera comprobada en $O(\\log \\text{exp})$ (trap si `exp < 0` o overflow; paridad 4-vías MIR/Rust/Cranelift/Wasm)."),
+        "str_index_of" => Some("```nex\nfn str_index_of(haystack: String, needle: String) -> Option<i64> [pure]\n```\nDevuelve el índice escalar Unicode de la primera aparición de `needle` (compatible con `str_slice`)."),
+        "str_repeat" => Some("```nex\nfn str_repeat(s: String, count: i64) -> String [pure]\n```\nRepite `s` `count` veces con protección anti-OOM (máx. 16 MiB)."),
+        "str_pad_left" => Some("```nex\nfn str_pad_left(s: String, width: i64, fill: String) -> String [pure]\n```\nRellena por la izquierda hasta `width` escalares Unicode."),
+        "str_pad_right" => Some("```nex\nfn str_pad_right(s: String, width: i64, fill: String) -> String [pure]\n```\nRellena por la derecha hasta `width` escalares Unicode."),
+        "list_take" => Some("```nex\nfn list_take(xs: List<T>, n: i64) -> List<T> [pure]\n```\nDevuelve los primeros `n` elementos (acotado de forma segura en `[0, len(xs)]`)."),
+        "list_drop" => Some("```nex\nfn list_drop(xs: List<T>, n: i64) -> List<T> [pure]\n```\nOmite los primeros `n` elementos (acotado de forma segura en `[0, len(xs)]`)."),
+        "list_first" => Some("```nex\nfn list_first(xs: List<T>) -> Option<T> [pure]\n```\nDevuelve `Some(primer_elemento)` o `None` si la lista está vacía."),
+        "list_last" => Some("```nex\nfn list_last(xs: List<T>) -> Option<T> [pure]\n```\nDevuelve `Some(último_elemento)` o `None` si la lista está vacía."),
+        "select" => Some("```nex\nselect(label: String, options: List<String>, selected: i64, action_prefix: String)\n```\nSelector accesible en bloque `view` (`Role::ComboBox`, navegación `ArrowDown`/`ArrowUp`/`Enter`/`Space`)."),
+        "banner" => Some("```nex\nbanner(kind: String, text: String)\n```\nBanner de estado/alerta accesible en bloque `view` (`\"info\"`|`\"success\"` `Role::Status` `Live::Polite`, `\"warning\"`|`\"error\"` `Role::Alert` `Live::Assertive`)."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2120,8 +2198,292 @@ fn builtin_signature_info(
             "Máximo entre dos valores homogéneos i64 o f64.",
             &["a: T", "b: T"],
         )),
+        "pow_i64" => Some((
+            "fn pow_i64(base: i64, exp: i64) -> i64",
+            "Potenciación entera comprobada contra overflow y exponentes negativos.",
+            &["base: i64", "exp: i64"],
+        )),
+        "str_index_of" => Some((
+            "fn str_index_of(haystack: String, needle: String) -> Option<i64>",
+            "Índice escalar UTF-8 de la primera aparición de needle.",
+            &["haystack: String", "needle: String"],
+        )),
+        "str_repeat" => Some((
+            "fn str_repeat(s: String, count: i64) -> String",
+            "Repite la cadena count veces con límite seguro anti-OOM.",
+            &["s: String", "count: i64"],
+        )),
+        "str_pad_left" => Some((
+            "fn str_pad_left(s: String, width: i64, fill: String) -> String",
+            "Rellena por la izquierda hasta width escalares Unicode.",
+            &["s: String", "width: i64", "fill: String"],
+        )),
+        "str_pad_right" => Some((
+            "fn str_pad_right(s: String, width: i64, fill: String) -> String",
+            "Rellena por la derecha hasta width escalares Unicode.",
+            &["s: String", "width: i64", "fill: String"],
+        )),
+        "list_take" => Some((
+            "fn list_take(xs: List<T>, n: i64) -> List<T>",
+            "Extrae hasta los primeros n elementos sin pánicos.",
+            &["xs: List<T>", "n: i64"],
+        )),
+        "list_drop" => Some((
+            "fn list_drop(xs: List<T>, n: i64) -> List<T>",
+            "Omite los primeros n elementos sin pánicos.",
+            &["xs: List<T>", "n: i64"],
+        )),
+        "select" => Some((
+            "select(label: String, options: List<String>, selected: i64, action_prefix: String)",
+            "Selector accesible (Role::ComboBox) con soporte ArrowDown/ArrowUp.",
+            &[
+                "label: String",
+                "options: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
+        "banner" => Some((
+            "banner(kind: String, text: String)",
+            "Banner accesible (Role::Alert / Role::Status) en bloque view.",
+            &["kind: String", "text: String"],
+        )),
         _ => None,
     }
+}
+
+/// Encodes LSP 3.17 delta-compressed semantic tokens `[deltaLine, deltaStart, length, tokenType, tokenModifiers]`.
+fn encode_semantic_tokens(
+    src: &str,
+    struct_names: &HashSet<String>,
+    enum_names: &HashSet<String>,
+    fn_names: &HashSet<String>,
+    param_names: &HashSet<String>,
+) -> Vec<u32> {
+    const TOK_KEYWORD: u32 = 0;
+    const TOK_TYPE: u32 = 1;
+    const TOK_FUNCTION: u32 = 2;
+    const TOK_VARIABLE: u32 = 3;
+    const TOK_NUMBER: u32 = 4;
+    const TOK_STRING: u32 = 5;
+    const TOK_COMMENT: u32 = 6;
+    const TOK_OPERATOR: u32 = 7;
+    const TOK_PARAMETER: u32 = 8;
+    const TOK_STRUCT: u32 = 9;
+    const TOK_ENUM: u32 = 10;
+
+    const MOD_DECLARATION: u32 = 1 << 0;
+
+    let mut data: Vec<u32> = Vec::new();
+    let mut prev_line: u32 = 0;
+    let mut prev_col: u32 = 0;
+
+    let mut push_tok = |line: u32, col_u16: u32, len_u16: u32, ty: u32, mods: u32| {
+        if len_u16 == 0 {
+            return;
+        }
+        let delta_line = line - prev_line;
+        let delta_start = if delta_line == 0 {
+            col_u16.saturating_sub(prev_col)
+        } else {
+            col_u16
+        };
+        data.push(delta_line);
+        data.push(delta_start);
+        data.push(len_u16);
+        data.push(ty);
+        data.push(mods);
+        prev_line = line;
+        prev_col = col_u16;
+    };
+
+    for (line_idx, raw_line) in src.lines().enumerate() {
+        let line = line_idx as u32;
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        let mut prev_kw: Option<&str> = None;
+
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            let col_u16 = raw_line[..i].encode_utf16().count() as u32;
+
+            // 1. Line comment `// ...`
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                let len_u16 = raw_line[i..].encode_utf16().count() as u32;
+                push_tok(line, col_u16, len_u16, TOK_COMMENT, 0);
+                break;
+            }
+
+            // 2. String literal `"..."`
+            if b == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                let len_u16 = raw_line[start..i].encode_utf16().count() as u32;
+                push_tok(line, col_u16, len_u16, TOK_STRING, 0);
+                prev_kw = None;
+                continue;
+            }
+
+            // 3. Number literal (int / float)
+            if b.is_ascii_digit() {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                let len_u16 = (i - start) as u32;
+                push_tok(line, col_u16, len_u16, TOK_NUMBER, 0);
+                prev_kw = None;
+                continue;
+            }
+
+            // 4. Multi-char operators (`..=`, `..`, `->`, `=>`, `+=`, `-=`, `*=`, `==`, `!=`, `<=`, `>=`, `&&`, `||`)
+            if i + 2 < bytes.len() && &bytes[i..i + 3] == b"..=" {
+                push_tok(line, col_u16, 3, TOK_OPERATOR, 0);
+                i += 3;
+                prev_kw = None;
+                continue;
+            }
+            if i + 1 < bytes.len()
+                && matches!(
+                    &bytes[i..i + 2],
+                    b".."
+                        | b"->"
+                        | b"=>"
+                        | b"+="
+                        | b"-="
+                        | b"*="
+                        | b"=="
+                        | b"!="
+                        | b"<="
+                        | b">="
+                        | b"&&"
+                        | b"||"
+                )
+            {
+                push_tok(line, col_u16, 2, TOK_OPERATOR, 0);
+                i += 2;
+                prev_kw = None;
+                continue;
+            }
+
+            // 5. Identifiers / Keywords / Types / Functions
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &raw_line[start..i];
+                let len_u16 = (i - start) as u32;
+                let mut look = i;
+                while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                    look += 1;
+                }
+                let followed_by_paren = look < bytes.len() && bytes[look] == b'(';
+
+                if is_reserved_keyword(word)
+                    || matches!(
+                        word,
+                        "theme"
+                            | "requires"
+                            | "ensures"
+                            | "invariant"
+                            | "decreases"
+                            | "result"
+                            | "trait"
+                            | "impl"
+                            | "self"
+                    )
+                {
+                    push_tok(line, col_u16, len_u16, TOK_KEYWORD, 0);
+                    prev_kw = Some(word);
+                } else if matches!(
+                    word,
+                    "i64"
+                        | "Int"
+                        | "f64"
+                        | "Float"
+                        | "bool"
+                        | "Bool"
+                        | "String"
+                        | "Bytes"
+                        | "Unit"
+                        | "Option"
+                        | "Result"
+                        | "List"
+                        | "Map"
+                        | "Channel"
+                        | "CancelToken"
+                ) {
+                    push_tok(line, col_u16, len_u16, TOK_TYPE, 0);
+                    prev_kw = None;
+                } else if struct_names.contains(word) {
+                    let mods = if matches!(prev_kw, Some("struct" | "app")) {
+                        MOD_DECLARATION
+                    } else {
+                        0
+                    };
+                    push_tok(line, col_u16, len_u16, TOK_STRUCT, mods);
+                    prev_kw = None;
+                } else if enum_names.contains(word) {
+                    let mods = if prev_kw == Some("enum") {
+                        MOD_DECLARATION
+                    } else {
+                        0
+                    };
+                    push_tok(line, col_u16, len_u16, TOK_ENUM, mods);
+                    prev_kw = None;
+                } else if prev_kw == Some("fn") || fn_names.contains(word) || followed_by_paren {
+                    let mods = if prev_kw == Some("fn") {
+                        MOD_DECLARATION
+                    } else {
+                        0
+                    };
+                    push_tok(line, col_u16, len_u16, TOK_FUNCTION, mods);
+                    prev_kw = None;
+                } else if param_names.contains(word) {
+                    push_tok(line, col_u16, len_u16, TOK_PARAMETER, 0);
+                    prev_kw = None;
+                } else {
+                    let mods = if matches!(prev_kw, Some("let" | "mut" | "state")) {
+                        MOD_DECLARATION
+                    } else {
+                        0
+                    };
+                    push_tok(line, col_u16, len_u16, TOK_VARIABLE, mods);
+                    prev_kw = None;
+                }
+                continue;
+            }
+
+            // Skip single punctuation / UTF-8 non-ASCII char cleanly
+            let ch_len = raw_line[i..].chars().next().map_or(1, char::len_utf8);
+            i += ch_len;
+            prev_kw = None;
+        }
+    }
+
+    data
 }
 
 fn percent_decode(s: &str) -> String {
@@ -2945,5 +3307,75 @@ let b = str_slice(\"hola\", 0, 2);
             "fn str_slice(s: String, start: i64, end: i64) -> String"
         );
         assert_eq!(sig_builtin[0]["result"]["activeParameter"], 2);
+    }
+
+    #[test]
+    fn lsp_semantic_tokens_full_delta_encoding() {
+        let uri = "file:///sem_tokens.nex";
+        let src = "\
+// Header comment
+struct Metric { val: i64 }
+fn sum_to(n: i64) -> i64 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += pow_i64(i, 2);
+    }
+    return acc;
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        let token_types = init[0]["result"]["capabilities"]["semanticTokensProvider"]["legend"]
+            ["tokenTypes"]
+            .as_array()
+            .expect("semantic token types legend");
+        assert!(token_types.len() >= 11);
+        assert_eq!(
+            init[0]["result"]["capabilities"]["semanticTokensProvider"]["full"],
+            json!(true)
+        );
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+        let resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let data = resp[0]["result"]["data"]
+            .as_array()
+            .expect("semantic tokens data array");
+        assert!(data.len() % 5 == 0 && data.len() >= 10 * 5);
+
+        // Decode 5-tuples back to (line, col, len, type, mods) and check key tokens
+        let mut decoded = Vec::new();
+        let mut cur_line = 0u64;
+        let mut cur_col = 0u64;
+        for chunk in data.chunks_exact(5) {
+            let dl = chunk[0].as_u64().unwrap_or(0);
+            let ds = chunk[1].as_u64().unwrap_or(0);
+            let len = chunk[2].as_u64().unwrap_or(0);
+            let ty = chunk[3].as_u64().unwrap_or(0);
+            let mods = chunk[4].as_u64().unwrap_or(0);
+            cur_line += dl;
+            cur_col = if dl == 0 { cur_col + ds } else { ds };
+            decoded.push((cur_line, cur_col, len, ty, mods));
+        }
+        // Line 0 col 0: comment (type 6)
+        assert_eq!(decoded[0], (0, 0, 17, 6, 0));
+        // Line 1: `struct` (keyword 0), `Metric` (struct 9, declaration mod 1), `i64` (type 1)
+        assert!(decoded.contains(&(1, 0, 6, 0, 0)));
+        assert!(decoded.contains(&(1, 7, 6, 9, 1)));
+        assert!(decoded.contains(&(1, 21, 3, 1, 0)));
+        // Line 2: `sum_to` (function 2, declaration mod 1), `n` (parameter 8)
+        assert!(decoded.contains(&(2, 3, 6, 2, 1)));
+        assert!(decoded.contains(&(2, 10, 1, 8, 0)));
+        // Line 4: `..=` operator (type 7, len 3)
+        assert!(decoded.contains(&(4, 14, 3, 7, 0)));
+        // Line 5: `pow_i64` call (function 2, mod 0)
+        assert!(decoded.contains(&(5, 15, 7, 2, 0)));
     }
 }
