@@ -2300,16 +2300,173 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
         return 1;
     }
 
-    if let Some(contract_file) = flag_value(args, "--contracts") {
+    if let Some(contract_target) = flag_value(args, "--contracts") {
         let strict_contracts = args.iter().any(|a| a == "--strict-contracts");
-        let policy = match load_policy(args) {
-            Ok(p) => p,
+        let target_flag = flag_value(args, "--target").map(ToString::to_string);
+        let resolved = match resolve_project_or_file(Path::new(contract_target)) {
+            Ok(r) => r,
             Err(e) => {
                 emit_err("verify", json_mode, vec![], e);
                 return 1;
             }
         };
-        let mir = match compile_file(Path::new(contract_file), &policy) {
+
+        if let ResolvedTarget::Workspace(ws) = resolved {
+            #[derive(Serialize)]
+            struct MemberContractsOut {
+                member: String,
+                entry: String,
+                functions_checked: usize,
+                universally_proven_functions: usize,
+                termination_proven_functions: usize,
+                total_admissible_verified: usize,
+                total_grid_cases: usize,
+                functions: Vec<nex_verify::ContractFnSummary>,
+            }
+            #[derive(Serialize)]
+            struct WorkspaceContractsOut {
+                workspace_root: String,
+                members_checked: usize,
+                functions_checked: usize,
+                universally_proven_functions: usize,
+                termination_proven_functions: usize,
+                total_admissible_verified: usize,
+                total_grid_cases: usize,
+                members: Vec<MemberContractsOut>,
+            }
+
+            let mut members_out = Vec::with_capacity(ws.members.len());
+            let mut total_fns = 0usize;
+            let mut total_univ = 0usize;
+            let mut total_term = 0usize;
+            let mut total_adm = 0usize;
+            let mut total_grid = 0usize;
+            let mut unproved_msgs = Vec::new();
+
+            for member in &ws.members {
+                let (policy, _) = match project_compile_policy(member, None, target_flag.clone()) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        emit_err("verify", json_mode, vec![], e);
+                        return 1;
+                    }
+                };
+                let mir = match compile_file(&member.entry, &policy) {
+                    Ok(m) => m,
+                    Err((diags, msg)) => {
+                        emit_err("verify", json_mode, diags, msg);
+                        return 1;
+                    }
+                };
+                let report = match verify_contracts_bounded(&mir) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        emit_err(
+                            "verify",
+                            json_mode,
+                            vec![],
+                            format!("member '{}': {e}", member.name),
+                        );
+                        return 1;
+                    }
+                };
+                if strict_contracts
+                    && report.universally_proven_functions < report.functions_checked
+                {
+                    for f in report
+                        .functions
+                        .iter()
+                        .filter(|f| f.proof_level != "universally_proven")
+                    {
+                        if f.proof_notes.is_empty() {
+                            unproved_msgs
+                                .push(format!("{}::{} ({})", member.name, f.name, f.proof_level));
+                        } else {
+                            unproved_msgs.push(format!(
+                                "{}::{} ({}: {})",
+                                member.name,
+                                f.name,
+                                f.proof_level,
+                                f.proof_notes.join("; ")
+                            ));
+                        }
+                    }
+                }
+                total_fns += report.functions_checked;
+                total_univ += report.universally_proven_functions;
+                total_term += report.termination_proven_functions;
+                total_adm += report.total_admissible_verified;
+                total_grid += report.total_grid_cases;
+                members_out.push(MemberContractsOut {
+                    member: member.name.clone(),
+                    entry: member.entry.display().to_string(),
+                    functions_checked: report.functions_checked,
+                    universally_proven_functions: report.universally_proven_functions,
+                    termination_proven_functions: report.termination_proven_functions,
+                    total_admissible_verified: report.total_admissible_verified,
+                    total_grid_cases: report.total_grid_cases,
+                    functions: report.functions,
+                });
+            }
+
+            if strict_contracts && !unproved_msgs.is_empty() {
+                emit_err(
+                    "verify",
+                    json_mode,
+                    vec![],
+                    format!(
+                        "STRICT CONTRACTS FAILED ({contract_target}): {total_univ}/{total_fns} universally_proven; pendientes: {}",
+                        unproved_msgs.join(" | ")
+                    ),
+                );
+                return 1;
+            }
+            let out = WorkspaceContractsOut {
+                workspace_root: ws.root.display().to_string(),
+                members_checked: members_out.len(),
+                functions_checked: total_fns,
+                universally_proven_functions: total_univ,
+                termination_proven_functions: total_term,
+                total_admissible_verified: total_adm,
+                total_grid_cases: total_grid,
+                members: members_out,
+            };
+            let human = format!(
+                "WORKSPACE CONTRACTS OK ({contract_target}): {} paquete(s), {} función(es) ({} universally_proven), {} casos admisibles verificados",
+                out.members_checked,
+                out.functions_checked,
+                out.universally_proven_functions,
+                out.total_admissible_verified
+            );
+            emit_ok("verify", json_mode, out, &human);
+            return 0;
+        }
+
+        let (entry_path, policy) = match resolved {
+            ResolvedTarget::SingleFile(p) => {
+                let policy = match load_policy(args) {
+                    Ok(pol) => pol,
+                    Err(e) => {
+                        emit_err("verify", json_mode, vec![], e);
+                        return 1;
+                    }
+                };
+                (p, policy)
+            }
+            ResolvedTarget::Project(proj) => {
+                let override_m = flag_value(args, "--manifest").map(Path::new);
+                let (policy, _) = match project_compile_policy(&proj, override_m, target_flag) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        emit_err("verify", json_mode, vec![], e);
+                        return 1;
+                    }
+                };
+                (proj.entry, policy)
+            }
+            ResolvedTarget::Workspace(_) => unreachable!(),
+        };
+        let mir = match compile_file(&entry_path, &policy) {
             Ok(m) => m,
             Err((diags, msg)) => {
                 emit_err("verify", json_mode, diags, msg);
@@ -2339,7 +2496,7 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                         })
                         .collect();
                     let msg = format!(
-                        "STRICT CONTRACTS FAILED ({contract_file}): {}/{} universally_proven; pendientes: {}",
+                        "STRICT CONTRACTS FAILED ({contract_target}): {}/{} universally_proven; pendientes: {}",
                         report.universally_proven_functions,
                         report.functions_checked,
                         unproved.join(" | ")
@@ -2348,7 +2505,7 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                     return 1;
                 }
                 let human = format!(
-                    "CONTRACTS OK ({contract_file}): {} función(es) ({} universally_proven), {} casos admisibles verificados ({} en grilla)",
+                    "CONTRACTS OK ({contract_target}): {} función(es) ({} universally_proven), {} casos admisibles verificados ({} en grilla)",
                     report.functions_checked,
                     report.universally_proven_functions,
                     report.total_admissible_verified,

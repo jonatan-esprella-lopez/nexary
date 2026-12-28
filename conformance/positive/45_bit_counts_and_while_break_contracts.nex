@@ -1,0 +1,38 @@
+// Conformance 45: Formal contracts over hardware bit-count builtins, exhaustive bool match-exprs,
+// and inductive `while ... invariant(...) decreases(...)` loops with sound early `break`.
+
+fn bit_score(x: i64) -> i64
+    requires(x >= 1 && x <= 255)
+    ensures(result >= 57 && result <= 190)
+{
+    return count_ones(x) + leading_zeros(x) + trailing_zeros(x);
+}
+
+fn capped_steps(n: i64, cap: i64) -> i64
+    requires(n >= 0 && n <= 500 && cap >= 0 && cap <= 500)
+    ensures(result >= 0 && result <= 500)
+{
+    let mut i = 0;
+    let mut acc = 0;
+    while i < n
+        invariant(i >= 0 && i <= n && acc >= 0 && acc <= i)
+        decreases(n - i)
+    {
+        if acc >= cap {
+            break;
+        }
+        acc += 1;
+        i += 1;
+    }
+    return match acc == 0 {
+        true => 0,
+        false => acc,
+    };
+}
+
+print(bit_score(1));
+print(bit_score(8));
+print(bit_score(255));
+print(capped_steps(100, 42));
+print(capped_steps(15, 42));
+print(capped_steps(0, 10));
