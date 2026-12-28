@@ -121,6 +121,9 @@ fn stmts_use_sha256(stmts: &[HirStmt]) -> bool {
                 || stmts_use_sha256(body)
         }
         HirStmtKind::For { iter, body, .. } => expr_uses_sha256(iter) || stmts_use_sha256(body),
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        } => expr_uses_sha256(start) || expr_uses_sha256(end) || stmts_use_sha256(body),
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_sha256(scrutinee) || arms.iter().any(|a| stmts_use_sha256(&a.body))
         }
@@ -231,6 +234,9 @@ fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
                 || stmts_use_channel(body)
         }
         HirStmtKind::For { iter, body, .. } => expr_uses_channel(iter) || stmts_use_channel(body),
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        } => expr_uses_channel(start) || expr_uses_channel(end) || stmts_use_channel(body),
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_channel(scrutinee) || arms.iter().any(|a| stmts_use_channel(&a.body))
         }
@@ -362,6 +368,13 @@ fn stmts_use_cancel_token(stmts: &[HirStmt]) -> bool {
         }
         HirStmtKind::For { iter, body, .. } => {
             expr_uses_cancel_token(iter) || stmts_use_cancel_token(body)
+        }
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        } => {
+            expr_uses_cancel_token(start)
+                || expr_uses_cancel_token(end)
+                || stmts_use_cancel_token(body)
         }
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_cancel_token(scrutinee)
@@ -512,6 +525,18 @@ fn collect_stmts_vars(
                 var, iter, body, ..
             } => {
                 collect_expr_vars(iter, defined, used);
+                let mut body_def = defined.clone();
+                body_def.insert(*var);
+                collect_stmts_vars(body, &mut body_def, used);
+            }
+            HirStmtKind::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                collect_expr_vars(start, defined, used);
+                collect_expr_vars(end, defined, used);
                 let mut body_def = defined.clone();
                 body_def.insert(*var);
                 collect_stmts_vars(body, &mut body_def, used);
@@ -1690,6 +1715,23 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             }
             out.push_str(&format!("{pad}}}\n"));
         }
+        HirStmtKind::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            let s_expr = emit_expr(start, false, ctx);
+            let e_expr = emit_expr(end, false, ctx);
+            out.push_str(&format!(
+                "{pad}for v{} in ({s_expr})..({e_expr}) {{\n",
+                var.0
+            ));
+            for s in body {
+                emit_stmt(s, indent + 1, ctx, out);
+            }
+            out.push_str(&format!("{pad}}}\n"));
+        }
         HirStmtKind::Match { scrutinee, arms } => {
             let s = emit_expr(scrutinee, false, ctx);
             out.push_str(&format!("{pad}match {s} {{\n"));
@@ -1944,6 +1986,22 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             BuiltinOp::Round => {
                 let a = emit_expr(&args[0], false, ctx);
                 format!("({a}).round_ties_even()")
+            }
+            BuiltinOp::I64ToF64 => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("(({a}) as f64)")
+            }
+            BuiltinOp::F64ToI64 => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!(
+                    "{{ let __nex_f: f64 = ({a}); assert!(__nex_f.is_finite() && (-9223372036854775808.0..9223372036854775808.0).contains(&__nex_f), \"f64_to_i64 out of i64 range or NaN/Inf\"); __nex_f.trunc() as i64 }}"
+                )
+            }
+            BuiltinOp::F64ToI64Checked => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!(
+                    "{{ let __nex_f: f64 = ({a}); if __nex_f.is_finite() && (-9223372036854775808.0..9223372036854775808.0).contains(&__nex_f) {{ Some(__nex_f.trunc() as i64) }} else {{ None::<i64> }} }}"
+                )
             }
             BuiltinOp::Min => {
                 let a = emit_expr(&args[0], false, ctx);

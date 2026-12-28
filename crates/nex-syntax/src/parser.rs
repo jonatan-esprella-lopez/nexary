@@ -1053,16 +1053,36 @@ impl Parser {
                 })
             }
             TokenKind::For => {
-                let start = self.bump().span;
+                let start_sp = self.bump().span;
                 let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
                 self.expect(TokenKind::In, "'in'")?;
-                let iter = self.parse_expr(0, depth + 1)?;
-                let body = self.parse_block(depth + 1)?;
-                let span = start.merge(body.span);
-                Ok(Stmt {
-                    kind: StmtKind::For { var, iter, body },
-                    span,
-                })
+                let first = self.parse_expr(0, depth + 1)?;
+                if self.peek().kind == TokenKind::DotDot {
+                    self.bump();
+                    let end_expr = self.parse_expr(0, depth + 1)?;
+                    let body = self.parse_block(depth + 1)?;
+                    let span = start_sp.merge(body.span);
+                    Ok(Stmt {
+                        kind: StmtKind::ForRange {
+                            var,
+                            start: Box::new(first),
+                            end: Box::new(end_expr),
+                            body,
+                        },
+                        span,
+                    })
+                } else {
+                    let body = self.parse_block(depth + 1)?;
+                    let span = start_sp.merge(body.span);
+                    Ok(Stmt {
+                        kind: StmtKind::For {
+                            var,
+                            iter: first,
+                            body,
+                        },
+                        span,
+                    })
+                }
             }
             TokenKind::Match => {
                 let start = self.bump().span;

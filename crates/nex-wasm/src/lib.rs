@@ -489,6 +489,11 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::While { body, .. } => {
                     self.collect_locals(body)?;
                 }
+                HirStmtKind::ForRange { var, body, .. } => {
+                    let idx = self.alloc_local(WASM_I64);
+                    self.locals.insert(*var, idx);
+                    self.collect_locals(body)?;
+                }
                 _ => {}
             }
         }
@@ -592,6 +597,66 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end loop
                     self.control_depth -= 1;
                     self.code.push(0x0B); // end block
+                    self.control_depth -= 1;
+                }
+                HirStmtKind::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                } => {
+                    let Some(&var_loc) = self.locals.get(var) else {
+                        return Err(WasmError::Unsupported(
+                            "variable de rango no asignada".to_string(),
+                        ));
+                    };
+                    let end_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(start)?;
+                    self.emit_local_set(var_loc);
+                    self.emit_expr(end)?;
+                    self.emit_local_set(end_loc);
+
+                    self.code.push(0x02); // outer block (break target)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let break_depth = self.control_depth;
+
+                    self.code.push(0x03); // loop header
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+
+                    // if var >= end { br 1 (exit outer block) }
+                    self.emit_local_get(var_loc);
+                    self.emit_local_get(end_loc);
+                    self.code.push(0x59); // i64.ge_s
+                    self.code.push(0x0D); // br_if 1
+                    write_uleb128(&mut self.code, 1);
+
+                    // inner block (continue target -> falls through to step var += 1)
+                    self.code.push(0x02); // block
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let cont_depth = self.control_depth;
+
+                    self.loop_stack.push((break_depth, cont_depth));
+                    self.emit_stmts(body)?;
+                    self.loop_stack.pop();
+
+                    self.code.push(0x0B); // end inner block
+                    self.control_depth -= 1;
+
+                    // var = var + 1 (overflow-free since var < end <= i64::MAX)
+                    self.emit_local_get(var_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7C); // i64.add
+                    self.emit_local_set(var_loc);
+
+                    self.code.push(0x0C); // br 0 (repeat loop)
+                    write_uleb128(&mut self.code, 0);
+
+                    self.code.push(0x0B); // end loop
+                    self.control_depth -= 1;
+                    self.code.push(0x0B); // end outer block
                     self.control_depth -= 1;
                 }
                 HirStmtKind::Break => {
@@ -795,6 +860,14 @@ impl<'a> FnEmitter<'a> {
                 (BuiltinOp::Sqrt, TypeId::F64) => {
                     self.emit_expr(&args[0])?;
                     self.code.push(0x9F); // f64.sqrt
+                }
+                (BuiltinOp::I64ToF64, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0xB9); // f64.convert_i64_s
+                }
+                (BuiltinOp::F64ToI64, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0xB0); // i64.trunc_f64_s (traps on NaN/Inf/out-of-range)
                 }
                 (BuiltinOp::Abs, TypeId::I64) => {
                     self.emit_expr(&args[0])?;
@@ -1390,5 +1463,63 @@ fn math_pack(x: f64) -> f64 {
             let got = f.call(&mut store, x).expect("call math_pack");
             assert_eq!(got.to_bits(), expected.to_bits(), "mismatch for x={x}");
         }
+    }
+
+    #[test]
+    fn wasm_executes_for_range_continue_break_and_checked_casts() {
+        let src = r#"
+fn sum_odd_range(n: i64) -> i64 {
+    let mut acc = 0;
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue;
+        }
+        if i >= 15 {
+            break;
+        }
+        acc += i;
+    }
+    return acc;
+}
+
+fn scaled_int(n: i64) -> i64 {
+    return f64_to_i64(i64_to_f64(n) * 1.5);
+}
+
+fn raw_cast(x: f64) -> i64 {
+    return f64_to_i64(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let sum_odd = instance
+            .get_typed_func::<i64, i64>(&store, "sum_odd_range")
+            .expect("sum_odd_range");
+        assert_eq!(sum_odd.call(&mut store, 20).expect("sum_odd(20)"), 49);
+        assert_eq!(sum_odd.call(&mut store, 0).expect("empty"), 0);
+        assert_eq!(sum_odd.call(&mut store, -3).expect("neg"), 0);
+
+        let scaled = instance
+            .get_typed_func::<i64, i64>(&store, "scaled_int")
+            .expect("scaled_int");
+        assert_eq!(scaled.call(&mut store, 10).expect("scaled(10)"), 15);
+        assert_eq!(scaled.call(&mut store, -7).expect("scaled(-7)"), -10);
+
+        let raw_cast = instance
+            .get_typed_func::<f64, i64>(&store, "raw_cast")
+            .expect("raw_cast");
+        assert_eq!(raw_cast.call(&mut store, -42.9).expect("-42.9"), -42);
+        assert!(raw_cast.call(&mut store, f64::NAN).is_err());
+        assert!(raw_cast.call(&mut store, f64::INFINITY).is_err());
+        assert!(raw_cast.call(&mut store, 1.0e20).is_err());
     }
 }

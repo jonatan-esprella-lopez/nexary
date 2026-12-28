@@ -101,6 +101,14 @@ impl OptCtx {
                     self.opt_stmts(body);
                     out.push(stmt);
                 }
+                HirStmtKind::ForRange {
+                    start, end, body, ..
+                } => {
+                    self.opt_expr(start);
+                    self.opt_expr(end);
+                    self.opt_stmts(body);
+                    out.push(stmt);
+                }
                 HirStmtKind::Return(Some(e)) => {
                     self.opt_expr(e);
                     out.push(stmt);

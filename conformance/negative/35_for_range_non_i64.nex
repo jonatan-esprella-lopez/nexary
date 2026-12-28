@@ -1,0 +1,7 @@
+// Negative test 35: `for i in a..b` requires i64 endpoints (no f64 ranges)
+fn bad_range() {
+    for i in 0..10.5 {
+        print(i);
+    }
+}
+bad_range();

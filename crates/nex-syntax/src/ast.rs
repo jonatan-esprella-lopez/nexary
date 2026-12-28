@@ -274,6 +274,12 @@ pub enum StmtKind {
         iter: Expr,
         body: Block,
     },
+    ForRange {
+        var: String,
+        start: Box<Expr>,
+        end: Box<Expr>,
+        body: Block,
+    },
     Break,
     Continue,
     Match {

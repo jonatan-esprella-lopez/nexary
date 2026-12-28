@@ -443,6 +443,12 @@ pub enum HirStmtKind {
         iter: HirExpr,
         body: Vec<HirStmt>,
     },
+    ForRange {
+        var: SymbolId,
+        start: Box<HirExpr>,
+        end: Box<HirExpr>,
+        body: Vec<HirStmt>,
+    },
     Break,
     Continue,
     Match {
@@ -492,6 +498,9 @@ pub enum BuiltinOp {
     Ceil,
     Trunc,
     Round,
+    I64ToF64,
+    F64ToI64,
+    F64ToI64Checked,
     Min,
     Max,
     Contains,
@@ -3322,6 +3331,60 @@ impl<'a> SemaCtx<'a> {
                     body: body_stmts,
                 }
             }
+            StmtKind::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let hstart = self.analyze_expr(start)?;
+                if hstart.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        start.span,
+                        format!(
+                            "inicio de rango 'for ... in a..b' requiere i64 (recibido '{}')",
+                            hstart.ty.display_name()
+                        ),
+                    ));
+                }
+                let hend = self.analyze_expr(end)?;
+                if hend.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        end.span,
+                        format!(
+                            "fin de rango 'for ... in a..b' requiere i64 (recibido '{}')",
+                            hend.ty.display_name()
+                        ),
+                    ));
+                }
+                self.push_scope();
+                let var_sid = self.define_symbol(var.clone(), TypeId::I64, false, stmt.span)?;
+                self.loop_depth += 1;
+                let mut body_stmts = Vec::with_capacity(body.statements.len());
+                let mut err = None;
+                for s in &body.statements {
+                    match self.analyze_stmt(s, expected_ret) {
+                        Ok(hs) => body_stmts.push(hs),
+                        Err(d) => {
+                            err = Some(d);
+                            break;
+                        }
+                    }
+                }
+                self.loop_depth -= 1;
+                self.pop_scope();
+                if let Some(d) = err {
+                    return Err(d);
+                }
+                HirStmtKind::ForRange {
+                    var: var_sid,
+                    start: Box::new(hstart),
+                    end: Box::new(hend),
+                    body: body_stmts,
+                }
+            }
             StmtKind::Break => {
                 if self.loop_depth == 0 {
                     return Err(Diagnostic::error(
@@ -4942,6 +5005,70 @@ impl<'a> SemaCtx<'a> {
                     _ => BuiltinOp::Round,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
+            }
+            "i64_to_f64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "i64_to_f64 espera 1 argumento i64",
+                    ));
+                }
+                let ha = self.analyze_expr(&args[0])?;
+                if ha.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "i64_to_f64 requiere i64 (recibido '{}')",
+                            ha.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::I64ToF64,
+                        args: vec![ha],
+                    },
+                    TypeId::F64,
+                ))
+            }
+            "f64_to_i64" | "f64_to_i64_checked" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento f64"),
+                    ));
+                }
+                let ha = self.analyze_expr(&args[0])?;
+                if ha.ty != TypeId::F64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere f64 (recibido '{}')",
+                            ha.ty.display_name()
+                        ),
+                    ));
+                }
+                if callee == "f64_to_i64" {
+                    Ok((
+                        HirExprKind::Builtin {
+                            op: BuiltinOp::F64ToI64,
+                            args: vec![ha],
+                        },
+                        TypeId::I64,
+                    ))
+                } else {
+                    Ok((
+                        HirExprKind::Builtin {
+                            op: BuiltinOp::F64ToI64Checked,
+                            args: vec![ha],
+                        },
+                        TypeId::OptionI64,
+                    ))
+                }
             }
             "min" | "max" => {
                 if args.len() != 2 {

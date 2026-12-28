@@ -79,6 +79,7 @@ pub enum TokenKind {
     Colon,
     ColonColon,
     Dot,
+    DotDot,
     Arrow,
     FatArrow,
     Plus,
@@ -381,9 +382,15 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
             }
             b'.' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Dot
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'.' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::DotDot
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Dot
+                }
             }
             b'(' => {
                 pos += 1;

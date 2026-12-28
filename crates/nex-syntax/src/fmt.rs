@@ -554,6 +554,26 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        StmtKind::ForRange {
+            var,
+            start,
+            end,
+            body,
+        } => {
+            out.push_str(&pad);
+            out.push_str("for ");
+            out.push_str(var);
+            out.push_str(" in ");
+            format_expr(start, out);
+            out.push_str("..");
+            format_expr(end, out);
+            out.push_str(" {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
         StmtKind::Break => {
             out.push_str(&pad);
             out.push_str("break;\n");

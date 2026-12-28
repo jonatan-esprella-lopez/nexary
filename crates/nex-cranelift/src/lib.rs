@@ -762,6 +762,50 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(exit_bb);
                 self.terminated = false;
             }
+            HirStmtKind::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let start_v = self.lower_expr(start)?;
+                let end_v = self.lower_expr(end)?;
+                let ivar = self.declare_var(*var, TypeId::I64)?;
+                self.builder.def_var(ivar, start_v);
+
+                let header_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let step_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(header_bb, &[]);
+                self.builder.switch_to_block(header_bb);
+                let cur = self.builder.use_var(ivar);
+                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, cur, end_v);
+                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                self.builder.seal_block(body_bb);
+                self.terminated = false;
+                self.loop_stack.push((step_bb, exit_bb));
+                self.lower_stmts(body)?;
+                self.loop_stack.pop();
+                if !self.terminated {
+                    self.builder.ins().jump(step_bb, &[]);
+                }
+
+                self.builder.switch_to_block(step_bb);
+                self.builder.seal_block(step_bb);
+                let cur2 = self.builder.use_var(ivar);
+                let next = self.builder.ins().iadd_imm(cur2, 1);
+                self.builder.def_var(ivar, next);
+                self.builder.ins().jump(header_bb, &[]);
+
+                self.builder.seal_block(header_bb);
+                self.builder.switch_to_block(exit_bb);
+                self.builder.seal_block(exit_bb);
+                self.terminated = false;
+            }
             HirStmtKind::Break => {
                 let Some(&(_, exit_bb)) = self.loop_stack.last() else {
                     return Err(CraneliftError::UnsupportedFeature(
@@ -1054,6 +1098,22 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 BuiltinOp::Round => {
                     let a = self.lower_expr(&args[0])?;
                     Ok(self.builder.ins().nearest(a))
+                }
+                BuiltinOp::I64ToF64 => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().fcvt_from_sint(types::F64, a))
+                }
+                BuiltinOp::F64ToI64 => {
+                    let a = self.lower_expr(&args[0])?;
+                    let lo = self.builder.ins().f64const(-9_223_372_036_854_775_808.0);
+                    let hi = self.builder.ins().f64const(9_223_372_036_854_775_808.0);
+                    let ge_lo = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, a, lo);
+                    let lt_hi = self.builder.ins().fcmp(FloatCC::LessThan, a, hi);
+                    let in_range = self.builder.ins().band(ge_lo, lt_hi);
+                    let one = self.builder.ins().iconst(types::I8, 1);
+                    let bad = self.builder.ins().bxor(in_range, one);
+                    self.branch_if_overflow(bad);
+                    Ok(self.builder.ins().fcvt_to_sint_sat(types::I64, a))
                 }
                 BuiltinOp::Min => {
                     let a = self.lower_expr(&args[0])?;
@@ -1383,5 +1443,76 @@ print(math_kernel(3.5));
         assert!(obj
             .exported_symbols
             .contains(&"nex_math_kernel".to_string()));
+    }
+
+    #[test]
+    fn cranelift_compiles_for_range_with_continue_break_and_numeric_casts() {
+        let src = r#"
+fn sum_odd_range(n: i64) -> i64 {
+    let mut total = 0;
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue;
+        }
+        if i >= 15 {
+            break;
+        }
+        total += i;
+    }
+    return total;
+}
+
+fn round_trip_cast(x: i64) -> i64 {
+    let f = i64_to_f64(x) * 1.5;
+    return f64_to_i64(f);
+}
+
+fn bad_cast(x: f64) -> i64 {
+    return f64_to_i64(x);
+}
+print(sum_odd_range(20));
+print(round_trip_cast(10));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+
+        let sum_fn = compile_unary_i64_fn(&mir, "sum_odd_range").expect("compile sum_odd_range");
+        assert_eq!(
+            sum_fn.call(20).expect("sum_odd_range(20)").to_string(),
+            mir_out[0]
+        );
+        assert_eq!(sum_fn.call(20).expect("val"), 49); // 1+3+5+7+9+11+13 = 49
+        assert_eq!(sum_fn.call(0).expect("empty range"), 0);
+        assert_eq!(sum_fn.call(-5).expect("neg range"), 0);
+
+        let cast_fn =
+            compile_unary_i64_fn(&mir, "round_trip_cast").expect("compile round_trip_cast");
+        assert_eq!(cast_fn.call(10).expect("cast(10)").to_string(), mir_out[1]);
+        assert_eq!(cast_fn.call(10).expect("val"), 15);
+        assert_eq!(cast_fn.call(-7).expect("neg"), -10);
+
+        // NaN / Inf / out-of-range f64_to_i64 traps cleanly as RuntimeOverflow!
+        let bad_fn = compile_target_fn(&mir, "bad_cast", &[TypeId::F64], TypeId::I64)
+            .expect("compile bad_cast");
+        let func: unsafe extern "C" fn(f64, *mut i64) -> i64 =
+            unsafe { std::mem::transmute(bad_fn.1) };
+        let mut out_v = 0i64;
+        assert_eq!(
+            decode_status(unsafe { func(f64::NAN, &mut out_v) }, out_v),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            decode_status(unsafe { func(f64::INFINITY, &mut out_v) }, out_v),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            decode_status(unsafe { func(1.0e20, &mut out_v) }, out_v),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            decode_status(unsafe { func(-42.9, &mut out_v) }, out_v),
+            Ok(-42)
+        );
     }
 }
