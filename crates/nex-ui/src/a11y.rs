@@ -70,6 +70,10 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Group => Role::Group,
         SemanticRole::List => Role::List,
         SemanticRole::ListItem => Role::ListItem,
+        SemanticRole::Table => Role::Table,
+        SemanticRole::Row => Role::Row,
+        SemanticRole::Cell => Role::Cell,
+        SemanticRole::Code => Role::Code,
     }
 }
 

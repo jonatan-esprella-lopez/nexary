@@ -332,6 +332,11 @@ pub enum HirViewItem {
         on: HirExpr,
         action_id: HirExpr,
     },
+    Table {
+        headers: HirExpr,
+        rows: HirExpr,
+    },
+    CodeBlock(HirExpr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3042,6 +3047,58 @@ impl<'a> SemaCtx<'a> {
                         on: hon,
                         action_id: hact,
                     }
+                }
+                ViewItemKind::Table { headers, rows } => {
+                    let hh = self.analyze_expr(headers)?;
+                    if let Some(impure) = self.find_impure_effect(&hh) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            headers.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hh.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            headers.span,
+                            format!(
+                                "table(...) requiere List<String> en cabeceras (recibido '{}')",
+                                hh.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hr = self.analyze_expr(rows)?;
+                    if let Some(impure) = self.find_impure_effect(&hr) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            rows.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hr.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            rows.span,
+                            format!(
+                                "table(...) requiere List<String> en filas (recibido '{}')",
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Table {
+                        headers: hh,
+                        rows: hr,
+                    }
+                }
+                ViewItemKind::CodeBlock(e) => {
+                    let he = self.analyze_pure_view_printable(e)?;
+                    HirViewItem::CodeBlock(he)
                 }
             };
             out.push(hir_item);

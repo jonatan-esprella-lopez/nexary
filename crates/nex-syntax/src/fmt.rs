@@ -446,6 +446,20 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_id, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Table { headers, rows } => {
+            out.push_str(&pad);
+            out.push_str("table(");
+            format_expr(headers, out);
+            out.push_str(", ");
+            format_expr(rows, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::CodeBlock(e) => {
+            out.push_str(&pad);
+            out.push_str("code_block(");
+            format_expr(e, out);
+            out.push_str(");\n");
+        }
     }
 }
 

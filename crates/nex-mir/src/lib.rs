@@ -1504,6 +1504,30 @@ fn eval_view_items_into(
                     action_id: act,
                 });
             }
+            HirViewItem::Table { headers, rows } => {
+                let Value::ListString(hs) = rt.eval_expr(headers, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        headers.span,
+                        "table(...) requiere List<String> en cabeceras",
+                    ));
+                };
+                let Value::ListString(rs) = rt.eval_expr(rows, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        rows.span,
+                        "table(...) requiere List<String> en filas",
+                    ));
+                };
+                out.push(RenderedViewItem::Table {
+                    headers: hs,
+                    rows: rs,
+                });
+            }
+            HirViewItem::CodeBlock(e) => {
+                let txt = rt.eval_expr(e, env)?.format_output();
+                out.push(RenderedViewItem::CodeBlock(txt));
+            }
         }
     }
     Ok(())
@@ -1596,6 +1620,11 @@ pub enum RenderedViewItem {
         on: bool,
         action_id: String,
     },
+    Table {
+        headers: Vec<String>,
+        rows: Vec<String>,
+    },
+    CodeBlock(String),
 }
 
 /// Live reactive runtime executing a `.nex` `app` block's `state`, `on` handlers, and pure `view`.

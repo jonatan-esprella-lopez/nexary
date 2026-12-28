@@ -2814,6 +2814,8 @@ fn rendered_to_ui_node(
             on,
             action_id,
         } => UiNode::toggle(key, label, on, action_id),
+        RenderedViewItem::Table { headers, rows } => UiNode::table(key, headers, rows),
+        RenderedViewItem::CodeBlock(text) => UiNode::code_block(key, text),
     }
 }
 

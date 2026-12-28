@@ -130,5 +130,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "telemetry_studio.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../audit_viewer.nex",
+        None,
+        "audit_viewer.rs",
+    )?;
     Ok(())
 }

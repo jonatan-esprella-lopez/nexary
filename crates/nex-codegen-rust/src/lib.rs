@@ -1556,6 +1556,21 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::toggle(format!(\"tog_{idx}_{{__nex_key_seq}}\"), {lbl}, {is_on}, {act}));\n"
                 ));
             }
+            HirViewItem::Table { headers, rows } => {
+                let hs = emit_expr(headers, false, ctx);
+                let rs = emit_expr(rows, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::table(format!(\"tbl_{idx}_{{__nex_key_seq}}\"), {hs}, {rs}));\n"
+                ));
+            }
+            HirViewItem::CodeBlock(e) => {
+                let txt = emit_display_string(e, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::code_block(format!(\"code_{idx}_{{__nex_key_seq}}\"), {txt}));\n"
+                ));
+            }
         }
     }
 }

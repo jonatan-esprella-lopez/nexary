@@ -390,6 +390,23 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible data table (`Role::Table`, `Role::Row`, `Role::Cell`).
+    /// Each entry in `rows` separates cell values with `'|'`.
+    pub fn table(key: impl Into<String>, headers: Vec<String>, rows: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Table { headers, rows },
+        }
+    }
+
+    /// Builds a read-only numbered code viewer block (`Role::Code`).
+    pub fn code_block(key: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::CodeBlock { text: text.into() },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -484,6 +501,15 @@ pub enum UiNodeKind {
         on: bool,
         action_id: String,
     },
+    /// Accessible data table (`Role::Table` + `Role::Row` + `Role::Cell`).
+    Table {
+        headers: Vec<String>,
+        rows: Vec<String>,
+    },
+    /// Read-only code block surface with line numbers (`Role::Code`).
+    CodeBlock {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -538,6 +564,10 @@ pub enum SemanticRole {
     Group,
     List,
     ListItem,
+    Table,
+    Row,
+    Cell,
+    Code,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1936,6 +1966,190 @@ fn layout_node(
                 action_id: Some(action_id.clone()),
             });
             h
+        }
+        UiNodeKind::Table { headers, rows } => {
+            let cols = headers.len().max(1);
+            let header_h = (30.0 * scale).max(28.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible_rows = rows.len().min(64);
+            let total_h = header_h + (visible_rows.max(1) as f32) * row_h + 4.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.bg,
+            });
+            dl.commands.push(DrawCmd::PushClip { rect });
+            let header_rect = Rect {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: header_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: header_rect,
+                color: theme.surface,
+            });
+            let col_w = (rect.w / cols as f32).max(40.0);
+            for (c_idx, h_text) in headers.iter().enumerate() {
+                let visual_col = if theme.direction == TextDirection::Rtl {
+                    cols - 1 - c_idx
+                } else {
+                    c_idx
+                };
+                let cx = rect.x + (visual_col as f32) * col_w + 8.0;
+                dl.commands.push(DrawCmd::DrawText {
+                    x: cx,
+                    y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                    text: h_text.clone(),
+                    color: theme.primary,
+                    scale: 0.9 * scale,
+                });
+            }
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Table,
+                name: format!("Table ({cols}x{})", rows.len()),
+                value: Some(headers.join(" | ")),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            for (r_idx, row_str) in rows.iter().take(visible_rows).enumerate() {
+                let ry = rect.y + header_h + (r_idx as f32) * row_h;
+                let row_rect = Rect {
+                    x: rect.x,
+                    y: ry,
+                    w: rect.w,
+                    h: row_h,
+                };
+                if r_idx % 2 == 1 {
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: row_rect,
+                        color: theme.surface,
+                    });
+                }
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_r{r_idx}", node.key),
+                    role: SemanticRole::Row,
+                    name: format!("Row {}", r_idx + 1),
+                    value: Some(row_str.clone()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+                let cells: Vec<&str> = row_str.split('|').map(str::trim).collect();
+                for c_idx in 0..cols {
+                    let cell_val = cells.get(c_idx).copied().unwrap_or("");
+                    let visual_col = if theme.direction == TextDirection::Rtl {
+                        cols - 1 - c_idx
+                    } else {
+                        c_idx
+                    };
+                    let cell_rect = Rect {
+                        x: rect.x + (visual_col as f32) * col_w,
+                        y: ry,
+                        w: col_w,
+                        h: row_h,
+                    };
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: cell_rect.x + 8.0,
+                        y: ry + (row_h - 8.0 * scale) * 0.5,
+                        text: cell_val.to_string(),
+                        color: theme.text,
+                        scale: 0.85 * scale,
+                    });
+                    let hdr = headers.get(c_idx).map(String::as_str).unwrap_or("Col");
+                    dl.semantics.nodes.push(SemanticNode {
+                        key: format!("{}_r{r_idx}_c{c_idx}", node.key),
+                        role: SemanticRole::Cell,
+                        name: format!("{hdr}: {cell_val}"),
+                        value: Some(cell_val.to_string()),
+                        focusable: false,
+                        focused: false,
+                        enabled: true,
+                        bounds: cell_rect,
+                        action_id: None,
+                    });
+                }
+            }
+            dl.commands.push(DrawCmd::PopClip);
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: if theme.high_contrast { 2.0 } else { 1.0 },
+            });
+            total_h
+        }
+        UiNodeKind::CodeBlock { text } => {
+            let lines: Vec<&str> = if text.is_empty() {
+                vec![""]
+            } else {
+                text.lines().take(32).collect()
+            };
+            let line_h = (18.0 * scale).max(16.0);
+            let pad = 10.0 * scale;
+            let total_h = (lines.len().max(1) as f32) * line_h + 2.0 * pad;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let code_bg = if theme.high_contrast {
+                Color::rgb(0, 0, 0)
+            } else {
+                Color::rgb(16, 20, 28)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: code_bg,
+            });
+            dl.commands.push(DrawCmd::PushClip { rect });
+            let gutter_w = 34.0 * scale;
+            for (idx, line) in lines.iter().enumerate() {
+                let ly = rect.y + pad + (idx as f32) * line_h;
+                dl.commands.push(DrawCmd::DrawText {
+                    x: rect.x + 8.0,
+                    y: ly,
+                    text: format!("{:>2}", idx + 1),
+                    color: theme.muted_text,
+                    scale: 0.8 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: rect.x + gutter_w + 8.0,
+                    y: ly,
+                    text: (*line).to_string(),
+                    color: theme.text,
+                    scale: 0.85 * scale,
+                });
+            }
+            dl.commands.push(DrawCmd::PopClip);
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: if theme.high_contrast { 2.0 } else { 1.0 },
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Code,
+                name: format!("Code ({} lines)", lines.len()),
+                value: Some(text.clone()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            total_h
         }
     }
 }

@@ -743,6 +743,16 @@ impl Parser {
                     action_id,
                 }
             }
+            "table" => {
+                let headers = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let rows = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Table { headers, rows }
+            }
+            "code_block" => {
+                let text = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::CodeBlock(text)
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

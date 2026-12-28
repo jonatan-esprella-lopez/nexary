@@ -209,6 +209,11 @@ pub enum ViewItemKind {
         on: Expr,
         action_id: Expr,
     },
+    Table {
+        headers: Expr,
+        rows: Expr,
+    },
+    CodeBlock(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

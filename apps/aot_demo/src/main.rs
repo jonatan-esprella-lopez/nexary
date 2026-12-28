@@ -186,6 +186,21 @@ pub mod telemetry_studio {
     include!(concat!(env!("OUT_DIR"), "/telemetry_studio.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod audit_viewer {
+    include!(concat!(env!("OUT_DIR"), "/audit_viewer.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -964,5 +979,78 @@ mod tests {
         assert!(session.semantics().nodes.iter().any(|n| {
             n.role == nex_ui_ir::SemanticRole::Status && n.value.as_deref() == Some("success")
         }));
+    }
+
+    #[test]
+    fn aot_audit_viewer_table_code_block_and_match_expr() {
+        let mut session = HeadlessSession::new(audit_viewer::AuditViewerApp::default(), 780, 680);
+
+        // Initial state: All scope (3 rows), 4 active bits (policy_mask = 15), risk sum = 75
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Audit Viewer"));
+        assert!(labels.iter().any(|l| l == "Reglas Activas: 4 (+bits)"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Puntaje Riesgo: 75 (verificado)"));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| { n.role == nex_ui_ir::SemanticRole::Table && n.name == "Table (3x3)" }));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| { n.role == nex_ui_ir::SemanticRole::Cell && n.name == "ID: AUD-03" }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Code
+                && n.value
+                    .as_deref()
+                    .is_some_and(|v| v.contains("default = deny;"))
+        }));
+
+        // Verify AccessKit Role::Table, Role::Row, Role::Cell, Role::Code
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Table)));
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Row)));
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Cell)));
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Code)));
+
+        // Switch scope via select -> Critical (scope_2): 1 row, error Alert banner, NX500 snippet!
+        session.app.on_action("scope_2");
+        session.render_frame();
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| { n.role == nex_ui_ir::SemanticRole::Table && n.name == "Table (3x1)" }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert && n.value.as_deref() == Some("error")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Code
+                && n.value
+                    .as_deref()
+                    .is_some_and(|v| v.contains("code = NX500;"))
+        }));
+
+        // Tighten policy -> policy_mask = 63 -> count_ones(63) == 6!
+        session.app.on_action("tighten");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Reglas Activas: 6 (+bits)"));
     }
 }

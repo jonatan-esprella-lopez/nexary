@@ -1,0 +1,128 @@
+// NEXARY 13th Real AOT App — Audit Viewer (`apps/audit_viewer.nex`)
+// Exercises exhaustive `match`-expressions over ADT enums, `Result<bool, String>`,
+// Tier-6 stdlib (`list_dedup`, `list_sum_i64`, `str_split_whitespace`), hardware bit counts,
+// and Canvas UI Tier-7 (`table` with AccessKit Role::Table/Row/Cell + `code_block` Role::Code).
+
+enum AuditScope {
+    All,
+    Warnings,
+    Critical,
+}
+
+fn scope_from_idx(idx: i64) -> AuditScope {
+    if idx == 1 {
+        return AuditScope::Warnings;
+    }
+    if idx == 2 {
+        return AuditScope::Critical;
+    }
+    return AuditScope::All;
+}
+
+fn scope_label(s: AuditScope) -> String {
+    return match s {
+        AuditScope::All => "Todos los eventos",
+        AuditScope::Warnings => "Solo advertencias",
+        AuditScope::Critical => "Solo criticos",
+    };
+}
+
+fn scope_banner_kind(s: AuditScope) -> String {
+    return match s {
+        AuditScope::All => "info",
+        AuditScope::Warnings => "warning",
+        AuditScope::Critical => "error",
+    };
+}
+
+fn verify_audit_flag(raw: String) -> Result<bool, String> {
+    let clean = to_lower(trim(raw));
+    if clean == "strict" || clean == "on" {
+        return Ok(true);
+    }
+    if clean == "relaxed" || clean == "off" {
+        return Ok(false);
+    }
+    return Err("politica desconocida: " + clean);
+}
+
+fn rows_for_scope(s: AuditScope) -> List<String> {
+    return match s {
+        AuditScope::All => [
+            "AUD-01 | OK | Capability deny-by-default",
+            "AUD-02 | WARN | Quota cache 82%",
+            "AUD-03 | CRIT | Unsigned plugin blocked",
+        ],
+        AuditScope::Warnings => [
+            "AUD-02 | WARN | Quota cache 82%",
+        ],
+        AuditScope::Critical => [
+            "AUD-03 | CRIT | Unsigned plugin blocked",
+        ],
+    };
+}
+
+fn snippet_for_scope(s: AuditScope) -> String {
+    return match s {
+        AuditScope::All => "policy shield {\n  default = deny;\n  verify = strict;\n}",
+        AuditScope::Warnings => "warn cache_pressure {\n  usage = 82;\n  action = compact;\n}",
+        AuditScope::Critical => "deny plugin_unsigned {\n  code = NX500;\n  sig = missing;\n}",
+    };
+}
+
+app AuditViewer {
+    theme high_contrast(hc_mode);
+    state scope_idx: i64 = 0;
+    state hc_mode: bool = false;
+    state policy_mask: i64 = 15;
+    state weights: List<i64> = [10, 25, 40];
+
+    on "scope_0" {
+        scope_idx = 0;
+    }
+    on "scope_1" {
+        scope_idx = 1;
+    }
+    on "scope_2" {
+        scope_idx = 2;
+    }
+    on "toggle_hc" {
+        hc_mode = !hc_mode;
+    }
+    on "tighten" {
+        policy_mask = 63;
+    }
+
+    view {
+        heading("NEXARY Audit Viewer");
+        banner(scope_banner_kind(scope_from_idx(scope_idx)), "Filtro activo: " + scope_label(scope_from_idx(scope_idx)));
+        row {
+            stat("Reglas Activas", to_string(count_ones(policy_mask)), "+bits");
+            stat("Puntaje Riesgo", to_string(list_sum_i64(weights)), "verificado");
+        }
+        select("Alcance", ["Todos", "Advertencias", "Criticos"], scope_idx, "scope_");
+        toggle("Alto Contraste", hc_mode, "toggle_hc");
+        table(["ID", "Estado", "Detalle"], rows_for_scope(scope_from_idx(scope_idx)));
+        code_block(snippet_for_scope(scope_from_idx(scope_idx)));
+        button("Endurecer Politica", "tighten");
+    }
+}
+
+test "audit_viewer_match_expr_result_bool_and_tier6_stdlib" {
+    assert_eq(scope_label(scope_from_idx(0)), "Todos los eventos");
+    assert_eq(scope_label(scope_from_idx(2)), "Solo criticos");
+    assert_eq(count_ones(63), 6);
+
+    let ok_flag = verify_audit_flag(" STRICT ");
+    assert(is_ok(ok_flag));
+    assert_eq(unwrap_or(ok_flag, false), true);
+    let err_flag = verify_audit_flag("invalid");
+    assert(is_err(err_flag));
+
+    let raw_tags = str_split_whitespace("shield  wasm   shield  audit  wasm");
+    let unique_tags = list_dedup(raw_tags);
+    assert_eq(len(unique_tags), 3);
+
+    let scores = [10, 25, 40];
+    assert_eq(list_sum_i64(scores), 75);
+}

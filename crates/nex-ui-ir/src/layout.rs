@@ -119,6 +119,17 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
         UiNodeKind::Banner { .. } => (42.0 * scale).max(38.0),
         UiNodeKind::Stat { .. } => (64.0 * scale).max(58.0),
         UiNodeKind::Toggle { .. } => (36.0 * scale).max(36.0),
+        UiNodeKind::Table { rows, .. } => {
+            let header_h = (30.0 * scale).max(28.0);
+            let row_h = (26.0 * scale).max(24.0);
+            header_h + (rows.len().clamp(1, 64) as f32) * row_h + 4.0
+        }
+        UiNodeKind::CodeBlock { text } => {
+            let lines = text.lines().count().clamp(1, 32);
+            let line_h = (18.0 * scale).max(16.0);
+            let pad = 10.0 * scale;
+            (lines as f32) * line_h + 2.0 * pad
+        }
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };
