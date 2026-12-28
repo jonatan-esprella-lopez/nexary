@@ -1358,6 +1358,19 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::slider(format!(\"sld_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {lo}, {hi}, {act}));\n"
                 ));
             }
+            HirViewItem::Tabs {
+                labels,
+                active,
+                action_prefix,
+            } => {
+                let lbls = emit_expr(labels, false, ctx);
+                let act_idx = emit_expr(active, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::tabs(format!(\"tabs_{idx}_{{__nex_key_seq}}\"), {lbls}, ({act_idx}).max(0) as usize, {prefix}));\n"
+                ));
+            }
         }
     }
 }

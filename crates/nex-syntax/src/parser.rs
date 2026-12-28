@@ -640,6 +640,18 @@ impl Parser {
                     action_id: Box::new(action_id),
                 }
             }
+            "tabs" => {
+                let labels = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Tabs {
+                    labels,
+                    active,
+                    action_prefix,
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

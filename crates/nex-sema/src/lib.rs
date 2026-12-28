@@ -286,6 +286,11 @@ pub enum HirViewItem {
         max: Box<HirExpr>,
         action_id: Box<HirExpr>,
     },
+    Tabs {
+        labels: HirExpr,
+        active: HirExpr,
+        action_prefix: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2639,6 +2644,60 @@ impl<'a> SemaCtx<'a> {
                         min: Box::new(hmin),
                         max: Box::new(hmax),
                         action_id: Box::new(ha),
+                    }
+                }
+                ViewItemKind::Tabs {
+                    labels,
+                    active,
+                    action_prefix,
+                } => {
+                    let hlabels = self.analyze_expr_with_hint(labels, Some(TypeId::ListString))?;
+                    if let Some(impure) = self.find_impure_effect(&hlabels) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            labels.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hlabels.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            labels.span,
+                            format!(
+                                "tabs(...) requiere List<String> como etiquetas (recibido '{}')",
+                                hlabels.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hactive = self.analyze_expr(active)?;
+                    if let Some(impure) = self.find_impure_effect(&hactive) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            active.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hactive.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            active.span,
+                            format!(
+                                "el índice activo de tabs(...) requiere i64 (recibido '{}')",
+                                hactive.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::Tabs {
+                        labels: hlabels,
+                        active: hactive,
+                        action_prefix: hprefix,
                     }
                 }
             };

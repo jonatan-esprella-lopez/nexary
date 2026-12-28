@@ -102,5 +102,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("../control_panel_manifest.json"),
         "control_panel.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../fleet_monitor.nex",
+        None,
+        "fleet_monitor.rs",
+    )?;
     Ok(())
 }

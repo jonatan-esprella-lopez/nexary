@@ -1228,6 +1228,32 @@ fn eval_view_items_into(
                     action_id: act,
                 });
             }
+            HirViewItem::Tabs {
+                labels,
+                active,
+                action_prefix,
+            } => {
+                let Value::ListString(lbls) = rt.eval_expr(labels, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        labels.span,
+                        "tabs(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act_idx) = rt.eval_expr(active, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active.span,
+                        "tabs(...) requiere índice activo i64",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Tabs {
+                    labels: lbls,
+                    active: act_idx.max(0) as usize,
+                    action_prefix: prefix,
+                });
+            }
         }
     }
     Ok(())
@@ -1289,6 +1315,11 @@ pub enum RenderedViewItem {
         min: i64,
         max: i64,
         action_id: String,
+    },
+    Tabs {
+        labels: Vec<String>,
+        active: usize,
+        action_prefix: String,
     },
 }
 

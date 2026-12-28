@@ -60,6 +60,8 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::TextInput => Role::TextInput,
         SemanticRole::CheckBox => Role::CheckBox,
         SemanticRole::Slider => Role::Slider,
+        SemanticRole::TabList => Role::TabList,
+        SemanticRole::Tab => Role::Tab,
         SemanticRole::ProgressBar => Role::ProgressIndicator,
         SemanticRole::Group => Role::Group,
         SemanticRole::List => Role::List,
@@ -75,6 +77,11 @@ pub fn is_toggled_true(node: &Node) -> bool {
 /// Returns `true` when an AccessKit node reports `Toggled::False`.
 pub fn is_toggled_false(node: &Node) -> bool {
     node.toggled() == Some(Toggled::False)
+}
+
+/// Returns `true` when an AccessKit tab/option node reports `selected == true`.
+pub fn is_selected(node: &Node) -> bool {
+    node.is_selected() == Some(true)
 }
 
 /// Stable deterministic `NodeId` from a widget's index (1-based; 1 is reserved for `ROOT_NODE_ID`).
@@ -122,6 +129,9 @@ fn convert_node(sem: &SemanticNode) -> Node {
         } else {
             Toggled::False
         });
+    }
+    if sem.role == SemanticRole::Tab {
+        node.set_selected(sem.value.as_deref() == Some("selected"));
     }
     node.set_bounds(Rect {
         x0: sem.bounds.x as f64,

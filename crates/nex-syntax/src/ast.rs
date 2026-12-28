@@ -177,6 +177,11 @@ pub enum ViewItemKind {
         max: Box<Expr>,
         action_id: Box<Expr>,
     },
+    Tabs {
+        labels: Expr,
+        active: Expr,
+        action_prefix: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

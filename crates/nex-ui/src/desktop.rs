@@ -8,7 +8,7 @@ use crate::{raster, CanvasApp};
 use accesskit_winit::{
     Adapter as AccessKitAdapter, Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent,
 };
-use nex_ui_ir::{build_scene, DisplayList};
+use nex_ui_ir::{build_scene, resolve_arrow_key, DisplayList, KeyNavOutcome};
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -241,6 +241,40 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for DesktopRunner<A> {
                             {
                                 self.app.on_action(&act);
                             }
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowRight) => {
+                        match resolve_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            true,
+                        ) {
+                            KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            KeyNavOutcome::None => {}
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowLeft) => {
+                        match resolve_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            false,
+                        ) {
+                            KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            KeyNavOutcome::None => {}
                         }
                     }
                     Key::Named(NamedKey::ArrowDown) => self.app.on_scroll(28.0),

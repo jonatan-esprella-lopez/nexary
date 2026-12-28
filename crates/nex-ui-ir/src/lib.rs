@@ -255,6 +255,27 @@ impl UiNode {
             },
         }
     }
+
+    pub fn tabs(
+        key: impl Into<String>,
+        labels: Vec<String>,
+        active: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        let clamped = if labels.is_empty() {
+            0
+        } else {
+            active.min(labels.len() - 1)
+        };
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Tabs {
+                labels,
+                active: clamped,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,6 +331,11 @@ pub enum UiNodeKind {
         max: i64,
         action_id: String,
     },
+    Tabs {
+        labels: Vec<String>,
+        active: usize,
+        action_prefix: String,
+    },
     /// Virtualized list: only rows inside `[visible_start..visible_end)` are materialized!
     VirtualList {
         label: String,
@@ -364,6 +390,8 @@ pub enum SemanticRole {
     TextInput,
     CheckBox,
     Slider,
+    TabList,
+    Tab,
     ProgressBar,
     Group,
     List,
@@ -386,6 +414,86 @@ pub struct SemanticNode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SemanticsTree {
     pub nodes: Vec<SemanticNode>,
+}
+
+/// Result of resolving a horizontal arrow key (`ArrowLeft` / `ArrowRight`) against the focused widget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyNavOutcome {
+    None,
+    Action(String),
+    FocusAndAction {
+        focus_key: String,
+        action_id: String,
+    },
+}
+
+/// Resolves WAI-ARIA horizontal arrow key navigation for `Tab` (moves focus & activates sibling tab)
+/// and `Slider` (`ArrowRight` dispatches `action_id`, `ArrowLeft` dispatches `<action_id>_dec`).
+pub fn resolve_arrow_key(
+    semantics: &SemanticsTree,
+    focused_key: Option<&str>,
+    is_right: bool,
+) -> KeyNavOutcome {
+    let Some(cur_key) = focused_key else {
+        return KeyNavOutcome::None;
+    };
+    let Some(cur_node) = semantics
+        .nodes
+        .iter()
+        .find(|n| n.key == cur_key && n.enabled)
+    else {
+        return KeyNavOutcome::None;
+    };
+    match cur_node.role {
+        SemanticRole::Slider => {
+            let Some(ref aid) = cur_node.action_id else {
+                return KeyNavOutcome::None;
+            };
+            if is_right {
+                KeyNavOutcome::Action(aid.clone())
+            } else {
+                KeyNavOutcome::Action(format!("{aid}_dec"))
+            }
+        }
+        SemanticRole::Tab => {
+            let prefix = cur_key
+                .rsplit_once("_tab_")
+                .map(|(p, _)| format!("{p}_tab_"));
+            let siblings: Vec<&SemanticNode> = semantics
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.role == SemanticRole::Tab
+                        && n.enabled
+                        && match &prefix {
+                            Some(p) => n.key.starts_with(p),
+                            None => true,
+                        }
+                })
+                .collect();
+            if siblings.is_empty() {
+                return KeyNavOutcome::None;
+            }
+            let cur_idx = siblings.iter().position(|n| n.key == cur_key).unwrap_or(0);
+            let next_idx = if is_right {
+                (cur_idx + 1) % siblings.len()
+            } else if cur_idx == 0 {
+                siblings.len() - 1
+            } else {
+                cur_idx - 1
+            };
+            let target = siblings[next_idx];
+            if let Some(ref aid) = target.action_id {
+                KeyNavOutcome::FocusAndAction {
+                    focus_key: target.key.clone(),
+                    action_id: aid.clone(),
+                }
+            } else {
+                KeyNavOutcome::None
+            }
+        }
+        _ => KeyNavOutcome::None,
+    }
 }
 
 impl SemanticsTree {
@@ -1095,6 +1203,96 @@ fn layout_node(
                 bounds: rect,
                 action_id: Some(action_id.clone()),
             });
+            h
+        }
+        UiNodeKind::Tabs {
+            labels,
+            active,
+            action_prefix,
+        } => {
+            let h = (36.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::TabList,
+                name: "Tabs".to_string(),
+                value: Some(active.to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let count = labels.len().max(1);
+            let gap = 6.0;
+            let tab_w = ((avail.w - gap * ((count - 1) as f32)) / (count as f32)).max(48.0);
+            for (idx, lbl) in labels.iter().enumerate() {
+                let tab_key = format!("{}_tab_{idx}", node.key);
+                let tab_action = format!("{action_prefix}{idx}");
+                let is_sel = idx == *active;
+                let tab_focused = focused_key == Some(tab_key.as_str());
+                let x = if theme.direction == TextDirection::Rtl {
+                    avail.x + avail.w - ((idx + 1) as f32) * tab_w - (idx as f32) * gap
+                } else {
+                    avail.x + (idx as f32) * (tab_w + gap)
+                };
+                let tab_rect = Rect {
+                    x,
+                    y: avail.y,
+                    w: tab_w,
+                    h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: tab_rect,
+                    color: if is_sel { theme.primary } else { theme.surface },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: tab_rect,
+                    color: if tab_focused {
+                        theme.focus_ring
+                    } else if is_sel {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if tab_focused { 2.5 } else { 1.0 },
+                });
+                let text_color = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: tab_rect.x + 10.0,
+                    y: tab_rect.y + (h - 8.0 * scale) * 0.5,
+                    text: lbl.clone(),
+                    color: text_color,
+                    scale: 0.95 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: tab_key.clone(),
+                    rect: tab_rect,
+                    action_id: Some(tab_action.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: tab_key,
+                    role: SemanticRole::Tab,
+                    name: lbl.clone(),
+                    value: Some(if is_sel { "selected" } else { "unselected" }.to_string()),
+                    focusable: true,
+                    focused: tab_focused,
+                    enabled: true,
+                    bounds: tab_rect,
+                    action_id: Some(tab_action),
+                });
+            }
             h
         }
         UiNodeKind::VirtualList {

@@ -1,0 +1,120 @@
+// NEXARY Fleet Monitor — 9th Real AOT CanvasApp
+// Showcases accessible declarative `tabs(...)` (`Role::TabList` / `Role::Tab`),
+// WAI-ARIA keyboard navigation (`Tab`, `ArrowRight`/`ArrowLeft` on tabs & slider, `Space`/`Enter` on checkbox),
+// `list_any`/`list_all`/`list_filter` over `List<FleetUnit>`, `Option`/`unwrap_or`, and Design-by-Contract.
+
+struct FleetUnit {
+    id: String,
+    region: String,
+    cpu_pct: i64,
+    online: bool,
+}
+
+fn clamp_budget(v: i64) -> i64
+    ensures(result >= 20 && result <= 95)
+{
+    return max(20, min(v, 95));
+}
+
+fn active_tab_label(idx: i64) -> String {
+    if idx == 0 {
+        return "Resumen Global";
+    }
+    if idx == 1 {
+        return "Unidades en Linea";
+    }
+    return "Politicas de Flota";
+}
+
+app FleetMonitor {
+    state active_tab: i64 = 0;
+    state strict_slo: bool = true;
+    state cpu_budget: i64 = 70;
+    state units: List<FleetUnit> = [
+        FleetUnit {
+            id: "EDGE-01",
+            region: "us-east",
+            cpu_pct: 42,
+            online: true,
+        },
+        FleetUnit {
+            id: "CORE-02",
+            region: "eu-west",
+            cpu_pct: 82,
+            online: true,
+        },
+        FleetUnit {
+            id: "BACKUP-03",
+            region: "ap-south",
+            cpu_pct: 15,
+            online: false,
+        },
+    ];
+
+    on "tab_0" {
+        active_tab = 0;
+    }
+
+    on "tab_1" {
+        active_tab = 1;
+    }
+
+    on "tab_2" {
+        active_tab = 2;
+    }
+
+    on "toggle_slo" {
+        strict_slo = !strict_slo;
+    }
+
+    on "budget" {
+        cpu_budget = clamp_budget(cpu_budget + 5);
+    }
+
+    on "budget_dec" {
+        cpu_budget = clamp_budget(cpu_budget - 5);
+    }
+
+    view {
+        heading("NEXARY Fleet Monitor");
+        tabs(["Resumen", "Flota", "Ajustes"], active_tab, "tab_");
+        divider();
+        text(active_tab_label(active_tab));
+        if active_tab == 0 {
+            if list_any(units, |u| u.cpu_pct > cpu_budget) {
+                badge("ALERTA: CPU SOBRE PRESUPUESTO");
+            } else {
+                badge("FLOTA DENTRO DE SLO");
+            }
+            if list_all(units, |u| u.online) {
+                badge("100% EN LINEA");
+            } else {
+                badge("NODOS EN STANDBY");
+            }
+            progress("Presupuesto CPU", cpu_budget);
+        }
+        if active_tab == 1 {
+            for u in list_filter(units, |u| u.online) {
+                card(u.id + " (" + u.region + ")") {
+                    progress("Uso CPU", u.cpu_pct);
+                }
+            }
+        }
+        if active_tab == 2 {
+            checkbox("SLO Estricto", strict_slo, "toggle_slo");
+            slider("Presupuesto CPU %", cpu_budget, 20, 95, "budget");
+            row {
+                button("-5%", "budget_dec");
+                button("+5%", "budget");
+            }
+        }
+    }
+}
+
+test "fleet_monitor_budget_contract_and_labels" {
+    assert_eq(clamp_budget(5), 20);
+    assert_eq(clamp_budget(120), 95);
+    assert_eq(clamp_budget(75), 75);
+    assert_eq(active_tab_label(0), "Resumen Global");
+    assert_eq(active_tab_label(2), "Politicas de Flota");
+}

@@ -10,7 +10,9 @@ pub mod desktop;
 pub mod font;
 pub mod raster;
 
-use nex_ui_ir::{build_scene, DisplayList, SemanticsTree, Theme, UiNode};
+use nex_ui_ir::{
+    build_scene, resolve_arrow_key, DisplayList, KeyNavOutcome, SemanticsTree, Theme, UiNode,
+};
 
 /// Application contract rendered by any NEXARY Canvas backend (headless or native desktop).
 pub trait CanvasApp {
@@ -125,7 +127,7 @@ impl<A: CanvasApp> HeadlessSession<A> {
         self.focused_key.clone()
     }
 
-    /// Keyboard Enter/Space activation on currently focused element.
+    /// Keyboard Enter/Space activation on currently focused element (Button, CheckBox, Slider, Tab).
     pub fn activate_focused(&mut self) -> bool {
         let Some(key) = self.focused_key.clone() else {
             return false;
@@ -142,6 +144,50 @@ impl<A: CanvasApp> HeadlessSession<A> {
             return true;
         }
         false
+    }
+
+    /// Keyboard `Space` key activation (toggles CheckBox or activates focused Button/Tab).
+    pub fn press_space(&mut self) -> bool {
+        self.activate_focused()
+    }
+
+    /// Keyboard `Enter` key activation on the currently focused interactive widget.
+    pub fn press_enter(&mut self) -> bool {
+        self.activate_focused()
+    }
+
+    /// Keyboard `ArrowRight` navigation (advances focused `Tab` or increments focused `Slider`).
+    pub fn press_arrow_right(&mut self) -> bool {
+        self.handle_horizontal_arrow(true)
+    }
+
+    /// Keyboard `ArrowLeft` navigation (moves focused `Tab` backward or decrements focused `Slider`).
+    pub fn press_arrow_left(&mut self) -> bool {
+        self.handle_horizontal_arrow(false)
+    }
+
+    fn handle_horizontal_arrow(&mut self, is_right: bool) -> bool {
+        match resolve_arrow_key(
+            &self.last_scene.semantics,
+            self.focused_key.as_deref(),
+            is_right,
+        ) {
+            KeyNavOutcome::None => false,
+            KeyNavOutcome::Action(act) => {
+                self.app.on_action(&act);
+                self.render_frame();
+                true
+            }
+            KeyNavOutcome::FocusAndAction {
+                focus_key,
+                action_id,
+            } => {
+                self.focused_key = Some(focus_key);
+                self.app.on_action(&action_id);
+                self.render_frame();
+                true
+            }
+        }
     }
 
     /// Simulates mouse click at logical coordinates.
@@ -264,5 +310,95 @@ mod tests {
         assert!(session.type_text("Hola ñ"));
         assert_eq!(session.app.note, "Hola ñ");
         assert!(session.framebuffer.iter().any(|&px| px != 0));
+    }
+
+    #[test]
+    fn keyboard_navigation_for_tabs_checkbox_and_slider() {
+        struct WidgetApp {
+            tab: usize,
+            enabled: bool,
+            level: i64,
+        }
+        impl CanvasApp for WidgetApp {
+            fn title(&self) -> &str {
+                "Widgets"
+            }
+            fn view(&self) -> UiNode {
+                UiNode::column(
+                    "root",
+                    vec![
+                        UiNode::tabs(
+                            "nav",
+                            vec!["General".into(), "Nodos".into(), "Logs".into()],
+                            self.tab,
+                            "tab_",
+                        ),
+                        UiNode::checkbox("chk_en", "Activo", self.enabled, "toggle"),
+                        UiNode::slider("sld_lvl", "Nivel", self.level, 0, 10, "lvl"),
+                    ],
+                )
+            }
+            fn on_action(&mut self, action_id: &str) {
+                match action_id {
+                    "tab_0" => self.tab = 0,
+                    "tab_1" => self.tab = 1,
+                    "tab_2" => self.tab = 2,
+                    "toggle" => self.enabled = !self.enabled,
+                    "lvl" => self.level = (self.level + 1).min(10),
+                    "lvl_dec" => self.level = (self.level - 1).max(0),
+                    _ => {}
+                }
+            }
+            fn on_text_input(&mut self, _id: &str, _text: &str) {}
+            fn on_scroll(&mut self, _dy: f32) {}
+        }
+
+        let mut session = HeadlessSession::new(
+            WidgetApp {
+                tab: 0,
+                enabled: false,
+                level: 5,
+            },
+            640,
+            480,
+        );
+        // Focus first tab, move right -> tab 1, right -> tab 2, left -> tab 1
+        assert_eq!(session.focus_next().as_deref(), Some("nav_tab_0"));
+        assert!(session.press_arrow_right());
+        assert_eq!(session.app.tab, 1);
+        assert_eq!(session.focused_key.as_deref(), Some("nav_tab_1"));
+        assert!(session.press_arrow_right());
+        assert_eq!(session.app.tab, 2);
+        assert!(session.press_arrow_left());
+        assert_eq!(session.app.tab, 1);
+
+        // Move focus to checkbox and toggle via Space + Enter
+        while session.focused_key.as_deref() != Some("chk_en") {
+            session.focus_next();
+        }
+        assert!(session.press_space());
+        assert!(session.app.enabled);
+        assert!(session.press_enter());
+        assert!(!session.app.enabled);
+
+        // Move focus to slider and adjust via ArrowRight (+1) and ArrowLeft (-1)
+        assert_eq!(session.focus_next().as_deref(), Some("sld_lvl"));
+        assert!(session.press_arrow_right());
+        assert_eq!(session.app.level, 6);
+        assert!(session.press_arrow_left());
+        assert!(session.press_arrow_left());
+        assert_eq!(session.app.level, 4);
+
+        // Verify AccessKit TabList + selected Tab
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == a11y::map_role(nex_ui_ir::SemanticRole::TabList)));
+        assert!(a11y.nodes.iter().any(|(_, n)| {
+            n.role() == a11y::map_role(nex_ui_ir::SemanticRole::Tab)
+                && n.label() == Some("Nodos")
+                && a11y::is_selected(n)
+        }));
     }
 }

@@ -126,6 +126,21 @@ pub mod control_panel {
     include!(concat!(env!("OUT_DIR"), "/control_panel.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod fleet_monitor {
+    include!(concat!(env!("OUT_DIR"), "/fleet_monitor.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -629,5 +644,78 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn aot_fleet_monitor_tabs_keyboard_navigation_and_accesskit() {
+        let mut session = HeadlessSession::new(fleet_monitor::FleetMonitorApp::default(), 720, 640);
+
+        // Tab 0 active initially: budget=70, CORE-02 has cpu_pct=82 > 70 -> ALERTA
+        let labels0 = semantic_labels(&session);
+        assert!(labels0.iter().any(|l| l == "NEXARY Fleet Monitor"));
+        assert!(labels0.iter().any(|l| l == "Resumen Global"));
+        assert!(labels0.iter().any(|l| l == "ALERTA: CPU SOBRE PRESUPUESTO"));
+
+        // Verify AccessKit TabList + selected Tab "Resumen"
+        let a11y0 = session.accesskit_tree();
+        assert!(a11y0
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TabList)));
+        assert!(a11y0.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Tab)
+                && n.label() == Some("Resumen")
+                && nex_ui::a11y::is_selected(n)
+        }));
+
+        // Keyboard Tab to first tab, then ArrowRight -> Flota (tab 1)
+        let first = session.focus_next().expect("focus tab 0");
+        assert!(first.ends_with("_tab_0"));
+        assert!(session.press_arrow_right());
+        let labels1 = semantic_labels(&session);
+        assert!(labels1.iter().any(|l| l == "Unidades en Linea"));
+        assert!(labels1.iter().any(|l| l == "EDGE-01 (us-east)"));
+        assert!(labels1.iter().any(|l| l == "CORE-02 (eu-west)"));
+        assert!(!labels1.iter().any(|l| l == "BACKUP-03 (ap-south)"));
+
+        // ArrowRight -> Ajustes (tab 2)
+        assert!(session.press_arrow_right());
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Politicas de Flota"));
+
+        // Focus checkbox and toggle via Space
+        let mut on_chk = false;
+        for _ in 0..8 {
+            if let Some(k) = session.focus_next() {
+                if k.starts_with("chk_") {
+                    on_chk = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_chk, "expected Tab focus to reach checkbox");
+        assert!(session.press_space());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::CheckBox && n.value.as_deref() == Some("false")
+        }));
+
+        // Focus slider and adjust with ArrowRight (+5 -> 75, +5 -> 80, +5 -> 85) and ArrowLeft (-5 -> 80)
+        let sld = session.focus_next().expect("focus slider");
+        assert!(sld.starts_with("sld_"));
+        assert!(session.press_arrow_right());
+        assert!(session.press_arrow_right());
+        assert!(session.press_arrow_right());
+        assert!(session.press_arrow_left());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Slider && n.value.as_deref() == Some("80")
+        }));
+        // Push budget to 85 -> return to tab 0 -> FLOTA DENTRO DE SLO!
+        assert!(session.press_arrow_right());
+        session.app.on_action("tab_0");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "FLOTA DENTRO DE SLO"));
     }
 }

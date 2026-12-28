@@ -2336,6 +2336,11 @@ fn rendered_to_ui_node(
             max,
             action_id,
         } => UiNode::slider(key, label, value, min, max, action_id),
+        RenderedViewItem::Tabs {
+            labels,
+            active,
+            action_prefix,
+        } => UiNode::tabs(key, labels, active, action_prefix),
     }
 }
 
