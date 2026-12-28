@@ -563,6 +563,7 @@ impl<'a> MoveState<'a> {
                         }
                         HirPattern::None
                         | HirPattern::Bool(_)
+                        | HirPattern::Int(_)
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
@@ -842,6 +843,7 @@ impl<'a> MoveState<'a> {
                         }
                         HirPattern::None
                         | HirPattern::Bool(_)
+                        | HirPattern::Int(_)
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
@@ -4863,7 +4865,7 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(count))
             }
-            BuiltinOp::Shl | BuiltinOp::Shr => {
+            BuiltinOp::Shl | BuiltinOp::Shr | BuiltinOp::RotateLeft | BuiltinOp::RotateRight => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
                 };
@@ -4878,13 +4880,14 @@ impl<'a> Runtime<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        format!("desplazamiento de bits fuera de rango [0, 63]: {s}"),
+                        format!("desplazamiento/rotación de bits fuera de rango [0, 63]: {s}"),
                     ));
                 }
-                let res = if op == BuiltinOp::Shl {
-                    ((a as u64) << (s as u32)) as i64
-                } else {
-                    ((a as u64) >> (s as u32)) as i64
+                let res = match op {
+                    BuiltinOp::Shl => ((a as u64) << (s as u32)) as i64,
+                    BuiltinOp::Shr => ((a as u64) >> (s as u32)) as i64,
+                    BuiltinOp::RotateLeft => (a as u64).rotate_left(s as u32) as i64,
+                    _ => (a as u64).rotate_right(s as u32) as i64,
                 };
                 Ok(Value::I64(res))
             }
@@ -5088,6 +5091,7 @@ fn bind_match_pattern(
             true
         }
         (Value::Bool(b), HirPattern::Bool(p)) => b == p,
+        (Value::I64(v), HirPattern::Int(p)) => v == p,
         (
             Value::Enum {
                 id: vid,

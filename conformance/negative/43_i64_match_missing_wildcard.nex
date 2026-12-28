@@ -1,0 +1,8 @@
+// Conformance negative 43: `match` on i64 without wildcard `_` must fail exhaustiveness (NX300).
+fn bad_match(x: i64) -> i64 {
+    return match x {
+        0 => 1,
+        1 => 2,
+    };
+}
+print(bad_match(0));

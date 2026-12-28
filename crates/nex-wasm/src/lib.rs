@@ -694,6 +694,11 @@ impl<'a> FnEmitter<'a> {
                     self.locals.insert(*var, idx);
                     self.collect_locals(body)?;
                 }
+                HirStmtKind::Match { arms, .. } => {
+                    for arm in arms {
+                        self.collect_locals(&arm.body)?;
+                    }
+                }
                 _ => {}
             }
         }
@@ -798,6 +803,69 @@ impl<'a> FnEmitter<'a> {
                     self.control_depth -= 1;
                     self.code.push(0x0B); // end block
                     self.control_depth -= 1;
+                }
+                HirStmtKind::Match { scrutinee, arms }
+                    if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+                {
+                    if scrutinee.ty == TypeId::Bool {
+                        let true_arm = arms.iter().find(|a| {
+                            matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard)
+                        });
+                        let false_arm = arms.iter().find(|a| {
+                            matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard)
+                        });
+                        let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
+                            return Err(WasmError::Unsupported(
+                                "match bool no exhaustivo en nex-wasm".to_string(),
+                            ));
+                        };
+                        self.emit_expr(scrutinee)?;
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.control_depth += 1;
+                        self.emit_stmts(&ta.body)?;
+                        self.code.push(0x05); // else
+                        self.emit_stmts(&fa.body)?;
+                        self.code.push(0x0B); // end
+                        self.control_depth -= 1;
+                    } else {
+                        let sc_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(scrutinee)?;
+                        self.emit_local_set(sc_loc);
+                        self.code.push(0x02); // outer block (exit after matched arm)
+                        self.code.push(WASM_EMPTY);
+                        self.control_depth += 1;
+                        for arm in arms {
+                            match arm.pattern {
+                                HirPattern::Int(k) => {
+                                    self.emit_local_get(sc_loc);
+                                    self.emit_i64_const(k);
+                                    self.code.push(0x51); // i64.eq
+                                    self.code.push(0x04); // if
+                                    self.code.push(WASM_EMPTY);
+                                    self.control_depth += 1;
+                                    self.emit_stmts(&arm.body)?;
+                                    self.code.push(0x0C); // br 1 (exit match block)
+                                    write_uleb128(&mut self.code, 1);
+                                    self.code.push(0x0B); // end if
+                                    self.control_depth -= 1;
+                                }
+                                HirPattern::Wildcard => {
+                                    self.emit_stmts(&arm.body)?;
+                                    self.code.push(0x0C); // br 0 (exit match block)
+                                    write_uleb128(&mut self.code, 0);
+                                    break;
+                                }
+                                _ => {
+                                    return Err(WasmError::Unsupported(
+                                        "patrón match i64 no soportado en nex-wasm".to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                        self.code.push(0x0B); // end outer match block
+                        self.control_depth -= 1;
+                    }
                 }
                 HirStmtKind::ForRange {
                     var,
@@ -1272,12 +1340,18 @@ impl<'a> FnEmitter<'a> {
 
                     self.emit_local_get(acc_loc);
                 }
-                (BuiltinOp::Shl | BuiltinOp::Shr, TypeId::I64) => {
+                (
+                    BuiltinOp::Shl
+                    | BuiltinOp::Shr
+                    | BuiltinOp::RotateLeft
+                    | BuiltinOp::RotateRight,
+                    TypeId::I64,
+                ) => {
                     self.emit_expr(&args[0])?;
                     self.emit_expr(&args[1])?;
                     self.emit_local_set(self.tmp_i64_b);
                     self.emit_local_set(self.tmp_i64_a);
-                    // Guard: shift < 0 || shift > 63 -> unreachable
+                    // Guard: shift/rotate < 0 || > 63 -> unreachable
                     self.emit_local_get(self.tmp_i64_b);
                     self.emit_i64_const(0);
                     self.code.push(0x53); // i64.lt_s
@@ -1291,8 +1365,12 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end
                     self.emit_local_get(self.tmp_i64_a);
                     self.emit_local_get(self.tmp_i64_b);
-                    self.code
-                        .push(if *op == BuiltinOp::Shl { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                    self.code.push(match op {
+                        BuiltinOp::Shl => 0x86,        // i64.shl
+                        BuiltinOp::Shr => 0x88,        // i64.shr_u
+                        BuiltinOp::RotateLeft => 0x89, // i64.rotl
+                        _ => 0x8A,                     // i64.rotr
+                    });
                 }
                 _ => {
                     return Err(WasmError::Unsupported(format!(
@@ -1347,6 +1425,58 @@ impl<'a> FnEmitter<'a> {
                 self.emit_expr(&fa.body)?;
                 self.code.push(0x0B); // end
                 self.control_depth -= 1;
+            }
+            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
+                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
+                    WasmError::Unsupported(
+                        "expresión 'match' de tipo Unit no soportada en nex-wasm".to_string(),
+                    )
+                })?;
+                let sc_loc = self.alloc_local(WASM_I64);
+                let res_loc = self.alloc_local(wt);
+                self.emit_expr(scrutinee)?;
+                self.emit_local_set(sc_loc);
+                self.code.push(0x02); // outer block
+                self.code.push(WASM_EMPTY);
+                self.control_depth += 1;
+                let mut hit_wildcard = false;
+                for arm in arms {
+                    match arm.pattern {
+                        HirPattern::Int(k) => {
+                            self.emit_local_get(sc_loc);
+                            self.emit_i64_const(k);
+                            self.code.push(0x51); // i64.eq
+                            self.code.push(0x04); // if
+                            self.code.push(WASM_EMPTY);
+                            self.control_depth += 1;
+                            self.emit_expr(&arm.body)?;
+                            self.emit_local_set(res_loc);
+                            self.code.push(0x0C); // br 1 (exit outer block)
+                            write_uleb128(&mut self.code, 1);
+                            self.code.push(0x0B); // end if
+                            self.control_depth -= 1;
+                        }
+                        HirPattern::Wildcard => {
+                            self.emit_expr(&arm.body)?;
+                            self.emit_local_set(res_loc);
+                            self.code.push(0x0C); // br 0
+                            write_uleb128(&mut self.code, 0);
+                            hit_wildcard = true;
+                            break;
+                        }
+                        _ => {
+                            return Err(WasmError::Unsupported(
+                                "patrón match i64 no soportado en nex-wasm".to_string(),
+                            ));
+                        }
+                    }
+                }
+                if !hit_wildcard {
+                    self.code.push(0x00); // unreachable
+                }
+                self.code.push(0x0B); // end outer block
+                self.control_depth -= 1;
+                self.emit_local_get(res_loc);
             }
             other => {
                 return Err(WasmError::Unsupported(format!(
@@ -2096,5 +2226,80 @@ fn bool_match_score(flag: bool, x: i64) -> i64 {
             .expect("bool_match_score");
         assert_eq!(bmatch.call(&mut store, (1, 10)).expect("true"), 30);
         assert_eq!(bmatch.call(&mut store, (0, 10)).expect("false"), 17);
+    }
+
+    #[test]
+    fn wasm_executes_i64_match_and_bit_rotations() {
+        let src = r#"
+fn http_bucket(code: i64) -> i64 {
+    return match code {
+        -1 => 999,
+        200 => 1,
+        404 => 2,
+        500 => 3,
+        _ => 0,
+    };
+}
+
+fn stmt_dispatch(code: i64) -> i64 {
+    let mut out = 0;
+    match code {
+        0 => { out = 10; }
+        -5 => { out = 50; }
+        _ => { out = code * 2; }
+    }
+    return out;
+}
+
+fn rot_left_val(x: i64, n: i64) -> i64 {
+    return rotate_left(x, n);
+}
+
+fn rot_right_val(x: i64, n: i64) -> i64 {
+    return rotate_right(x, n);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let hb = instance
+            .get_typed_func::<i64, i64>(&store, "http_bucket")
+            .expect("http_bucket");
+        assert_eq!(hb.call(&mut store, -1).expect("-1"), 999);
+        assert_eq!(hb.call(&mut store, 200).expect("200"), 1);
+        assert_eq!(hb.call(&mut store, 404).expect("404"), 2);
+        assert_eq!(hb.call(&mut store, 500).expect("500"), 3);
+        assert_eq!(hb.call(&mut store, 301).expect("301"), 0);
+
+        let sd = instance
+            .get_typed_func::<i64, i64>(&store, "stmt_dispatch")
+            .expect("stmt_dispatch");
+        assert_eq!(sd.call(&mut store, 0).expect("0"), 10);
+        assert_eq!(sd.call(&mut store, -5).expect("-5"), 50);
+        assert_eq!(sd.call(&mut store, 7).expect("7"), 14);
+
+        let rl = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "rot_left_val")
+            .expect("rot_left_val");
+        let rr = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "rot_right_val")
+            .expect("rot_right_val");
+        for &v in &[0i64, 1, -1, i64::MIN, i64::MAX, 0x0123_4567_89AB_CDEF] {
+            for &n in &[0i64, 1, 7, 13, 32, 63] {
+                let l = rl.call(&mut store, (v, n)).expect("rotl");
+                assert_eq!(l, (v as u64).rotate_left(n as u32) as i64);
+                assert_eq!(rr.call(&mut store, (l, n)).expect("rotr"), v);
+            }
+        }
+        assert!(rl.call(&mut store, (1, -1)).is_err());
+        assert!(rr.call(&mut store, (1, 64)).is_err());
     }
 }

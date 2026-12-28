@@ -1936,6 +1936,13 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                     HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
                     HirPattern::Err(sid) => format!("Err(v{})", sid.0),
                     HirPattern::Bool(b) => b.to_string(),
+                    HirPattern::Int(v) => {
+                        if v == i64::MIN {
+                            "i64::MIN".to_string()
+                        } else {
+                            format!("{v}i64")
+                        }
+                    }
                     HirPattern::EnumVariant {
                         enum_id,
                         variant_idx,
@@ -2679,6 +2686,20 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
                     )
             }
+            BuiltinOp::RotateLeft => {
+                let a = emit_expr(&args[0], false, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"rotate out of range 0..=63\"); ((__a as u64).rotate_left(__s as u32)) as i64 }}"
+                    )
+            }
+            BuiltinOp::RotateRight => {
+                let a = emit_expr(&args[0], false, ctx);
+                let s = emit_expr(&args[1], false, ctx);
+                format!(
+                        "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"rotate out of range 0..=63\"); ((__a as u64).rotate_right(__s as u32)) as i64 }}"
+                    )
+            }
             BuiltinOp::PowI64 => {
                 let base = emit_expr(&args[0], false, ctx);
                 let exp = emit_expr(&args[1], false, ctx);
@@ -3004,6 +3025,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
                     HirPattern::Err(sid) => format!("Err(v{})", sid.0),
                     HirPattern::Bool(b) => b.to_string(),
+                    HirPattern::Int(v) => {
+                        if v == i64::MIN {
+                            "i64::MIN".to_string()
+                        } else {
+                            format!("{v}i64")
+                        }
+                    }
                     HirPattern::EnumVariant {
                         enum_id,
                         variant_idx,

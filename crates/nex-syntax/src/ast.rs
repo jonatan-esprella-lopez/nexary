@@ -346,6 +346,7 @@ pub enum Pattern {
     Ok(String),
     Err(String),
     Bool(bool),
+    Int(String),
     EnumVariant {
         enum_name: String,
         variant: String,

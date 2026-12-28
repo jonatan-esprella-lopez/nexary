@@ -136,6 +136,20 @@ impl Parser {
             }
             TokenKind::True => Ok((Pattern::Bool(true), tok.span)),
             TokenKind::False => Ok((Pattern::Bool(false), tok.span)),
+            TokenKind::Int(raw) => Ok((Pattern::Int(raw), tok.span)),
+            TokenKind::Minus => {
+                let num = self.bump();
+                match num.kind {
+                    TokenKind::Int(raw) => {
+                        Ok((Pattern::Int(format!("-{raw}")), tok.span.merge(num.span)))
+                    }
+                    _ => Err(Diagnostic::error(
+                        "NX200",
+                        num.span,
+                        "se esperaba literal entero tras '-' en patrón de match",
+                    )),
+                }
+            }
             TokenKind::Ident(ref s) if s == "_" => Ok((Pattern::Wildcard, tok.span)),
             TokenKind::Ident(enum_name) if self.peek().kind == TokenKind::ColonColon => {
                 self.bump();

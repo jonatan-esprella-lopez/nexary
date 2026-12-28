@@ -688,6 +688,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
                     Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
                     Pattern::Err(b) => out.push_str(&format!("Err({b})")),
                     Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+                    Pattern::Int(raw) => out.push_str(raw),
                     Pattern::EnumVariant {
                         enum_name,
                         variant,
@@ -1004,6 +1005,7 @@ fn format_expr(expr: &Expr, out: &mut String) {
                     Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
                     Pattern::Err(b) => out.push_str(&format!("Err({b})")),
                     Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+                    Pattern::Int(raw) => out.push_str(raw),
                     Pattern::EnumVariant {
                         enum_name,
                         variant,

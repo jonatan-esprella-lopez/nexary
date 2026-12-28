@@ -531,6 +531,7 @@ pub enum HirPattern {
     Ok(SymbolId),
     Err(SymbolId),
     Bool(bool),
+    Int(i64),
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
@@ -637,6 +638,8 @@ pub enum BuiltinOp {
     TrailingZeros,
     Shl,
     Shr,
+    RotateLeft,
+    RotateRight,
     PowI64,
 }
 
@@ -3854,13 +3857,14 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
                         | TypeId::Bool
+                        | TypeId::I64
                         | TypeId::Enum(_)
                 ) {
                     return Err(Diagnostic::error(
                         "NX300",
                         scrutinee.span,
                         format!(
-                            "match requiere Option, Result, bool o enum (recibido '{}')",
+                            "match requiere Option, Result, bool, i64 o enum (recibido '{}')",
                             hs.ty.display_name()
                         ),
                     ));
@@ -3871,6 +3875,7 @@ impl<'a> SemaCtx<'a> {
                 let mut seen_err = false;
                 let mut seen_true = false;
                 let mut seen_false = false;
+                let mut seen_ints: BTreeSet<i64> = BTreeSet::new();
                 let mut seen_enum_variants: BTreeSet<u32> = BTreeSet::new();
                 let mut seen_wild = false;
                 let mut hir_arms = Vec::with_capacity(arms.len());
@@ -3998,6 +4003,25 @@ impl<'a> SemaCtx<'a> {
                             }
                             seen_false = true;
                             HirPattern::Bool(false)
+                        }
+                        (TypeId::I64, Pattern::Int(raw)) => {
+                            let Ok(v) = raw.parse::<i64>() else {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("literal i64 fuera de rango en patrón match: '{raw}'"),
+                                ));
+                            };
+                            if !seen_ints.insert(v) {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("rama duplicada '{v}' en match"),
+                                ));
+                            }
+                            HirPattern::Int(v)
                         }
                         (
                             TypeId::Enum(eid),
@@ -5511,13 +5535,14 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
                 | TypeId::Bool
+                | TypeId::I64
                 | TypeId::Enum(_)
         ) {
             return Err(Diagnostic::error(
                 "NX300",
                 scrutinee.span,
                 format!(
-                    "match requiere Option, Result, bool o enum (recibido '{}')",
+                    "match requiere Option, Result, bool, i64 o enum (recibido '{}')",
                     hs.ty.display_name()
                 ),
             ));
@@ -5528,6 +5553,7 @@ impl<'a> SemaCtx<'a> {
         let mut seen_err = false;
         let mut seen_true = false;
         let mut seen_false = false;
+        let mut seen_ints: BTreeSet<i64> = BTreeSet::new();
         let mut seen_enum_variants: BTreeSet<u32> = BTreeSet::new();
         let mut seen_wild = false;
         let mut hir_arms: Vec<HirMatchExprArm> = Vec::with_capacity(arms.len());
@@ -5655,6 +5681,25 @@ impl<'a> SemaCtx<'a> {
                     }
                     seen_false = true;
                     HirPattern::Bool(false)
+                }
+                (TypeId::I64, Pattern::Int(raw)) => {
+                    let Ok(v) = raw.parse::<i64>() else {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("literal i64 fuera de rango en patrón match: '{raw}'"),
+                        ));
+                    };
+                    if !seen_ints.insert(v) {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("rama duplicada '{v}' en match"),
+                        ));
+                    }
+                    HirPattern::Int(v)
                 }
                 (
                     TypeId::Enum(eid),
@@ -8096,7 +8141,8 @@ impl<'a> SemaCtx<'a> {
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
             }
-            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "pow_i64" => {
+            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
+            | "pow_i64" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -8119,6 +8165,8 @@ impl<'a> SemaCtx<'a> {
                     "bit_xor" => BuiltinOp::BitXor,
                     "shl" => BuiltinOp::Shl,
                     "shr" => BuiltinOp::Shr,
+                    "rotate_left" => BuiltinOp::RotateLeft,
+                    "rotate_right" => BuiltinOp::RotateRight,
                     _ => BuiltinOp::PowI64,
                 };
                 Ok((
