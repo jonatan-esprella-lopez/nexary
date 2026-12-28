@@ -572,6 +572,9 @@ impl<'a> MoveState<'a> {
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
                     }
+                    if let Some(g) = &arm.guard {
+                        self.check_expr(g, UseMode::BorrowRead)?;
+                    }
                     self.check_stmts(&arm.body)?;
                     self.blocks[self.current.0].terminator = Terminator::Goto(join_bb);
                     merged_moved = merged_moved.union(&self.moved).copied().collect();
@@ -871,6 +874,9 @@ impl<'a> MoveState<'a> {
                         | HirPattern::Or(_)
                         | HirPattern::EnumVariant { bind: None, .. }
                         | HirPattern::Wildcard => {}
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.check_expr(g, UseMode::BorrowRead)?;
                     }
                     self.check_expr(&arm.body, mode)?;
                     merged_moved = merged_moved.union(&self.moved).copied().collect();
@@ -2439,7 +2445,32 @@ impl<'a> Runtime<'a> {
             HirStmtKind::Match { scrutinee, arms } => {
                 let val = self.eval_expr(scrutinee, env)?;
                 for arm in arms {
+                    let bind_sid = pattern_binding(&arm.pattern);
+                    let prev = if arm.guard.is_some() {
+                        bind_sid.and_then(|s| env.get(&s).cloned())
+                    } else {
+                        None
+                    };
                     if bind_match_pattern(&val, &arm.pattern, env) {
+                        if let Some(g) = &arm.guard {
+                            let Value::Bool(ok) = self.eval_expr(g, env)? else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    g.span,
+                                    "guarda 'if' en rama match requiere bool",
+                                ));
+                            };
+                            if !ok {
+                                if let Some(s) = bind_sid {
+                                    if let Some(p) = prev {
+                                        env.insert(s, p);
+                                    } else {
+                                        env.remove(&s);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         match self.exec_stmts(&arm.body, env)? {
                             ExecFlow::Next => {}
                             other => return Ok(other),
@@ -3212,7 +3243,32 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, Diagnostic> {
         let val = self.eval_expr(scrutinee, env)?;
         for arm in arms {
+            let bind_sid = pattern_binding(&arm.pattern);
+            let prev = if arm.guard.is_some() {
+                bind_sid.and_then(|s| env.get(&s).cloned())
+            } else {
+                None
+            };
             if bind_match_pattern(&val, &arm.pattern, env) {
+                if let Some(g) = &arm.guard {
+                    let Value::Bool(ok) = self.eval_expr(g, env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            g.span,
+                            "guarda 'if' en rama match requiere bool",
+                        ));
+                    };
+                    if !ok {
+                        if let Some(s) = bind_sid {
+                            if let Some(p) = prev {
+                                env.insert(s, p);
+                            } else {
+                                env.remove(&s);
+                            }
+                        }
+                        continue;
+                    }
+                }
                 return self.eval_expr(&arm.body, env);
             }
         }
@@ -5283,6 +5339,20 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(res))
             }
+            BuiltinOp::WrappingAdd | BuiltinOp::WrappingSub | BuiltinOp::WrappingMul => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let res = match op {
+                    BuiltinOp::WrappingAdd => a.wrapping_add(b),
+                    BuiltinOp::WrappingSub => a.wrapping_sub(b),
+                    _ => a.wrapping_mul(b),
+                };
+                Ok(Value::I64(res))
+            }
             BuiltinOp::PowI64 => {
                 let Value::I64(base) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "pow_i64 espera base i64"));
@@ -5439,6 +5509,18 @@ fn coerce_try_return_value(val: Value, ret_ty: TypeId) -> Value {
             _ => Value::ResultI64(Err(e)),
         },
         other => other,
+    }
+}
+
+fn pattern_binding(pattern: &HirPattern) -> Option<SymbolId> {
+    match pattern {
+        HirPattern::Some(sid)
+        | HirPattern::Ok(sid)
+        | HirPattern::Err(sid)
+        | HirPattern::EnumVariant {
+            bind: Some(sid), ..
+        } => Some(*sid),
+        _ => None,
     }
 }
 

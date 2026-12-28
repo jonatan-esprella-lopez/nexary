@@ -1653,6 +1653,9 @@ fn eval_rel_expr(
             }
         }
         HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
+            if arms.iter().any(|a| a.guard.is_some()) {
+                return None;
+            }
             if !eval_rel_pred_safe(scrutinee, state, fn_map, proved) {
                 return None;
             }
@@ -1718,6 +1721,9 @@ fn eval_rel_expr(
             }
         }
         HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
+            if arms.iter().any(|a| a.guard.is_some()) {
+                return None;
+            }
             let (sc_iv, _) =
                 eval_rel_expr(scrutinee, state, fn_map, proved, all_loops_terminating)?;
             if !sc_iv.fits_i64() {
@@ -2435,6 +2441,9 @@ fn abs_return_expr_rel(
         return Some(());
     }
     if let HirExprKind::MatchExpr { scrutinee, arms } = &expr.kind {
+        if arms.iter().any(|a| a.guard.is_some()) {
+            return None;
+        }
         if scrutinee.ty == TypeId::Bool {
             if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
                 return None;
@@ -2668,6 +2677,9 @@ fn abs_exec_stmts_rel(
             HirStmtKind::Match { scrutinee, arms }
                 if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
             {
+                if arms.iter().any(|a| a.guard.is_some()) {
+                    return None;
+                }
                 let mut falls: Vec<RelState> = Vec::new();
                 if scrutinee.ty == TypeId::Bool {
                     if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {

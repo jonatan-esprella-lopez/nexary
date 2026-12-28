@@ -833,73 +833,57 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let sc = self.lower_expr(scrutinee)?;
                 let merge_bb = self.builder.create_block();
                 let mut any_reached_merge = false;
-                if scrutinee.ty == TypeId::Bool {
-                    let true_arm = arms.iter().find(|a| {
-                        matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard)
-                    });
-                    let false_arm = arms.iter().find(|a| {
-                        matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard)
-                    });
-                    let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
-                        return Err(CraneliftError::UnsupportedFeature(
-                            "match bool no exhaustivo en Cranelift".to_string(),
-                        ));
-                    };
-                    let then_bb = self.builder.create_block();
-                    let else_bb = self.builder.create_block();
-                    self.builder.ins().brif(sc, then_bb, &[], else_bb, &[]);
-
-                    self.builder.switch_to_block(then_bb);
-                    self.builder.seal_block(then_bb);
-                    self.terminated = false;
-                    self.lower_stmts(&ta.body)?;
-                    if !self.terminated {
-                        self.builder.ins().jump(merge_bb, &[]);
-                        any_reached_merge = true;
-                    }
-
-                    self.builder.switch_to_block(else_bb);
-                    self.builder.seal_block(else_bb);
-                    self.terminated = false;
-                    self.lower_stmts(&fa.body)?;
-                    if !self.terminated {
-                        self.builder.ins().jump(merge_bb, &[]);
-                        any_reached_merge = true;
-                    }
-                } else {
-                    let mut hit_wildcard = false;
-                    for arm in arms {
-                        if matches!(arm.pattern, HirPattern::Wildcard) {
-                            self.terminated = false;
-                            self.lower_stmts(&arm.body)?;
-                            if !self.terminated {
-                                self.builder.ins().jump(merge_bb, &[]);
-                                any_reached_merge = true;
-                            }
-                            hit_wildcard = true;
-                            break;
-                        }
-                        let cond = self.lower_i64_pattern_cond(sc, &arm.pattern)?;
-                        let arm_bb = self.builder.create_block();
-                        let next_bb = self.builder.create_block();
-                        self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
-
-                        self.builder.switch_to_block(arm_bb);
-                        self.builder.seal_block(arm_bb);
+                let mut hit_wildcard = false;
+                for arm in arms {
+                    let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
+                    if is_wild && arm.guard.is_none() {
                         self.terminated = false;
                         self.lower_stmts(&arm.body)?;
                         if !self.terminated {
                             self.builder.ins().jump(merge_bb, &[]);
                             any_reached_merge = true;
                         }
-
-                        self.builder.switch_to_block(next_bb);
-                        self.builder.seal_block(next_bb);
+                        hit_wildcard = true;
+                        break;
                     }
-                    if !hit_wildcard {
+                    let arm_bb = self.builder.create_block();
+                    let next_bb = self.builder.create_block();
+                    match (is_wild, &arm.guard) {
+                        (true, Some(g)) => {
+                            let gv = self.lower_expr(g)?;
+                            self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
+                        }
+                        (false, None) => {
+                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
+                        }
+                        (false, Some(g)) => {
+                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            let guard_bb = self.builder.create_block();
+                            self.builder.ins().brif(cond, guard_bb, &[], next_bb, &[]);
+                            self.builder.switch_to_block(guard_bb);
+                            self.builder.seal_block(guard_bb);
+                            let gv = self.lower_expr(g)?;
+                            self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
+                        }
+                        (true, None) => unreachable!(),
+                    }
+
+                    self.builder.switch_to_block(arm_bb);
+                    self.builder.seal_block(arm_bb);
+                    self.terminated = false;
+                    self.lower_stmts(&arm.body)?;
+                    if !self.terminated {
                         self.builder.ins().jump(merge_bb, &[]);
                         any_reached_merge = true;
                     }
+
+                    self.builder.switch_to_block(next_bb);
+                    self.builder.seal_block(next_bb);
+                }
+                if !hit_wildcard {
+                    self.builder.ins().jump(merge_bb, &[]);
+                    any_reached_merge = true;
                 }
                 self.builder.switch_to_block(merge_bb);
                 self.builder.seal_block(merge_bb);
@@ -1199,47 +1183,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(merge_bb);
                 Ok(self.builder.use_var(res_var))
             }
-            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
-                let cty = clif_type(expr.ty)?;
-                let res_var = Variable::from_u32(self.next_var);
-                self.next_var += 1;
-                self.builder.declare_var(res_var, cty);
-
-                let sc = self.lower_expr(scrutinee)?;
-                let true_arm = arms
-                    .iter()
-                    .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard));
-                let false_arm = arms
-                    .iter()
-                    .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard));
-                let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
-                    return Err(CraneliftError::UnsupportedFeature(
-                        "match bool no exhaustivo en Cranelift".to_string(),
-                    ));
-                };
-
-                let then_bb = self.builder.create_block();
-                let else_bb = self.builder.create_block();
-                let merge_bb = self.builder.create_block();
-                self.builder.ins().brif(sc, then_bb, &[], else_bb, &[]);
-
-                self.builder.switch_to_block(then_bb);
-                self.builder.seal_block(then_bb);
-                let tv = self.lower_expr(&ta.body)?;
-                self.builder.def_var(res_var, tv);
-                self.builder.ins().jump(merge_bb, &[]);
-
-                self.builder.switch_to_block(else_bb);
-                self.builder.seal_block(else_bb);
-                let ev = self.lower_expr(&fa.body)?;
-                self.builder.def_var(res_var, ev);
-                self.builder.ins().jump(merge_bb, &[]);
-
-                self.builder.switch_to_block(merge_bb);
-                self.builder.seal_block(merge_bb);
-                Ok(self.builder.use_var(res_var))
-            }
-            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
+            HirExprKind::MatchExpr { scrutinee, arms }
+                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+            {
                 let cty = clif_type(expr.ty)?;
                 let res_var = Variable::from_u32(self.next_var);
                 self.next_var += 1;
@@ -1249,17 +1195,36 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let merge_bb = self.builder.create_block();
                 let mut hit_wildcard = false;
                 for arm in arms {
-                    if matches!(arm.pattern, HirPattern::Wildcard) {
+                    let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
+                    if is_wild && arm.guard.is_none() {
                         let av = self.lower_expr(&arm.body)?;
                         self.builder.def_var(res_var, av);
                         self.builder.ins().jump(merge_bb, &[]);
                         hit_wildcard = true;
                         break;
                     }
-                    let cond = self.lower_i64_pattern_cond(sc, &arm.pattern)?;
                     let arm_bb = self.builder.create_block();
                     let next_bb = self.builder.create_block();
-                    self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
+                    match (is_wild, &arm.guard) {
+                        (true, Some(g)) => {
+                            let gv = self.lower_expr(g)?;
+                            self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
+                        }
+                        (false, None) => {
+                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
+                        }
+                        (false, Some(g)) => {
+                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            let guard_bb = self.builder.create_block();
+                            self.builder.ins().brif(cond, guard_bb, &[], next_bb, &[]);
+                            self.builder.switch_to_block(guard_bb);
+                            self.builder.seal_block(guard_bb);
+                            let gv = self.lower_expr(g)?;
+                            self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
+                        }
+                        (true, None) => unreachable!(),
+                    }
 
                     self.builder.switch_to_block(arm_bb);
                     self.builder.seal_block(arm_bb);
@@ -1455,6 +1420,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let sat = self.builder.ins().select(neg, imin, imax);
                 Ok(self.builder.ins().select(ov, sat, prod))
             }
+            BuiltinOp::WrappingAdd => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().iadd(a, b))
+            }
+            BuiltinOp::WrappingSub => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().isub(a, b))
+            }
+            BuiltinOp::WrappingMul => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().imul(a, b))
+            }
             BuiltinOp::PowI64 => {
                 let base_v = self.lower_expr(&args[0])?;
                 let exp_v = self.lower_expr(&args[1])?;
@@ -1534,17 +1514,23 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
-    fn lower_i64_pattern_cond(
+    fn lower_pattern_cond(
         &mut self,
         sc: Value,
         pat: &HirPattern,
+        sc_ty: TypeId,
     ) -> Result<Value, CraneliftError> {
         match pat {
-            HirPattern::Int(k) => {
+            HirPattern::Bool(true) if sc_ty == TypeId::Bool => Ok(sc),
+            HirPattern::Bool(false) if sc_ty == TypeId::Bool => {
+                let one = self.builder.ins().iconst(types::I8, 1);
+                Ok(self.builder.ins().bxor(sc, one))
+            }
+            HirPattern::Int(k) if sc_ty == TypeId::I64 => {
                 let kval = self.builder.ins().iconst(types::I64, *k);
                 Ok(self.builder.ins().icmp(IntCC::Equal, sc, kval))
             }
-            HirPattern::IntRange(lo, hi) => {
+            HirPattern::IntRange(lo, hi) if sc_ty == TypeId::I64 => {
                 let lov = self.builder.ins().iconst(types::I64, *lo);
                 let hiv = self.builder.ins().iconst(types::I64, *hi);
                 let ge = self
@@ -1560,14 +1546,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirPattern::Or(alts) => {
                 let mut acc = self.builder.ins().iconst(types::I8, 0);
                 for alt in alts {
-                    let c = self.lower_i64_pattern_cond(sc, alt)?;
+                    let c = self.lower_pattern_cond(sc, alt, sc_ty)?;
                     acc = self.builder.ins().bor(acc, c);
                 }
                 Ok(acc)
             }
             HirPattern::Wildcard => Ok(self.builder.ins().iconst(types::I8, 1)),
             _ => Err(CraneliftError::UnsupportedFeature(
-                "patrón de match i64 no soportado en Cranelift".to_string(),
+                "patrón de match no soportado en Cranelift".to_string(),
             )),
         }
     }
@@ -2184,6 +2170,64 @@ fn sat_mul(a: i64, b: i64) -> i64 { return saturating_mul(a, b); }
                 assert_eq!(sa.call(a, b), Ok(a.saturating_add(b)), "add({a},{b})");
                 assert_eq!(ss.call(a, b), Ok(a.saturating_sub(b)), "sub({a},{b})");
                 assert_eq!(sm.call(a, b), Ok(a.saturating_mul(b)), "mul({a},{b})");
+            }
+        }
+    }
+
+    #[test]
+    fn cranelift_compiles_match_guards_and_wrapping_math() {
+        let src = r#"
+fn guarded_route(x: i64, flag: i64) -> i64 {
+    let tag = match x {
+        1..=100 if 100 / x >= 10 => 10,
+        1..=100 if x % 2 == 0 => 20,
+        _ if flag > 0 => 30,
+        _ => 0,
+    };
+    let mut bonus = 0;
+    match flag > 0 {
+        true if x > 50 => { bonus = 5; }
+        true => { bonus = 2; }
+        false => { bonus = 1; }
+    }
+    return tag + bonus;
+}
+
+fn wrap_add(a: i64, b: i64) -> i64 { return wrapping_add(a, b); }
+fn wrap_sub(a: i64, b: i64) -> i64 { return wrapping_sub(a, b); }
+fn wrap_mul(a: i64, b: i64) -> i64 { return wrapping_mul(a, b); }
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let gr = compile_binary_i64_fn(&mir, "guarded_route").expect("guarded_route");
+        // x=0: skips 1..=100 lazily (no div-by-zero!), flag=1 -> 30 + 2 = 32
+        assert_eq!(gr.call(0, 1), Ok(32));
+        // x=5: 100/5=20>=10 -> 10 + 1 = 11
+        assert_eq!(gr.call(5, 0), Ok(11));
+        // x=60: 100/60=1<10, 60%2==0 -> 20, flag=1 && x>50 -> +5 = 25
+        assert_eq!(gr.call(60, 1), Ok(25));
+        // x=61: skips both 1..=100 guards, flag=0 -> 0 + 1 = 1
+        assert_eq!(gr.call(61, 0), Ok(1));
+
+        let wa = compile_binary_i64_fn(&mir, "wrap_add").expect("wrap_add");
+        let ws = compile_binary_i64_fn(&mir, "wrap_sub").expect("wrap_sub");
+        let wm = compile_binary_i64_fn(&mir, "wrap_mul").expect("wrap_mul");
+        let edges = [
+            i64::MIN,
+            i64::MIN + 1,
+            -17,
+            -1,
+            0,
+            1,
+            17,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        for &a in &edges {
+            for &b in &edges {
+                assert_eq!(wa.call(a, b), Ok(a.wrapping_add(b)));
+                assert_eq!(ws.call(a, b), Ok(a.wrapping_sub(b)));
+                assert_eq!(wm.call(a, b), Ok(a.wrapping_mul(b)));
             }
         }
     }

@@ -143,6 +143,9 @@ impl OptCtx {
                 HirStmtKind::Match { scrutinee, arms } => {
                     self.opt_expr(scrutinee);
                     for arm in arms {
+                        if let Some(g) = &mut arm.guard {
+                            self.opt_expr(g);
+                        }
                         self.opt_stmts(&mut arm.body);
                     }
                     out.push(stmt);
@@ -235,6 +238,9 @@ impl OptCtx {
             HirExprKind::MatchExpr { scrutinee, arms } => {
                 self.opt_expr(scrutinee);
                 for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        self.opt_expr(g);
+                    }
                     self.opt_expr(&mut arm.body);
                 }
             }

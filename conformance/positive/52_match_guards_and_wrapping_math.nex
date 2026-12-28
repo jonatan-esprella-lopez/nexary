@@ -1,0 +1,87 @@
+// Conformance 52: Match arm guards (`pattern if cond => ...`) on Option, Result, Enum, bool, i64
+// + two's-complement wrapping arithmetic (`wrapping_add`, `wrapping_sub`, `wrapping_mul`) across all 4 backends.
+
+enum Job {
+    Task(i64),
+    Idle,
+}
+
+fn classify_numeric(x: i64, boost: i64) -> i64 {
+    let base = match x {
+        1..=100 if 100 / x >= 10 => 10,
+        1..=100 if x % 2 == 0 => 20,
+        _ if boost > 0 => 30,
+        _ => 0,
+    };
+    let mut extra = 0;
+    match boost > 0 {
+        true if x > 50 => {
+            extra = 5;
+        }
+        true => {
+            extra = 2;
+        }
+        false => {
+            extra = 1;
+        }
+    }
+    return base + extra;
+}
+
+fn classify_option(opt: Option<i64>) -> String {
+    return match opt {
+        Some(v) if v >= 100 => "large:" + to_string(v),
+        Some(v) if v > 0 => "pos:" + to_string(v),
+        Some(v) => "nonpos:" + to_string(v),
+        None => "empty",
+    };
+}
+
+fn classify_job(j: Job) -> String {
+    return match j {
+        Job::Task(p) if p >= 80 => "urgent",
+        Job::Task(p) if p > 0 => "normal",
+        Job::Task(_) => "low",
+        Job::Idle => "idle",
+    };
+}
+
+fn fnv_mix(seed: i64, byte: i64) -> i64 {
+    let x = bit_xor(seed, byte);
+    return wrapping_mul(wrapping_add(x, 1099511628211), 16777619);
+}
+
+print(classify_numeric(0, 1));
+print(classify_numeric(5, 0));
+print(classify_numeric(60, 1));
+print(classify_numeric(61, 0));
+print(classify_option(Some(150)));
+print(classify_option(Some(42)));
+print(classify_option(Some(-3)));
+print(classify_option(None));
+print(classify_job(Job::Task(95)));
+print(classify_job(Job::Task(10)));
+print(classify_job(Job::Task(0)));
+print(classify_job(Job::Idle));
+print(wrapping_add(9223372036854775807, 1));
+print(wrapping_sub(-9223372036854775807 - 1, 1));
+print(wrapping_mul(-9223372036854775807 - 1, -1));
+print(fnv_mix(2166136261, 65));
+
+test "match guards and wrapping arithmetic" {
+    assert_eq(classify_numeric(0, 1), 32);
+    assert_eq(classify_numeric(5, 0), 11);
+    assert_eq(classify_numeric(60, 1), 25);
+    assert_eq(classify_numeric(61, 0), 1);
+    assert_eq(classify_option(Some(150)), "large:150");
+    assert_eq(classify_option(Some(42)), "pos:42");
+    assert_eq(classify_option(Some(-3)), "nonpos:-3");
+    assert_eq(classify_option(None), "empty");
+    assert_eq(classify_job(Job::Task(95)), "urgent");
+    assert_eq(classify_job(Job::Task(10)), "normal");
+    assert_eq(classify_job(Job::Task(0)), "low");
+    assert_eq(classify_job(Job::Idle), "idle");
+    assert_eq(wrapping_add(9223372036854775807, 1), -9223372036854775807 - 1);
+    assert_eq(wrapping_sub(-9223372036854775807 - 1, 1), 9223372036854775807);
+    assert_eq(wrapping_mul(-9223372036854775807 - 1, -1), -9223372036854775807 - 1);
+}

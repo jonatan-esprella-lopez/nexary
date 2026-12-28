@@ -1,0 +1,8 @@
+// Conformance negative 47: guarded match arms MUST NOT satisfy exhaustiveness (must fail with NX300).
+
+let opt: Option<i64> = Some(-5);
+let out = match opt {
+    Some(v) if v > 0 => v,
+    None => 0,
+};
+print(out);

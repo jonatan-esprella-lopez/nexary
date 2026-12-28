@@ -754,6 +754,10 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             for arm in arms {
                 out.push_str(&arm_pad);
                 format_pattern(&arm.pattern, out);
+                if let Some(g) = &arm.guard {
+                    out.push_str(" if ");
+                    format_expr(g, out);
+                }
                 out.push_str(" => {\n");
                 for s in &arm.body.statements {
                     format_stmt(s, indent + 2, out);
@@ -1053,6 +1057,10 @@ fn format_expr(expr: &Expr, out: &mut String) {
                     out.push_str(", ");
                 }
                 format_pattern(&arm.pattern, out);
+                if let Some(g) = &arm.guard {
+                    out.push_str(" if ");
+                    format_expr(g, out);
+                }
                 out.push_str(" => ");
                 format_expr(&arm.body, out);
             }

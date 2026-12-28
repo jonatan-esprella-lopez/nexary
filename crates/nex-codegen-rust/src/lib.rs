@@ -126,7 +126,10 @@ fn stmts_use_sha256(stmts: &[HirStmt]) -> bool {
             start, end, body, ..
         } => expr_uses_sha256(start) || expr_uses_sha256(end) || stmts_use_sha256(body),
         HirStmtKind::Match { scrutinee, arms } => {
-            expr_uses_sha256(scrutinee) || arms.iter().any(|a| stmts_use_sha256(&a.body))
+            expr_uses_sha256(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_sha256) || stmts_use_sha256(&a.body)
+                })
         }
         HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_sha256(body),
         HirStmtKind::Return(Some(e)) => expr_uses_sha256(e),
@@ -176,7 +179,10 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
             else_expr,
         } => expr_uses_sha256(cond) || expr_uses_sha256(then_expr) || expr_uses_sha256(else_expr),
         HirExprKind::MatchExpr { scrutinee, arms } => {
-            expr_uses_sha256(scrutinee) || arms.iter().any(|a| expr_uses_sha256(&a.body))
+            expr_uses_sha256(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_sha256) || expr_uses_sha256(&a.body)
+                })
         }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
@@ -248,7 +254,10 @@ fn stmts_use_channel(stmts: &[HirStmt]) -> bool {
             start, end, body, ..
         } => expr_uses_channel(start) || expr_uses_channel(end) || stmts_use_channel(body),
         HirStmtKind::Match { scrutinee, arms } => {
-            expr_uses_channel(scrutinee) || arms.iter().any(|a| stmts_use_channel(&a.body))
+            expr_uses_channel(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_channel) || stmts_use_channel(&a.body)
+                })
         }
         HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_channel(body),
         HirStmtKind::Return(Some(e)) => expr_uses_channel(e),
@@ -315,7 +324,10 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
             expr_uses_channel(cond) || expr_uses_channel(then_expr) || expr_uses_channel(else_expr)
         }
         HirExprKind::MatchExpr { scrutinee, arms } => {
-            expr_uses_channel(scrutinee) || arms.iter().any(|a| expr_uses_channel(&a.body))
+            expr_uses_channel(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_channel) || expr_uses_channel(&a.body)
+                })
         }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
@@ -399,7 +411,10 @@ fn stmts_use_cancel_token(stmts: &[HirStmt]) -> bool {
         }
         HirStmtKind::Match { scrutinee, arms } => {
             expr_uses_cancel_token(scrutinee)
-                || arms.iter().any(|a| stmts_use_cancel_token(&a.body))
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_cancel_token)
+                        || stmts_use_cancel_token(&a.body)
+                })
         }
         HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_cancel_token(body),
         HirStmtKind::Return(Some(e)) => expr_uses_cancel_token(e),
@@ -465,7 +480,10 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
         }
         HirExprKind::MatchExpr { scrutinee, arms } => {
             expr_uses_cancel_token(scrutinee)
-                || arms.iter().any(|a| expr_uses_cancel_token(&a.body))
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_cancel_token)
+                        || expr_uses_cancel_token(&a.body)
+                })
         }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
@@ -590,6 +608,9 @@ fn collect_stmts_vars(
                         }
                         _ => {}
                     }
+                    if let Some(g) = &arm.guard {
+                        collect_expr_vars(g, &arm_def, used);
+                    }
                     collect_stmts_vars(&arm.body, &mut arm_def, used);
                 }
             }
@@ -678,6 +699,9 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
                         sub_def.insert(*sid);
                     }
                     _ => {}
+                }
+                if let Some(g) = &arm.guard {
+                    collect_expr_vars(g, &sub_def, used);
                 }
                 collect_expr_vars(&arm.body, &sub_def, used);
             }
@@ -2007,7 +2031,12 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let arm_pad = "    ".repeat(indent + 1);
             for arm in arms {
                 let pat = emit_pattern(&arm.pattern);
-                out.push_str(&format!("{arm_pad}{pat} => {{\n"));
+                if let Some(g) = &arm.guard {
+                    let gs = emit_expr(g, false, ctx);
+                    out.push_str(&format!("{arm_pad}{pat} if {gs} => {{\n"));
+                } else {
+                    out.push_str(&format!("{arm_pad}{pat} => {{\n"));
+                }
                 for st in &arm.body {
                     emit_stmt(st, indent + 2, ctx, out);
                 }
@@ -2841,6 +2870,21 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let b = emit_expr(&args[1], false, ctx);
                 format!("(({a}).saturating_mul({b}))")
             }
+            BuiltinOp::WrappingAdd => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).wrapping_add({b}))")
+            }
+            BuiltinOp::WrappingSub => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).wrapping_sub({b}))")
+            }
+            BuiltinOp::WrappingMul => {
+                let a = emit_expr(&args[0], false, ctx);
+                let b = emit_expr(&args[1], false, ctx);
+                format!("(({a}).wrapping_mul({b}))")
+            }
             BuiltinOp::PowI64 => {
                 let base = emit_expr(&args[0], false, ctx);
                 let exp = emit_expr(&args[1], false, ctx);
@@ -3172,7 +3216,12 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             for arm in arms {
                 let pat = emit_pattern(&arm.pattern);
                 let b = emit_expr(&arm.body, false, ctx);
-                parts.push(format!("{pat} => {{ {b} }}"));
+                if let Some(g) = &arm.guard {
+                    let gs = emit_expr(g, false, ctx);
+                    parts.push(format!("{pat} if {gs} => {{ {b} }}"));
+                } else {
+                    parts.push(format!("{pat} => {{ {b} }}"));
+                }
             }
             format!("(match {s} {{ {} }})", parts.join(", "))
         }

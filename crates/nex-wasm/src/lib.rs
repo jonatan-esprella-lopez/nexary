@@ -473,6 +473,9 @@ fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
             HirStmtKind::Match { scrutinee, arms } => {
                 collect_expr_callees(scrutinee, out);
                 for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        collect_expr_callees(g, out);
+                    }
                     collect_stmts_callees(&arm.body, out);
                 }
             }
@@ -546,6 +549,9 @@ fn collect_expr_callees(expr: &HirExpr, out: &mut Vec<FnId>) {
         HirExprKind::MatchExpr { scrutinee, arms } => {
             collect_expr_callees(scrutinee, out);
             for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_expr_callees(g, out);
+                }
                 collect_expr_callees(&arm.body, out);
             }
         }
@@ -813,54 +819,70 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::Match { scrutinee, arms }
                     if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
                 {
-                    if scrutinee.ty == TypeId::Bool {
-                        let true_arm = arms.iter().find(|a| {
-                            matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard)
-                        });
-                        let false_arm = arms.iter().find(|a| {
-                            matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard)
-                        });
-                        let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
-                            return Err(WasmError::Unsupported(
-                                "match bool no exhaustivo en nex-wasm".to_string(),
-                            ));
-                        };
-                        self.emit_expr(scrutinee)?;
-                        self.code.push(0x04); // if
-                        self.code.push(WASM_EMPTY);
-                        self.control_depth += 1;
-                        self.emit_stmts(&ta.body)?;
-                        self.code.push(0x05); // else
-                        self.emit_stmts(&fa.body)?;
-                        self.code.push(0x0B); // end
-                        self.control_depth -= 1;
+                    let sc_wt = if scrutinee.ty == TypeId::Bool {
+                        WASM_I32
                     } else {
-                        let sc_loc = self.alloc_local(WASM_I64);
-                        self.emit_expr(scrutinee)?;
-                        self.emit_local_set(sc_loc);
-                        self.code.push(0x02); // outer block (exit after matched arm)
-                        self.code.push(WASM_EMPTY);
-                        self.control_depth += 1;
-                        for arm in arms {
-                            if matches!(arm.pattern, HirPattern::Wildcard) {
-                                self.emit_stmts(&arm.body)?;
-                                self.code.push(0x0C); // br 0 (exit match block)
-                                write_uleb128(&mut self.code, 0);
-                                break;
-                            }
-                            self.emit_i64_pattern_cond(sc_loc, &arm.pattern)?;
-                            self.code.push(0x04); // if
-                            self.code.push(WASM_EMPTY);
-                            self.control_depth += 1;
+                        WASM_I64
+                    };
+                    let sc_loc = self.alloc_local(sc_wt);
+                    self.emit_expr(scrutinee)?;
+                    self.emit_local_set(sc_loc);
+                    self.code.push(0x02); // outer block (exit after matched arm)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    for arm in arms {
+                        let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
+                        if is_wild && arm.guard.is_none() {
                             self.emit_stmts(&arm.body)?;
-                            self.code.push(0x0C); // br 1 (exit match block)
-                            write_uleb128(&mut self.code, 1);
-                            self.code.push(0x0B); // end if
-                            self.control_depth -= 1;
+                            self.code.push(0x0C); // br 0 (exit match block)
+                            write_uleb128(&mut self.code, 0);
+                            break;
                         }
-                        self.code.push(0x0B); // end outer match block
-                        self.control_depth -= 1;
+                        match (is_wild, &arm.guard) {
+                            (true, Some(g)) => {
+                                self.emit_expr(g)?;
+                                self.code.push(0x04); // if
+                                self.code.push(WASM_EMPTY);
+                                self.control_depth += 1;
+                                self.emit_stmts(&arm.body)?;
+                                self.code.push(0x0C); // br 1 (exit match block)
+                                write_uleb128(&mut self.code, 1);
+                                self.code.push(0x0B); // end if
+                                self.control_depth -= 1;
+                            }
+                            (false, None) => {
+                                self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                                self.code.push(0x04); // if
+                                self.code.push(WASM_EMPTY);
+                                self.control_depth += 1;
+                                self.emit_stmts(&arm.body)?;
+                                self.code.push(0x0C); // br 1 (exit match block)
+                                write_uleb128(&mut self.code, 1);
+                                self.code.push(0x0B); // end if
+                                self.control_depth -= 1;
+                            }
+                            (false, Some(g)) => {
+                                self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                                self.code.push(0x04); // if pattern matched
+                                self.code.push(WASM_EMPTY);
+                                self.control_depth += 1;
+                                self.emit_expr(g)?;
+                                self.code.push(0x04); // if guard holds (lazy!)
+                                self.code.push(WASM_EMPTY);
+                                self.control_depth += 1;
+                                self.emit_stmts(&arm.body)?;
+                                self.code.push(0x0C); // br 2 (exit outer match block)
+                                write_uleb128(&mut self.code, 2);
+                                self.code.push(0x0B); // end guard if
+                                self.control_depth -= 1;
+                                self.code.push(0x0B); // end pattern if
+                                self.control_depth -= 1;
+                            }
+                            (true, None) => unreachable!(),
+                        }
                     }
+                    self.code.push(0x0B); // end outer match block
+                    self.control_depth -= 1;
                 }
                 HirStmtKind::ForRange {
                     var,
@@ -1518,6 +1540,21 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end min-neg1 if
                     self.code.push(0x0B); // end zero if
                 }
+                (BuiltinOp::WrappingAdd, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x7C); // i64.add (exact two's-complement wrapping)
+                }
+                (BuiltinOp::WrappingSub, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x7D); // i64.sub
+                }
+                (BuiltinOp::WrappingMul, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0x7E); // i64.mul
+                }
                 _ => {
                     return Err(WasmError::Unsupported(format!(
                         "builtin {:?} aún no soportado en nex-wasm",
@@ -1545,40 +1582,20 @@ impl<'a> FnEmitter<'a> {
                 self.code.push(0x0B); // end
                 self.control_depth -= 1;
             }
-            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
+            HirExprKind::MatchExpr { scrutinee, arms }
+                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+            {
                 let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
                     WasmError::Unsupported(
                         "expresión 'match' de tipo Unit no soportada en nex-wasm".to_string(),
                     )
                 })?;
-                let true_arm = arms
-                    .iter()
-                    .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard));
-                let false_arm = arms
-                    .iter()
-                    .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard));
-                let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
-                    return Err(WasmError::Unsupported(
-                        "match bool no exhaustivo en nex-wasm".to_string(),
-                    ));
+                let sc_wt = if scrutinee.ty == TypeId::Bool {
+                    WASM_I32
+                } else {
+                    WASM_I64
                 };
-                self.emit_expr(scrutinee)?;
-                self.code.push(0x04); // if (result wt)
-                self.code.push(wt);
-                self.control_depth += 1;
-                self.emit_expr(&ta.body)?;
-                self.code.push(0x05); // else
-                self.emit_expr(&fa.body)?;
-                self.code.push(0x0B); // end
-                self.control_depth -= 1;
-            }
-            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
-                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
-                    WasmError::Unsupported(
-                        "expresión 'match' de tipo Unit no soportada en nex-wasm".to_string(),
-                    )
-                })?;
-                let sc_loc = self.alloc_local(WASM_I64);
+                let sc_loc = self.alloc_local(sc_wt);
                 let res_loc = self.alloc_local(wt);
                 self.emit_expr(scrutinee)?;
                 self.emit_local_set(sc_loc);
@@ -1587,7 +1604,8 @@ impl<'a> FnEmitter<'a> {
                 self.control_depth += 1;
                 let mut hit_wildcard = false;
                 for arm in arms {
-                    if matches!(arm.pattern, HirPattern::Wildcard) {
+                    let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
+                    if is_wild && arm.guard.is_none() {
                         self.emit_expr(&arm.body)?;
                         self.emit_local_set(res_loc);
                         self.code.push(0x0C); // br 0
@@ -1595,16 +1613,51 @@ impl<'a> FnEmitter<'a> {
                         hit_wildcard = true;
                         break;
                     }
-                    self.emit_i64_pattern_cond(sc_loc, &arm.pattern)?;
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.control_depth += 1;
-                    self.emit_expr(&arm.body)?;
-                    self.emit_local_set(res_loc);
-                    self.code.push(0x0C); // br 1 (exit outer block)
-                    write_uleb128(&mut self.code, 1);
-                    self.code.push(0x0B); // end if
-                    self.control_depth -= 1;
+                    match (is_wild, &arm.guard) {
+                        (true, Some(g)) => {
+                            self.emit_expr(g)?;
+                            self.code.push(0x04); // if
+                            self.code.push(WASM_EMPTY);
+                            self.control_depth += 1;
+                            self.emit_expr(&arm.body)?;
+                            self.emit_local_set(res_loc);
+                            self.code.push(0x0C); // br 1 (exit outer block)
+                            write_uleb128(&mut self.code, 1);
+                            self.code.push(0x0B); // end if
+                            self.control_depth -= 1;
+                        }
+                        (false, None) => {
+                            self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                            self.code.push(0x04); // if
+                            self.code.push(WASM_EMPTY);
+                            self.control_depth += 1;
+                            self.emit_expr(&arm.body)?;
+                            self.emit_local_set(res_loc);
+                            self.code.push(0x0C); // br 1 (exit outer block)
+                            write_uleb128(&mut self.code, 1);
+                            self.code.push(0x0B); // end if
+                            self.control_depth -= 1;
+                        }
+                        (false, Some(g)) => {
+                            self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                            self.code.push(0x04); // if pattern matched
+                            self.code.push(WASM_EMPTY);
+                            self.control_depth += 1;
+                            self.emit_expr(g)?;
+                            self.code.push(0x04); // if guard holds (lazy!)
+                            self.code.push(WASM_EMPTY);
+                            self.control_depth += 1;
+                            self.emit_expr(&arm.body)?;
+                            self.emit_local_set(res_loc);
+                            self.code.push(0x0C); // br 2 (exit outer block)
+                            write_uleb128(&mut self.code, 2);
+                            self.code.push(0x0B); // end guard if
+                            self.control_depth -= 1;
+                            self.code.push(0x0B); // end pattern if
+                            self.control_depth -= 1;
+                        }
+                        (true, None) => unreachable!(),
+                    }
                 }
                 if !hit_wildcard {
                     self.code.push(0x00); // unreachable
@@ -1622,15 +1675,29 @@ impl<'a> FnEmitter<'a> {
         Ok(())
     }
 
-    fn emit_i64_pattern_cond(&mut self, sc_loc: u32, pat: &HirPattern) -> Result<(), WasmError> {
+    fn emit_pattern_cond(
+        &mut self,
+        sc_loc: u32,
+        pat: &HirPattern,
+        sc_ty: TypeId,
+    ) -> Result<(), WasmError> {
         match pat {
-            HirPattern::Int(k) => {
+            HirPattern::Bool(true) if sc_ty == TypeId::Bool => {
+                self.emit_local_get(sc_loc);
+                Ok(())
+            }
+            HirPattern::Bool(false) if sc_ty == TypeId::Bool => {
+                self.emit_local_get(sc_loc);
+                self.code.push(0x45); // i32.eqz
+                Ok(())
+            }
+            HirPattern::Int(k) if sc_ty == TypeId::I64 => {
                 self.emit_local_get(sc_loc);
                 self.emit_i64_const(*k);
                 self.code.push(0x51); // i64.eq
                 Ok(())
             }
-            HirPattern::IntRange(lo, hi) => {
+            HirPattern::IntRange(lo, hi) if sc_ty == TypeId::I64 => {
                 self.emit_local_get(sc_loc);
                 self.emit_i64_const(*lo);
                 self.code.push(0x59); // i64.ge_s
@@ -1644,7 +1711,7 @@ impl<'a> FnEmitter<'a> {
                 self.code.push(0x41); // i32.const 0
                 self.code.push(0x00);
                 for alt in alts {
-                    self.emit_i64_pattern_cond(sc_loc, alt)?;
+                    self.emit_pattern_cond(sc_loc, alt, sc_ty)?;
                     self.code.push(0x72); // i32.or
                 }
                 Ok(())
@@ -1655,7 +1722,7 @@ impl<'a> FnEmitter<'a> {
                 Ok(())
             }
             _ => Err(WasmError::Unsupported(
-                "patrón match i64 no soportado en nex-wasm".to_string(),
+                "patrón match no soportado en nex-wasm".to_string(),
             )),
         }
     }
@@ -2553,6 +2620,77 @@ fn sat_mul(a: i64, b: i64) -> i64 { return saturating_mul(a, b); }
                     a.saturating_mul(b),
                     "mul({a},{b})"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_executes_match_guards_and_wrapping_math() {
+        let src = r#"
+fn guarded_route(x: i64, flag: i64) -> i64 {
+    let tag = match x {
+        1..=100 if 100 / x >= 10 => 10,
+        1..=100 if x % 2 == 0 => 20,
+        _ if flag > 0 => 30,
+        _ => 0,
+    };
+    let mut bonus = 0;
+    match flag > 0 {
+        true if x > 50 => { bonus = 5; }
+        true => { bonus = 2; }
+        false => { bonus = 1; }
+    }
+    return tag + bonus;
+}
+
+fn wrap_add(a: i64, b: i64) -> i64 { return wrapping_add(a, b); }
+fn wrap_sub(a: i64, b: i64) -> i64 { return wrapping_sub(a, b); }
+fn wrap_mul(a: i64, b: i64) -> i64 { return wrapping_mul(a, b); }
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let gr = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "guarded_route")
+            .expect("guarded_route");
+        assert_eq!(gr.call(&mut store, (0, 1)).expect("0,1"), 32);
+        assert_eq!(gr.call(&mut store, (5, 0)).expect("5,0"), 11);
+        assert_eq!(gr.call(&mut store, (60, 1)).expect("60,1"), 25);
+        assert_eq!(gr.call(&mut store, (61, 0)).expect("61,0"), 1);
+
+        let wa = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "wrap_add")
+            .expect("wrap_add");
+        let ws = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "wrap_sub")
+            .expect("wrap_sub");
+        let wm = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "wrap_mul")
+            .expect("wrap_mul");
+        let edges = [
+            i64::MIN,
+            i64::MIN + 1,
+            -17,
+            -1,
+            0,
+            1,
+            17,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        for &a in &edges {
+            for &b in &edges {
+                assert_eq!(wa.call(&mut store, (a, b)).expect("wa"), a.wrapping_add(b));
+                assert_eq!(ws.call(&mut store, (a, b)).expect("ws"), a.wrapping_sub(b));
+                assert_eq!(wm.call(&mut store, (a, b)).expect("wm"), a.wrapping_mul(b));
             }
         }
     }

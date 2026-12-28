@@ -1336,11 +1336,18 @@ impl Parser {
                 let mut arms = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
                     let (pattern, pat_span) = self.parse_pattern()?;
+                    let guard = if self.peek().kind == TokenKind::If {
+                        self.bump();
+                        Some(Box::new(self.parse_expr(0, depth + 1)?))
+                    } else {
+                        None
+                    };
                     self.expect(TokenKind::FatArrow, "'=>'")?;
                     let body = self.parse_block(depth + 1)?;
                     let arm_span = pat_span.merge(body.span);
                     arms.push(MatchArm {
                         pattern,
+                        guard,
                         body,
                         span: arm_span,
                     });
@@ -1726,6 +1733,12 @@ impl Parser {
         let mut arms = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
             let (pattern, pat_span) = self.parse_pattern()?;
+            let guard = if self.peek().kind == TokenKind::If {
+                self.bump();
+                Some(Box::new(self.parse_expr(0, depth + 1)?))
+            } else {
+                None
+            };
             self.expect(TokenKind::FatArrow, "'=>'")?;
             let (body, end_sp) = if self.peek().kind == TokenKind::LBrace {
                 self.bump();
@@ -1739,6 +1752,7 @@ impl Parser {
             };
             arms.push(MatchExprArm {
                 pattern,
+                guard,
                 body,
                 span: pat_span.merge(end_sp),
             });
