@@ -172,10 +172,24 @@
     "body": [
       "while ${1:i < n}",
       "    invariant(${2:i >= 0 && i <= n})",
+      "    decreases(${3:n - i})",
       "{",
-      "    ${3:i += 1;}",
+      "    ${4:i += 1;}",
       "}"
     ],
-    "description": "Bucle while con cláusula formal invariant(...) verificada por inducción"
+    "description": "Bucle while con cláusulas formales invariant(...) y decreases(...) verificadas por inducción y terminación total"
+  },
+  "NEXARY Channel Select Multiplex": {
+    "prefix": "chanselect",
+    "body": [
+      "let ${1:msg} = chan_select_recv(${2:ch_a}, ${3:ch_b});",
+      "match ${1:msg} {",
+      "    Some(${4:v}) => {",
+      "        print(${4:v});",
+      "    }",
+      "    None => {}",
+      "}"
+    ],
+    "description": "Recepción multiplexada determinista entre dos canales acotados"
   }
 }

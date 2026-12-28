@@ -8,10 +8,14 @@
 
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, HirProgram, TypeId};
-use nex_syntax::{format_program, parse, Block, Diagnostic, Span, Stmt, StmtKind};
+use nex_syntax::{
+    format_program, parse, resolve_import_path, Block, Diagnostic, Program, Span, Stmt, StmtKind,
+};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::io::{BufRead, Write};
+use std::path::{Component, Path, PathBuf};
 
 const MAX_LSP_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -89,7 +93,7 @@ impl LspServer {
                         .and_then(|v| v.as_str()),
                 ) {
                     self.docs.insert(uri.to_string(), text.to_string());
-                    return vec![publish_diagnostics(uri, text)];
+                    return vec![self.publish_diagnostics_for(uri, text)];
                 }
                 Vec::new()
             }
@@ -101,14 +105,14 @@ impl LspServer {
                         .and_then(|v| v.as_str()),
                 ) {
                     self.docs.insert(uri.to_string(), text.to_string());
-                    return vec![publish_diagnostics(uri, text)];
+                    return vec![self.publish_diagnostics_for(uri, text)];
                 }
                 Vec::new()
             }
             "textDocument/didSave" => {
                 if let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) {
-                    if let Some(text) = self.docs.get(uri) {
-                        return vec![publish_diagnostics(uri, text)];
+                    if let Some(text) = self.docs.get(uri).cloned() {
+                        return vec![self.publish_diagnostics_for(uri, &text)];
                     }
                 }
                 Vec::new()
@@ -177,7 +181,7 @@ impl LspServer {
     }
 
     fn compute_hover(&self, params: &Value) -> Option<Value> {
-        let (_uri, src, word) = self.doc_and_word(params)?;
+        let (uri, src, word) = self.doc_and_word(params)?;
 
         if let Some(doc) = builtin_hover_doc(&word) {
             return Some(json!({
@@ -185,7 +189,7 @@ impl LspServer {
             }));
         }
 
-        let hir = compile_hir(&src).ok()?;
+        let hir = self.compile_hir_for_uri(&uri, &src).ok()?;
 
         for f in &hir.functions {
             if f.name == word {
@@ -319,6 +323,11 @@ impl LspServer {
                 14,
                 "Invariante inductivo de bucle while probado universalmente y verificado en ejecución",
             ),
+            (
+                "decreases",
+                14,
+                "Variante entera >= 0 estrictamente decreciente que garantiza terminación total del bucle",
+            ),
             ("import", 14, "Importación segura de módulo .nex"),
             (
                 "app",
@@ -352,6 +361,16 @@ impl LspServer {
                 "progress",
                 3,
                 "Barra de progreso accesible progress(etiqueta, porcentaje_0_100)",
+            ),
+            (
+                "checkbox",
+                3,
+                "Casilla accesible checkbox(etiqueta, marcado_bool, accion_id) dentro de view",
+            ),
+            (
+                "slider",
+                3,
+                "Control deslizable accesible slider(etiqueta, valor, min, max, accion_id) en view",
             ),
             (
                 "heading",
@@ -444,7 +463,27 @@ impl LspServer {
             (
                 "append",
                 3,
-                "Devuelve una nueva List<i64> o List<String> con el elemento añadido",
+                "Devuelve una nueva List<T> con el elemento añadido",
+            ),
+            (
+                "list_slice",
+                3,
+                "Devuelve sub-lista acotada list_slice(lista, start, end)",
+            ),
+            (
+                "list_concat",
+                3,
+                "Concatena dos listas homogéneas list_concat(a, b)",
+            ),
+            (
+                "map_keys",
+                3,
+                "Devuelve claves ordenadas de Map<String, V> como List<String>",
+            ),
+            (
+                "map_remove",
+                3,
+                "Devuelve copia de Map<String, V> eliminando la clave indicada",
             ),
             (
                 "sort",
@@ -505,6 +544,11 @@ impl LspServer {
                 "Envía un valor al canal acotado Channel<T> -> bool",
             ),
             (
+                "chan_try_send",
+                3,
+                "Envío no bloqueante sobre Channel<T> (devuelve false si está lleno o cerrado)",
+            ),
+            (
                 "chan_recv",
                 3,
                 "Recibe Option<T> desde Channel<T> (None al cerrar y vaciar)",
@@ -513,6 +557,11 @@ impl LspServer {
                 "chan_try_recv",
                 3,
                 "Intenta recibir Option<T> sin bloquear desde Channel<T>",
+            ),
+            (
+                "chan_select_recv",
+                3,
+                "Multiplexa recepción determinista entre dos canales homogéneos (ch_a, ch_b) -> Option<T>",
             ),
             (
                 "chan_len",
@@ -638,7 +687,7 @@ impl LspServer {
 
         if let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) {
             if let Some(src) = self.docs.get(uri) {
-                if let Ok(hir) = compile_hir(src) {
+                if let Ok(hir) = self.compile_hir_for_uri(uri, src) {
                     for st in &hir.structs {
                         items.push(json!({
                             "label": st.name,
@@ -682,7 +731,23 @@ impl LspServer {
 
     fn compute_definition(&self, params: &Value) -> Option<Value> {
         let (uri, src, word) = self.doc_and_word(params)?;
-        let hir = compile_hir(&src).ok()?;
+        if let Ok((entry_ast, imported)) = self.load_workspace_ast(&uri, &src) {
+            if let Some(span) = find_decl_span_in_program(&entry_ast, &word) {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(span)
+                }));
+            }
+            for (imp_path, imp_ast) in &imported {
+                if let Some(span) = find_decl_span_in_program(imp_ast, &word) {
+                    return Some(json!({
+                        "uri": path_to_uri(imp_path),
+                        "range": span_to_lsp_range(span)
+                    }));
+                }
+            }
+        }
+        let hir = self.compile_hir_for_uri(&uri, &src).ok()?;
 
         for st in &hir.structs {
             if st.name == word {
@@ -817,7 +882,7 @@ impl LspServer {
         let Ok(ast) = parse(src) else {
             return Value::Array(Vec::new());
         };
-        let Ok(hir) = analyze(&ast) else {
+        let Ok(hir) = self.compile_hir_for_uri(uri, src) else {
             return Value::Array(Vec::new());
         };
 
@@ -1051,7 +1116,7 @@ impl LspServer {
         };
 
         let mut actions = Vec::new();
-        let diags = check_diagnostics(src);
+        let diags = self.check_diagnostics_for(uri, src);
         let insert_top = json!({
             "start": { "line": 0, "character": 0 },
             "end": { "line": 0, "character": 0 }
@@ -1122,6 +1187,129 @@ impl LspServer {
             "newText": formatted
         }]))
     }
+
+    fn load_workspace_ast(
+        &self,
+        uri: &str,
+        src: &str,
+    ) -> Result<(Program, Vec<(PathBuf, Program)>), Diagnostic> {
+        let entry_ast = parse(src)?;
+        if entry_ast.imports.is_empty() {
+            return Ok((entry_ast, Vec::new()));
+        }
+        let Some(entry_path) = uri_to_path(uri) else {
+            return Ok((entry_ast, Vec::new()));
+        };
+        let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+        if !base_dir.is_dir() {
+            return Ok((entry_ast, Vec::new()));
+        }
+        let pkg_roots = discover_workspace_pkg_roots(&entry_path);
+        let mut visiting = HashSet::new();
+        let mut visited = HashSet::new();
+        let entry_canon = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+        visiting.insert(entry_canon.clone());
+        let mut imported = Vec::new();
+
+        for imp in &entry_ast.imports {
+            let child_path = resolve_import_path(&imp.path, base_dir, imp.span, &pkg_roots)?;
+            self.load_imported_recursive(
+                &child_path,
+                &pkg_roots,
+                &mut visiting,
+                &mut visited,
+                &mut imported,
+            )?;
+        }
+        Ok((entry_ast, imported))
+    }
+
+    fn load_imported_recursive(
+        &self,
+        path: &Path,
+        pkg_roots: &BTreeMap<String, PathBuf>,
+        visiting: &mut HashSet<PathBuf>,
+        visited: &mut HashSet<PathBuf>,
+        imported: &mut Vec<(PathBuf, Program)>,
+    ) -> Result<(), Diagnostic> {
+        let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if visited.contains(&canon) {
+            return Ok(());
+        }
+        if !visiting.insert(canon.clone()) {
+            return Err(Diagnostic::error(
+                "NX300",
+                Span::zero(),
+                format!("importación circular detectada en '{}'", path.display()),
+            ));
+        }
+        let uri_key = path_to_uri(&canon);
+        let src = if let Some(open_src) = self.docs.get(&uri_key) {
+            open_src.clone()
+        } else {
+            fs::read_to_string(path).map_err(|e| {
+                Diagnostic::error(
+                    "NX100",
+                    Span::zero(),
+                    format!("no se pudo leer módulo '{}': {e}", path.display()),
+                )
+            })?
+        };
+        let prog = parse(&src)?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for imp in &prog.imports {
+            let child_path = resolve_import_path(&imp.path, base_dir, imp.span, pkg_roots)?;
+            self.load_imported_recursive(&child_path, pkg_roots, visiting, visited, imported)?;
+        }
+        visiting.remove(&canon);
+        visited.insert(canon.clone());
+        imported.push((canon, prog));
+        Ok(())
+    }
+
+    fn compile_hir_for_uri(&self, uri: &str, src: &str) -> Result<HirProgram, Diagnostic> {
+        let (entry_ast, imported) = self.load_workspace_ast(uri, src)?;
+        if imported.is_empty() {
+            return analyze(&entry_ast);
+        }
+        let merged = merge_workspace_programs(entry_ast, imported);
+        analyze(&merged)
+    }
+
+    fn check_diagnostics_for(&self, uri: &str, src: &str) -> Vec<Diagnostic> {
+        let hir = match self.compile_hir_for_uri(uri, src) {
+            Ok(h) => h,
+            Err(d) => return vec![d],
+        };
+        if let Err(d) = lower_and_check(&hir) {
+            return vec![d];
+        }
+        Vec::new()
+    }
+
+    fn publish_diagnostics_for(&self, uri: &str, src: &str) -> Value {
+        let diags: Vec<Value> = self
+            .check_diagnostics_for(uri, src)
+            .into_iter()
+            .map(|d| {
+                json!({
+                    "range": span_to_lsp_range(d.span),
+                    "severity": 1,
+                    "code": d.code,
+                    "source": "nexary",
+                    "message": d.message
+                })
+            })
+            .collect();
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": uri,
+                "diagnostics": diags
+            }
+        })
+    }
 }
 
 fn builtin_hover_doc(word: &str) -> Option<&'static str> {
@@ -1147,6 +1335,15 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "badge" => Some("```nex\nbadge(etiqueta);\n```\nInsignia visual compacta para estados dentro de bloques `view`."),
         "divider" => Some("```nex\ndivider();\n```\nSeparador horizontal declarativo dentro de bloques `view`."),
         "progress" => Some("```nex\nprogress(etiqueta, porcentaje);\n```\nBarra de progreso accesible (`0..=100`, `Role::ProgressIndicator`) renderizada en CPU y GPU."),
+        "checkbox" => Some("```nex\ncheckbox(etiqueta, marcado_bool, accion_id);\n```\nCasilla interactiva accesible (`Role::CheckBox`, `Toggled::True/False`) que dispara `on \"<accion_id>\"`."),
+        "slider" => Some("```nex\nslider(etiqueta, valor, min, max, accion_id);\n```\nControl deslizable accesible (`Role::Slider`) con pista, barra de progreso y manejador."),
+        "list_slice" => Some("```nex\nfn list_slice(xs: List<T>, start: i64, end: i64) -> List<T> [pure]\n```\nDevuelve la sub-lista comprobada `[start, end)` sin mutar la original."),
+        "list_concat" => Some("```nex\nfn list_concat(a: List<T>, b: List<T>) -> List<T> [pure]\n```\nConcatena dos listas homogéneas en una nueva lista."),
+        "map_keys" => Some("```nex\nfn map_keys(m: Map<String, V>) -> List<String> [pure]\n```\nDevuelve las claves ordenadas deterministamente en una `List<String>`."),
+        "map_remove" => Some("```nex\nfn map_remove(m: Map<String, V>, key: String) -> Map<String, V> [pure]\n```\nDevuelve copia del mapa sin la clave indicada."),
+        "decreases" => Some("```nex\nwhile cond invariant(...) decreases(expr_i64) { ... }\n```\nVariante entera de terminación (`>= 0` y decreciente estricta) probada formalmente por `nex-verify` y verificada en MIR/Rust/Cranelift/Wasm."),
+        "chan_try_send" => Some("```nex\nfn chan_try_send(ch: Channel<T>, value: T) -> bool\n```\nEnvío no bloqueante: devuelve `true` si se encoló o `false` si el canal está lleno o cerrado."),
+        "chan_select_recv" => Some("```nex\nfn chan_select_recv(ch_a: Channel<T>, ch_b: Channel<T>) -> Option<T>\n```\nMultiplexación determinista entre dos canales homogéneos (`None` solo cuando ambos están cerrados y vacíos)."),
         "heading" => Some("```nex\nheading(expr);\n```\nNodo UI declarativo de encabezado accesible (`Role::Heading`)."),
         "text" => Some("```nex\ntext(expr);\n```\nNodo UI declarativo de texto accesible (`Role::Label`)."),
         "button" => Some("```nex\nbutton(label, action_id);\n```\nBotón interactivo accesible que dispara `on \"<action_id>\"`."),
@@ -1218,6 +1415,21 @@ fn format_hir_type(ty: TypeId, hir: &HirProgram) -> String {
             .get(sid.0 as usize)
             .map(|s| format!("Option<{}>", s.name))
             .unwrap_or_else(|| "Option<struct>".to_string()),
+        TypeId::OptionEnum(eid) => hir
+            .enums
+            .get(eid.0 as usize)
+            .map(|e| format!("Option<{}>", e.name))
+            .unwrap_or_else(|| "Option<enum>".to_string()),
+        TypeId::ResultStruct(sid) => hir
+            .structs
+            .get(sid.0 as usize)
+            .map(|s| format!("Result<{}, String>", s.name))
+            .unwrap_or_else(|| "Result<struct, String>".to_string()),
+        TypeId::ListEnum(eid) => hir
+            .enums
+            .get(eid.0 as usize)
+            .map(|e| format!("List<{}>", e.name))
+            .unwrap_or_else(|| "List<enum>".to_string()),
         TypeId::Enum(eid) => hir
             .enums
             .get(eid.0 as usize)
@@ -1406,47 +1618,218 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
     None
 }
 
-fn compile_hir(src: &str) -> Result<HirProgram, Diagnostic> {
-    let ast = parse(src)?;
-    analyze(&ast)
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    let decoded = percent_decode(raw);
+    let cleaned = if decoded.len() >= 3
+        && decoded.as_bytes()[0] == b'/'
+        && decoded.as_bytes()[1].is_ascii_alphabetic()
+        && decoded.as_bytes()[2] == b':'
+    {
+        &decoded[1..]
+    } else {
+        decoded.as_str()
+    };
+    Some(PathBuf::from(cleaned))
 }
 
-fn check_diagnostics(src: &str) -> Vec<Diagnostic> {
-    let ast = match parse(src) {
-        Ok(a) => a,
-        Err(d) => return vec![d],
-    };
-    let hir = match analyze(&ast) {
-        Ok(h) => h,
-        Err(d) => return vec![d],
-    };
-    if let Err(d) = lower_and_check(&hir) {
-        return vec![d];
+fn path_to_uri(path: &Path) -> String {
+    let norm = path.to_string_lossy().replace('\\', "/");
+    let stripped = norm.strip_prefix("//?/").unwrap_or(&norm);
+    if stripped.starts_with('/') {
+        format!("file://{stripped}")
+    } else {
+        format!("file:///{stripped}")
     }
-    Vec::new()
 }
 
-fn publish_diagnostics(uri: &str, src: &str) -> Value {
-    let diags: Vec<Value> = check_diagnostics(src)
-        .into_iter()
-        .map(|d| {
-            json!({
-                "range": span_to_lsp_range(d.span),
-                "severity": 1,
-                "code": d.code,
-                "source": "nexary",
-                "message": d.message
-            })
-        })
-        .collect();
-    json!({
-        "jsonrpc": "2.0",
-        "method": "textDocument/publishDiagnostics",
-        "params": {
-            "uri": uri,
-            "diagnostics": diags
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
         }
-    })
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn discover_workspace_pkg_roots(entry_path: &Path) -> BTreeMap<String, PathBuf> {
+    let mut roots = BTreeMap::new();
+    let start = entry_path.parent().unwrap_or_else(|| Path::new("."));
+    let start = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    let mut cur = Some(start.as_path());
+    for _ in 0..6 {
+        let Some(dir) = cur else { break };
+        let toml = dir.join("nexary.toml");
+        if toml.is_file() {
+            if let Ok(raw) = fs::read_to_string(&toml) {
+                if let Some(members) = parse_workspace_members_toml(&raw) {
+                    for m in members {
+                        let rel = Path::new(&m);
+                        if rel.is_absolute()
+                            || rel.components().any(|c| {
+                                matches!(
+                                    c,
+                                    Component::ParentDir
+                                        | Component::RootDir
+                                        | Component::Prefix(_)
+                                )
+                            })
+                        {
+                            continue;
+                        }
+                        let mroot = dir.join(rel);
+                        let mtoml = mroot.join("nexary.toml");
+                        if let Ok(mraw) = fs::read_to_string(&mtoml) {
+                            if let Some(name) = parse_package_name_toml(&mraw) {
+                                roots.insert(name, mroot);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+    roots
+}
+
+fn parse_workspace_members_toml(raw: &str) -> Option<Vec<String>> {
+    let mut in_ws = false;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_ws = trimmed == "[workspace]";
+            continue;
+        }
+        if in_ws {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == "members" {
+                    let inner = v.trim().strip_prefix('[')?.strip_suffix(']')?;
+                    let mut out = Vec::new();
+                    for part in inner.split(',') {
+                        let t = part.trim();
+                        if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                            out.push(t[1..t.len() - 1].to_string());
+                        }
+                    }
+                    return Some(out);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_package_name_toml(raw: &str) -> Option<String> {
+    let mut in_pkg = false;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_pkg = trimmed == "[package]";
+            continue;
+        }
+        if in_pkg {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == "name" {
+                    let t = v.trim();
+                    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                        return Some(t[1..t.len() - 1].to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -> Program {
+    let mut merged = Program {
+        imports: Vec::new(),
+        capabilities: Vec::new(),
+        structs: Vec::new(),
+        enums: Vec::new(),
+        traits: Vec::new(),
+        impls: Vec::new(),
+        functions: Vec::new(),
+        views: Vec::new(),
+        apps: Vec::new(),
+        tests: Vec::new(),
+        statements: Vec::new(),
+    };
+    for (_, p) in imported {
+        merged.capabilities.extend(p.capabilities);
+        merged.structs.extend(p.structs);
+        merged.enums.extend(p.enums);
+        merged.traits.extend(p.traits);
+        merged.impls.extend(p.impls);
+        merged.functions.extend(p.functions);
+        merged.views.extend(p.views);
+        merged.apps.extend(p.apps);
+    }
+    merged.capabilities.extend(entry.capabilities);
+    merged.structs.extend(entry.structs);
+    merged.enums.extend(entry.enums);
+    merged.traits.extend(entry.traits);
+    merged.impls.extend(entry.impls);
+    merged.functions.extend(entry.functions);
+    merged.views.extend(entry.views);
+    merged.apps.extend(entry.apps);
+    merged.tests.extend(entry.tests);
+    merged.statements.extend(entry.statements);
+    merged
+}
+
+fn find_decl_span_in_program(prog: &Program, word: &str) -> Option<Span> {
+    for st in &prog.structs {
+        if st.name == word {
+            return Some(st.span);
+        }
+    }
+    for en in &prog.enums {
+        if en.name == word {
+            return Some(en.span);
+        }
+    }
+    for tr in &prog.traits {
+        if tr.name == word {
+            return Some(tr.span);
+        }
+    }
+    for app in &prog.apps {
+        if app.name == word {
+            return Some(app.span);
+        }
+    }
+    for v in &prog.views {
+        if v.name == word {
+            return Some(v.span);
+        }
+    }
+    for f in &prog.functions {
+        if f.name == word {
+            return Some(f.span);
+        }
+    }
+    None
 }
 
 fn span_to_lsp_range(span: Span) -> Value {
@@ -1827,5 +2210,90 @@ print(compute(len(list)));
             !hint_arr.iter().any(|h| h["position"]["line"] == 7),
             "annotated `let explicit: i64` must not receive a redundant inlay hint"
         );
+    }
+
+    #[test]
+    fn lsp_cross_file_workspace_at_pkg_diagnostics_hover_definition_and_inlay_hints() {
+        let tmp = std::env::temp_dir().join(format!("nexary_lsp_ws_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let pkg_a = tmp.join("pkg_a");
+        let pkg_b = tmp.join("pkg_b");
+        fs::create_dir_all(pkg_a.join("src")).expect("mkdir a");
+        fs::create_dir_all(pkg_b.join("src")).expect("mkdir b");
+
+        fs::write(
+            tmp.join("nexary.toml"),
+            "[workspace]\nmembers = [\"pkg_a\", \"pkg_b\"]\n",
+        )
+        .expect("ws toml");
+        fs::write(
+            pkg_a.join("nexary.toml"),
+            "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\nentry = \"src/lib.nex\"\n",
+        )
+        .expect("a toml");
+        fs::write(
+            pkg_b.join("nexary.toml"),
+            "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\nentry = \"src/main.nex\"\n\n[dependencies]\npkg_a = \"^0.1.0\"\n",
+        )
+        .expect("b toml");
+
+        let lib_path = pkg_a.join("src/lib.nex");
+        let main_path = pkg_b.join("src/main.nex");
+        fs::write(
+            &lib_path,
+            "// Shared math lib\nfn scale_score(x: i64) -> i64 {\n    return x * 10;\n}\n",
+        )
+        .expect("write lib");
+        let main_src =
+            "import \"@pkg_a/src/lib.nex\";\nlet result = scale_score(4);\nprint(result);\n";
+        fs::write(&main_path, main_src).expect("write main");
+
+        let main_uri = path_to_uri(&main_path);
+        let mut server = LspServer::new();
+
+        // 1. didOpen resolves `@pkg_a/src/lib.nex` cleanly -> 0 diagnostics!
+        let open = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":main_uri,"languageId":"nexary","version":1,"text":main_src}}
+        }));
+        assert_eq!(
+            open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+            Some(0),
+            "cross-package @pkg_a import should produce 0 diagnostics: {:?}",
+            open[0]
+        );
+
+        // 2. hover on `scale_score` (line 1, col 15) shows signature from @pkg_a
+        let hover = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15}}
+        }));
+        assert!(hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fn scale_score(...) -> i64"));
+
+        // 3. definition on `scale_score` jumps directly to pkg_a/src/lib.nex line 1!
+        let def = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/definition",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15}}
+        }));
+        let def_uri = def[0]["result"]["uri"].as_str().unwrap_or("");
+        assert!(
+            def_uri.ends_with("pkg_a/src/lib.nex"),
+            "expected definition URI pointing to pkg_a/src/lib.nex, got {def_uri}"
+        );
+        assert_eq!(def[0]["result"]["range"]["start"]["line"], 1);
+
+        // 4. inlayHint resolves `let result = scale_score(4);` -> `: i64` across packages!
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/inlayHint",
+            "params":{"textDocument":{"uri":main_uri},"range":{"start":{"line":0,"character":0},"end":{"line":5,"character":0}}}
+        }));
+        let hint_arr = hints[0]["result"].as_array().expect("inlay hints");
+        assert!(hint_arr.iter().any(|h| h["label"] == ": i64"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
