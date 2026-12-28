@@ -1033,6 +1033,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::OptionEnum(_)
                         | TypeId::ResultI64
                         | TypeId::ResultF64
+                        | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
                         | TypeId::ListI64
@@ -1573,6 +1574,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::OptionEnum(_)
         | TypeId::ResultI64
         | TypeId::ResultF64
+        | TypeId::ResultBool
         | TypeId::ResultString
         | TypeId::ResultStruct(_)
         | TypeId::ListI64
@@ -1750,6 +1752,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::OptionEnum(_)
                 | TypeId::ResultI64
                 | TypeId::ResultF64
+                | TypeId::ResultBool
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
                 | TypeId::ListI64
@@ -2035,6 +2038,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::OptionEnum(_)
                         | TypeId::ResultI64
                         | TypeId::ResultF64
+                        | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
                         | TypeId::ListI64
@@ -2304,6 +2308,28 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     format!("({xs}).contains(&({v}))")
                 }
             }
+            BuiltinOp::ListDedup => {
+                let xs = emit_expr(&args[0], true, ctx);
+                if args[0].ty == TypeId::ListString {
+                    format!(
+                        "{{ let mut __seen = std::collections::BTreeSet::<String>::new(); let mut __out = Vec::<String>::new(); for __x in ({xs}).iter() {{ if __seen.insert(__x.clone()) {{ __out.push(__x.clone()); }} }} __out }}"
+                    )
+                } else {
+                    format!(
+                        "{{ let mut __seen = std::collections::BTreeSet::new(); let mut __out = Vec::new(); for &__x in ({xs}).iter() {{ if __seen.insert(__x) {{ __out.push(__x); }} }} __out }}"
+                    )
+                }
+            }
+            BuiltinOp::ListSumI64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!(
+                    "({xs}).iter().copied().try_fold(0i64, i64::checked_add).expect(\"list_sum_i64 overflow\")"
+                )
+            }
+            BuiltinOp::ListSumF64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).iter().copied().fold(0.0_f64, |__acc, __x| __acc + __x)")
+            }
             BuiltinOp::StrLines => {
                 let s = emit_expr(&args[0], true, ctx);
                 format!("({s}).lines().map(str::to_string).collect::<Vec<String>>()")
@@ -2311,6 +2337,16 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             BuiltinOp::StrChars => {
                 let s = emit_expr(&args[0], true, ctx);
                 format!("({s}).chars().map(|__c| __c.to_string()).collect::<Vec<String>>()")
+            }
+            BuiltinOp::StrSplitWhitespace => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).split_whitespace().map(str::to_string).collect::<Vec<String>>()")
+            }
+            BuiltinOp::StrReplaceFirst => {
+                let s = emit_expr(&args[0], true, ctx);
+                let from = emit_expr(&args[1], true, ctx);
+                let to = emit_expr(&args[2], true, ctx);
+                format!("({s}).replacen(({from}).as_str(), ({to}).as_str(), 1)")
             }
             BuiltinOp::MapKeys => {
                 let m = emit_expr(&args[0], true, ctx);
@@ -2435,6 +2471,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     args[0].ty,
                     TypeId::ResultI64
                         | TypeId::ResultF64
+                        | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
                 ) {
@@ -2788,6 +2825,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             TypeId::ResultF64 => {
                 format!("Ok::<f64, String>({})", emit_expr(inner, false, ctx))
             }
+            TypeId::ResultBool => {
+                format!("Ok::<bool, String>({})", emit_expr(inner, false, ctx))
+            }
             TypeId::ResultString => {
                 format!("Ok::<String, String>({})", emit_expr(inner, false, ctx))
             }
@@ -2801,6 +2841,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::Err(inner) => match expr.ty {
             TypeId::ResultF64 => {
                 format!("Err::<f64, String>({})", emit_expr(inner, false, ctx))
+            }
+            TypeId::ResultBool => {
+                format!("Err::<bool, String>({})", emit_expr(inner, false, ctx))
             }
             TypeId::ResultString => {
                 format!("Err::<String, String>({})", emit_expr(inner, false, ctx))

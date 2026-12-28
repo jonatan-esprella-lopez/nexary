@@ -1,0 +1,50 @@
+// Conformance 44: Result<bool, String> (including `?` propagation and match-expr)
+// + Tier-6 Stdlib (`str_split_whitespace`, `str_replace_first`, `list_dedup`, `list_sum_i64`, `list_sum_f64`).
+
+fn parse_flag(raw: String) -> Result<bool, String> {
+    let clean = to_lower(trim(raw));
+    if clean == "true" || clean == "1" {
+        return Ok(true);
+    }
+    if clean == "false" || clean == "0" {
+        return Ok(false);
+    }
+    return Err("invalid flag: " + clean);
+}
+
+fn require_both_flags(a: String, b: String) -> Result<bool, String> {
+    let fa = parse_flag(a)?;
+    let fb = parse_flag(b)?;
+    return Ok(fa && fb);
+}
+
+let r1 = require_both_flags(" TRUE ", "1");
+let r2 = require_both_flags("true", "0");
+let r3 = require_both_flags("true", "maybe");
+print(r1);
+print(r2);
+print(r3);
+print(is_ok(r1));
+print(is_err(r3));
+print(unwrap_or(r2, true));
+print(unwrap_or(r3, true));
+print(match r1 {
+    Ok(v) => if v { "enabled" } else { "disabled" },
+    Err(e) => "err:" + e,
+});
+
+let words = str_split_whitespace("  nexary\t  v0.2\n  universal   compiler  ");
+print(words);
+print(str_replace_first("foo-bar-foo-baz", "foo", "NEX"));
+
+let nums = [4, 2, 4, 9, 2, 1, 9];
+print(list_dedup(nums));
+let flags = [true, false, true, false];
+print(list_dedup(flags));
+let tags = ["ui", "wasm", "ui", "jit", "wasm"];
+print(list_dedup(tags));
+
+let vals = [10, -3, 25, 10];
+print(list_sum_i64(vals));
+let weights = [1.5, 2.25, 0.25];
+print(list_sum_f64(weights));

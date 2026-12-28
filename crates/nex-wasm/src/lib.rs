@@ -162,6 +162,7 @@ fn wit_type_name(
         }
         TypeId::ResultI64 => Ok("result<s64, string>".to_string()),
         TypeId::ResultF64 => Ok("result<f64, string>".to_string()),
+        TypeId::ResultBool => Ok("result<bool, string>".to_string()),
         TypeId::ResultString => Ok("result<string, string>".to_string()),
         TypeId::ResultStruct(sid) => {
             let inner = struct_names.get(&sid).ok_or_else(|| {

@@ -76,6 +76,7 @@ pub enum Value {
     OptionEnum(Option<Box<Value>>),
     ResultI64(Result<i64, String>),
     ResultF64(Result<u64, String>),
+    ResultBool(Result<bool, String>),
     ResultString(Result<String, String>),
     ResultStruct(Result<Box<Value>, String>),
     ListI64(Vec<i64>),
@@ -128,6 +129,8 @@ impl Value {
             Value::ResultI64(Err(e)) => format!("Err({e:?})"),
             Value::ResultF64(Ok(bits)) => format!("Ok({:?})", f64::from_bits(*bits)),
             Value::ResultF64(Err(e)) => format!("Err({e:?})"),
+            Value::ResultBool(Ok(b)) => format!("Ok({b})"),
+            Value::ResultBool(Err(e)) => format!("Err({e:?})"),
             Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
             Value::ResultString(Err(e)) => format!("Err({e:?})"),
             Value::ResultStruct(Ok(v)) => format!("Ok({})", v.format_output()),
@@ -523,7 +526,7 @@ impl<'a> MoveState<'a> {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
                                 TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
-                                TypeId::OptionBool => TypeId::Bool,
+                                TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
@@ -622,6 +625,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListFirst
                     | BuiltinOp::ListLast
                     | BuiltinOp::ListContains
+                    | BuiltinOp::ListDedup
+                    | BuiltinOp::ListSumI64
+                    | BuiltinOp::ListSumF64
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
@@ -637,6 +643,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrPadRight
                     | BuiltinOp::StrLines
                     | BuiltinOp::StrChars
+                    | BuiltinOp::StrSplitWhitespace
+                    | BuiltinOp::StrReplaceFirst
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
@@ -797,7 +805,7 @@ impl<'a> MoveState<'a> {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
                                 TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
-                                TypeId::OptionBool => TypeId::Bool,
+                                TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
@@ -2306,12 +2314,13 @@ impl<'a> Runtime<'a> {
             HirExprKind::Ok(inner) => match self.eval_expr(inner, env)? {
                 Value::I64(v) => Ok(Value::ResultI64(Ok(v))),
                 Value::F64(b) => Ok(Value::ResultF64(Ok(b))),
+                Value::Bool(b) => Ok(Value::ResultBool(Ok(b))),
                 Value::String(s) => Ok(Value::ResultString(Ok(s))),
                 v @ Value::Struct { .. } => Ok(Value::ResultStruct(Ok(Box::new(v)))),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "Ok espera i64, f64, String o struct",
+                    "Ok espera i64, f64, bool, String o struct",
                 )),
             },
             HirExprKind::Err(inner) => {
@@ -2320,6 +2329,7 @@ impl<'a> Runtime<'a> {
                 };
                 match expr.ty {
                     TypeId::ResultF64 => Ok(Value::ResultF64(Err(s))),
+                    TypeId::ResultBool => Ok(Value::ResultBool(Err(s))),
                     TypeId::ResultString => Ok(Value::ResultString(Err(s))),
                     TypeId::ResultStruct(_) => Ok(Value::ResultStruct(Err(s))),
                     _ => Ok(Value::ResultI64(Err(s))),
@@ -2328,7 +2338,7 @@ impl<'a> Runtime<'a> {
             HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
                 Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
                 Value::OptionF64(Some(b)) | Value::ResultF64(Ok(b)) => Ok(Value::F64(b)),
-                Value::OptionBool(Some(b)) => Ok(Value::Bool(b)),
+                Value::OptionBool(Some(b)) | Value::ResultBool(Ok(b)) => Ok(Value::Bool(b)),
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionStruct(Some(v))
                 | Value::OptionEnum(Some(v))
@@ -2363,6 +2373,10 @@ impl<'a> Runtime<'a> {
                 }
                 Value::ResultF64(Err(e)) => {
                     self.pending_return = Some(Value::ResultF64(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultBool(Err(e)) => {
+                    self.pending_return = Some(Value::ResultBool(Err(e)));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 Value::ResultString(Err(e)) => {
@@ -3812,6 +3826,54 @@ impl<'a> Runtime<'a> {
                     _ => Err(Diagnostic::error("NX300", span, "list_contains inválido")),
                 }
             }
+            BuiltinOp::ListDedup => match self.eval_expr(&args[0], env)? {
+                Value::ListI64(xs) => {
+                    let mut seen = std::collections::BTreeSet::new();
+                    let out = xs.into_iter().filter(|x| seen.insert(*x)).collect();
+                    Ok(Value::ListI64(out))
+                }
+                Value::ListBool(xs) => {
+                    let mut seen = std::collections::BTreeSet::new();
+                    let out = xs.into_iter().filter(|x| seen.insert(*x)).collect();
+                    Ok(Value::ListBool(out))
+                }
+                Value::ListString(xs) => {
+                    let mut seen = std::collections::BTreeSet::new();
+                    let out = xs.into_iter().filter(|x| seen.insert(x.clone())).collect();
+                    Ok(Value::ListString(out))
+                }
+                _ => Err(Diagnostic::error("NX300", span, "list_dedup inválido")),
+            },
+            BuiltinOp::ListSumI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_sum_i64 espera List<i64>",
+                    ));
+                };
+                let Some(total) = xs.into_iter().try_fold(0i64, i64::checked_add) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "overflow de i64 en list_sum_i64",
+                    ));
+                };
+                Ok(Value::I64(total))
+            }
+            BuiltinOp::ListSumF64 => {
+                let Value::ListF64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_sum_f64 espera List<f64>",
+                    ));
+                };
+                let total = xs
+                    .into_iter()
+                    .fold(0.0_f64, |acc, b| acc + f64::from_bits(b));
+                Ok(Value::F64(total.to_bits()))
+            }
             BuiltinOp::StrLines => {
                 let Value::String(s) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "str_lines espera String"));
@@ -3827,6 +3889,44 @@ impl<'a> Runtime<'a> {
                 Ok(Value::ListString(
                     s.chars().map(|c| c.to_string()).collect::<Vec<String>>(),
                 ))
+            }
+            BuiltinOp::StrSplitWhitespace => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_split_whitespace espera String",
+                    ));
+                };
+                Ok(Value::ListString(
+                    s.split_whitespace()
+                        .map(str::to_string)
+                        .collect::<Vec<String>>(),
+                ))
+            }
+            BuiltinOp::StrReplaceFirst => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_replace_first espera String",
+                    ));
+                };
+                let Value::String(from) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_replace_first espera String en 'from'",
+                    ));
+                };
+                let Value::String(to) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_replace_first espera String en 'to'",
+                    ));
+                };
+                Ok(Value::String(s.replacen(&from, &to, 1)))
             }
             BuiltinOp::MapKeys => match self.eval_expr(&args[0], env)? {
                 Value::MapStringI64(m) => Ok(Value::ListString(m.into_keys().collect())),
@@ -4119,6 +4219,7 @@ impl<'a> Runtime<'a> {
                 let is_ok = match self.eval_expr(&args[0], env)? {
                     Value::ResultI64(r) => r.is_ok(),
                     Value::ResultF64(r) => r.is_ok(),
+                    Value::ResultBool(r) => r.is_ok(),
                     Value::ResultString(r) => r.is_ok(),
                     Value::ResultStruct(r) => r.is_ok(),
                     _ => {
@@ -4141,7 +4242,7 @@ impl<'a> Runtime<'a> {
                 match container {
                     Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
                     Value::OptionF64(Some(v)) | Value::ResultF64(Ok(v)) => Ok(Value::F64(v)),
-                    Value::OptionBool(Some(v)) => Ok(Value::Bool(v)),
+                    Value::OptionBool(Some(v)) | Value::ResultBool(Ok(v)) => Ok(Value::Bool(v)),
                     Value::OptionString(Some(v)) | Value::ResultString(Ok(v)) => {
                         Ok(Value::String(v))
                     }
@@ -4156,6 +4257,7 @@ impl<'a> Runtime<'a> {
                     | Value::OptionEnum(None)
                     | Value::ResultI64(Err(_))
                     | Value::ResultF64(Err(_))
+                    | Value::ResultBool(Err(_))
                     | Value::ResultString(Err(_))
                     | Value::ResultStruct(Err(_)) => Ok(default_val),
                     _ => Err(Diagnostic::error(
@@ -4929,6 +5031,14 @@ fn bind_match_pattern(
             true
         }
         (Value::ResultF64(Err(e)), HirPattern::Err(sid)) => {
+            env.insert(*sid, Value::String(e.clone()));
+            true
+        }
+        (Value::ResultBool(Ok(v)), HirPattern::Ok(sid)) => {
+            env.insert(*sid, Value::Bool(*v));
+            true
+        }
+        (Value::ResultBool(Err(e)), HirPattern::Err(sid)) => {
             env.insert(*sid, Value::String(e.clone()));
             true
         }
