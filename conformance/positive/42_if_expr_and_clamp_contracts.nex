@@ -1,0 +1,36 @@
+// Conformance 42: Formal Prover Tier-6 — Path-sensitive relational `if`-expressions
+// and symbolic `clamp(x, lo, hi)` universal proofs + `check --strict-contracts`.
+
+fn max_expr(a: i64, b: i64) -> i64
+    ensures(result >= a && result >= b && (result == a || result == b))
+{
+    return if a >= b { a } else { b };
+}
+
+fn safe_div_expr(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 10000 && b >= 0 && b <= 100)
+    ensures(result >= 0 && result <= 10000)
+{
+    return if b > 0 { a / b } else { 0 };
+}
+
+fn clamp_symbolic(x: i64, lo: i64, hi: i64) -> i64
+    requires(lo <= hi)
+    ensures(result >= lo && result <= hi)
+{
+    return clamp(x, lo, hi);
+}
+
+fn clamp_tier(x: i64) -> i64
+    ensures(result >= 1 && result <= 3)
+{
+    let c = clamp(x, 0, 100);
+    return if c >= 80 { 3 } else if c >= 40 { 2 } else { 1 };
+}
+
+print(max_expr(-5, 9));
+print(safe_div_expr(100, 0));
+print(safe_div_expr(100, 4));
+print(clamp_symbolic(500, 10, 50));
+print(clamp_tier(85));
+print(clamp_tier(10));

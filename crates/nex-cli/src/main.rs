@@ -112,7 +112,7 @@ fn print_help() {
          \n\
          USO:\n\
            nexary new <dir> [--template counter|inventory|app] [--json]\n\
-           nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--json]\n\
+           nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--strict-contracts] [--json]\n\
            nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
@@ -555,6 +555,39 @@ fn resolve_single_entry_and_policy(
     }
 }
 
+fn enforce_strict_contracts(label: &str, mir: &MirProgram) -> Result<(usize, usize), String> {
+    let report = verify_contracts_bounded(mir)?;
+    if report.universally_proven_functions < report.functions_checked {
+        let unproved: Vec<String> = report
+            .functions
+            .iter()
+            .filter(|f| f.proof_level != "universally_proven")
+            .map(|f| {
+                if f.proof_notes.is_empty() {
+                    format!("{} ({})", f.name, f.proof_level)
+                } else {
+                    format!(
+                        "{} ({}: {})",
+                        f.name,
+                        f.proof_level,
+                        f.proof_notes.join("; ")
+                    )
+                }
+            })
+            .collect();
+        return Err(format!(
+            "STRICT CONTRACTS FAILED ({label}): {}/{} universally_proven; pendientes: {}",
+            report.universally_proven_functions,
+            report.functions_checked,
+            unproved.join(" | ")
+        ));
+    }
+    Ok((
+        report.functions_checked,
+        report.universally_proven_functions,
+    ))
+}
+
 fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     let raw_target = first_positional(args).map(PathBuf::from).or_else(|| {
         Path::new("nexary.toml")
@@ -578,11 +611,35 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         }
     };
     let target_flag = flag_value(args, "--target").map(ToString::to_string);
+    let strict_contracts = args.iter().any(|a| a == "--strict-contracts");
     let cache_path = env::temp_dir().join("nexary_dag_incremental_cache_v2.json");
 
     if let ResolvedTarget::Workspace(ws) = resolved {
-        return match check_workspace_incremental(&ws, target_flag, &cache_path) {
+        return match check_workspace_incremental(&ws, target_flag.clone(), &cache_path) {
             Ok(rep) => {
+                if strict_contracts {
+                    for member in &ws.members {
+                        let (policy, _) =
+                            match project_compile_policy(member, None, target_flag.clone()) {
+                                Ok(pair) => pair,
+                                Err(e) => {
+                                    emit_err("check", json_mode, vec![], e);
+                                    return 1;
+                                }
+                            };
+                        let mir = match compile_file(&member.entry, &policy) {
+                            Ok(m) => m,
+                            Err((diags, msg)) => {
+                                emit_err("check", json_mode, diags, msg);
+                                return 1;
+                            }
+                        };
+                        if let Err(e) = enforce_strict_contracts(&member.name, &mir) {
+                            emit_err("check", json_mode, vec![], e);
+                            return 1;
+                        }
+                    }
+                }
                 let human = format!(
                     "Workspace OK: {} (members={}, modules={}, hits={}, recompiled={})",
                     rep.workspace_root,
@@ -662,6 +719,19 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
             &pkg_roots,
         ) {
             Ok(rep) => {
+                if strict_contracts {
+                    let mir = match compile_file(&file_path, &policy) {
+                        Ok(m) => m,
+                        Err((diags, msg)) => {
+                            emit_err("check", json_mode, diags, msg);
+                            return 1;
+                        }
+                    };
+                    if let Err(e) = enforce_strict_contracts(&file, &mir) {
+                        emit_err("check", json_mode, vec![], e);
+                        return 1;
+                    }
+                }
                 let tag = if rep.cache_hit {
                     "OK (DAG cache hit)"
                 } else {
@@ -698,6 +768,12 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
 
     match compile_file(&file_path, &policy) {
         Ok(mir) => {
+            if strict_contracts {
+                if let Err(e) = enforce_strict_contracts(&file, &mir) {
+                    emit_err("check", json_mode, vec![], e);
+                    return 1;
+                }
+            }
             let effects: Vec<String> = mir
                 .hir
                 .inferred_effects

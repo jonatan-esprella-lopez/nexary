@@ -1392,8 +1392,114 @@ fn eval_rel_expr(
                 let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
                 return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
             }
+            BuiltinOp::Clamp if args.len() == 3 && args[0].ty == TypeId::I64 => {
+                let (x_iv, _) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                let (lo_iv, lo_lin) =
+                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+                let (hi_iv, hi_lin) =
+                    eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
+                // Soundness guard: clamp traps at runtime if lo > hi!
+                let lo_le_hi = lo_iv.hi <= hi_iv.lo
+                    || match (&lo_lin, &hi_lin) {
+                        (Some(ll), Some(hl)) => ll
+                            .sub(hl)
+                            .and_then(|d| d.bound_in(state))
+                            .is_some_and(|b| b.hi <= 0),
+                        _ => false,
+                    };
+                if !lo_le_hi {
+                    return None;
+                }
+                let res_iv = Interval {
+                    lo: lo_iv.lo.max(x_iv.lo.min(hi_iv.lo)),
+                    hi: hi_iv.hi.min(x_iv.hi.max(lo_iv.hi)),
+                };
+                if !res_iv.fits_i64() {
+                    return None;
+                }
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(ll) = lo_lin {
+                    if let Some(d) = ll.sub(&rlin) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                if let Some(hl) = hi_lin {
+                    if let Some(d) = rlin.sub(&hl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
             _ => return None,
         },
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            if !eval_rel_pred_safe(cond, state, fn_map, proved) {
+                return None;
+            }
+            let mut then_st = refine_rel_state(state, cond, true);
+            let mut else_st = refine_rel_state(state, cond, false);
+            let t_feas = then_st.is_feasible();
+            let e_feas = else_st.is_feasible();
+            match (t_feas, e_feas) {
+                (true, false) => {
+                    let (iv, lin) = eval_rel_expr(
+                        then_expr,
+                        &mut then_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    return iv.fits_i64().then_some((iv, lin));
+                }
+                (false, true) => {
+                    let (iv, lin) = eval_rel_expr(
+                        else_expr,
+                        &mut else_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    return iv.fits_i64().then_some((iv, lin));
+                }
+                (true, true) => {
+                    let (t_iv, t_lin) = eval_rel_expr(
+                        then_expr,
+                        &mut then_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    let (e_iv, e_lin) = eval_rel_expr(
+                        else_expr,
+                        &mut else_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    let join_iv = Interval {
+                        lo: t_iv.lo.min(e_iv.lo),
+                        hi: t_iv.hi.max(e_iv.hi),
+                    };
+                    if !join_iv.fits_i64() {
+                        return None;
+                    }
+                    let join_lin = if t_lin.is_some() && t_lin == e_lin {
+                        t_lin
+                    } else {
+                        Some(LinearExpr::from_key(state.fresh_key(join_iv)))
+                    };
+                    return Some((join_iv, join_lin));
+                }
+                (false, false) => return None,
+            }
+        }
         HirExprKind::Call { callee, args } => {
             let callee_summary = proved.get(callee)?;
             let callee_fn = fn_map.get(callee)?;
@@ -1775,6 +1881,61 @@ type RelExecOutcome = (Option<RelState>, Vec<ReturnPath>);
 
 const MAX_REL_PATHS: usize = 32;
 
+/// Path-sensitive return evaluator: splits `return if c { a } else { b }` cleanly into
+/// branch-refined relational return paths so postconditions like `result == a || result == b`
+/// and lazy division guards (`if b != 0 { a / b } else { 0 }`) prove universally.
+fn abs_return_expr_rel(
+    expr: &HirExpr,
+    mut state: RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+    returns: &mut Vec<ReturnPath>,
+) -> Option<()> {
+    if !state.is_feasible() {
+        return Some(());
+    }
+    if let HirExprKind::IfExpr {
+        cond,
+        then_expr,
+        else_expr,
+    } = &expr.kind
+    {
+        if !eval_rel_pred_safe(cond, &state, fn_map, proved) {
+            return None;
+        }
+        let then_st = refine_rel_state(&state, cond, true);
+        let else_st = refine_rel_state(&state, cond, false);
+        if then_st.is_feasible() {
+            abs_return_expr_rel(
+                then_expr,
+                then_st,
+                fn_map,
+                proved,
+                all_loops_terminating,
+                returns,
+            )?;
+        }
+        if else_st.is_feasible() {
+            abs_return_expr_rel(
+                else_expr,
+                else_st,
+                fn_map,
+                proved,
+                all_loops_terminating,
+                returns,
+            )?;
+        }
+        if returns.len() > MAX_REL_PATHS {
+            return None;
+        }
+        return Some(());
+    }
+    let (iv, lin) = eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
+    returns.push((state, iv, lin));
+    (returns.len() <= MAX_REL_PATHS).then_some(())
+}
+
 /// Path-sensitive sound relational abstract execution over `i128` returning
 /// `(fallthrough_state, return_paths)`. Returns `None` if ANY feasible operation
 /// could overflow/trap or uses an unsupported construct.
@@ -1810,9 +1971,14 @@ fn abs_exec_stmts_rel(
                 }
             }
             HirStmtKind::Return(Some(expr)) => {
-                let (iv, lin) =
-                    eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
-                returns.push((state, iv, lin));
+                abs_return_expr_rel(
+                    expr,
+                    state,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                    &mut returns,
+                )?;
                 return Some((None, returns));
             }
             HirStmtKind::If {
@@ -2493,18 +2659,26 @@ fn sum_squares_inclusive(n: i64) -> i64
     }
     return acc;
 }
+
+fn clamp_relational_if(x: i64, lo: i64, hi: i64) -> i64
+    requires(lo <= hi)
+    ensures(result >= lo && result <= hi)
+{
+    let bounded = clamp(x, lo, hi);
+    return if bounded == lo { lo } else { bounded };
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 7
+    if rep.functions_checked != 8
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 7
-        || rep.termination_proven_functions != 7
+        || rep.universally_proven_functions != 8
+        || rep.termination_proven_functions != 8
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 7 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 8 funciones de referencia"
                 .to_string(),
         );
     }
@@ -2546,7 +2720,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 7);
+        assert_eq!(rep.contracts_universally_proven, 8);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -3053,6 +3227,68 @@ fn risky_sq(x: i64) -> i64
         assert!(
             !ov && !univ,
             "unbounded x * x can overflow and must NOT prove"
+        );
+    }
+
+    #[test]
+    fn if_expr_and_clamp_relational_prover() {
+        let src = r#"
+fn max_expr(a: i64, b: i64) -> i64
+    ensures(result >= a && result >= b && (result == a || result == b))
+{
+    return if a >= b { a } else { b };
+}
+
+fn safe_div_expr(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 10000 && b >= 0 && b <= 100)
+    ensures(result >= 0 && result <= 10000)
+{
+    return if b > 0 { a / b } else { 0 };
+}
+
+fn clamp_symbolic(x: i64, lo: i64, hi: i64) -> i64
+    requires(lo <= hi)
+    ensures(result >= lo && result <= hi)
+{
+    return clamp(x, lo, hi);
+}
+
+fn clamp_and_classify(x: i64) -> i64
+    ensures(result >= 1 && result <= 3)
+{
+    let c = clamp(x, 0, 100);
+    return if c >= 80 { 3 } else if c >= 40 { 2 } else { 1 };
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: clamp without proving lo <= hi CAN trap at runtime, so MUST NOT prove!
+        let bad_clamp = r#"
+fn risky_clamp(x: i64, lo: i64, hi: i64) -> i64
+    ensures(result >= lo)
+{
+    return clamp(x, lo, hi);
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_clamp).expect("p")).expect("s")).expect("m");
+        let (ov, univ, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !ov && !univ,
+            "clamp without proven lo <= hi can trap and must NOT prove"
         );
     }
 }
