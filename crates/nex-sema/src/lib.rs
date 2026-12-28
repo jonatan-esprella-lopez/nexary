@@ -319,6 +319,16 @@ pub enum HirViewItem {
         kind: HirExpr,
         text: HirExpr,
     },
+    Stat {
+        label: HirExpr,
+        value: HirExpr,
+        delta: HirExpr,
+    },
+    Toggle {
+        label: HirExpr,
+        on: HirExpr,
+        action_id: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2970,6 +2980,34 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::Banner {
                         kind: hkind,
                         text: htext,
+                    }
+                }
+                ViewItemKind::Stat {
+                    label,
+                    value,
+                    delta,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hvalue = self.analyze_pure_view_printable(value)?;
+                    let hdelta = self.analyze_pure_view_printable(delta)?;
+                    HirViewItem::Stat {
+                        label: hlabel,
+                        value: hvalue,
+                        delta: hdelta,
+                    }
+                }
+                ViewItemKind::Toggle {
+                    label,
+                    on,
+                    action_id,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hon = self.analyze_pure_view_bool(on)?;
+                    let hact = self.analyze_pure_view_printable(action_id)?;
+                    HirViewItem::Toggle {
+                        label: hlabel,
+                        on: hon,
+                        action_id: hact,
                     }
                 }
             };

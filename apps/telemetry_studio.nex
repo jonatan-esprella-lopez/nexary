@@ -1,0 +1,100 @@
+// NEXARY Telemetry Studio — 12th Real AOT CanvasApp
+// Showcases declarative `stat(label, value, delta)` KPI metric cards, accessible
+// `toggle(label, on, action_id)` switches (`Role::Switch` + `Toggled`), `if`-expressions,
+// `clamp(x, lo, hi)`, `List<bool>` probe health checks, `select`, `banner`, and reactive `theme`.
+
+fn clamp_latency(ms: i64) -> i64
+    requires(ms >= -500 && ms <= 5000)
+    ensures(result >= 5 && result <= 500)
+{
+    return clamp(ms, 5, 500);
+}
+
+fn count_healthy(probes: List<bool>) -> i64 {
+    return len(list_filter(probes, |ok| ok));
+}
+
+fn effective_latency(base_ms: i64, hyperion_on: bool) -> i64 {
+    return if hyperion_on { clamp(base_ms - 12, 5, 500) } else { clamp(base_ms, 5, 500) };
+}
+
+app TelemetryStudio {
+    theme high_contrast(hc_mode);
+
+    state latency_ms: i64 = 42;
+    state hyperion_on: bool = true;
+    state hc_mode: bool = false;
+    state env_idx: i64 = 0;
+    state probes: List<bool> = [true, true, true, true];
+
+    on "toggle_hyperion" {
+        hyperion_on = !hyperion_on;
+    }
+
+    on "toggle_hc" {
+        hc_mode = !hc_mode;
+    }
+
+    on "spike" {
+        latency_ms = clamp_latency(latency_ms + 30);
+        probes[2] = false;
+    }
+
+    on "recover" {
+        latency_ms = 42;
+        probes[2] = true;
+    }
+
+    on "env_0" {
+        env_idx = 0;
+    }
+
+    on "env_1" {
+        env_idx = 1;
+    }
+
+    on "env_2" {
+        env_idx = 2;
+    }
+
+    view {
+        heading("NEXARY Telemetry Studio");
+        banner(
+            if list_all(probes, |ok| ok) { "success" } else { "warning" },
+            if list_all(probes, |ok| ok) {
+                "Todos los nodos operativos dentro de SLO"
+            } else {
+                "Degradacion detectada en probe #3"
+            }
+        );
+        row {
+            stat(
+                "Latencia P95",
+                to_string(effective_latency(latency_ms, hyperion_on)) + " ms",
+                if hyperion_on { "-12ms codec" } else { "+0ms raw" }
+            );
+            stat(
+                "Probes Sanos",
+                to_string(count_healthy(probes)) + "/" + to_string(len(probes)),
+                if list_all(probes, |ok| ok) { "+100%" } else { "-25%" }
+            );
+        }
+        select("Entorno", ["Produccion", "Staging", "Canary"], env_idx, "env_");
+        toggle("Compresion Hyperion", hyperion_on, "toggle_hyperion");
+        toggle("Alto Contraste (WCAG AAA)", hc_mode, "toggle_hc");
+        row {
+            button("Simular Pico +30ms", "spike");
+            button("Normalizar", "recover");
+        }
+    }
+}
+
+test "telemetry_studio_health_and_clamp" {
+    let healthy: List<bool> = [true, true, false, true];
+    assert(list_contains(healthy, false));
+    assert_eq(count_healthy(healthy), 3);
+    assert_eq(effective_latency(42, true), 30);
+    assert_eq(effective_latency(42, false), 42);
+    assert_eq(clamp_latency(900), 500);
+    assert_eq(clamp_latency(1), 5);
+}

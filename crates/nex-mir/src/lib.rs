@@ -1405,6 +1405,40 @@ fn eval_view_items_into(
                 let t = rt.eval_expr(text, env)?.format_output();
                 out.push(RenderedViewItem::Banner { kind: k, text: t });
             }
+            HirViewItem::Stat {
+                label,
+                value,
+                delta,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let val = rt.eval_expr(value, env)?.format_output();
+                let dlt = rt.eval_expr(delta, env)?.format_output();
+                out.push(RenderedViewItem::Stat {
+                    label: lbl,
+                    value: val,
+                    delta: dlt,
+                });
+            }
+            HirViewItem::Toggle {
+                label,
+                on,
+                action_id,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::Bool(is_on) = rt.eval_expr(on, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        on.span,
+                        "toggle(...) requiere bool",
+                    ));
+                };
+                let act = rt.eval_expr(action_id, env)?.format_output();
+                out.push(RenderedViewItem::Toggle {
+                    label: lbl,
+                    on: is_on,
+                    action_id: act,
+                });
+            }
         }
     }
     Ok(())
@@ -1486,6 +1520,16 @@ pub enum RenderedViewItem {
     Banner {
         kind: String,
         text: String,
+    },
+    Stat {
+        label: String,
+        value: String,
+        delta: String,
+    },
+    Toggle {
+        label: String,
+        on: bool,
+        action_id: String,
     },
 }
 

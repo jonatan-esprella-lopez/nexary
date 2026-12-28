@@ -59,6 +59,7 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Button => Role::Button,
         SemanticRole::TextInput => Role::TextInput,
         SemanticRole::CheckBox => Role::CheckBox,
+        SemanticRole::Switch => Role::Switch,
         SemanticRole::Slider => Role::Slider,
         SemanticRole::TabList => Role::TabList,
         SemanticRole::Tab => Role::Tab,
@@ -126,7 +127,7 @@ fn convert_node(sem: &SemanticNode) -> Node {
     if let Some(ref val) = sem.value {
         node.set_value(val.clone());
     }
-    if sem.role == SemanticRole::CheckBox {
+    if matches!(sem.role, SemanticRole::CheckBox | SemanticRole::Switch) {
         node.set_toggled(if sem.value.as_deref() == Some("true") {
             Toggled::True
         } else {

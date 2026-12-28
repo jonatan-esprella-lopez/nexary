@@ -356,6 +356,40 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds a compact KPI metric card (`label`, `value`, `delta`).
+    pub fn stat(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        delta: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Stat {
+                label: label.into(),
+                value: value.into(),
+                delta: delta.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible boolean switch (`Role::Switch`) toggled via click, Space, or Enter.
+    pub fn toggle(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        on: bool,
+        action_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Toggle {
+                label: label.into(),
+                on,
+                action_id: action_id.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -438,6 +472,18 @@ pub enum UiNodeKind {
         kind: String,
         text: String,
     },
+    /// Compact KPI stat metric tile (`label`, `value`, `delta`).
+    Stat {
+        label: String,
+        value: String,
+        delta: String,
+    },
+    /// Accessible switch toggle (`Role::Switch`).
+    Toggle {
+        label: String,
+        on: bool,
+        action_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -481,6 +527,7 @@ pub enum SemanticRole {
     Button,
     TextInput,
     CheckBox,
+    Switch,
     Slider,
     TabList,
     Tab,
@@ -1712,6 +1759,181 @@ fn layout_node(
                 enabled: true,
                 bounds: rect,
                 action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Stat {
+            label,
+            value,
+            delta,
+        } => {
+            let h = (64.0 * scale).max(58.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: if theme.high_contrast { 2.0 } else { 1.0 },
+            });
+            let delta_color = if delta.starts_with('+') {
+                if theme.high_contrast {
+                    Color::rgb(0, 255, 128)
+                } else {
+                    Color::rgb(65, 210, 130)
+                }
+            } else if delta.starts_with('-') {
+                if theme.high_contrast {
+                    Color::rgb(255, 90, 90)
+                } else {
+                    Color::rgb(235, 95, 95)
+                }
+            } else {
+                theme.muted_text
+            };
+            let pad_x = rect.x + 12.0;
+            dl.commands.push(DrawCmd::DrawText {
+                x: pad_x,
+                y: rect.y + 8.0,
+                text: label.clone(),
+                color: theme.muted_text,
+                scale: 0.85 * scale,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: pad_x,
+                y: rect.y + 28.0 * scale,
+                text: value.clone(),
+                color: theme.text,
+                scale: 1.3 * scale,
+            });
+            if !delta.is_empty() {
+                let delta_x = if theme.direction == TextDirection::Rtl {
+                    pad_x
+                } else {
+                    (rect.x + rect.w - 86.0 * scale).max(pad_x + 96.0)
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: delta_x,
+                    y: rect.y + 32.0 * scale,
+                    text: delta.clone(),
+                    color: delta_color,
+                    scale: 0.9 * scale,
+                });
+            }
+            let summary = if delta.is_empty() {
+                format!("{label}: {value}")
+            } else {
+                format!("{label}: {value} ({delta})")
+            };
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Group,
+                name: summary,
+                value: Some(value.clone()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Toggle {
+            label,
+            on,
+            action_id,
+        } => {
+            let h = (36.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let is_focused = focused_key == Some(node.key.as_str());
+            let track_w = 42.0 * scale;
+            let track_h = 22.0 * scale;
+            let track_x = if theme.direction == TextDirection::Rtl {
+                rect.x + rect.w - track_w - 8.0
+            } else {
+                rect.x + 8.0
+            };
+            let track_y = rect.y + (h - track_h) * 0.5;
+            let track_rect = Rect {
+                x: track_x,
+                y: track_y,
+                w: track_w,
+                h: track_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track_rect,
+                color: if *on { theme.primary } else { theme.surface },
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track_rect,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.5 } else { 1.2 },
+            });
+            let knob_sz = (track_h - 4.0).max(12.0);
+            let knob_on_right = (*on) ^ (theme.direction == TextDirection::Rtl);
+            let knob_x = if knob_on_right {
+                track_x + track_w - knob_sz - 2.0
+            } else {
+                track_x + 2.0
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: Rect {
+                    x: knob_x,
+                    y: track_y + 2.0,
+                    w: knob_sz,
+                    h: knob_sz,
+                },
+                color: if *on && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                },
+            });
+            let text_x = if theme.direction == TextDirection::Rtl {
+                rect.x + 12.0
+            } else {
+                track_x + track_w + 12.0
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: text_x,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: format!("{label}: {}", if *on { "ON" } else { "OFF" }),
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: Some(action_id.clone()),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Switch,
+                name: label.clone(),
+                value: Some(if *on { "true" } else { "false" }.to_string()),
+                focusable: true,
+                focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: Some(action_id.clone()),
             });
             h
         }

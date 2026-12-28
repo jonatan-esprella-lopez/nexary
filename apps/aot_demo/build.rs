@@ -123,5 +123,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "incident_console.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../telemetry_studio.nex",
+        None,
+        "telemetry_studio.rs",
+    )?;
     Ok(())
 }

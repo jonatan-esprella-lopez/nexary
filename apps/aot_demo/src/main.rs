@@ -171,6 +171,21 @@ pub mod incident_console {
     include!(concat!(env!("OUT_DIR"), "/incident_console.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod telemetry_studio {
+    include!(concat!(env!("OUT_DIR"), "/telemetry_studio.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -884,6 +899,70 @@ mod tests {
             n.role == nex_ui_ir::SemanticRole::Status
                 && n.name.contains("[OK]")
                 && n.value.as_deref() == Some("success")
+        }));
+    }
+
+    #[test]
+    fn aot_telemetry_studio_stat_toggle_switch_and_list_bool() {
+        let mut session =
+            HeadlessSession::new(telemetry_studio::TelemetryStudioApp::default(), 740, 620);
+
+        // Initial healthy state: Hyperion ON (42 - 12 = 30 ms), 4/4 probes healthy, Role::Switch Toggled::True
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Telemetry Studio"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Latencia P95: 30 ms (-12ms codec)"));
+        assert!(labels.iter().any(|l| l == "Probes Sanos: 4/4 (+100%)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Switch
+                && n.name == "Compresion Hyperion"
+                && n.value.as_deref() == Some("true")
+        }));
+
+        // Verify AccessKit Role::Switch with Toggled::True
+        let a11y = session.accesskit_tree();
+        assert!(a11y.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Switch)
+                && nex_ui::a11y::is_toggled_true(n)
+        }));
+
+        // Tab to first Switch (`tog_...`) and press Space -> toggles Hyperion OFF -> latency rises to 42 ms!
+        let mut on_tog = false;
+        for _ in 0..8 {
+            if let Some(k) = session.focus_next() {
+                if k.starts_with("tog_") {
+                    on_tog = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_tog, "expected Tab focus to reach Switch toggle");
+        assert!(session.press_space());
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Latencia P95: 42 ms (+0ms raw)"));
+        let a11y_off = session.accesskit_tree();
+        assert!(a11y_off.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Switch)
+                && nex_ui::a11y::is_toggled_false(n)
+        }));
+
+        // Trigger spike -> List<bool> probe[2] flips false -> 3/4 (-25%) + Role::Alert warning banner!
+        session.app.on_action("spike");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Probes Sanos: 3/4 (-25%)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert && n.value.as_deref() == Some("warning")
+        }));
+
+        // Recover -> returns to 4/4 healthy & success status banner!
+        session.app.on_action("recover");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status && n.value.as_deref() == Some("success")
         }));
     }
 }

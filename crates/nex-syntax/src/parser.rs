@@ -719,6 +719,30 @@ impl Parser {
                 let text = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::Banner { kind, text }
             }
+            "stat" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let value = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let delta = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Stat {
+                    label,
+                    value,
+                    delta,
+                }
+            }
+            "toggle" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let on = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Toggle {
+                    label,
+                    on,
+                    action_id,
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

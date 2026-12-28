@@ -418,6 +418,34 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(text, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Stat {
+            label,
+            value,
+            delta,
+        } => {
+            out.push_str(&pad);
+            out.push_str("stat(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(value, out);
+            out.push_str(", ");
+            format_expr(delta, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Toggle {
+            label,
+            on,
+            action_id,
+        } => {
+            out.push_str(&pad);
+            out.push_str("toggle(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(on, out);
+            out.push_str(", ");
+            format_expr(action_id, out);
+            out.push_str(");\n");
+        }
     }
 }
 

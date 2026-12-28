@@ -1501,6 +1501,32 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::banner(format!(\"ban_{idx}_{{__nex_key_seq}}\"), {k}, {t}));\n"
                 ));
             }
+            HirViewItem::Stat {
+                label,
+                value,
+                delta,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let val = emit_display_string(value, ctx);
+                let dlt = emit_display_string(delta, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::stat(format!(\"stat_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {dlt}));\n"
+                ));
+            }
+            HirViewItem::Toggle {
+                label,
+                on,
+                action_id,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let is_on = emit_expr(on, false, ctx);
+                let act = emit_display_string(action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::toggle(format!(\"tog_{idx}_{{__nex_key_seq}}\"), {lbl}, {is_on}, {act}));\n"
+                ));
+            }
         }
     }
 }

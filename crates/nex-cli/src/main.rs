@@ -2546,6 +2546,16 @@ fn rendered_to_ui_node(
             action_prefix,
         } => UiNode::select(key, label, options, selected, action_prefix),
         RenderedViewItem::Banner { kind, text } => UiNode::banner(key, kind, text),
+        RenderedViewItem::Stat {
+            label,
+            value,
+            delta,
+        } => UiNode::stat(key, label, value, delta),
+        RenderedViewItem::Toggle {
+            label,
+            on,
+            action_id,
+        } => UiNode::toggle(key, label, on, action_id),
     }
 }
 

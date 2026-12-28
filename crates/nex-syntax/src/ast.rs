@@ -199,6 +199,16 @@ pub enum ViewItemKind {
         kind: Expr,
         text: Expr,
     },
+    Stat {
+        label: Expr,
+        value: Expr,
+        delta: Expr,
+    },
+    Toggle {
+        label: Expr,
+        on: Expr,
+        action_id: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
