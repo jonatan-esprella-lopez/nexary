@@ -8,7 +8,9 @@ use crate::{raster, CanvasApp};
 use accesskit_winit::{
     Adapter as AccessKitAdapter, Event as AccessKitEvent, WindowEvent as AccessKitWindowEvent,
 };
-use nex_ui_ir::{build_scene, resolve_arrow_key, DisplayList, KeyNavOutcome};
+use nex_ui_ir::{
+    build_scene, resolve_arrow_key, resolve_vertical_arrow_key, DisplayList, KeyNavOutcome,
+};
 use softbuffer::{Context, Surface};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -277,8 +279,40 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for DesktopRunner<A> {
                             KeyNavOutcome::None => {}
                         }
                     }
-                    Key::Named(NamedKey::ArrowDown) => self.app.on_scroll(28.0),
-                    Key::Named(NamedKey::ArrowUp) => self.app.on_scroll(-28.0),
+                    Key::Named(NamedKey::ArrowDown) => {
+                        match resolve_vertical_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            true,
+                        ) {
+                            KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            KeyNavOutcome::None => self.app.on_scroll(28.0),
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        match resolve_vertical_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            false,
+                        ) {
+                            KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            KeyNavOutcome::None => self.app.on_scroll(-28.0),
+                        }
+                    }
                     Key::Named(NamedKey::Backspace) => {
                         if let Some(key) = self.focused_key.clone() {
                             if let Some(id) = self

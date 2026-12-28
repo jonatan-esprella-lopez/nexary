@@ -11,7 +11,8 @@ pub mod font;
 pub mod raster;
 
 use nex_ui_ir::{
-    build_scene, resolve_arrow_key, DisplayList, KeyNavOutcome, SemanticsTree, Theme, UiNode,
+    build_scene, resolve_arrow_key, resolve_vertical_arrow_key, DisplayList, KeyNavOutcome,
+    SemanticsTree, Theme, UiNode,
 };
 
 /// Application contract rendered by any NEXARY Canvas backend (headless or native desktop).
@@ -161,9 +162,46 @@ impl<A: CanvasApp> HeadlessSession<A> {
         self.handle_horizontal_arrow(true)
     }
 
-    /// Keyboard `ArrowLeft` navigation (moves focused `Tab` backward or decrements focused `Slider`).
+    /// Keyboard `ArrowLeft` navigation (moves focused `Tab` backward, decrements `Slider`, or selects previous `ComboBox` option).
     pub fn press_arrow_left(&mut self) -> bool {
         self.handle_horizontal_arrow(false)
+    }
+
+    /// Keyboard `ArrowDown` navigation (advances focused `ComboBox` option, or scrolls down if not on a `ComboBox`).
+    pub fn press_arrow_down(&mut self) -> bool {
+        self.handle_vertical_arrow(true)
+    }
+
+    /// Keyboard `ArrowUp` navigation (selects previous `ComboBox` option, or scrolls up if not on a `ComboBox`).
+    pub fn press_arrow_up(&mut self) -> bool {
+        self.handle_vertical_arrow(false)
+    }
+
+    fn handle_vertical_arrow(&mut self, is_down: bool) -> bool {
+        match resolve_vertical_arrow_key(
+            &self.last_scene.semantics,
+            self.focused_key.as_deref(),
+            is_down,
+        ) {
+            KeyNavOutcome::Action(act) => {
+                self.app.on_action(&act);
+                self.render_frame();
+                true
+            }
+            KeyNavOutcome::FocusAndAction {
+                focus_key,
+                action_id,
+            } => {
+                self.focused_key = Some(focus_key);
+                self.app.on_action(&action_id);
+                self.render_frame();
+                true
+            }
+            KeyNavOutcome::None => {
+                self.scroll(if is_down { 28.0 } else { -28.0 });
+                true
+            }
+        }
     }
 
     fn handle_horizontal_arrow(&mut self, is_right: bool) -> bool {

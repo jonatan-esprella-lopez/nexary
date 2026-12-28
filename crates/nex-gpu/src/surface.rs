@@ -437,8 +437,40 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for GpuWindowRunner<A> {
                             nex_ui_ir::KeyNavOutcome::None => {}
                         }
                     }
-                    Key::Named(NamedKey::ArrowDown) => self.app.on_scroll(28.0),
-                    Key::Named(NamedKey::ArrowUp) => self.app.on_scroll(-28.0),
+                    Key::Named(NamedKey::ArrowDown) => {
+                        match nex_ui_ir::resolve_vertical_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            true,
+                        ) {
+                            nex_ui_ir::KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            nex_ui_ir::KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            nex_ui_ir::KeyNavOutcome::None => self.app.on_scroll(28.0),
+                        }
+                    }
+                    Key::Named(NamedKey::ArrowUp) => {
+                        match nex_ui_ir::resolve_vertical_arrow_key(
+                            &self.last_scene.semantics,
+                            self.focused_key.as_deref(),
+                            false,
+                        ) {
+                            nex_ui_ir::KeyNavOutcome::Action(act) => self.app.on_action(&act),
+                            nex_ui_ir::KeyNavOutcome::FocusAndAction {
+                                focus_key,
+                                action_id,
+                            } => {
+                                self.focused_key = Some(focus_key);
+                                self.app.on_action(&action_id);
+                            }
+                            nex_ui_ir::KeyNavOutcome::None => self.app.on_scroll(-28.0),
+                        }
+                    }
                     Key::Named(NamedKey::Backspace) => {
                         if let Some(key) = self.focused_key.clone() {
                             if let Some(id) = self

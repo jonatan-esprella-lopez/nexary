@@ -2381,6 +2381,13 @@ fn rendered_to_ui_node(
             items,
             viewport_height,
         } => UiNode::virtual_list(key, label, &items, scroll_offset, viewport_height as f32),
+        RenderedViewItem::Select {
+            label,
+            options,
+            selected,
+            action_prefix,
+        } => UiNode::select(key, label, options, selected, action_prefix),
+        RenderedViewItem::Banner { kind, text } => UiNode::banner(key, kind, text),
     }
 }
 

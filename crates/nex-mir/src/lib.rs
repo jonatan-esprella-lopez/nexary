@@ -1348,6 +1348,40 @@ fn eval_view_items_into(
                     viewport_height: vh.clamp(64, 2000),
                 });
             }
+            HirViewItem::Select {
+                label,
+                options,
+                selected,
+                action_prefix,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::ListString(opts) = rt.eval_expr(options, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        options.span,
+                        "select(...) requiere opciones List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "select(...) requiere índice seleccionado i64",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Select {
+                    label: lbl,
+                    options: opts,
+                    selected: sel.max(0) as usize,
+                    action_prefix: prefix,
+                });
+            }
+            HirViewItem::Banner { kind, text } => {
+                let k = rt.eval_expr(kind, env)?.format_output();
+                let t = rt.eval_expr(text, env)?.format_output();
+                out.push(RenderedViewItem::Banner { kind: k, text: t });
+            }
         }
     }
     Ok(())
@@ -1419,6 +1453,16 @@ pub enum RenderedViewItem {
         label: String,
         items: Vec<String>,
         viewport_height: i64,
+    },
+    Select {
+        label: String,
+        options: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    Banner {
+        kind: String,
+        text: String,
     },
 }
 

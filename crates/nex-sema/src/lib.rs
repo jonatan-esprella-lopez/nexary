@@ -303,6 +303,16 @@ pub enum HirViewItem {
         items: HirExpr,
         viewport_height: HirExpr,
     },
+    Select {
+        label: HirExpr,
+        options: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
+    Banner {
+        kind: HirExpr,
+        text: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2834,6 +2844,92 @@ impl<'a> SemaCtx<'a> {
                         label: hlabel,
                         items: hitems,
                         viewport_height: hvh,
+                    }
+                }
+                ViewItemKind::Select {
+                    label,
+                    options,
+                    selected,
+                    action_prefix,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hoptions =
+                        self.analyze_expr_with_hint(options, Some(TypeId::ListString))?;
+                    if let Some(impure) = self.find_impure_effect(&hoptions) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            options.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hoptions.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            options.span,
+                            format!(
+                                "select(...) requiere opciones List<String> (recibido '{}')",
+                                hoptions.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hsel = self.analyze_expr(selected)?;
+                    if let Some(impure) = self.find_impure_effect(&hsel) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            selected.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "el índice seleccionado de select(...) requiere i64 (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::Select {
+                        label: hlabel,
+                        options: hoptions,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hprefix),
+                    }
+                }
+                ViewItemKind::Banner { kind, text } => {
+                    let hkind = self.analyze_expr(kind)?;
+                    if let Some(impure) = self.find_impure_effect(&hkind) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            kind.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hkind.ty != TypeId::String {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            kind.span,
+                            format!(
+                                "el tipo de banner(...) requiere String (recibido '{}')",
+                                hkind.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let htext = self.analyze_pure_view_printable(text)?;
+                    HirViewItem::Banner {
+                        kind: hkind,
+                        text: htext,
                     }
                 }
             };

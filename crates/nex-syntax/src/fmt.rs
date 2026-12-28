@@ -393,6 +393,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(viewport_height, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Select {
+            label,
+            options,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("select(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(options, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Banner { kind, text } => {
+            out.push_str(&pad);
+            out.push_str("banner(");
+            format_expr(kind, out);
+            out.push_str(", ");
+            format_expr(text, out);
+            out.push_str(");\n");
+        }
     }
 }
 

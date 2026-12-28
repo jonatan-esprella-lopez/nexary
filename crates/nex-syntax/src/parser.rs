@@ -698,6 +698,27 @@ impl Parser {
                     viewport_height,
                 }
             }
+            "select" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let options = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Select {
+                    label,
+                    options,
+                    selected: Box::new(selected),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
+            "banner" => {
+                let kind = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let text = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Banner { kind, text }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

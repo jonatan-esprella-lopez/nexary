@@ -156,6 +156,21 @@ pub mod log_explorer {
     include!(concat!(env!("OUT_DIR"), "/log_explorer.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod incident_console {
+    include!(concat!(env!("OUT_DIR"), "/incident_console.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -784,5 +799,91 @@ mod tests {
         assert!(semantic_labels(&session)
             .iter()
             .any(|l| l == "TEMA: ALTO CONTRASTE"));
+    }
+
+    #[test]
+    fn aot_incident_console_select_banner_arrow_keys_and_accesskit() {
+        let mut session =
+            HeadlessSession::new(incident_console::IncidentConsoleApp::default(), 720, 620);
+
+        // Initial state: P1 Critico -> Role::Alert error banner + ComboBox controls + filtered virtual_list
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "NEXARY Incident Console (120)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert
+                && n.name.contains("[ERROR]")
+                && n.value.as_deref() == Some("error")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ComboBox
+                && n.name == "Severidad"
+                && n.value.as_deref() == Some("P1 Critico")
+        }));
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l.contains("[P1][us-east] INC-001")));
+
+        // Verify AccessKit Role::ComboBox and Role::Alert (Live::Assertive)
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ComboBox)));
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Alert)));
+
+        // Focus first ComboBox (`Severidad`) via Tab and advance via ArrowDown -> P2 Alto -> warning banner!
+        let mut on_sel = false;
+        for _ in 0..8 {
+            if let Some(k) = session.focus_next() {
+                if k.starts_with("sel_") {
+                    on_sel = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_sel, "expected Tab focus to reach Severidad ComboBox");
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ComboBox
+                && n.name == "Severidad"
+                && n.value.as_deref() == Some("P2 Alto")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert && n.value.as_deref() == Some("warning")
+        }));
+
+        // ArrowDown again -> P3 Medio -> Role::Status info banner!
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name.contains("[INFO]")
+                && n.value.as_deref() == Some("info")
+        }));
+        let a11y_status = session.accesskit_tree();
+        assert!(a11y_status
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Status)));
+
+        // ArrowUp goes backward -> back to P2 Alto!
+        assert!(session.press_arrow_up());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ComboBox
+                && n.name == "Severidad"
+                && n.value.as_deref() == Some("P2 Alto")
+        }));
+
+        // Trigger mitigation -> Role::Status success banner!
+        session.app.on_action("mitigate");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name.contains("[OK]")
+                && n.value.as_deref() == Some("success")
+        }));
     }
 }

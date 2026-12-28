@@ -1,0 +1,145 @@
+// NEXARY Incident Console — 11th Real AOT CanvasApp
+// Showcases declarative accessible `select(...)` (`Role::ComboBox`, ArrowDown/ArrowUp/Enter),
+// live-region `banner(...)` (`Role::Alert` / `Role::Status`), inclusive `for i in 1..=count`,
+// `str_pad_left`, `virtual_list`, and reactive `theme high_contrast(...)`.
+
+fn build_incidents(count: i64) -> List<String> {
+    let mut out: List<String> = [];
+    for i in 1..=count {
+        let code = "INC-" + str_pad_left(to_string(i), 3, "0");
+        let mut sev = "P3";
+        let mut reg = "ap-south";
+        if i % 3 == 1 {
+            sev = "P1";
+            reg = "us-east";
+        } else {
+            if i % 3 == 2 {
+                sev = "P2";
+                reg = "eu-west";
+            }
+        }
+        out = append(out, "[" + sev + "][" + reg + "] " + code + " Latencia elevada");
+    }
+    return out;
+}
+
+fn severity_tag(idx: i64) -> String {
+    if idx == 0 {
+        return "[P1]";
+    }
+    if idx == 1 {
+        return "[P2]";
+    }
+    return "[P3]";
+}
+
+fn region_tag(idx: i64) -> String {
+    if idx == 0 {
+        return "[us-east]";
+    }
+    if idx == 1 {
+        return "[eu-west]";
+    }
+    return "[ap-south]";
+}
+
+fn filter_incidents(entries: List<String>, sev_idx: i64, reg_idx: i64) -> List<String> {
+    let prefix = severity_tag(sev_idx) + region_tag(reg_idx);
+    return list_filter(entries, |line| starts_with(line, prefix));
+}
+
+fn active_banner_kind(sev_idx: i64, mitigated: bool) -> String {
+    if mitigated {
+        return "success";
+    }
+    if sev_idx == 0 {
+        return "error";
+    }
+    if sev_idx == 1 {
+        return "warning";
+    }
+    return "info";
+}
+
+fn active_banner_text(sev_idx: i64, mitigated: bool) -> String {
+    if mitigated {
+        return "Incidente mitigado: trafico estabilizado";
+    }
+    if sev_idx == 0 {
+        return "Alerta P1 activa: escalamiento inmediato requerido";
+    }
+    if sev_idx == 1 {
+        return "Degradacion P2 monitorizada en cola SRE";
+    }
+    return "Operacion nominal P3 en seguimiento";
+}
+
+app IncidentConsole {
+    theme high_contrast(hc_mode);
+
+    state severity_idx: i64 = 0;
+    state region_idx: i64 = 0;
+    state mitigated: bool = false;
+    state hc_mode: bool = false;
+    state incidents: List<String> = build_incidents(120);
+
+    on "sev_0" {
+        severity_idx = 0;
+        mitigated = false;
+    }
+
+    on "sev_1" {
+        severity_idx = 1;
+        mitigated = false;
+    }
+
+    on "sev_2" {
+        severity_idx = 2;
+        mitigated = false;
+    }
+
+    on "reg_0" {
+        region_idx = 0;
+    }
+
+    on "reg_1" {
+        region_idx = 1;
+    }
+
+    on "reg_2" {
+        region_idx = 2;
+    }
+
+    on "mitigate" {
+        mitigated = !mitigated;
+    }
+
+    on "toggle_hc" {
+        hc_mode = !hc_mode;
+    }
+
+    view {
+        heading("NEXARY Incident Console (" + to_string(len(incidents)) + ")");
+        banner(active_banner_kind(severity_idx, mitigated), active_banner_text(severity_idx, mitigated));
+        select("Severidad", ["P1 Critico", "P2 Alto", "P3 Medio"], severity_idx, "sev_");
+        select("Region", ["us-east", "eu-west", "ap-south"], region_idx, "reg_");
+        row {
+            button("Alternar Mitigacion", "mitigate");
+            checkbox("Alto Contraste", hc_mode, "toggle_hc");
+        }
+        divider();
+        virtual_list("Incidentes Filtrados", filter_incidents(incidents, severity_idx, region_idx), 192);
+    }
+}
+
+test "incident_console_filters_and_banner_states" {
+    let all = build_incidents(120);
+    assert_eq(len(all), 120);
+    let p1_east = filter_incidents(all, 0, 0);
+    assert_eq(len(p1_east), 40);
+    assert(starts_with(p1_east[0], "[P1][us-east] INC-001"));
+    assert_eq(active_banner_kind(0, false), "error");
+    assert_eq(active_banner_kind(1, false), "warning");
+    assert_eq(active_banner_kind(2, false), "info");
+    assert_eq(active_banner_kind(0, true), "success");
+}

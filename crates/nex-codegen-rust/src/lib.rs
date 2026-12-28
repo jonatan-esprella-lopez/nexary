@@ -1443,6 +1443,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::virtual_list(format!(\"vlist_{idx}_{{__nex_key_seq}}\"), {lbl}, &({xs}), self.scroll_offset, ({vh}).clamp(64, 2000) as f32));\n"
                 ));
             }
+            HirViewItem::Select {
+                label,
+                options,
+                selected,
+                action_prefix,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let opts = emit_expr(options, false, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::select(format!(\"sel_{idx}_{{__nex_key_seq}}\"), {lbl}, {opts}, ({sel}).max(0) as usize, {prefix}));\n"
+                ));
+            }
+            HirViewItem::Banner { kind, text } => {
+                let k = emit_display_string(kind, ctx);
+                let t = emit_display_string(text, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::banner(format!(\"ban_{idx}_{{__nex_key_seq}}\"), {k}, {t}));\n"
+                ));
+            }
         }
     }
 }

@@ -11,7 +11,7 @@ pub mod layout;
 pub mod text;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextDirection {
@@ -317,6 +317,45 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible dropdown selector (`Role::ComboBox`) cycling through `options`.
+    pub fn select(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        options: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        let clamped = if options.is_empty() {
+            0
+        } else {
+            selected.min(options.len() - 1)
+        };
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Select {
+                label: label.into(),
+                options,
+                selected: clamped,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible status/alert banner (`Role::Alert` for error/warning, `Role::Status` for info/success).
+    pub fn banner(
+        key: impl Into<String>,
+        kind: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Banner {
+                kind: kind.into(),
+                text: text.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,6 +426,18 @@ pub enum UiNodeKind {
         visible_start: usize,
         visible_rows: Vec<VirtualRow>,
     },
+    /// Accessible selector cycling through `options` via click, Enter/Space, or Arrow keys.
+    Select {
+        label: String,
+        options: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    /// Accessible status/alert banner (`info`, `success`, `warning`, `error`).
+    Banner {
+        kind: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -433,6 +484,9 @@ pub enum SemanticRole {
     Slider,
     TabList,
     Tab,
+    ComboBox,
+    Alert,
+    Status,
     ProgressBar,
     Group,
     List,
@@ -455,6 +509,9 @@ pub struct SemanticNode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SemanticsTree {
     pub nodes: Vec<SemanticNode>,
+    /// Optional backward/previous action mapped by widget key (used by `ComboBox` for `ArrowUp`/`ArrowLeft`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reverse_actions: BTreeMap<String, String>,
 }
 
 /// Result of resolving a horizontal arrow key (`ArrowLeft` / `ArrowRight`) against the focused widget.
@@ -533,7 +590,45 @@ pub fn resolve_arrow_key(
                 KeyNavOutcome::None
             }
         }
+        SemanticRole::ComboBox => {
+            if is_right {
+                cur_node
+                    .action_id
+                    .as_ref()
+                    .map(|aid| KeyNavOutcome::Action(aid.clone()))
+                    .unwrap_or(KeyNavOutcome::None)
+            } else {
+                semantics
+                    .reverse_actions
+                    .get(cur_key)
+                    .map(|aid| KeyNavOutcome::Action(aid.clone()))
+                    .unwrap_or(KeyNavOutcome::None)
+            }
+        }
         _ => KeyNavOutcome::None,
+    }
+}
+
+/// Resolves vertical arrow key navigation (`ArrowDown` / `ArrowUp`) against focused `ComboBox` controls.
+pub fn resolve_vertical_arrow_key(
+    semantics: &SemanticsTree,
+    focused_key: Option<&str>,
+    is_down: bool,
+) -> KeyNavOutcome {
+    let Some(cur_key) = focused_key else {
+        return KeyNavOutcome::None;
+    };
+    let Some(cur_node) = semantics
+        .nodes
+        .iter()
+        .find(|n| n.key == cur_key && n.enabled)
+    else {
+        return KeyNavOutcome::None;
+    };
+    if cur_node.role == SemanticRole::ComboBox {
+        resolve_arrow_key(semantics, focused_key, is_down)
+    } else {
+        KeyNavOutcome::None
     }
 }
 
@@ -1443,6 +1538,182 @@ fn layout_node(
             }
             dl.commands.push(DrawCmd::PopClip);
             vp_h
+        }
+        UiNodeKind::Select {
+            label,
+            options,
+            selected,
+            action_prefix,
+        } => {
+            let h = (40.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let is_focused = focused_key == Some(node.key.as_str());
+            let current_text = options
+                .get(*selected)
+                .map(String::as_str)
+                .unwrap_or("(vacio)");
+            let (next_action, prev_action) = if options.is_empty() {
+                (None, None)
+            } else {
+                let next_idx = (*selected + 1) % options.len();
+                let prev_idx = if *selected == 0 {
+                    options.len() - 1
+                } else {
+                    *selected - 1
+                };
+                (
+                    Some(format!("{action_prefix}{next_idx}")),
+                    Some(format!("{action_prefix}{prev_idx}")),
+                )
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.5 } else { 1.2 },
+            });
+            let display_text = if theme.direction == TextDirection::Rtl {
+                format!("v {current_text} :{label}")
+            } else {
+                format!("{label}: {current_text} [v]")
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 12.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: display_text,
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            if let Some(prev) = prev_action {
+                dl.semantics.reverse_actions.insert(node.key.clone(), prev);
+            }
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: next_action.clone(),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::ComboBox,
+                name: label.clone(),
+                value: Some(current_text.to_string()),
+                focusable: true,
+                focused: is_focused,
+                enabled: !options.is_empty(),
+                bounds: rect,
+                action_id: next_action,
+            });
+            h
+        }
+        UiNodeKind::Banner { kind, text } => {
+            let h = (42.0 * scale).max(38.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let normalized = kind.to_ascii_lowercase();
+            let (tag, accent, bg, role) = match normalized.as_str() {
+                "error" => (
+                    "[ERROR]",
+                    if theme.high_contrast {
+                        Color::rgb(255, 80, 80)
+                    } else {
+                        Color::rgb(220, 60, 60)
+                    },
+                    if theme.high_contrast {
+                        Color::rgb(40, 0, 0)
+                    } else {
+                        Color::rgb(52, 22, 26)
+                    },
+                    SemanticRole::Alert,
+                ),
+                "warning" => (
+                    "[WARN]",
+                    if theme.high_contrast {
+                        Color::rgb(255, 220, 0)
+                    } else {
+                        Color::rgb(230, 165, 30)
+                    },
+                    if theme.high_contrast {
+                        Color::rgb(40, 32, 0)
+                    } else {
+                        Color::rgb(54, 42, 18)
+                    },
+                    SemanticRole::Alert,
+                ),
+                "success" => (
+                    "[OK]",
+                    if theme.high_contrast {
+                        Color::rgb(0, 255, 128)
+                    } else {
+                        Color::rgb(45, 190, 110)
+                    },
+                    if theme.high_contrast {
+                        Color::rgb(0, 38, 18)
+                    } else {
+                        Color::rgb(20, 48, 34)
+                    },
+                    SemanticRole::Status,
+                ),
+                _ => ("[INFO]", theme.primary, theme.surface, SemanticRole::Status),
+            };
+            dl.commands.push(DrawCmd::FillRect { rect, color: bg });
+            let bar_w = 5.0;
+            let bar_x = if theme.direction == TextDirection::Rtl {
+                rect.x + rect.w - bar_w
+            } else {
+                rect.x
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: Rect {
+                    x: bar_x,
+                    y: rect.y,
+                    w: bar_w,
+                    h,
+                },
+                color: accent,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: accent,
+                thickness: if theme.high_contrast { 2.0 } else { 1.0 },
+            });
+            let full_label = format!("{tag} {text}");
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 14.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: full_label.clone(),
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role,
+                name: full_label,
+                value: Some(normalized),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
         }
     }
 }

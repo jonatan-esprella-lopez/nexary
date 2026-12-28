@@ -4,7 +4,7 @@
 //! into `accesskit::TreeUpdate` for Windows UI Automation, macOS NSAccessibility, and Linux AT-SPI.
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo,
+    Action, ActionData, ActionRequest, Live, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo,
     TreeUpdate,
 };
 use nex_ui_ir::{SemanticNode, SemanticRole, SemanticsTree};
@@ -62,6 +62,9 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Slider => Role::Slider,
         SemanticRole::TabList => Role::TabList,
         SemanticRole::Tab => Role::Tab,
+        SemanticRole::ComboBox => Role::ComboBox,
+        SemanticRole::Alert => Role::Alert,
+        SemanticRole::Status => Role::Status,
         SemanticRole::ProgressBar => Role::ProgressIndicator,
         SemanticRole::Group => Role::Group,
         SemanticRole::List => Role::List,
@@ -133,6 +136,11 @@ fn convert_node(sem: &SemanticNode) -> Node {
     if sem.role == SemanticRole::Tab {
         node.set_selected(sem.value.as_deref() == Some("selected"));
     }
+    if sem.role == SemanticRole::Alert {
+        node.set_live(Live::Assertive);
+    } else if sem.role == SemanticRole::Status {
+        node.set_live(Live::Polite);
+    }
     node.set_bounds(Rect {
         x0: sem.bounds.x as f64,
         y0: sem.bounds.y as f64,
@@ -162,6 +170,7 @@ mod tests {
     #[test]
     fn converts_semantics_tree_to_valid_accesskit_tree_update() {
         let sem = SemanticsTree {
+            reverse_actions: Default::default(),
             nodes: vec![
                 SemanticNode {
                     key: "h".to_string(),

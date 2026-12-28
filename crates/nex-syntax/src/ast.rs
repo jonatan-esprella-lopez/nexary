@@ -189,6 +189,16 @@ pub enum ViewItemKind {
         items: Expr,
         viewport_height: Expr,
     },
+    Select {
+        label: Expr,
+        options: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
+    Banner {
+        kind: Expr,
+        text: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

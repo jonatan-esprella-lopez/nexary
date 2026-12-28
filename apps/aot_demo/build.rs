@@ -116,5 +116,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "log_explorer.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../incident_console.nex",
+        None,
+        "incident_console.rs",
+    )?;
     Ok(())
 }
