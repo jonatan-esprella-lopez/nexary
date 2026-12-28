@@ -198,5 +198,21 @@
       "tabs([\"${1:Resumen}\", \"${2:Detalles}\", \"${3:Ajustes}\"], ${4:active_tab}, \"${5:tab_}\");"
     ],
     "description": "Barra de pestañas accesible (Role::TabList/Role::Tab) con navegación ArrowLeft/ArrowRight"
+  },
+  "NEXARY Counted Range Loop": {
+    "prefix": "forrange",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:n} {",
+      "    ${4:acc += i;}",
+      "}"
+    ],
+    "description": "Bucle de rango acotado for i in a..b soportado en los 4 backends y probado automáticamente por nex-verify"
+  },
+  "NEXARY Virtualized List View": {
+    "prefix": "vlist",
+    "body": [
+      "virtual_list(\"${1:Eventos}\", ${2:items}, ${3:240});"
+    ],
+    "description": "Lista virtualizada accesible con scroll nativo dentro de view"
   }
 }

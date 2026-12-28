@@ -68,6 +68,9 @@ impl LspServer {
                         "documentSymbolProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
+                        "signatureHelpProvider": {
+                            "triggerCharacters": ["(", ","]
+                        },
                         "completionProvider": {
                             "triggerCharacters": [".", ":"]
                         }
@@ -155,6 +158,10 @@ impl LspServer {
             }
             "textDocument/formatting" => {
                 let res = self.compute_formatting(&params).unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "textDocument/signatureHelp" => {
+                let res = self.compute_signature_help(&params).unwrap_or(Value::Null);
                 vec![json_response(id, res)]
             }
             _ => {
@@ -376,6 +383,52 @@ impl LspServer {
                 "tabs",
                 3,
                 "Barra de pestañas accesible tabs(etiquetas, activo, prefijo_accion) en view",
+            ),
+            (
+                "virtual_list",
+                3,
+                "Lista virtualizada virtual_list(etiqueta, items, altura_px) en view",
+            ),
+            (
+                "theme",
+                14,
+                "Configuración de tema reactivo theme high_contrast(...) / theme rtl(...) en app",
+            ),
+            ("i64_to_f64", 3, "Conversión explícita i64 -> f64 IEEE-754 (4-vías)"),
+            (
+                "f64_to_i64",
+                3,
+                "Conversión checked f64 -> i64 truncando hacia cero (4-vías)",
+            ),
+            (
+                "f64_to_i64_checked",
+                3,
+                "Conversión segura f64 -> Option<i64> sin trap",
+            ),
+            (
+                "parse_f64",
+                3,
+                "Parsea String a Result<f64, String> rechazando NaN/Inf",
+            ),
+            (
+                "list_find",
+                3,
+                "Busca el primer elemento que cumple |x| pred -> Option<T>",
+            ),
+            (
+                "map_values",
+                3,
+                "Devuelve List<V> con los valores del Map en orden determinista",
+            ),
+            (
+                "chars_len",
+                3,
+                "Longitud en escalares Unicode UTF-8 (char count) de un String",
+            ),
+            (
+                "str_slice",
+                3,
+                "Subcadena segura por índices de carácter UTF-8 [start..end)",
             ),
             ("abs_f64", 3, "Valor absoluto IEEE-754 sobre f64"),
             ("sqrt", 3, "Raíz cuadrada IEEE-754 f64 (MIR/Rust/Cranelift/Wasm)"),
@@ -1327,6 +1380,91 @@ impl LspServer {
         }]))
     }
 
+    fn compute_signature_help(&self, params: &Value) -> Option<Value> {
+        let uri = params.pointer("/textDocument/uri")?.as_str()?;
+        let line = params.pointer("/position/line")?.as_u64()? as usize;
+        let ch = params.pointer("/position/character")?.as_u64()? as usize;
+        let src = self.docs.get(uri)?;
+        let line_text = src.lines().nth(line)?;
+        let (callee, active_param) = extract_call_context(line_text, ch)?;
+
+        // 1. Search user functions across current document + imported workspace modules
+        if let Ok((entry_ast, imported)) = self.load_workspace_ast(uri, src) {
+            let mut all_fns = Vec::new();
+            for f in &entry_ast.functions {
+                all_fns.push(f);
+            }
+            for imp in &entry_ast.impls {
+                for m in &imp.methods {
+                    all_fns.push(m);
+                }
+            }
+            for (_, imp_ast) in &imported {
+                for f in &imp_ast.functions {
+                    all_fns.push(f);
+                }
+                for imp in &imp_ast.impls {
+                    for m in &imp.methods {
+                        all_fns.push(m);
+                    }
+                }
+            }
+            if let Some(f) = all_fns.into_iter().find(|f| f.name == callee) {
+                let param_labels: Vec<String> = f
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let prefix = if p.is_inout { "inout " } else { "" };
+                        format!("{prefix}{}: {}", p.name, format_type_ref_lsp(&p.ty))
+                    })
+                    .collect();
+                let ret = match &f.return_type {
+                    Some(rt) => format!(" -> {}", format_type_ref_lsp(rt)),
+                    None => String::new(),
+                };
+                let label = format!("fn {}({}){}", f.name, param_labels.join(", "), ret);
+                let params_json: Vec<Value> = param_labels
+                    .iter()
+                    .map(|pl| json!({ "label": pl }))
+                    .collect();
+                let clamped_active = if params_json.is_empty() {
+                    0
+                } else {
+                    active_param.min((params_json.len() - 1) as u32)
+                };
+                return Some(json!({
+                    "signatures": [{
+                        "label": label,
+                        "parameters": params_json
+                    }],
+                    "activeSignature": 0,
+                    "activeParameter": clamped_active
+                }));
+            }
+        }
+
+        // 2. Fallback to builtin & declarative UI signatures
+        let (label, doc, param_labels) = builtin_signature_info(&callee)?;
+        let params_json: Vec<Value> = param_labels
+            .iter()
+            .map(|pl| json!({ "label": pl }))
+            .collect();
+        let clamped_active = if params_json.is_empty() {
+            0
+        } else {
+            active_param.min((params_json.len() - 1) as u32)
+        };
+        Some(json!({
+            "signatures": [{
+                "label": label,
+                "documentation": doc,
+                "parameters": params_json
+            }],
+            "activeSignature": 0,
+            "activeParameter": clamped_active
+        }))
+    }
+
     fn load_workspace_ast(
         &self,
         uri: &str,
@@ -1477,6 +1615,16 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "checkbox" => Some("```nex\ncheckbox(etiqueta, marcado_bool, accion_id);\n```\nCasilla interactiva accesible (`Role::CheckBox`, `Toggled::True/False`) que dispara `on \"<accion_id>\"` con clic, `Space` o `Enter`."),
         "slider" => Some("```nex\nslider(etiqueta, valor, min, max, accion_id);\n```\nControl deslizable accesible (`Role::Slider`); soporta `ArrowRight` (`accion_id`) y `ArrowLeft` (`<accion_id>_dec`)."),
         "tabs" => Some("```nex\ntabs(etiquetas: List<String>, activo: i64, prefijo_accion: String);\n```\nBarra de pestañas accesible (`Role::TabList` / `Role::Tab`, `is_selected`) con navegación `ArrowRight`/`ArrowLeft` que dispara `on \"<prefijo><idx>\"`."),
+        "virtual_list" => Some("```nex\nvirtual_list(etiqueta: String, items: List<String>, altura_px: i64);\n```\nLista virtualizada accesible (`Role::List`/`Role::ListItem`) que materializa únicamente las filas visibles en el viewport con scroll nativo."),
+        "theme" => Some("```nex\ntheme high_contrast(bool_expr);\ntheme rtl(bool_expr);\n```\nConfiguración declarativa y reactiva de alto contraste WCAG 2.2 y dirección BiDi/RTL dentro de bloques `app`."),
+        "i64_to_f64" => Some("```nex\nfn i64_to_f64(x: i64) -> f64 [pure]\n```\nConversión explícita `i64 -> f64` IEEE-754 con paridad 4-vías (MIR/Rust/Cranelift/Wasm)."),
+        "f64_to_i64" => Some("```nex\nfn f64_to_i64(x: f64) -> i64 [pure]\n```\nTruncado checked `f64 -> i64` con trap en `NaN`/`Inf` o fuera de `[-2^63, 2^63)` en los 4 backends."),
+        "f64_to_i64_checked" => Some("```nex\nfn f64_to_i64_checked(x: f64) -> Option<i64> [pure]\n```\nConversión total `f64 -> Option<i64>` devolviendo `None` ante `NaN`/`Inf` o desbordamiento."),
+        "parse_f64" => Some("```nex\nfn parse_f64(s: String) -> Result<f64, String> [pure]\n```\nParsea un flotante IEEE-754 finito (rechazando `NaN`/`Inf`), compatible con el operador `?`."),
+        "list_find" => Some("```nex\nfn list_find(xs: List<T>, |x| pred) -> Option<T> [pure]\n```\nDevuelve `Some(elem)` para el primer elemento que cumple el predicado, o `None`."),
+        "map_values" => Some("```nex\nfn map_values(m: Map<String, V>) -> List<V> [pure]\n```\nDevuelve los valores del mapa en orden determinista de clave."),
+        "chars_len" => Some("```nex\nfn chars_len(s: String) -> i64 [pure]\n```\nCuenta los escalares Unicode UTF-8 de `s` (a diferencia de `len(s)` en bytes)."),
+        "str_slice" => Some("```nex\nfn str_slice(s: String, start: i64, end: i64) -> String [pure]\n```\nExtrae la subcadena UTF-8 segura por índices de carácter `[start, end)` sin panic en límites multibyte."),
         "abs_f64" => Some("```nex\nfn abs_f64(x: f64) -> f64 [pure]\n```\nValor absoluto IEEE-754 binary64 (paridad 4-vías MIR/Rust/Cranelift/Wasm)."),
         "sqrt" => Some("```nex\nfn sqrt(x: f64) -> f64 [pure]\n```\nRaíz cuadrada IEEE-754 binary64 nativa (`sqrtsd` / `f64.sqrt`, paridad 4-vías)."),
         "floor" => Some("```nex\nfn floor(x: f64) -> f64 [pure]\n```\nPiso IEEE-754 binary64 hacia -∞ (`f64.floor`, paridad 4-vías)."),
@@ -1725,6 +1873,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             }
             StmtKind::While { body, .. }
             | StmtKind::For { body, .. }
+            | StmtKind::ForRange { body, .. }
             | StmtKind::Scope(body)
             | StmtKind::Spawn(body) => {
                 collect_unannotated_lets_block(body, out);
@@ -1812,6 +1961,167 @@ fn canonical_uri_key(uri: &str) -> String {
 
 fn uris_refer_same_file(a: &str, b: &str) -> bool {
     canonical_uri_key(a) == canonical_uri_key(b)
+}
+
+fn format_type_ref_lsp(tr: &nex_syntax::TypeRef) -> String {
+    if tr.args.is_empty() {
+        tr.name.clone()
+    } else {
+        let args: Vec<String> = tr.args.iter().map(format_type_ref_lsp).collect();
+        format!("{}<{}>", tr.name, args.join(", "))
+    }
+}
+
+/// Walks backward from `col` on a source line to find the innermost enclosing call `callee(...`
+/// and counts top-level commas separating arguments so far (ignoring string literals and nested calls).
+fn extract_call_context(line: &str, col: usize) -> Option<(String, u32)> {
+    let bytes = line.as_bytes();
+    let limit = col.min(bytes.len());
+    let mut stack: Vec<(usize, u32)> = Vec::new();
+    let mut i = 0usize;
+    while i < limit {
+        if bytes[i] == b'/' && i + 1 < limit && bytes[i + 1] == b'/' {
+            break;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < limit {
+                if bytes[i] == b'\\' && i + 1 < limit {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        match bytes[i] {
+            b'(' => stack.push((i, 0)),
+            b')' => {
+                let _ = stack.pop();
+            }
+            b',' => {
+                if let Some(top) = stack.last_mut() {
+                    top.1 += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (open_paren, active_param) = stack.pop()?;
+    let mut end = open_paren;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    Some((line[start..end].to_string(), active_param))
+}
+
+fn builtin_signature_info(
+    name: &str,
+) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+    match name {
+        "str_slice" => Some((
+            "fn str_slice(s: String, start: i64, end: i64) -> String",
+            "Subcadena segura por índices de carácter UTF-8 [start, end).",
+            &["s: String", "start: i64", "end: i64"],
+        )),
+        "chars_len" => Some((
+            "fn chars_len(s: String) -> i64",
+            "Devuelve la cantidad de escalares Unicode UTF-8.",
+            &["s: String"],
+        )),
+        "list_slice" => Some((
+            "fn list_slice(xs: List<T>, start: i64, end: i64) -> List<T>",
+            "Extrae la sublista comprobada [start, end).",
+            &["xs: List<T>", "start: i64", "end: i64"],
+        )),
+        "list_find" => Some((
+            "fn list_find(xs: List<T>, pred: |x| -> bool) -> Option<T>",
+            "Devuelve el primer elemento que cumple el predicado.",
+            &["xs: List<T>", "pred: |x| -> bool"],
+        )),
+        "list_any" => Some((
+            "fn list_any(xs: List<T>, pred: |x| -> bool) -> bool",
+            "Comprueba con cortocircuito si algún elemento cumple el predicado.",
+            &["xs: List<T>", "pred: |x| -> bool"],
+        )),
+        "list_all" => Some((
+            "fn list_all(xs: List<T>, pred: |x| -> bool) -> bool",
+            "Comprueba con cortocircuito si todos los elementos cumplen el predicado.",
+            &["xs: List<T>", "pred: |x| -> bool"],
+        )),
+        "list_fold" => Some((
+            "fn list_fold(xs: List<T>, init: A, f: |acc, x| -> A) -> A",
+            "Reduce una lista de izquierda a derecha.",
+            &["xs: List<T>", "init: A", "f: |acc, x| -> A"],
+        )),
+        "unwrap_or" => Some((
+            "fn unwrap_or(val: Option<T> | Result<T, String>, default: T) -> T",
+            "Extrae el valor interno o devuelve el valor por defecto.",
+            &["val: Option<T> | Result<T, String>", "default: T"],
+        )),
+        "chan_select_recv" => Some((
+            "fn chan_select_recv(ch_a: Channel<T>, ch_b: Channel<T>) -> Option<T>",
+            "Recibe del primer canal homogéneo disponible.",
+            &["ch_a: Channel<T>", "ch_b: Channel<T>"],
+        )),
+        "virtual_list" => Some((
+            "virtual_list(label: String, items: List<String>, viewport_height: i64)",
+            "Lista virtualizada accesible en bloque view.",
+            &[
+                "label: String",
+                "items: List<String>",
+                "viewport_height: i64",
+            ],
+        )),
+        "tabs" => Some((
+            "tabs(labels: List<String>, active: i64, action_prefix: String)",
+            "Barra de pestañas accesible con navegación ArrowLeft/ArrowRight.",
+            &[
+                "labels: List<String>",
+                "active: i64",
+                "action_prefix: String",
+            ],
+        )),
+        "slider" => Some((
+            "slider(label: String, value: i64, min: i64, max: i64, action_id: String)",
+            "Control deslizable accesible en bloque view.",
+            &[
+                "label: String",
+                "value: i64",
+                "min: i64",
+                "max: i64",
+                "action_id: String",
+            ],
+        )),
+        "checkbox" => Some((
+            "checkbox(label: String, checked: bool, action_id: String)",
+            "Casilla interactiva accesible en bloque view.",
+            &["label: String", "checked: bool", "action_id: String"],
+        )),
+        "min" => Some((
+            "fn min(a: T, b: T) -> T",
+            "Mínimo entre dos valores homogéneos i64 o f64.",
+            &["a: T", "b: T"],
+        )),
+        "max" => Some((
+            "fn max(a: T, b: T) -> T",
+            "Máximo entre dos valores homogéneos i64 o f64.",
+            &["a: T", "b: T"],
+        )),
+        _ => None,
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -2588,5 +2898,52 @@ print(compute(len(list)));
         assert!(local_changes.contains_key(&main_uri));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn lsp_signature_help_for_user_functions_and_builtins() {
+        let uri = "file:///sig_help.nex";
+        let src = "\
+fn scale_pair(x: i64, factor: i64) -> i64 {
+    return x * factor;
+}
+let a = scale_pair(max(1, 2), 4);
+let b = str_slice(\"hola\", 0, 2);
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert!(
+            init[0]["result"]["capabilities"]["signatureHelpProvider"]["triggerCharacters"]
+                .as_array()
+                .is_some_and(|a| a.len() == 2)
+        );
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // Inside `scale_pair(max(1, 2), |` (line 3, col 30): skips nested max(1, 2), activeParameter == 1!
+        let sig_user = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":3,"character":30}}
+        }));
+        assert_eq!(
+            sig_user[0]["result"]["signatures"][0]["label"],
+            "fn scale_pair(x: i64, factor: i64) -> i64"
+        );
+        assert_eq!(sig_user[0]["result"]["activeParameter"], 1);
+
+        // Inside `str_slice("hola", 0, |` (line 4, col 29): builtin signature, activeParameter == 2!
+        let sig_builtin = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":4,"character":29}}
+        }));
+        assert_eq!(
+            sig_builtin[0]["result"]["signatures"][0]["label"],
+            "fn str_slice(s: String, start: i64, end: i64) -> String"
+        );
+        assert_eq!(sig_builtin[0]["result"]["activeParameter"], 2);
     }
 }

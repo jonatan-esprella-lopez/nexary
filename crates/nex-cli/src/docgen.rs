@@ -28,6 +28,85 @@ pub struct DocReport {
     pub markdown: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspacePackageDoc {
+    pub name: String,
+    pub version: String,
+    pub entry: String,
+    pub dependencies: Vec<String>,
+    pub structs: usize,
+    pub enums: usize,
+    pub functions: usize,
+    pub apps: usize,
+    pub tests: usize,
+    pub universally_proven_functions: usize,
+    pub doc_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceDocReport {
+    pub workspace_root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    pub total_packages: usize,
+    pub total_functions: usize,
+    pub total_universally_proven: usize,
+    pub packages: Vec<WorkspacePackageDoc>,
+    pub index_markdown: String,
+}
+
+/// Renders a workspace-level Markdown API index summarizing all member packages, dependencies,
+/// item counts, and formal `universally_proven` contract badges.
+pub fn build_workspace_index_markdown(
+    workspace_root: &str,
+    packages: &[WorkspacePackageDoc],
+) -> String {
+    let mut md = String::new();
+    let _ = writeln!(md, "# NEXARY Workspace API Reference: `{workspace_root}`\n");
+    let total_fns: usize = packages.iter().map(|p| p.functions).sum();
+    let total_univ: usize = packages
+        .iter()
+        .map(|p| p.universally_proven_functions)
+        .sum();
+    let _ = writeln!(
+        md,
+        "- **Packages**: {}\n- **Functions**: {} ({} `universally_proven`)\n",
+        packages.len(),
+        total_fns,
+        total_univ
+    );
+    let _ = writeln!(
+        md,
+        "| Package | Version | Entry | Dependencies | Functions | Proven | Reference |"
+    );
+    let _ = writeln!(md, "|---|---|---|---|---:|---:|---|");
+    for p in packages {
+        let deps = if p.dependencies.is_empty() {
+            "—".to_string()
+        } else {
+            p.dependencies
+                .iter()
+                .map(|d| format!("`{d}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(
+            md,
+            "| `{}` | `{}` | `{}` | {} | {} | {} | [`{}`]({}) |",
+            p.name,
+            p.version,
+            p.entry,
+            deps,
+            p.functions,
+            p.universally_proven_functions,
+            p.doc_file,
+            p.doc_file
+        );
+    }
+    md.push('\n');
+    md
+}
+
 fn format_type_params(tps: &[TypeParam]) -> String {
     if tps.is_empty() {
         return String::new();
@@ -108,15 +187,22 @@ pub fn generate_markdown_doc(
     output_path: Option<String>,
 ) -> DocReport {
     let mut proof_map: HashMap<String, ContractFnSummary> = HashMap::new();
-    let mut univ_proven = 0usize;
     if let Some(m) = mir {
         if let Ok(rep) = verify_contracts_bounded(m) {
-            univ_proven = rep.universally_proven_functions;
             for f in rep.functions {
                 proof_map.insert(f.name.clone(), f);
             }
         }
     }
+    let univ_proven = ast
+        .functions
+        .iter()
+        .filter(|f| {
+            proof_map
+                .get(&f.name)
+                .is_some_and(|s| s.proof_level == "universally_proven")
+        })
+        .count();
 
     let caps: Vec<String> = ast.capabilities.iter().map(|c| c.name.clone()).collect();
     let imports: Vec<String> = ast.imports.iter().map(|i| i.path.clone()).collect();

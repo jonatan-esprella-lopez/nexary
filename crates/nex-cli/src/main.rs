@@ -117,7 +117,7 @@ fn print_help() {
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
-           nexary doc <file.nex> [-o out.md] [--manifest manifest.json] [--json]\n\
+           nexary doc [file.nex | project_dir | workspace_dir] [-o out.md | out_dir] [--manifest manifest.json] [--json]\n\
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--verify-bundle sig.json --sign-key key] [--json]\n\
@@ -2354,16 +2354,208 @@ fn rendered_to_ui_node(
 }
 
 fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
-    let Some(file) = first_positional(args) else {
-        emit_err(
-            "doc",
-            json_mode,
-            vec![],
-            "especifica un archivo .nex (ej: nexary doc app.nex [-o docs.md])".to_string(),
-        );
-        return 1;
+    let target_str = first_positional(args).unwrap_or(".");
+    let target = match resolve_project_or_file(Path::new(target_str)) {
+        Ok(t) => t,
+        Err(e) => {
+            emit_err("doc", json_mode, vec![], e);
+            return 1;
+        }
     };
-    let path = Path::new(file);
+    let out_opt = flag_value(args, "-o")
+        .or_else(|| flag_value(args, "--output"))
+        .map(str::to_string);
+
+    match target {
+        ResolvedTarget::Workspace(ws) => {
+            let mut pkg_docs = Vec::with_capacity(ws.members.len());
+            let mut per_pkg_md: Vec<(String, String)> = Vec::with_capacity(ws.members.len());
+            for member in &ws.members {
+                let mut ast_files = vec![member.entry.clone()];
+                let src_dir = member.root.join("src");
+                if src_dir.is_dir() {
+                    if let Ok(rd) = fs::read_dir(&src_dir) {
+                        let mut extras: Vec<PathBuf> = rd
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| {
+                                p.is_file()
+                                    && p.extension().is_some_and(|e| e == "nex")
+                                    && p != &member.entry
+                            })
+                            .collect();
+                        extras.sort();
+                        ast_files.extend(extras);
+                    }
+                }
+                let (policy, _) = project_compile_policy(
+                    member,
+                    flag_value(args, "--manifest").map(Path::new),
+                    flag_value(args, "--target").map(str::to_string),
+                )
+                .unwrap_or_else(|_| (CompilePolicy::default(), String::new()));
+                let mut combined_md =
+                    format!("# Package `{}` (`{}`)\n\n", member.name, member.version);
+                let mut structs = 0usize;
+                let mut enums = 0usize;
+                let mut functions = 0usize;
+                let mut apps = 0usize;
+                let mut tests = 0usize;
+                let mut univ_proven = 0usize;
+
+                for mod_path in &ast_files {
+                    let raw = match fs::read_to_string(mod_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            emit_err(
+                                "doc",
+                                json_mode,
+                                vec![],
+                                format!("no se pudo leer '{}': {e}", mod_path.display()),
+                            );
+                            return 1;
+                        }
+                    };
+                    let ast = match parse(&raw) {
+                        Ok(p) => p,
+                        Err(d) => {
+                            emit_err(
+                                "doc",
+                                json_mode,
+                                vec![d],
+                                format!("error de sintaxis en '{}'", mod_path.display()),
+                            );
+                            return 1;
+                        }
+                    };
+                    let mir = compile_file(mod_path, &policy).ok();
+                    let rel_disp = mod_path
+                        .strip_prefix(&member.root)
+                        .unwrap_or(mod_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let rep = docgen::generate_markdown_doc(&rel_disp, &ast, mir.as_ref(), None);
+                    structs += rep.structs;
+                    enums += rep.enums;
+                    functions += rep.functions;
+                    apps += rep.apps;
+                    tests += rep.tests;
+                    univ_proven += rep.universally_proven_functions;
+                    combined_md.push_str(&rep.markdown);
+                    combined_md.push('\n');
+                }
+                let doc_file = format!("{}.md", member.name);
+                let entry_rel = member
+                    .entry
+                    .strip_prefix(&member.root)
+                    .unwrap_or(&member.entry)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let deps: Vec<String> = member
+                    .dependencies
+                    .iter()
+                    .map(|(k, v)| format!("{k} {v}"))
+                    .collect();
+                pkg_docs.push(docgen::WorkspacePackageDoc {
+                    name: member.name.clone(),
+                    version: member.version.clone(),
+                    entry: entry_rel,
+                    dependencies: deps,
+                    structs,
+                    enums,
+                    functions,
+                    apps,
+                    tests,
+                    universally_proven_functions: univ_proven,
+                    doc_file: doc_file.clone(),
+                });
+                per_pkg_md.push((doc_file, combined_md));
+            }
+            let ws_disp = ws.root.display().to_string();
+            let index_md = docgen::build_workspace_index_markdown(&ws_disp, &pkg_docs);
+            if let Some(ref dest_dir) = out_opt {
+                let dir = Path::new(dest_dir);
+                if let Err(e) = fs::create_dir_all(dir) {
+                    emit_err(
+                        "doc",
+                        json_mode,
+                        vec![],
+                        format!("no se pudo crear directorio '{dest_dir}': {e}"),
+                    );
+                    return 1;
+                }
+                if let Err(e) = fs::write(dir.join("INDEX.md"), &index_md) {
+                    emit_err(
+                        "doc",
+                        json_mode,
+                        vec![],
+                        format!("no se pudo escribir INDEX.md: {e}"),
+                    );
+                    return 1;
+                }
+                for (fname, content) in &per_pkg_md {
+                    if let Err(e) = fs::write(dir.join(fname), content) {
+                        emit_err(
+                            "doc",
+                            json_mode,
+                            vec![],
+                            format!("no se pudo escribir '{fname}': {e}"),
+                        );
+                        return 1;
+                    }
+                }
+            }
+            let total_functions: usize = pkg_docs.iter().map(|p| p.functions).sum();
+            let total_universally_proven: usize = pkg_docs
+                .iter()
+                .map(|p| p.universally_proven_functions)
+                .sum();
+            let ws_report = docgen::WorkspaceDocReport {
+                workspace_root: ws_disp,
+                output_dir: out_opt.clone(),
+                total_packages: pkg_docs.len(),
+                total_functions,
+                total_universally_proven,
+                packages: pkg_docs,
+                index_markdown: index_md.clone(),
+            };
+            if json_mode {
+                emit_ok("doc", true, ws_report, "");
+            } else if let Some(ref dest_dir) = out_opt {
+                println!(
+                    "Documentación de workspace generada en {dest_dir} ({} paquetes, {} fns, {} universally_proven)",
+                    ws_report.total_packages,
+                    ws_report.total_functions,
+                    ws_report.total_universally_proven
+                );
+            } else {
+                print!("{index_md}");
+            }
+            0
+        }
+        ResolvedTarget::Project(proj) => {
+            let (policy, _) = project_compile_policy(
+                &proj,
+                flag_value(args, "--manifest").map(Path::new),
+                flag_value(args, "--target").map(str::to_string),
+            )
+            .unwrap_or_else(|_| (CompilePolicy::default(), String::new()));
+            emit_single_file_doc(&proj.entry, &policy, out_opt, json_mode)
+        }
+        ResolvedTarget::SingleFile(path) => {
+            let policy = load_policy(args).unwrap_or_default();
+            emit_single_file_doc(&path, &policy, out_opt, json_mode)
+        }
+    }
+}
+
+fn emit_single_file_doc(
+    path: &Path,
+    policy: &CompilePolicy,
+    out_path: Option<String>,
+    json_mode: bool,
+) -> u8 {
+    let file = path.display().to_string();
     let raw = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -2388,12 +2580,8 @@ fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
-    let policy = load_policy(args).unwrap_or_default();
-    let mir = compile_file(path, &policy).ok();
-    let out_path = flag_value(args, "-o")
-        .or_else(|| flag_value(args, "--output"))
-        .map(str::to_string);
-    let report = docgen::generate_markdown_doc(file, &ast, mir.as_ref(), out_path.clone());
+    let mir = compile_file(path, policy).ok();
+    let report = docgen::generate_markdown_doc(&file, &ast, mir.as_ref(), out_path.clone());
     if let Some(ref dest) = out_path {
         if let Some(parent) = Path::new(dest).parent() {
             if !parent.as_os_str().is_empty() {
