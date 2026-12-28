@@ -122,7 +122,7 @@ fn print_help() {
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--verify-bundle sig.json --sign-key key] [--json]\n\
            nexary compliance [--manifest manifest.json] [--workspace .] [--out report.json] [--json]\n\
-           nexary verify [--conformance dir] [--deep] [--contracts <file.nex>] [--reproducible <file.nex>] [--json]\n\
+           nexary verify [--conformance dir] [--deep] [--contracts <file.nex> [--strict-contracts]] [--reproducible <file.nex>] [--json]\n\
            nexary package <app_dir> [--out dist] [--target windows] [--sign-key key] [--json]\n\
            nexary pkg <publish|resolve|yank|list> [project_dir | name@ver] --registry reg.json [--publisher id] [--lockfile lock.json] [--json]\n\
            nexary ui-ir <file.nex> [--manifest manifest.json] [--json]\n\
@@ -2042,6 +2042,7 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
     }
 
     if let Some(contract_file) = flag_value(args, "--contracts") {
+        let strict_contracts = args.iter().any(|a| a == "--strict-contracts");
         let policy = match load_policy(args) {
             Ok(p) => p,
             Err(e) => {
@@ -2058,9 +2059,39 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
         };
         match verify_contracts_bounded(&mir) {
             Ok(report) => {
+                if strict_contracts
+                    && report.universally_proven_functions < report.functions_checked
+                {
+                    let unproved: Vec<String> = report
+                        .functions
+                        .iter()
+                        .filter(|f| f.proof_level != "universally_proven")
+                        .map(|f| {
+                            if f.proof_notes.is_empty() {
+                                format!("{} ({})", f.name, f.proof_level)
+                            } else {
+                                format!(
+                                    "{} ({}: {})",
+                                    f.name,
+                                    f.proof_level,
+                                    f.proof_notes.join("; ")
+                                )
+                            }
+                        })
+                        .collect();
+                    let msg = format!(
+                        "STRICT CONTRACTS FAILED ({contract_file}): {}/{} universally_proven; pendientes: {}",
+                        report.universally_proven_functions,
+                        report.functions_checked,
+                        unproved.join(" | ")
+                    );
+                    emit_err("verify", json_mode, vec![], msg);
+                    return 1;
+                }
                 let human = format!(
-                    "CONTRACTS OK ({contract_file}): {} función(es), {} casos admisibles verificados ({} en grilla)",
+                    "CONTRACTS OK ({contract_file}): {} función(es) ({} universally_proven), {} casos admisibles verificados ({} en grilla)",
                     report.functions_checked,
+                    report.universally_proven_functions,
                     report.total_admissible_verified,
                     report.total_grid_cases
                 );

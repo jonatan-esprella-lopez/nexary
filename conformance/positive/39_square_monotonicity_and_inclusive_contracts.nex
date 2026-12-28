@@ -1,0 +1,39 @@
+// Conformance 39: Formal Prover Tier-5 — Nonlinear square monotonicity (`x * x >= 0`),
+// exact two's-complement `bit_not` involution, even `pow_i64`, and inclusive `for i in 1..=n`.
+
+fn square_plus_one(x: i64) -> i64
+    requires(x >= -10000 && x <= 10000)
+    ensures(result >= 1 && result <= 100000001)
+{
+    return x * x + 1;
+}
+
+fn bit_not_involution(x: i64) -> i64
+    ensures(result == x)
+{
+    return bit_not(bit_not(x));
+}
+
+fn quartic_nonneg(x: i64) -> i64
+    requires(x >= -100 && x <= 100)
+    ensures(result >= 0 && result <= 100000000)
+{
+    return pow_i64(x, 4);
+}
+
+fn sum_squares_inclusive(n: i64) -> i64
+    requires(n >= 0 && n <= 100)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i * i;
+    }
+    return acc;
+}
+
+print(square_plus_one(-9));
+print(square_plus_one(0));
+print(bit_not_involution(12345));
+print(quartic_nonneg(-3));
+print(sum_squares_inclusive(5));

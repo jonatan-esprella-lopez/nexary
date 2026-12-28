@@ -1218,13 +1218,28 @@ fn eval_rel_expr(
                             }
                         }
                     }
-                    let p1 = l.lo.checked_mul(r.lo)?;
-                    let p2 = l.lo.checked_mul(r.hi)?;
-                    let p3 = l.hi.checked_mul(r.lo)?;
-                    let p4 = l.hi.checked_mul(r.hi)?;
-                    let raw = Interval {
-                        lo: p1.min(p2).min(p3).min(p4),
-                        hi: p1.max(p2).max(p3).max(p4),
+                    let raw = if l_lin.is_some() && l_lin == r_lin {
+                        // Nonlinear square monotonicity: identical operand `e * e >= 0`!
+                        let s1 = l.lo.checked_mul(l.lo)?;
+                        let s2 = l.hi.checked_mul(l.hi)?;
+                        let sq_lo = if l.lo <= 0 && l.hi >= 0 {
+                            0
+                        } else {
+                            s1.min(s2)
+                        };
+                        Interval {
+                            lo: sq_lo,
+                            hi: s1.max(s2),
+                        }
+                    } else {
+                        let p1 = l.lo.checked_mul(r.lo)?;
+                        let p2 = l.lo.checked_mul(r.hi)?;
+                        let p3 = l.hi.checked_mul(r.lo)?;
+                        let p4 = l.hi.checked_mul(r.hi)?;
+                        Interval {
+                            lo: p1.min(p2).min(p3).min(p4),
+                            hi: p1.max(p2).max(p3).max(p4),
+                        }
                     };
                     let tight = if let Some(ref le) = lin {
                         le.bound_in(state).map_or(raw, |rb| raw.intersect(rb))
@@ -1233,6 +1248,10 @@ fn eval_rel_expr(
                     };
                     if !tight.fits_i64() {
                         return None;
+                    }
+                    if lin.is_none() {
+                        let rk = state.fresh_key(tight);
+                        lin = Some(LinearExpr::from_key(rk));
                     }
                     tight
                 }
@@ -1252,6 +1271,67 @@ fn eval_rel_expr(
             }
         }
         HirExprKind::Builtin { op, args } => match op {
+            BuiltinOp::BitNot if args.len() == 1 && args[0].ty == TypeId::I64 => {
+                let (a_iv, a_lin) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                // Exact two's-complement identity: bit_not(x) == -x - 1 (overflow-free for all i64!)
+                let res_iv = Interval {
+                    lo: (-a_iv.hi).checked_sub(1)?,
+                    hi: (-a_iv.lo).checked_sub(1)?,
+                };
+                let res_lin = a_lin
+                    .and_then(|al| al.scale(-1))
+                    .and_then(|neg| neg.add(&LinearExpr::from_const(-1)));
+                let final_lin = match res_lin {
+                    Some(le) => Some(le),
+                    None => Some(LinearExpr::from_key(state.fresh_key(res_iv))),
+                };
+                return res_iv.fits_i64().then_some((res_iv, final_lin));
+            }
+            BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
+                let (b_iv, _) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                let (e_iv, _) =
+                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+                if e_iv.lo < 0 || e_iv.hi > 62 {
+                    return None;
+                }
+                let mut acc_lo = i128::MAX;
+                let mut acc_hi = i128::MIN;
+                for exp_k in e_iv.lo..=e_iv.hi {
+                    let k = u32::try_from(exp_k).ok()?;
+                    let (k_lo, k_hi) = if k == 0 {
+                        (1i128, 1i128)
+                    } else {
+                        let p_lo = b_iv.lo.checked_pow(k)?;
+                        let p_hi = b_iv.hi.checked_pow(k)?;
+                        if k % 2 == 0 {
+                            let lo = if b_iv.lo <= 0 && b_iv.hi >= 0 {
+                                0
+                            } else {
+                                p_lo.min(p_hi)
+                            };
+                            (lo, p_lo.max(p_hi))
+                        } else {
+                            (p_lo.min(p_hi), p_lo.max(p_hi))
+                        }
+                    };
+                    let k_iv = Interval { lo: k_lo, hi: k_hi };
+                    if !k_iv.fits_i64() {
+                        return None;
+                    }
+                    acc_lo = acc_lo.min(k_lo);
+                    acc_hi = acc_hi.max(k_hi);
+                }
+                let res_iv = Interval {
+                    lo: acc_lo,
+                    hi: acc_hi,
+                };
+                let rk = state.fresh_key(res_iv);
+                return res_iv
+                    .fits_i64()
+                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
             BuiltinOp::Abs if args.len() == 1 && args[0].ty == TypeId::I64 => {
                 let (a_iv, _) =
                     eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
@@ -2402,18 +2482,29 @@ fn bucket_sum_for(n: i64, buckets: i64) -> i64
     }
     return acc;
 }
+
+fn sum_squares_inclusive(n: i64) -> i64
+    requires(n >= 0 && n <= 100)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i * i;
+    }
+    return acc;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 6
+    if rep.functions_checked != 7
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 6
-        || rep.termination_proven_functions != 6
+        || rep.universally_proven_functions != 7
+        || rep.termination_proven_functions != 7
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 6 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 7 funciones de referencia"
                 .to_string(),
         );
     }
@@ -2455,7 +2546,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 6);
+        assert_eq!(rep.contracts_universally_proven, 7);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2897,6 +2988,71 @@ fn risky_mod(x: i64, d: i64) -> i64
         assert!(
             !ov && !univ,
             "modulo with possible 0 divisor MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn square_monotonicity_bitnot_pow_and_inclusive_for_verifier() {
+        let src = r#"
+fn square_plus_one(x: i64) -> i64
+    requires(x >= -10000 && x <= 10000)
+    ensures(result >= 1 && result <= 100000001)
+{
+    return x * x + 1;
+}
+
+fn bit_not_involution(x: i64) -> i64
+    ensures(result == x)
+{
+    return bit_not(bit_not(x));
+}
+
+fn even_power_nonneg(x: i64) -> i64
+    requires(x >= -100 && x <= 100)
+    ensures(result >= 0 && result <= 100000000)
+{
+    return pow_i64(x, 4);
+}
+
+fn sum_inclusive_cubes_like(n: i64) -> i64
+    requires(n >= 0 && n <= 50)
+    ensures(result >= 0 && result <= 125000)
+{
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i * i;
+    }
+    return acc;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: x * x without bounding x CAN overflow i64, so it MUST NOT prove universally!
+        let ov_sq = r#"
+fn risky_sq(x: i64) -> i64
+    ensures(result >= 0)
+{
+    return x * x;
+}
+"#;
+        let ov_mir = lower_and_check(&analyze(&parse(ov_sq).expect("p")).expect("s")).expect("m");
+        let (ov, univ, _) = prove_fn_intervals_universally(&ov_mir.hir.functions[0]);
+        assert!(
+            !ov && !univ,
+            "unbounded x * x can overflow and must NOT prove"
         );
     }
 }
