@@ -340,6 +340,17 @@ pub enum HirViewItem {
         rows: HirExpr,
     },
     CodeBlock(HirExpr),
+    Chip {
+        label: HirExpr,
+        selected: HirExpr,
+        action_id: HirExpr,
+    },
+    Modal {
+        title: HirExpr,
+        visible: Box<HirExpr>,
+        close_action_id: Box<HirExpr>,
+        items: Vec<HirViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3120,6 +3131,37 @@ impl<'a> SemaCtx<'a> {
                 ViewItemKind::CodeBlock(e) => {
                     let he = self.analyze_pure_view_printable(e)?;
                     HirViewItem::CodeBlock(he)
+                }
+                ViewItemKind::Chip {
+                    label,
+                    selected,
+                    action_id,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hsel = self.analyze_pure_view_bool(selected)?;
+                    let hact = self.analyze_pure_view_printable(action_id)?;
+                    HirViewItem::Chip {
+                        label: hlabel,
+                        selected: hsel,
+                        action_id: hact,
+                    }
+                }
+                ViewItemKind::Modal {
+                    title,
+                    visible,
+                    close_action_id,
+                    items,
+                } => {
+                    let htitle = self.analyze_pure_view_printable(title)?;
+                    let hvis = self.analyze_pure_view_bool(visible)?;
+                    let hclose = self.analyze_pure_view_printable(close_action_id)?;
+                    let hitems = self.analyze_view_items(items)?;
+                    HirViewItem::Modal {
+                        title: htitle,
+                        visible: Box::new(hvis),
+                        close_action_id: Box::new(hclose),
+                        items: hitems,
+                    }
                 }
             };
             out.push(hir_item);

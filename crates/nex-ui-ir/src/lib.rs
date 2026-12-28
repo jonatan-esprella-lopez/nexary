@@ -407,6 +407,42 @@ impl UiNode {
             kind: UiNodeKind::CodeBlock { text: text.into() },
         }
     }
+
+    /// Builds an accessible filter/selection pill (`Role::Button` with `Toggled`).
+    pub fn chip(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        selected: bool,
+        action_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Chip {
+                label: label.into(),
+                selected,
+                action_id: action_id.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible modal dialog (`Role::Dialog`) dismissible via `[X]` button or `Escape`.
+    pub fn modal(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        visible: bool,
+        close_action_id: impl Into<String>,
+        children: Vec<UiNode>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Modal {
+                title: title.into(),
+                visible,
+                close_action_id: close_action_id.into(),
+                children,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -510,6 +546,19 @@ pub enum UiNodeKind {
     CodeBlock {
         text: String,
     },
+    /// Interactive filter/selection chip pill (`Role::Button` + `Toggled`).
+    Chip {
+        label: String,
+        selected: bool,
+        action_id: String,
+    },
+    /// Accessible modal dialog (`Role::Dialog`) dismissible via `[X]` or `Escape`.
+    Modal {
+        title: String,
+        visible: bool,
+        close_action_id: String,
+        children: Vec<UiNode>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -568,6 +617,8 @@ pub enum SemanticRole {
     Row,
     Cell,
     Code,
+    ToggleButton,
+    Dialog,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -600,6 +651,16 @@ pub enum KeyNavOutcome {
         focus_key: String,
         action_id: String,
     },
+}
+
+/// Resolves WAI-ARIA `Escape` dismissal for the topmost open `Dialog` modal.
+pub fn resolve_escape_key(semantics: &SemanticsTree) -> Option<String> {
+    semantics
+        .nodes
+        .iter()
+        .rev()
+        .find(|n| n.role == SemanticRole::Dialog && n.enabled)
+        .and_then(|n| n.action_id.clone())
 }
 
 /// Resolves WAI-ARIA horizontal arrow key navigation for `Tab` (moves focus & activates sibling tab)
@@ -2150,6 +2211,206 @@ fn layout_node(
                 action_id: None,
             });
             total_h
+        }
+        UiNodeKind::Chip {
+            label,
+            selected,
+            action_id,
+        } => {
+            let h = (32.0 * scale).max(30.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let is_focused = focused_key == Some(node.key.as_str());
+            let fill = if *selected {
+                theme.primary
+            } else {
+                theme.surface
+            };
+            let text_col = if *selected && theme.high_contrast {
+                Color::rgb(0, 0, 0)
+            } else {
+                theme.text
+            };
+            dl.commands.push(DrawCmd::FillRect { rect, color: fill });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: if is_focused {
+                    theme.focus_ring
+                } else if *selected {
+                    theme.primary
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.5 } else { 1.5 },
+            });
+            let prefix = if *selected { "[*] " } else { "[ ] " };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: format!("{prefix}{label}"),
+                color: text_col,
+                scale: 0.9 * scale,
+            });
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: Some(action_id.clone()),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::ToggleButton,
+                name: label.clone(),
+                value: Some(if *selected { "true" } else { "false" }.to_string()),
+                focusable: true,
+                focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: Some(action_id.clone()),
+            });
+            h
+        }
+        UiNodeKind::Modal {
+            title,
+            visible,
+            close_action_id,
+            children,
+        } => {
+            if !*visible {
+                return 0.0;
+            }
+            let pad = 14.0 * scale;
+            let header_h = (32.0 * scale).max(30.0);
+            let child_heights: Vec<f32> = children
+                .iter()
+                .map(|c| layout::estimate_node_height(c, avail.h, theme.font_scale))
+                .collect();
+            let est_h = layout::estimate_node_height(node, avail.h, theme.font_scale);
+            let modal_rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: est_h,
+            };
+            let bg_col = if theme.high_contrast {
+                Color::rgb(0, 0, 0)
+            } else {
+                Color::rgb(26, 32, 44)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: modal_rect,
+                color: bg_col,
+            });
+            let header_rect = Rect {
+                x: modal_rect.x,
+                y: modal_rect.y,
+                w: modal_rect.w,
+                h: header_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: header_rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: modal_rect,
+                color: theme.primary,
+                thickness: 2.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: modal_rect.x + pad,
+                y: modal_rect.y + (header_h - 10.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.text,
+                scale: 1.05 * scale,
+            });
+            let close_w = (34.0 * scale).max(30.0);
+            let close_x = if theme.direction == TextDirection::Rtl {
+                modal_rect.x + 6.0
+            } else {
+                (modal_rect.x + modal_rect.w - close_w - 6.0).max(modal_rect.x + 6.0)
+            };
+            let close_rect = Rect {
+                x: close_x,
+                y: modal_rect.y + 3.0,
+                w: close_w,
+                h: (header_h - 6.0).max(20.0),
+            };
+            let close_key = format!("{}_close", node.key);
+            let close_focused = focused_key == Some(close_key.as_str());
+            dl.commands.push(DrawCmd::FillRect {
+                rect: close_rect,
+                color: theme.bg,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: close_rect,
+                color: if close_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if close_focused { 2.5 } else { 1.0 },
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: close_rect.x + 8.0,
+                y: close_rect.y + (close_rect.h - 8.0 * scale) * 0.5,
+                text: "X".to_string(),
+                color: theme.text,
+                scale: 0.9 * scale,
+            });
+            dl.hit_regions.push(HitRegion {
+                key: close_key.clone(),
+                rect: close_rect,
+                action_id: Some(close_action_id.clone()),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Dialog,
+                name: title.clone(),
+                value: Some("open".to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: modal_rect,
+                action_id: Some(close_action_id.clone()),
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: close_key,
+                role: SemanticRole::Button,
+                name: format!("Close {title}"),
+                value: None,
+                focusable: true,
+                focused: close_focused,
+                enabled: true,
+                bounds: close_rect,
+                action_id: Some(close_action_id.clone()),
+            });
+            let inner_avail = Rect {
+                x: modal_rect.x + pad,
+                y: modal_rect.y + header_h + pad * 0.75,
+                w: (modal_rect.w - 2.0 * pad).max(1.0),
+                h: (est_h - header_h - 1.5 * pad).max(1.0),
+            };
+            let rects = layout::solve_flex_children(
+                false,
+                inner_avail,
+                8.0,
+                0.0,
+                theme.direction,
+                &child_heights,
+            );
+            let mut max_bottom = inner_avail.y;
+            for (child, child_rect) in children.iter().zip(rects) {
+                let ch = layout_node(child, child_rect, theme, focused_key, dl);
+                max_bottom = max_bottom.max(child_rect.y + ch);
+            }
+            ((max_bottom - modal_rect.y) + pad).max(est_h)
         }
     }
 }

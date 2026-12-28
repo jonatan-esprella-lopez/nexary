@@ -177,6 +177,16 @@ impl<A: CanvasApp> HeadlessSession<A> {
         self.handle_vertical_arrow(false)
     }
 
+    /// Keyboard `Escape` key dismissal for the topmost open `Modal` dialog (`Role::Dialog`).
+    pub fn press_escape(&mut self) -> bool {
+        if let Some(act) = nex_ui_ir::resolve_escape_key(&self.last_scene.semantics) {
+            self.app.on_action(&act);
+            self.render_frame();
+            return true;
+        }
+        false
+    }
+
     fn handle_vertical_arrow(&mut self, is_down: bool) -> bool {
         match resolve_vertical_arrow_key(
             &self.last_scene.semantics,

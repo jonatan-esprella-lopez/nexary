@@ -460,6 +460,40 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(e, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Chip {
+            label,
+            selected,
+            action_id,
+        } => {
+            out.push_str(&pad);
+            out.push_str("chip(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_id, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Modal {
+            title,
+            visible,
+            close_action_id,
+            items,
+        } => {
+            out.push_str(&pad);
+            out.push_str("modal(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(visible, out);
+            out.push_str(", ");
+            format_expr(close_action_id, out);
+            out.push_str(") {\n");
+            for sub in items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
     }
 }
 

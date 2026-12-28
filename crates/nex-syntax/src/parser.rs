@@ -637,6 +637,30 @@ impl Parser {
                 span: elem_span.merge(close.span),
             });
         }
+        if elem == "modal" {
+            self.expect(TokenKind::LParen, "'('")?;
+            let title = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Comma, "','")?;
+            let visible = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Comma, "','")?;
+            let close_action_id = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                items.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::Modal {
+                    title,
+                    visible: Box::new(visible),
+                    close_action_id: Box::new(close_action_id),
+                    items,
+                },
+                span: elem_span.merge(close.span),
+            });
+        }
         self.expect(TokenKind::LParen, "'('")?;
         let kind = match elem.as_str() {
             "heading" => {
@@ -766,6 +790,18 @@ impl Parser {
             "code_block" => {
                 let text = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::CodeBlock(text)
+            }
+            "chip" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Chip {
+                    label,
+                    selected,
+                    action_id,
+                }
             }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;

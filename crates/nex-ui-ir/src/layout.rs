@@ -130,6 +130,26 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let pad = 10.0 * scale;
             (lines as f32) * line_h + 2.0 * pad
         }
+        UiNodeKind::Chip { .. } => (32.0 * scale).max(30.0),
+        UiNodeKind::Modal {
+            visible, children, ..
+        } => {
+            if !*visible {
+                return 0.0;
+            }
+            let pad = 14.0 * scale;
+            let header_h = (32.0 * scale).max(30.0);
+            let sum: f32 = children
+                .iter()
+                .map(|c| estimate_node_height(c, avail_h, font_scale))
+                .sum();
+            let gaps = if children.len() > 1 {
+                8.0 * ((children.len() - 1) as f32)
+            } else {
+                0.0
+            };
+            sum + gaps + 1.75 * pad + header_h
+        }
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

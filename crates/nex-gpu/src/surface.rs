@@ -437,6 +437,12 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for GpuWindowRunner<A> {
                             nex_ui_ir::KeyNavOutcome::None => {}
                         }
                     }
+                    Key::Named(NamedKey::Escape) => {
+                        if let Some(act) = nex_ui_ir::resolve_escape_key(&self.last_scene.semantics)
+                        {
+                            self.app.on_action(&act);
+                        }
+                    }
                     Key::Named(NamedKey::ArrowDown) => {
                         match nex_ui_ir::resolve_vertical_arrow_key(
                             &self.last_scene.semantics,

@@ -74,6 +74,8 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Row => Role::Row,
         SemanticRole::Cell => Role::Cell,
         SemanticRole::Code => Role::Code,
+        SemanticRole::ToggleButton => Role::Button,
+        SemanticRole::Dialog => Role::Dialog,
     }
 }
 
@@ -131,7 +133,10 @@ fn convert_node(sem: &SemanticNode) -> Node {
     if let Some(ref val) = sem.value {
         node.set_value(val.clone());
     }
-    if matches!(sem.role, SemanticRole::CheckBox | SemanticRole::Switch) {
+    if matches!(
+        sem.role,
+        SemanticRole::CheckBox | SemanticRole::Switch | SemanticRole::ToggleButton
+    ) {
         node.set_toggled(if sem.value.as_deref() == Some("true") {
             Toggled::True
         } else {

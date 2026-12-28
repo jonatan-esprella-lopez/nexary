@@ -1573,6 +1573,41 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::code_block(format!(\"code_{idx}_{{__nex_key_seq}}\"), {txt}));\n"
                 ));
             }
+            HirViewItem::Chip {
+                label,
+                selected,
+                action_id,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let act = emit_display_string(action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::chip(format!(\"chip_{idx}_{{__nex_key_seq}}\"), {lbl}, {sel}, {act}));\n"
+                ));
+            }
+            HirViewItem::Modal {
+                title,
+                visible,
+                close_action_id,
+                items,
+            } => {
+                let modal_vec = format!("modal_children_{idx}");
+                let ttl = emit_display_string(title, ctx);
+                let vis = emit_expr(visible, false, ctx);
+                let close_act = emit_display_string(close_action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}let mut {modal_vec} = Vec::new();\n\
+                     {pad}let __modal_vis_{idx} = {vis};\n\
+                     {pad}if __modal_vis_{idx} {{\n"
+                ));
+                emit_app_view_items(items, &modal_vec, indent + 1, counter, ctx, out);
+                out.push_str(&format!(
+                    "{pad}}}\n\
+                     {pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::modal(format!(\"modal_{idx}_{{__nex_key_seq}}\"), {ttl}, __modal_vis_{idx}, {close_act}, {modal_vec}));\n"
+                ));
+            }
         }
     }
 }

@@ -201,6 +201,21 @@ pub mod audit_viewer {
     include!(concat!(env!("OUT_DIR"), "/audit_viewer.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod release_gate {
+    include!(concat!(env!("OUT_DIR"), "/release_gate.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1052,5 +1067,83 @@ mod tests {
         assert!(semantic_labels(&session)
             .iter()
             .any(|l| l == "Reglas Activas: 6 (+bits)"));
+    }
+
+    #[test]
+    fn aot_release_gate_modal_escape_chip_and_result_enum() {
+        let mut session = HeadlessSession::new(release_gate::ReleaseGateApp::default(), 780, 680);
+
+        // Initial state: gate_code = 200 (success), Min=15 ms, Max=42 ms, strict chip ON, modal closed
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Release Gate"));
+        assert!(labels.iter().any(|l| l == "Min Latencia: 15 ms (ok)"));
+        assert!(labels.iter().any(|l| l == "Max Latencia: 42 ms (sla)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ToggleButton
+                && n.name == "Firma Estricta"
+                && n.value.as_deref() == Some("true")
+        }));
+        assert!(!session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Dialog));
+
+        // Verify AccessKit ToggleButton (Role::Button + Toggled::True)
+        let a11y_init = session.accesskit_tree();
+        assert!(a11y_init.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ToggleButton)
+                && nex_ui::a11y::is_toggled_true(n)
+        }));
+
+        // Focus first chip (`Firma Estricta`) via Tab and press Space -> toggles OFF -> 409 warning!
+        let mut on_chip = false;
+        for _ in 0..6 {
+            if let Some(k) = session.focus_next() {
+                if k.starts_with("chip_") {
+                    on_chip = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_chip, "expected Tab focus to reach Chip ToggleButton");
+        assert!(session.press_space());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert && n.value.as_deref() == Some("warning")
+        }));
+
+        // Open confirmation modal -> Role::Dialog appears in SemanticsTree AND AccessKit!
+        session.app.on_action("open_confirm");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Dialog && n.name == "Confirmar Publicacion"
+        }));
+        let a11y_modal = session.accesskit_tree();
+        assert!(a11y_modal
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Dialog)));
+
+        // Press Escape -> dismisses modal cleanly!
+        assert!(session.press_escape());
+        assert!(!session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Dialog));
+
+        // Open again and confirm deployment -> deployed_count increments to 1 and closes modal!
+        session.app.on_action("open_confirm");
+        session.render_frame();
+        session.app.on_action("confirm_deploy");
+        session.render_frame();
+        assert!(!session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Dialog));
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l.starts_with("Despliegues: 1")));
     }
 }

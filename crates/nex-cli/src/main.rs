@@ -2816,6 +2816,24 @@ fn rendered_to_ui_node(
         } => UiNode::toggle(key, label, on, action_id),
         RenderedViewItem::Table { headers, rows } => UiNode::table(key, headers, rows),
         RenderedViewItem::CodeBlock(text) => UiNode::code_block(key, text),
+        RenderedViewItem::Chip {
+            label,
+            selected,
+            action_id,
+        } => UiNode::chip(key, label, selected, action_id),
+        RenderedViewItem::Modal {
+            title,
+            visible,
+            close_action_id,
+            items,
+        } => {
+            let children = items
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs, scroll_offset))
+                .collect();
+            UiNode::modal(key, title, visible, close_action_id, children)
+        }
     }
 }
 

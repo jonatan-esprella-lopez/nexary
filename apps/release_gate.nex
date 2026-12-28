@@ -1,0 +1,123 @@
+// NEXARY 14th Real AOT App — Release Gate Console (`apps/release_gate.nex`)
+// Exercises `match` on i64 status codes, hardware bit rotations (`rotate_left`/`rotate_right`),
+// `Result<Enum, String>` with heterogeneous `?` propagation, Tier-7 stdlib (`list_min_i64`,
+// `list_max_i64`, `str_trim_start`, `str_trim_end`, `str_count`, `map_contains_key`),
+// and Canvas UI Tier-8 (`chip` ToggleButton + `modal` Dialog dismissible via `Escape`).
+
+enum GateDecision {
+    Approved,
+    Hold(i64),
+}
+
+fn gate_banner_kind(code: i64) -> String {
+    return match code {
+        200 => "success",
+        409 => "warning",
+        500 => "error",
+        _ => "info",
+    };
+}
+
+fn gate_code_label(code: i64) -> String {
+    return match code {
+        200 => "200 READY — Todos los controles verdes",
+        409 => "409 HOLD — Revision de seguridad pendiente",
+        500 => "500 BLOCKED — Fallo en prueba formal",
+        _ => "000 STANDBY — Esperando evaluacion",
+    };
+}
+
+fn parse_gate_decision(raw: String) -> Result<GateDecision, String> {
+    let clean = str_trim_end(str_trim_start(to_lower(raw)));
+    if clean == "go" || clean == "approved" {
+        return Ok(GateDecision::Approved);
+    }
+    if starts_with(clean, "hold:") {
+        let secs = parse_i64(str_replace_first(clean, "hold:", ""))?;
+        return Ok(GateDecision::Hold(secs));
+    }
+    return Err("decision invalida: " + clean);
+}
+
+fn gate_fingerprint(code: i64, strict: bool) -> i64 {
+    let shift = if strict { 7 } else { 3 };
+    return count_ones(rotate_left(code, shift));
+}
+
+app ReleaseGate {
+    state gate_code: i64 = 200;
+    state strict_signing: bool = true;
+    state canary_only: bool = false;
+    state show_modal: bool = false;
+    state deployed_count: i64 = 0;
+    state latencies: List<i64> = [18, 42, 27, 15];
+
+    on "toggle_strict" {
+        strict_signing = !strict_signing;
+        if strict_signing {
+            gate_code = 200;
+        } else {
+            gate_code = 409;
+        }
+    }
+    on "toggle_canary" {
+        canary_only = !canary_only;
+    }
+    on "open_confirm" {
+        show_modal = true;
+    }
+    on "close_modal" {
+        show_modal = false;
+    }
+    on "confirm_deploy" {
+        deployed_count += 1;
+        show_modal = false;
+    }
+
+    view {
+        heading("NEXARY Release Gate");
+        banner(gate_banner_kind(gate_code), gate_code_label(gate_code));
+        row {
+            stat("Min Latencia", to_string(unwrap_or(list_min_i64(latencies), 0)) + " ms", "ok");
+            stat("Max Latencia", to_string(unwrap_or(list_max_i64(latencies), 0)) + " ms", "sla");
+            stat("Despliegues", to_string(deployed_count), "+bits:" + to_string(gate_fingerprint(gate_code, strict_signing)));
+        }
+        row {
+            chip("Firma Estricta", strict_signing, "toggle_strict");
+            chip("Solo Canary", canary_only, "toggle_canary");
+        }
+        button("Publicar Release", "open_confirm");
+        modal("Confirmar Publicacion", show_modal, "close_modal") {
+            text("Estado de compuerta: " + gate_code_label(gate_code));
+            row {
+                button("Confirmar Despliegue", "confirm_deploy");
+                button("Cancelar", "close_modal");
+            }
+        }
+    }
+}
+
+test "release_gate_i64_match_result_enum_and_tier7_stdlib" {
+    assert_eq(gate_banner_kind(200), "success");
+    assert_eq(gate_banner_kind(409), "warning");
+    assert_eq(gate_banner_kind(500), "error");
+    assert_eq(gate_banner_kind(100), "info");
+
+    let d1 = parse_gate_decision("  APPROVED  ");
+    assert(is_ok(d1));
+    let d2 = parse_gate_decision("  hold:300 ");
+    assert(is_ok(d2));
+    let d3 = parse_gate_decision("hold:nan");
+    assert(is_err(d3));
+
+    let xs = [18, 42, 27, 15];
+    assert_eq(unwrap_or(list_min_i64(xs), -1), 15);
+    assert_eq(unwrap_or(list_max_i64(xs), -1), 42);
+    assert_eq(str_count("ok-ok-warn-ok", "ok"), 3);
+
+    let regions = map { "eu": true, "us": true };
+    assert(map_contains_key(regions, "eu"));
+    assert(!map_contains_key(regions, "ap"));
+
+    assert_eq(rotate_right(rotate_left(200, 7), 7), 200);
+}

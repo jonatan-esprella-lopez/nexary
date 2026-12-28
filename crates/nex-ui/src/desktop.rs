@@ -279,6 +279,12 @@ impl<A: CanvasApp> ApplicationHandler<AccessKitEvent> for DesktopRunner<A> {
                             KeyNavOutcome::None => {}
                         }
                     }
+                    Key::Named(NamedKey::Escape) => {
+                        if let Some(act) = nex_ui_ir::resolve_escape_key(&self.last_scene.semantics)
+                        {
+                            self.app.on_action(&act);
+                        }
+                    }
                     Key::Named(NamedKey::ArrowDown) => {
                         match resolve_vertical_arrow_key(
                             &self.last_scene.semantics,

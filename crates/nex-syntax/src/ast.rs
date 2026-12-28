@@ -214,6 +214,17 @@ pub enum ViewItemKind {
         rows: Expr,
     },
     CodeBlock(Expr),
+    Chip {
+        label: Expr,
+        selected: Expr,
+        action_id: Expr,
+    },
+    Modal {
+        title: Expr,
+        visible: Box<Expr>,
+        close_action_id: Box<Expr>,
+        items: Vec<ViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -137,5 +137,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "audit_viewer.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../release_gate.nex",
+        None,
+        "release_gate.rs",
+    )?;
     Ok(())
 }

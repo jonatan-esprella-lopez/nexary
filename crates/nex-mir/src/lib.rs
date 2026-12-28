@@ -1539,6 +1539,52 @@ fn eval_view_items_into(
                 let txt = rt.eval_expr(e, env)?.format_output();
                 out.push(RenderedViewItem::CodeBlock(txt));
             }
+            HirViewItem::Chip {
+                label,
+                selected,
+                action_id,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::Bool(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "chip(...) requiere bool",
+                    ));
+                };
+                let act = rt.eval_expr(action_id, env)?.format_output();
+                out.push(RenderedViewItem::Chip {
+                    label: lbl,
+                    selected: sel,
+                    action_id: act,
+                });
+            }
+            HirViewItem::Modal {
+                title,
+                visible,
+                close_action_id,
+                items,
+            } => {
+                let ttl = rt.eval_expr(title, env)?.format_output();
+                let Value::Bool(vis) = rt.eval_expr(visible, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        visible.span,
+                        "modal(...) requiere bool en visibilidad",
+                    ));
+                };
+                let close_act = rt.eval_expr(close_action_id, env)?.format_output();
+                let mut children = Vec::new();
+                if vis {
+                    eval_view_items_into(rt, items, env, &mut children)?;
+                }
+                out.push(RenderedViewItem::Modal {
+                    title: ttl,
+                    visible: vis,
+                    close_action_id: close_act,
+                    items: children,
+                });
+            }
         }
     }
     Ok(())
@@ -1636,6 +1682,17 @@ pub enum RenderedViewItem {
         rows: Vec<String>,
     },
     CodeBlock(String),
+    Chip {
+        label: String,
+        selected: bool,
+        action_id: String,
+    },
+    Modal {
+        title: String,
+        visible: bool,
+        close_action_id: String,
+        items: Vec<RenderedViewItem>,
+    },
 }
 
 /// Live reactive runtime executing a `.nex` `app` block's `state`, `on` handlers, and pure `view`.
