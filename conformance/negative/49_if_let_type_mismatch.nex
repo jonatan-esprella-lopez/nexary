@@ -1,0 +1,6 @@
+// Negative conformance 49: `if let Some(x)` on a non-Option scrutinee must fail with NX300.
+
+let n: i64 = 42;
+if let Some(v) = n {
+    print(v);
+}

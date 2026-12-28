@@ -702,6 +702,33 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             }
             out.push('\n');
         }
+        StmtKind::IfLet {
+            pattern,
+            expr,
+            then_block,
+            else_block,
+        } => {
+            out.push_str(&pad);
+            out.push_str("if let ");
+            format_pattern(pattern, out);
+            out.push_str(" = ");
+            format_expr(expr, out);
+            out.push_str(" {\n");
+            for s in &then_block.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push('}');
+            if let Some(eb) = else_block {
+                out.push_str(" else {\n");
+                for s in &eb.statements {
+                    format_stmt(s, indent + 1, out);
+                }
+                out.push_str(&pad);
+                out.push('}');
+            }
+            out.push('\n');
+        }
         StmtKind::While {
             cond,
             invariants,
@@ -721,6 +748,23 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
                 format_expr(dec, out);
                 out.push(')');
             }
+            out.push_str(" {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        StmtKind::WhileLet {
+            pattern,
+            expr,
+            body,
+        } => {
+            out.push_str(&pad);
+            out.push_str("while let ");
+            format_pattern(pattern, out);
+            out.push_str(" = ");
+            format_expr(expr, out);
             out.push_str(" {\n");
             for s in &body.statements {
                 format_stmt(s, indent + 1, out);

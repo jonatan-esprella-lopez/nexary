@@ -327,10 +327,21 @@ pub enum StmtKind {
         then_block: Block,
         else_block: Option<Block>,
     },
+    IfLet {
+        pattern: Pattern,
+        expr: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
     While {
         cond: Expr,
         invariants: Vec<Expr>,
         decreases: Option<Expr>,
+        body: Block,
+    },
+    WhileLet {
+        pattern: Pattern,
+        expr: Expr,
         body: Block,
     },
     For {

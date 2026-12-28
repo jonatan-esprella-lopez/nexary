@@ -1,0 +1,105 @@
+// Conformance 55: `if let`, `else if let`, `while let`, and checked Option<i64> arithmetic
+// (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`).
+
+enum JobEvent {
+    Ready(i64),
+    Paused,
+    Failed(String),
+}
+
+fn describe_event(ev: JobEvent) -> String {
+    if let JobEvent::Ready(code) = ev {
+        return "ready:" + to_string(code);
+    } else {
+        return "not-ready";
+    }
+}
+
+fn describe_failure(ev: JobEvent) -> String {
+    if let JobEvent::Failed(msg) = ev {
+        return "failed:" + msg;
+    } else {
+        return "ok";
+    }
+}
+
+fn div_or_sum(a: i64, b: i64) -> i64 {
+    if let Some(q) = checked_div(a, b) {
+        return q;
+    } else if let Some(s) = checked_add(a, b) {
+        return s;
+    } else {
+        return -1;
+    }
+}
+
+fn safe_scale_chain(start: i64, factor: i64, limit: i64) -> i64 {
+    let mut cur = start;
+    let mut steps = 0;
+    while let Some(next) = checked_mul(cur, factor) {
+        if next > limit {
+            break;
+        }
+        cur = next;
+        steps += 1;
+    }
+    return steps;
+}
+
+fn safe_div_or_zero(a: i64, b: i64) -> i64 {
+    if let Some(q) = checked_div(a, b) {
+        return q;
+    } else {
+        return 0;
+    }
+}
+
+fn parse_and_bump(raw: String) -> i64 {
+    if let Ok(n) = parse_i64(raw) {
+        if let Some(bumped) = checked_add(n, 10) {
+            return bumped;
+        }
+    }
+    return -1;
+}
+
+print(describe_event(JobEvent::Ready(200)));
+print(describe_event(JobEvent::Paused));
+print(describe_failure(JobEvent::Failed("timeout")));
+print(describe_failure(JobEvent::Paused));
+print(div_or_sum(100, 4));
+print(div_or_sum(100, 0));
+print(safe_scale_chain(3, 2, 100));
+print(safe_div_or_zero(100, 4));
+print(safe_div_or_zero(100, 0));
+print(parse_and_bump("32"));
+print(parse_and_bump("nan"));
+
+let imax = 9223372036854775807;
+let imin = -9223372036854775807 - 1;
+print(is_none(checked_add(imax, 1)));
+print(is_none(checked_sub(imin, 1)));
+print(is_none(checked_mul(imax, 2)));
+print(is_none(checked_div(imin, -1)));
+print(is_none(checked_div(42, 0)));
+
+test "if let while let and checked i64 arithmetic" {
+    assert_eq(describe_event(JobEvent::Ready(7)), "ready:7");
+    assert_eq(describe_event(JobEvent::Paused), "not-ready");
+    assert_eq(describe_failure(JobEvent::Failed("io")), "failed:io");
+    assert_eq(describe_failure(JobEvent::Paused), "ok");
+    assert_eq(div_or_sum(100, 4), 25);
+    assert_eq(div_or_sum(100, 0), 100);
+    assert_eq(div_or_sum(9223372036854775807, 0), 9223372036854775807);
+    assert_eq(safe_scale_chain(3, 2, 100), 5);
+    assert_eq(safe_scale_chain(9223372036854775807, 2, 9223372036854775807), 0);
+    assert_eq(safe_div_or_zero(84, 2), 42);
+    assert_eq(safe_div_or_zero(84, 0), 0);
+    assert_eq(parse_and_bump("90"), 100);
+    assert_eq(parse_and_bump("oops"), -1);
+    assert(is_none(checked_add(9223372036854775807, 1)));
+    assert(is_none(checked_sub(-9223372036854775807 - 1, 1)));
+    assert(is_none(checked_mul(9223372036854775807, 2)));
+    assert(is_none(checked_div(-9223372036854775807 - 1, -1)));
+    assert_eq(unwrap_or(checked_sub(50, 8), -1), 42);
+}

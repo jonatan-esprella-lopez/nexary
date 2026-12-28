@@ -2642,6 +2642,11 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 then_block,
                 else_block,
                 ..
+            }
+            | StmtKind::IfLet {
+                then_block,
+                else_block,
+                ..
             } => {
                 collect_unannotated_lets_block(then_block, out);
                 if let Some(eb) = else_block {
@@ -2649,6 +2654,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 }
             }
             StmtKind::While { body, .. }
+            | StmtKind::WhileLet { body, .. }
             | StmtKind::For { body, .. }
             | StmtKind::ForRange { body, .. }
             | StmtKind::Scope(body)
@@ -3267,8 +3273,24 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
                     collect_calls_in_stmts(&eb.statements, out);
                 }
             }
+            StmtKind::IfLet {
+                expr,
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_calls_in_expr(expr, out);
+                collect_calls_in_stmts(&then_block.statements, out);
+                if let Some(eb) = else_block {
+                    collect_calls_in_stmts(&eb.statements, out);
+                }
+            }
             StmtKind::While { cond, body, .. } => {
                 collect_calls_in_expr(cond, out);
+                collect_calls_in_stmts(&body.statements, out);
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                collect_calls_in_expr(expr, out);
                 collect_calls_in_stmts(&body.statements, out);
             }
             StmtKind::For { iter, body, .. } => {
@@ -3421,8 +3443,24 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
                     collect_call_sites_in_stmts(&eb.statements, out);
                 }
             }
+            StmtKind::IfLet {
+                expr,
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_call_sites_in_expr(expr, out);
+                collect_call_sites_in_stmts(&then_block.statements, out);
+                if let Some(eb) = else_block {
+                    collect_call_sites_in_stmts(&eb.statements, out);
+                }
+            }
             StmtKind::While { cond, body, .. } => {
                 collect_call_sites_in_expr(cond, out);
+                collect_call_sites_in_stmts(&body.statements, out);
+            }
+            StmtKind::WhileLet { expr, body, .. } => {
+                collect_call_sites_in_expr(expr, out);
                 collect_call_sites_in_stmts(&body.statements, out);
             }
             StmtKind::For { iter, body, .. } => {

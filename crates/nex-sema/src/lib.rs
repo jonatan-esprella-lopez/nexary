@@ -4,9 +4,9 @@
 //! de capacidades (`NX500`), tipos (`NX300`) y destinos (`NX600`).
 
 use nex_syntax::{
-    AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, MatchExprArm,
-    Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp, ViewDecl,
-    ViewItem, ViewItemKind,
+    AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, MatchArm,
+    MatchExprArm, Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp,
+    ViewDecl, ViewItem, ViewItemKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -705,6 +705,10 @@ pub enum BuiltinOp {
     WrappingAdd,
     WrappingSub,
     WrappingMul,
+    CheckedAdd,
+    CheckedSub,
+    CheckedMul,
+    CheckedDiv,
     PowI64,
 }
 
@@ -4478,6 +4482,87 @@ impl<'a> SemaCtx<'a> {
                     scrutinee: hs,
                     arms: hir_arms,
                 }
+            }
+            StmtKind::IfLet {
+                pattern,
+                expr,
+                then_block,
+                else_block,
+            } => {
+                let mut arms = vec![MatchArm {
+                    pattern: pattern.clone(),
+                    guard: None,
+                    body: then_block.clone(),
+                    span: then_block.span,
+                }];
+                if !matches!(pattern, Pattern::Wildcard) {
+                    arms.push(MatchArm {
+                        pattern: Pattern::Wildcard,
+                        guard: None,
+                        body: else_block.clone().unwrap_or(Block {
+                            statements: Vec::new(),
+                            span: stmt.span,
+                        }),
+                        span: stmt.span,
+                    });
+                }
+                let synth = Stmt {
+                    kind: StmtKind::Match {
+                        scrutinee: expr.clone(),
+                        arms,
+                    },
+                    span: stmt.span,
+                };
+                return self.analyze_stmt(&synth, expected_ret);
+            }
+            StmtKind::WhileLet {
+                pattern,
+                expr,
+                body,
+            } => {
+                let mut arms = vec![MatchArm {
+                    pattern: pattern.clone(),
+                    guard: None,
+                    body: body.clone(),
+                    span: body.span,
+                }];
+                if !matches!(pattern, Pattern::Wildcard) {
+                    arms.push(MatchArm {
+                        pattern: Pattern::Wildcard,
+                        guard: None,
+                        body: Block {
+                            statements: vec![Stmt {
+                                kind: StmtKind::Break,
+                                span: stmt.span,
+                            }],
+                            span: stmt.span,
+                        },
+                        span: stmt.span,
+                    });
+                }
+                let match_stmt = Stmt {
+                    kind: StmtKind::Match {
+                        scrutinee: expr.clone(),
+                        arms,
+                    },
+                    span: stmt.span,
+                };
+                let synth = Stmt {
+                    kind: StmtKind::While {
+                        cond: Expr {
+                            kind: ExprKind::BoolLit(true),
+                            span: stmt.span,
+                        },
+                        invariants: Vec::new(),
+                        decreases: None,
+                        body: Block {
+                            statements: vec![match_stmt],
+                            span: body.span,
+                        },
+                    },
+                    span: stmt.span,
+                };
+                return self.analyze_stmt(&synth, expected_ret);
             }
             StmtKind::Scope(body) => {
                 self.scope_depth += 1;
@@ -9397,6 +9482,37 @@ impl<'a> SemaCtx<'a> {
                         args: vec![a, b],
                     },
                     TypeId::I64,
+                ))
+            }
+            "checked_add" | "checked_sub" | "checked_mul" | "checked_div" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (i64, i64)"),
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::I64 || b.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (i64, i64)"),
+                    ));
+                }
+                let op = match callee {
+                    "checked_add" => BuiltinOp::CheckedAdd,
+                    "checked_sub" => BuiltinOp::CheckedSub,
+                    "checked_mul" => BuiltinOp::CheckedMul,
+                    _ => BuiltinOp::CheckedDiv,
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![a, b],
+                    },
+                    TypeId::OptionI64,
                 ))
             }
             _ => Err(Diagnostic::error(

@@ -1254,14 +1254,57 @@ impl Parser {
             }
             TokenKind::If => {
                 let start = self.bump().span;
+                if self.peek().kind == TokenKind::Let {
+                    self.bump();
+                    let (pattern, _) = self.parse_pattern()?;
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let expr = self.parse_expr(0, depth + 1)?;
+                    let then_block = self.parse_block(depth + 1)?;
+                    let mut end = then_block.span;
+                    let else_block = if self.peek().kind == TokenKind::Else {
+                        self.bump();
+                        if self.peek().kind == TokenKind::If {
+                            let nested = self.parse_stmt(depth + 1)?;
+                            end = nested.span;
+                            Some(Block {
+                                span: nested.span,
+                                statements: vec![nested],
+                            })
+                        } else {
+                            let eb = self.parse_block(depth + 1)?;
+                            end = eb.span;
+                            Some(eb)
+                        }
+                    } else {
+                        None
+                    };
+                    return Ok(Stmt {
+                        kind: StmtKind::IfLet {
+                            pattern,
+                            expr,
+                            then_block,
+                            else_block,
+                        },
+                        span: start.merge(end),
+                    });
+                }
                 let cond = self.parse_expr(0, depth + 1)?;
                 let then_block = self.parse_block(depth + 1)?;
                 let mut end = then_block.span;
                 let else_block = if self.peek().kind == TokenKind::Else {
                     self.bump();
-                    let eb = self.parse_block(depth + 1)?;
-                    end = eb.span;
-                    Some(eb)
+                    if self.peek().kind == TokenKind::If {
+                        let nested = self.parse_stmt(depth + 1)?;
+                        end = nested.span;
+                        Some(Block {
+                            span: nested.span,
+                            statements: vec![nested],
+                        })
+                    } else {
+                        let eb = self.parse_block(depth + 1)?;
+                        end = eb.span;
+                        Some(eb)
+                    }
                 } else {
                     None
                 };
@@ -1276,6 +1319,22 @@ impl Parser {
             }
             TokenKind::While => {
                 let start = self.bump().span;
+                if self.peek().kind == TokenKind::Let {
+                    self.bump();
+                    let (pattern, _) = self.parse_pattern()?;
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let expr = self.parse_expr(0, depth + 1)?;
+                    let body = self.parse_block(depth + 1)?;
+                    let span = start.merge(body.span);
+                    return Ok(Stmt {
+                        kind: StmtKind::WhileLet {
+                            pattern,
+                            expr,
+                            body,
+                        },
+                        span,
+                    });
+                }
                 let cond = self.parse_expr(0, depth + 1)?;
                 let mut invariants = Vec::new();
                 let mut decreases = None;

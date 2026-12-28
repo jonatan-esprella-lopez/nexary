@@ -3800,6 +3800,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::WrappingAdd
             | BuiltinOp::WrappingSub
             | BuiltinOp::WrappingMul
+            | BuiltinOp::CheckedAdd
+            | BuiltinOp::CheckedSub
+            | BuiltinOp::CheckedMul
+            | BuiltinOp::CheckedDiv
             | BuiltinOp::PowI64 => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
@@ -5607,6 +5611,24 @@ impl<'a> Runtime<'a> {
                     _ => a.wrapping_mul(b),
                 };
                 Ok(Value::I64(res))
+            }
+            BuiltinOp::CheckedAdd
+            | BuiltinOp::CheckedSub
+            | BuiltinOp::CheckedMul
+            | BuiltinOp::CheckedDiv => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let res = match op {
+                    BuiltinOp::CheckedAdd => a.checked_add(b),
+                    BuiltinOp::CheckedSub => a.checked_sub(b),
+                    BuiltinOp::CheckedMul => a.checked_mul(b),
+                    _ => a.checked_div(b),
+                };
+                Ok(Value::OptionI64(res))
             }
             BuiltinOp::PowI64 => {
                 let Value::I64(base) = self.eval_expr(&args[0], env)? else {

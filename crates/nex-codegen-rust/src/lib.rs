@@ -1956,7 +1956,11 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         } => {
             let c = emit_expr(cond, false, ctx);
             if invariants.is_empty() && decreases.is_none() {
-                out.push_str(&format!("{pad}while {c} {{\n"));
+                if matches!(cond.kind, HirExprKind::BoolLit(true)) {
+                    out.push_str(&format!("{pad}loop {{\n"));
+                } else {
+                    out.push_str(&format!("{pad}while {c} {{\n"));
+                }
                 for s in body {
                     emit_stmt(s, indent + 1, ctx, out);
                 }
@@ -3361,6 +3365,26 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let a = emit_expr(&args[0], false, ctx);
             let b = emit_expr(&args[1], false, ctx);
             format!("(({a}).wrapping_mul({b}))")
+        }
+        BuiltinOp::CheckedAdd => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_add({b}))")
+        }
+        BuiltinOp::CheckedSub => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_sub({b}))")
+        }
+        BuiltinOp::CheckedMul => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_mul({b}))")
+        }
+        BuiltinOp::CheckedDiv => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_div({b}))")
         }
         BuiltinOp::PowI64 => {
             let base = emit_expr(&args[0], false, ctx);
