@@ -1,0 +1,71 @@
+// Conformance 53: Stdlib Tier-9 (`parse_bool`, `str_reverse`, `list_index_of`,
+// `list_range`, `map_merge`, `bytes_starts_with`, `bytes_ends_with`).
+
+fn check_parse_bool(raw: String) -> Result<bool, String> {
+    let b = parse_bool(raw)?;
+    return Ok(b);
+}
+
+let b1 = check_parse_bool("  TRUE ");
+let b2 = check_parse_bool("false");
+let b3 = check_parse_bool("maybe");
+print(is_ok(b1));
+print(unwrap_or(b1, false));
+print(unwrap_or(b2, true));
+print(is_err(b3));
+
+print(str_reverse("nexary"));
+print(str_reverse("caña"));
+
+let seq = list_range(3, 8);
+let empty_seq = list_range(8, 3);
+print(len(seq));
+print(len(empty_seq));
+print(list_sum_i64(seq));
+print(list_index_of(seq, 5));
+print(list_index_of(seq, 99));
+
+let tags = ["alpha", "beta", "gamma"];
+print(list_index_of(tags, "beta"));
+print(is_none(list_index_of(tags, "delta")));
+
+let lats = [1.5, 4.25, 9.0];
+print(list_index_of(lats, 4.25));
+
+let base = map { "env": "dev", "region": "eu" };
+let ov = map { "env": "prod", "tier": "gold" };
+let merged = map_merge(base, ov);
+print(map_get_or(merged, "env", ""));
+print(map_get_or(merged, "region", ""));
+print(map_get_or(merged, "tier", ""));
+print(map_get_or(base, "env", ""));
+
+let frame = bytes_from_str("NEXARY-V16");
+let hdr = bytes_from_str("NEXARY");
+let tail = bytes_from_str("V16");
+let wrong = bytes_from_str("RUST");
+print(bytes_starts_with(frame, hdr));
+print(bytes_ends_with(frame, tail));
+print(bytes_starts_with(frame, wrong));
+print(bytes_ends_with(frame, wrong));
+
+test "stdlib tier9 parse_bool reverse index_of range merge bytes" {
+    assert_eq(unwrap_or(parse_bool(" True "), false), true);
+    assert_eq(unwrap_or(parse_bool("FALSE"), true), false);
+    assert(is_err(parse_bool("1")));
+    assert_eq(str_reverse("caña"), "añac");
+    let r = list_range(1, 5);
+    assert_eq(list_sum_i64(r), 10);
+    assert_eq(unwrap_or(list_index_of(r, 3), -1), 2);
+    assert(is_none(list_index_of(r, 9)));
+    let m1 = map { "a": 1, "b": 2 };
+    let m2 = map { "b": 20, "c": 30 };
+    let m3 = map_merge(m1, m2);
+    assert_eq(map_get_or(m3, "a", 0), 1);
+    assert_eq(map_get_or(m3, "b", 0), 20);
+    assert_eq(map_get_or(m3, "c", 0), 30);
+    let bs = bytes_from_str("NEXARY-V16");
+    assert(bytes_starts_with(bs, bytes_from_str("NEXARY")));
+    assert(bytes_ends_with(bs, bytes_from_str("V16")));
+    assert(!bytes_starts_with(bs, bytes_from_str("V16")));
+}

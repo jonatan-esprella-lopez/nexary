@@ -1,0 +1,6 @@
+// Conformance negative 48: map_merge requires two maps with identical value types (must fail with NX300).
+
+let a = map { "k": 1 };
+let b = map { "k": "one" };
+let c = map_merge(a, b);
+print(len(c));

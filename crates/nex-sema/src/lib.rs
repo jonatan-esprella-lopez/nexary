@@ -614,11 +614,14 @@ pub enum BuiltinOp {
     ListMinF64,
     ListMaxF64,
     ListCount,
+    ListIndexOf,
+    ListRange,
     MapKeys,
     MapValues,
     MapRemove,
     MapContainsKey,
     MapGetOr,
+    MapMerge,
     Sort,
     Reverse,
     StartsWith,
@@ -639,8 +642,10 @@ pub enum BuiltinOp {
     StrStripPrefix,
     StrStripSuffix,
     StrIsAscii,
+    StrReverse,
     ParseI64,
     ParseF64,
+    ParseBool,
     IsSome,
     IsNone,
     IsOk,
@@ -671,6 +676,8 @@ pub enum BuiltinOp {
     BytesSlice,
     BytesConcat,
     BytesXor,
+    BytesStartsWith,
+    BytesEndsWith,
     Sha256Hex,
     BitAnd,
     BitOr,
@@ -6349,6 +6356,66 @@ impl<'a> SemaCtx<'a> {
         span: Span,
     ) -> Result<(HirExprKind, TypeId), Diagnostic> {
         match callee {
+            "abs" | "abs_f64" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "i64_to_f64"
+            | "f64_to_i64" | "f64_to_i64_checked" | "min" | "max" | "clamp" => {
+                self.analyze_builtin_call_math(callee, args, span)
+            }
+            "contains"
+            | "trim"
+            | "to_upper"
+            | "to_lower"
+            | "split"
+            | "join"
+            | "replace"
+            | "append"
+            | "list_slice"
+            | "list_concat"
+            | "list_take"
+            | "list_drop"
+            | "list_first"
+            | "list_last"
+            | "list_contains"
+            | "str_lines"
+            | "str_chars"
+            | "str_split_whitespace"
+            | "str_replace_first"
+            | "list_dedup"
+            | "list_sum_i64"
+            | "list_sum_f64"
+            | "list_min_i64"
+            | "list_max_i64"
+            | "str_trim_start"
+            | "str_trim_end"
+            | "str_count"
+            | "map_contains_key" => self.analyze_builtin_call_collections(callee, args, span),
+            "str_strip_prefix" | "str_strip_suffix" | "str_is_ascii" | "list_min_f64"
+            | "list_max_f64" | "list_count" | "map_get_or" | "map_merge" | "list_index_of"
+            | "list_range" | "str_reverse" | "map_keys" | "map_values" | "map_remove" | "sort"
+            | "reverse" | "starts_with" | "ends_with" | "parse_i64" | "parse_f64"
+            | "parse_bool" | "chars_len" | "str_slice" | "str_index_of" | "str_repeat"
+            | "str_pad_left" | "str_pad_right" => {
+                self.analyze_builtin_call_tier8_and_str(callee, args, span)
+            }
+            "list_map" | "list_filter" | "list_any" | "list_all" | "list_find" | "is_some"
+            | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "list_fold" => {
+                self.analyze_builtin_call_hof_and_opt(callee, args, span)
+            }
+            "input_value" | "clear_input" | "channel" | "channel_str" | "chan_send"
+            | "chan_try_send" | "chan_select_recv" | "chan_recv" | "chan_try_recv" | "chan_len"
+            | "chan_is_closed" | "cancel_token" | "cancel_child" | "cancel" | "is_cancelled"
+            | "chan_close" => self.analyze_builtin_call_runtime_and_bits(callee, args, span),
+            _ => self.analyze_builtin_call_bytes_and_bits(callee, args, span),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_math(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "abs" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error("NX300", span, "abs espera 1 argumento"));
@@ -6521,7 +6588,11 @@ impl<'a> SemaCtx<'a> {
                     ty,
                 ))
             }
-            _ => self.analyze_builtin_call_collections(callee, args, span),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
         }
     }
 
@@ -7182,7 +7253,11 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool,
                 ))
             }
-            _ => self.analyze_builtin_call_tier8_and_str(callee, args, span),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
         }
     }
 
@@ -7373,6 +7448,131 @@ impl<'a> SemaCtx<'a> {
                         args: vec![m, k, d],
                     },
                     val_ty,
+                ))
+            }
+            "map_merge" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_merge espera 2 argumentos (Map<String, V>, Map<String, V>)",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if !matches!(
+                    a.ty,
+                    TypeId::MapStringI64
+                        | TypeId::MapStringF64
+                        | TypeId::MapStringBool
+                        | TypeId::MapStringString
+                ) || a.ty != b.ty
+                {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "map_merge requiere dos Map homogéneos del mismo tipo (recibido '{}' y '{}')",
+                            a.ty.display_name(),
+                            b.ty.display_name()
+                        ),
+                    ));
+                }
+                let out_ty = a.ty;
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapMerge,
+                        args: vec![a, b],
+                    },
+                    out_ty,
+                ))
+            }
+            "list_index_of" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_index_of espera 2 argumentos (List<T>, item: T)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let item = self.analyze_expr(&args[1])?;
+                let ok = matches!(
+                    (list.ty, item.ty),
+                    (TypeId::ListI64, TypeId::I64)
+                        | (TypeId::ListF64, TypeId::F64)
+                        | (TypeId::ListBool, TypeId::Bool)
+                        | (TypeId::ListString, TypeId::String)
+                );
+                if !ok {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "list_index_of requiere (List<T>, T) homogéneo sobre i64/f64/bool/String (recibido '{}' y '{}')",
+                            list.ty.display_name(),
+                            item.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListIndexOf,
+                        args: vec![list, item],
+                    },
+                    TypeId::OptionI64,
+                ))
+            }
+            "list_range" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_range espera 2 argumentos (start: i64, end: i64)",
+                    ));
+                }
+                let start = self.analyze_expr(&args[0])?;
+                let end = self.analyze_expr(&args[1])?;
+                if start.ty != TypeId::I64 || end.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_range requiere (i64, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListRange,
+                        args: vec![start, end],
+                    },
+                    TypeId::ListI64,
+                ))
+            }
+            "str_reverse" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_reverse espera 1 argumento String",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "str_reverse requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::StrReverse,
+                        args: vec![s],
+                    },
+                    TypeId::String,
                 ))
             }
             "map_keys" => {
@@ -7607,6 +7807,33 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ResultF64,
                 ))
             }
+            "parse_bool" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "parse_bool espera 1 argumento String",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "parse_bool requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ParseBool,
+                        args: vec![s],
+                    },
+                    TypeId::ResultBool,
+                ))
+            }
             "chars_len" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
@@ -7771,7 +7998,11 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            _ => self.analyze_builtin_call_hof_and_opt(callee, args, span),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
         }
     }
 
@@ -8268,7 +8499,11 @@ impl<'a> SemaCtx<'a> {
                     acc_ty,
                 ))
             }
-            _ => self.analyze_builtin_call_runtime_and_bits(callee, args, span),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
         }
     }
 
@@ -8739,6 +8974,22 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Unit,
                 ))
             }
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("función no definida: '{callee}'"),
+            )),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_bytes_and_bits(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "bytes_new" => {
                 if !args.is_empty() {
                     return Err(Diagnostic::error(
@@ -8825,6 +9076,36 @@ impl<'a> SemaCtx<'a> {
                         args: vec![b],
                     },
                     TypeId::String,
+                ))
+            }
+            "bytes_starts_with" | "bytes_ends_with" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (Bytes, Bytes)"),
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::Bytes || b.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (Bytes, Bytes)"),
+                    ));
+                }
+                let op = if callee == "bytes_starts_with" {
+                    BuiltinOp::BytesStartsWith
+                } else {
+                    BuiltinOp::BytesEndsWith
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![a, b],
+                    },
+                    TypeId::Bool,
                 ))
             }
             "bytes_push" => {
