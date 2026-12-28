@@ -1035,6 +1035,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         Ok(self.builder.ins().iabs(a))
                     }
                 }
+                BuiltinOp::Sqrt => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().sqrt(a))
+                }
+                BuiltinOp::Floor => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().floor(a))
+                }
+                BuiltinOp::Ceil => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().ceil(a))
+                }
+                BuiltinOp::Trunc => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().trunc(a))
+                }
+                BuiltinOp::Round => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().nearest(a))
+                }
                 BuiltinOp::Min => {
                     let a = self.lower_expr(&args[0])?;
                     let b = self.lower_expr(&args[1])?;
@@ -1325,5 +1345,43 @@ print(compute_4(10, 4, 5, 2));
         assert!(obj
             .exported_symbols
             .contains(&"nex_add_in_place".to_string()));
+    }
+
+    #[test]
+    fn cranelift_compiles_ieee754_f64_math_builtins_jit_and_aot() {
+        let src = r#"
+fn math_kernel(x: f64) -> f64 {
+    let a = abs_f64(x);
+    return sqrt(a * a + 9.0) + floor(x) + ceil(x) + trunc(x) + round(x);
+}
+print(math_kernel(4.0));
+print(math_kernel(-2.5));
+print(math_kernel(3.5));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+        let compiled = compile_unary_f64_fn(&mir, "math_kernel").expect("compile math_kernel");
+        for (idx, &inp) in [4.0_f64, -2.5, 3.5].iter().enumerate() {
+            let native_val = compiled.call(inp).expect("native f64 call");
+            assert_eq!(native_val.to_string(), mir_out[idx]);
+        }
+        // Check IEEE-754 ties-to-even explicitly:
+        // x = -2.5: abs=2.5, sqrt(6.25+9)=sqrt(15.25), floor=-3.0, ceil=-2.0, trunc=-2.0, round=-2.0
+        let expected_neg25 = 15.25_f64.sqrt() + (-3.0) + (-2.0) + (-2.0) + (-2.0);
+        assert_eq!(
+            compiled.call(-2.5).expect("neg25").to_bits(),
+            expected_neg25.to_bits()
+        );
+        // x = 4.0: sqrt(25)=5 + 4 + 4 + 4 + 4 = 21.0
+        assert_eq!(
+            compiled.call(4.0).expect("4.0").to_bits(),
+            21.0_f64.to_bits()
+        );
+
+        let obj = emit_object_bytes(&mir, "nexary_f64_math_aot").expect("emit f64 math obj");
+        assert!(obj
+            .exported_symbols
+            .contains(&"nex_math_kernel".to_string()));
     }
 }

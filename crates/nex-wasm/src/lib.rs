@@ -776,6 +776,26 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(&args[0])?;
                     self.code.push(0x99); // f64.abs
                 }
+                (BuiltinOp::Ceil, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x9B); // f64.ceil
+                }
+                (BuiltinOp::Floor, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x9C); // f64.floor
+                }
+                (BuiltinOp::Trunc, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x9D); // f64.trunc
+                }
+                (BuiltinOp::Round, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x9E); // f64.nearest (IEEE-754 ties-to-even)
+                }
+                (BuiltinOp::Sqrt, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x9F); // f64.sqrt
+                }
                 (BuiltinOp::Abs, TypeId::I64) => {
                     self.emit_expr(&args[0])?;
                     self.emit_checked_i64_abs();
@@ -1341,5 +1361,34 @@ fn summarize(pt: MetricPoint, st: Status, extra: Maybe<i64>, raw: Bytes) -> Resu
         assert!(emitted
             .wit
             .contains("world telemetry-pkg-world {\n    export metrics-api;\n}"));
+    }
+
+    #[test]
+    fn wasm_executes_ieee754_f64_math_builtins_bit_exact() {
+        let src = r#"
+fn math_pack(x: f64) -> f64 {
+    return sqrt(abs_f64(x) + 1.0) + floor(x) + ceil(x) + trunc(x) + round(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+        let f = instance
+            .get_typed_func::<f64, f64>(&store, "math_pack")
+            .expect("math_pack");
+
+        for &x in &[-3.5_f64, -2.5, -0.25, 0.0, 2.5, 3.5, 8.0] {
+            let expected =
+                (x.abs() + 1.0).sqrt() + x.floor() + x.ceil() + x.trunc() + x.round_ties_even();
+            let got = f.call(&mut store, x).expect("call math_pack");
+            assert_eq!(got.to_bits(), expected.to_bits(), "mismatch for x={x}");
+        }
     }
 }

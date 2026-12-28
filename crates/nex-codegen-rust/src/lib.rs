@@ -1897,6 +1897,26 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     format!("({a}).checked_abs().expect(\"i64 abs overflow\")")
                 }
             }
+            BuiltinOp::Sqrt => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("({a}).sqrt()")
+            }
+            BuiltinOp::Floor => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("({a}).floor()")
+            }
+            BuiltinOp::Ceil => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("({a}).ceil()")
+            }
+            BuiltinOp::Trunc => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("({a}).trunc()")
+            }
+            BuiltinOp::Round => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("({a}).round_ties_even()")
+            }
             BuiltinOp::Min => {
                 let a = emit_expr(&args[0], false, ctx);
                 let b = emit_expr(&args[1], false, ctx);

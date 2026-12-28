@@ -2743,6 +2743,29 @@ impl<'a> Runtime<'a> {
                 Value::F64(b) => Ok(Value::F64(f64::from_bits(b).abs().to_bits())),
                 _ => Err(Diagnostic::error("NX300", span, "abs inválido")),
             },
+            BuiltinOp::Sqrt
+            | BuiltinOp::Floor
+            | BuiltinOp::Ceil
+            | BuiltinOp::Trunc
+            | BuiltinOp::Round => {
+                let Value::F64(b) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "operación matemática f64 inválida",
+                    ));
+                };
+                let x = f64::from_bits(b);
+                let out = match op {
+                    BuiltinOp::Sqrt => x.sqrt(),
+                    BuiltinOp::Floor => x.floor(),
+                    BuiltinOp::Ceil => x.ceil(),
+                    BuiltinOp::Trunc => x.trunc(),
+                    BuiltinOp::Round => x.round_ties_even(),
+                    _ => unreachable!(),
+                };
+                Ok(Value::F64(out.to_bits()))
+            }
             BuiltinOp::Min => {
                 let a = self.eval_expr(&args[0], env)?;
                 let b = self.eval_expr(&args[1], env)?;

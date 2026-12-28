@@ -1,0 +1,27 @@
+// Conformance test 31: IEEE-754 f64 math builtins (sqrt, floor, ceil, trunc, round, abs_f64)
+// Bit-exact parity across MIR, Rust AOT, Cranelift native, and WebAssembly 1.0.
+
+fn hypotenuse(a: f64, b: f64) -> f64 {
+    return sqrt(a * a + b * b);
+}
+
+fn rounding_sum(x: f64) -> f64 {
+    return floor(x) + ceil(x) + trunc(x) + round(x) + abs_f64(x);
+}
+
+fn main() {
+    print(hypotenuse(3.0, 4.0));
+    print(hypotenuse(5.0, 12.0));
+    print(sqrt(2.25));
+    // IEEE-754 round-half-to-even (ties-to-even):
+    // 2.5 -> 2.0, 3.5 -> 4.0, -2.5 -> -2.0, -3.5 -> -4.0
+    print(round(2.5));
+    print(round(3.5));
+    print(round(-2.5));
+    print(round(-3.5));
+    print(floor(-2.25));
+    print(ceil(-2.25));
+    print(trunc(-2.75));
+    print(abs_f64(-7.5));
+    print(rounding_sum(-2.5));
+}

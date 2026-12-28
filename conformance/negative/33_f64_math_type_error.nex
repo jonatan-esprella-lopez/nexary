@@ -1,0 +1,5 @@
+// Negative test 33: sqrt requires explicit f64 (no implicit i64 -> f64 coercion)
+fn bad_sqrt() -> f64 {
+    return sqrt(9);
+}
+print(bad_sqrt());

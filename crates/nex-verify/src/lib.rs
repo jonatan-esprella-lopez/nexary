@@ -199,11 +199,19 @@ fn eval_wasm_unary_f64(bytes: &[u8], fn_name: &str, arg: f64) -> Result<f64, Str
 
 fn gen_f64_expr(rng: &mut Lcg, depth: usize) -> String {
     if depth == 0 || rng.next().is_multiple_of(4) {
-        let atoms = ["x", "0.5", "1.25", "2.0", "3.5", "4.0", "-1.5", "8.0"];
+        let atoms = [
+            "x", "0.5", "1.25", "2.0", "2.5", "3.5", "4.0", "-1.5", "8.0",
+        ];
         return (*rng.choose(&atoms)).to_string();
     }
-    match rng.next() % 5 {
+    match rng.next() % 11 {
         0 => format!("(-({}))", gen_f64_expr(rng, depth - 1)),
+        1 => format!("abs_f64({})", gen_f64_expr(rng, depth - 1)),
+        2 => format!("sqrt(abs_f64({}) + 1.0)", gen_f64_expr(rng, depth - 1)),
+        3 => format!("floor({})", gen_f64_expr(rng, depth - 1)),
+        4 => format!("ceil({})", gen_f64_expr(rng, depth - 1)),
+        5 => format!("trunc({})", gen_f64_expr(rng, depth - 1)),
+        6 => format!("round({})", gen_f64_expr(rng, depth - 1)),
         _ => {
             let ops = ["+", "-", "*", "/"];
             let op = *rng.choose(&ops);

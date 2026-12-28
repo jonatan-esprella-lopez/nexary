@@ -482,6 +482,11 @@ pub struct HirExpr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuiltinOp {
     Abs,
+    Sqrt,
+    Floor,
+    Ceil,
+    Trunc,
+    Round,
     Min,
     Max,
     Contains,
@@ -4827,6 +4832,35 @@ impl<'a> SemaCtx<'a> {
                     },
                     ty,
                 ))
+            }
+            "abs_f64" | "sqrt" | "floor" | "ceil" | "trunc" | "round" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento f64"),
+                    ));
+                }
+                let ha = self.analyze_expr(&args[0])?;
+                if ha.ty != TypeId::F64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere operando f64 (recibido '{}')",
+                            ha.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = match callee {
+                    "abs_f64" => BuiltinOp::Abs,
+                    "sqrt" => BuiltinOp::Sqrt,
+                    "floor" => BuiltinOp::Floor,
+                    "ceil" => BuiltinOp::Ceil,
+                    "trunc" => BuiltinOp::Trunc,
+                    _ => BuiltinOp::Round,
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
             }
             "min" | "max" => {
                 if args.len() != 2 {
