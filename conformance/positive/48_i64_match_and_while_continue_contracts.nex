@@ -1,0 +1,45 @@
+// Conformance 48: Formal contracts over `i64` match-pattern division guards,
+// checked `rotate_left`/`rotate_right`, and `while ... invariant(...) decreases(...)` with sound `continue`.
+
+fn safe_inv_scale(x: i64) -> i64
+    requires(x >= 0 && x <= 1000)
+    ensures(result >= 0 && result <= 1000)
+{
+    return match x {
+        0 => 0,
+        _ => 1000 / x,
+    };
+}
+
+fn rotated_popcnt(x: i64, shift: i64) -> i64
+    requires(shift >= 0 && shift <= 63)
+    ensures(result >= 0 && result <= 64)
+{
+    return count_ones(rotate_right(rotate_left(x, shift), shift));
+}
+
+fn count_odds_continue(n: i64) -> i64
+    requires(n >= 0 && n <= 200)
+    ensures(result >= 0 && result <= 200)
+{
+    let mut i = 0;
+    let mut acc = 0;
+    while i < n
+        invariant(i >= 0 && i <= n && acc >= 0 && acc <= i)
+        decreases(n - i)
+    {
+        if i % 2 == 0 {
+            i += 1;
+            continue;
+        }
+        acc += 1;
+        i += 1;
+    }
+    return acc;
+}
+
+print(safe_inv_scale(0));
+print(safe_inv_scale(25));
+print(rotated_popcnt(255, 13));
+print(count_odds_continue(10));
+print(count_odds_continue(11));

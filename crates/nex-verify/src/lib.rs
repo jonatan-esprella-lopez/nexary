@@ -1344,6 +1344,40 @@ fn eval_rel_expr(
                 let rk = state.fresh_key(res_iv);
                 return Some((res_iv, Some(LinearExpr::from_key(rk))));
             }
+            BuiltinOp::RotateLeft | BuiltinOp::RotateRight
+                if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+            {
+                let (a_iv, a_lin) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                let (s_iv, _) =
+                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+                // Soundness guard: rotate traps at runtime if shift < 0 || shift > 63!
+                if s_iv.lo < 0 || s_iv.hi > 63 {
+                    return None;
+                }
+                if s_iv.lo == 0 && s_iv.hi == 0 {
+                    return a_iv.fits_i64().then_some((a_iv, a_lin));
+                }
+                if a_iv.lo == a_iv.hi && s_iv.lo == s_iv.hi {
+                    let av = i64::try_from(a_iv.lo).ok()?;
+                    let sv = u32::try_from(s_iv.lo).ok()?;
+                    let exact = if *op == BuiltinOp::RotateLeft {
+                        i128::from((av as u64).rotate_left(sv) as i64)
+                    } else {
+                        i128::from((av as u64).rotate_right(sv) as i64)
+                    };
+                    return Some((
+                        Interval {
+                            lo: exact,
+                            hi: exact,
+                        },
+                        Some(LinearExpr::from_const(exact)),
+                    ));
+                }
+                let full = Interval::full_i64();
+                let rk = state.fresh_key(full);
+                return Some((full, Some(LinearExpr::from_key(rk))));
+            }
             BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
                 let (b_iv, _) =
                     eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
@@ -1621,6 +1655,84 @@ fn eval_rel_expr(
                 (false, false) => return None,
             }
         }
+        HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
+            let (sc_iv, _) =
+                eval_rel_expr(scrutinee, state, fn_map, proved, all_loops_terminating)?;
+            if !sc_iv.fits_i64() {
+                return None;
+            }
+            let mut rem_st = state.clone();
+            let mut joined: Option<(Interval, Option<LinearExpr>)> = None;
+            let mut hit_wild = false;
+            for arm in arms {
+                if !rem_st.is_feasible() {
+                    break;
+                }
+                match arm.pattern {
+                    HirPattern::Int(k) => {
+                        let mut arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
+                        rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                        if arm_st.is_feasible() {
+                            let (a_iv, a_lin) = eval_rel_expr(
+                                &arm.body,
+                                &mut arm_st,
+                                fn_map,
+                                proved,
+                                all_loops_terminating,
+                            )?;
+                            joined = Some(match joined {
+                                None => (a_iv, a_lin),
+                                Some((j_iv, j_lin)) => {
+                                    let next_iv = j_iv.join(a_iv);
+                                    let next_lin = if j_lin.is_some() && j_lin == a_lin {
+                                        j_lin
+                                    } else {
+                                        None
+                                    };
+                                    (next_iv, next_lin)
+                                }
+                            });
+                        }
+                    }
+                    HirPattern::Wildcard => {
+                        let (a_iv, a_lin) = eval_rel_expr(
+                            &arm.body,
+                            &mut rem_st,
+                            fn_map,
+                            proved,
+                            all_loops_terminating,
+                        )?;
+                        joined = Some(match joined {
+                            None => (a_iv, a_lin),
+                            Some((j_iv, j_lin)) => {
+                                let next_iv = j_iv.join(a_iv);
+                                let next_lin = if j_lin.is_some() && j_lin == a_lin {
+                                    j_lin
+                                } else {
+                                    None
+                                };
+                                (next_iv, next_lin)
+                            }
+                        });
+                        hit_wild = true;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            if !hit_wild && rem_st.is_feasible() {
+                return None;
+            }
+            let (j_iv, j_lin) = joined?;
+            if !j_iv.fits_i64() {
+                return None;
+            }
+            let final_lin = match j_lin {
+                Some(l) => Some(l),
+                None => Some(LinearExpr::from_key(state.fresh_key(j_iv))),
+            };
+            return Some((j_iv, final_lin));
+        }
         HirExprKind::Call { callee, args } => {
             let callee_summary = proved.get(callee)?;
             let callee_fn = fn_map.get(callee)?;
@@ -1795,6 +1907,11 @@ fn collect_assigned_vars(stmts: &[HirStmt], out: &mut BTreeSet<SymbolId>) {
             HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
                 collect_assigned_vars(body, out)
             }
+            HirStmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_assigned_vars(&arm.body, out);
+                }
+            }
             _ => {}
         }
     }
@@ -1811,20 +1928,8 @@ fn stmts_have_break_or_continue(stmts: &[HirStmt]) -> bool {
         HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
             stmts_have_break_or_continue(body)
         }
-        _ => false,
-    })
-}
-
-fn stmts_have_continue(stmts: &[HirStmt]) -> bool {
-    stmts.iter().any(|stmt| match &stmt.kind {
-        HirStmtKind::Continue => true,
-        HirStmtKind::If {
-            then_stmts,
-            else_stmts,
-            ..
-        } => stmts_have_continue(then_stmts) || stmts_have_continue(else_stmts),
-        HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
-            stmts_have_continue(body)
+        HirStmtKind::Match { arms, .. } => {
+            arms.iter().any(|a| stmts_have_break_or_continue(&a.body))
         }
         _ => false,
     })
@@ -1841,6 +1946,9 @@ fn stmts_have_unannotated_while(stmts: &[HirStmt]) -> bool {
             ..
         } => stmts_have_unannotated_while(then_stmts) || stmts_have_unannotated_while(else_stmts),
         HirStmtKind::ForRange { body, .. } => stmts_have_unannotated_while(body),
+        HirStmtKind::Match { arms, .. } => {
+            arms.iter().any(|a| stmts_have_unannotated_while(&a.body))
+        }
         _ => false,
     })
 }
@@ -2012,20 +2120,79 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
     out
 }
 
+fn refine_i64_eq(state: &RelState, scrutinee: &HirExpr, k: i64, is_eq: bool) -> RelState {
+    let mut out = state.clone();
+    let k128 = i128::from(k);
+    if let Some(sl) = eval_linear_expr(scrutinee, &out) {
+        let kl = LinearExpr::from_const(k128);
+        if is_eq {
+            if let Some(d1) = sl.sub(&kl) {
+                out.assume_linear_le_zero(&d1);
+            }
+            if let Some(d2) = kl.sub(&sl) {
+                out.assume_linear_le_zero(&d2);
+            }
+        } else if let Some(iv) = sl.bound_in(&out) {
+            if iv.lo == k128 && iv.hi == k128 {
+                out.assume_linear_le_zero(&LinearExpr::from_const(1));
+            } else if iv.lo == k128 {
+                if let Some(d) = LinearExpr::from_const(k128 + 1).sub(&sl) {
+                    out.assume_linear_le_zero(&d);
+                }
+            } else if iv.hi == k128 {
+                if let Some(d) = sl.sub(&LinearExpr::from_const(k128 - 1)) {
+                    out.assume_linear_le_zero(&d);
+                }
+            }
+        }
+    }
+    if let HirExprKind::Var(sid) = scrutinee.kind {
+        if let Some(&cur) = out.var_iv.get(&sid) {
+            if is_eq {
+                let inter = cur.intersect(Interval { lo: k128, hi: k128 });
+                out.var_iv.insert(sid, inter);
+                if !inter.is_empty() {
+                    out.var_lin.insert(sid, LinearExpr::from_const(k128));
+                }
+            } else if cur.lo == k128 && cur.hi == k128 {
+                out.var_iv.insert(sid, Interval { lo: 1, hi: 0 });
+            } else if cur.lo == k128 {
+                out.var_iv.insert(
+                    sid,
+                    Interval {
+                        lo: k128 + 1,
+                        hi: cur.hi,
+                    },
+                );
+            } else if cur.hi == k128 {
+                out.var_iv.insert(
+                    sid,
+                    Interval {
+                        lo: cur.lo,
+                        hi: k128 - 1,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
 type ReturnPath = (RelState, Interval, Option<LinearExpr>);
 
 struct RelExecOutcome {
     fallthrough: Option<RelState>,
     breaks: Vec<RelState>,
+    continues: Vec<RelState>,
     returns: Vec<ReturnPath>,
 }
 
 const MAX_REL_PATHS: usize = 32;
 
 /// Path-sensitive return evaluator: splits `return if c { a } else { b }` and
-/// `return match cond { true => a, false => b }` cleanly into branch-refined relational
+/// `return match scrutinee { ... }` cleanly into branch-refined relational
 /// return paths so postconditions like `result == a || result == b` and lazy division guards
-/// (`if b != 0 { a / b } else { 0 }`) prove universally.
+/// (`if b != 0 { a / b } else { 0 }`, `match x { 0 => 0, _ => 100 / x }`) prove universally.
 fn abs_return_expr_rel(
     expr: &HirExpr,
     mut state: RelState,
@@ -2111,6 +2278,56 @@ fn abs_return_expr_rel(
             }
             return Some(());
         }
+        if scrutinee.ty == TypeId::I64 {
+            let (sc_iv, _) =
+                eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
+            if !sc_iv.fits_i64() {
+                return None;
+            }
+            let mut rem_st = state;
+            let mut hit_wild = false;
+            for arm in arms {
+                if !rem_st.is_feasible() {
+                    break;
+                }
+                match arm.pattern {
+                    HirPattern::Int(k) => {
+                        let arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
+                        rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                        if arm_st.is_feasible() {
+                            abs_return_expr_rel(
+                                &arm.body,
+                                arm_st,
+                                fn_map,
+                                proved,
+                                all_loops_terminating,
+                                returns,
+                            )?;
+                        }
+                    }
+                    HirPattern::Wildcard => {
+                        abs_return_expr_rel(
+                            &arm.body,
+                            rem_st.clone(),
+                            fn_map,
+                            proved,
+                            all_loops_terminating,
+                            returns,
+                        )?;
+                        hit_wild = true;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            if !hit_wild && rem_st.is_feasible() {
+                return None;
+            }
+            if returns.len() > MAX_REL_PATHS {
+                return None;
+            }
+            return Some(());
+        }
     }
     let (iv, lin) = eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
     returns.push((state, iv, lin));
@@ -2118,7 +2335,7 @@ fn abs_return_expr_rel(
 }
 
 /// Path-sensitive sound relational abstract execution over `i128` returning
-/// fallthrough state, break exit states (for enclosing `while`), and return paths.
+/// fallthrough state, break/continue states (for enclosing `while`), and return paths.
 /// Returns `None` if ANY feasible operation could overflow/trap or uses an unsupported construct.
 /// Sets `*all_loops_terminating = false` if any loop omits a proven `decreases(...)` variant.
 fn abs_exec_stmts_rel(
@@ -2132,10 +2349,12 @@ fn abs_exec_stmts_rel(
         return Some(RelExecOutcome {
             fallthrough: None,
             breaks: Vec::new(),
+            continues: Vec::new(),
             returns: Vec::new(),
         });
     }
     let mut breaks: Vec<RelState> = Vec::new();
+    let mut continues: Vec<RelState> = Vec::new();
     let mut returns: Vec<ReturnPath> = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
@@ -2161,6 +2380,16 @@ fn abs_exec_stmts_rel(
                 return Some(RelExecOutcome {
                     fallthrough: None,
                     breaks,
+                    continues,
+                    returns,
+                });
+            }
+            HirStmtKind::Continue => {
+                continues.push(state);
+                return Some(RelExecOutcome {
+                    fallthrough: None,
+                    breaks,
+                    continues,
                     returns,
                 });
             }
@@ -2176,6 +2405,7 @@ fn abs_exec_stmts_rel(
                 return Some(RelExecOutcome {
                     fallthrough: None,
                     breaks,
+                    continues,
                     returns,
                 });
             }
@@ -2201,6 +2431,7 @@ fn abs_exec_stmts_rel(
                     RelExecOutcome {
                         fallthrough: None,
                         breaks: Vec::new(),
+                        continues: Vec::new(),
                         returns: Vec::new(),
                     }
                 };
@@ -2216,11 +2447,14 @@ fn abs_exec_stmts_rel(
                     RelExecOutcome {
                         fallthrough: None,
                         breaks: Vec::new(),
+                        continues: Vec::new(),
                         returns: Vec::new(),
                     }
                 };
                 breaks.extend(then_res.breaks);
                 breaks.extend(else_res.breaks);
+                continues.extend(then_res.continues);
+                continues.extend(else_res.continues);
                 returns.extend(then_res.returns);
                 returns.extend(else_res.returns);
                 if returns.len() > MAX_REL_PATHS {
@@ -2243,10 +2477,118 @@ fn abs_exec_stmts_rel(
                         return Some(RelExecOutcome {
                             fallthrough: None,
                             breaks,
+                            continues,
                             returns,
                         });
                     }
                 }
+            }
+            HirStmtKind::Match { scrutinee, arms }
+                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+            {
+                let mut falls: Vec<RelState> = Vec::new();
+                if scrutinee.ty == TypeId::Bool {
+                    if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
+                        return None;
+                    }
+                    let true_arm = arms.iter().find(|a| {
+                        matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard)
+                    })?;
+                    let false_arm = arms.iter().find(|a| {
+                        matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard)
+                    })?;
+                    for (arm_body, is_t) in [(&true_arm.body, true), (&false_arm.body, false)] {
+                        let arm_st = refine_rel_state(&state, scrutinee, is_t);
+                        if arm_st.is_feasible() {
+                            let res = abs_exec_stmts_rel(
+                                arm_body,
+                                arm_st,
+                                fn_map,
+                                proved,
+                                all_loops_terminating,
+                            )?;
+                            breaks.extend(res.breaks);
+                            continues.extend(res.continues);
+                            returns.extend(res.returns);
+                            if let Some(f) = res.fallthrough {
+                                falls.push(f);
+                            }
+                        }
+                    }
+                } else {
+                    let (sc_iv, _) = eval_rel_expr(
+                        scrutinee,
+                        &mut state,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    if !sc_iv.fits_i64() {
+                        return None;
+                    }
+                    let mut rem_st = state.clone();
+                    let mut hit_wild = false;
+                    for arm in arms {
+                        if !rem_st.is_feasible() {
+                            break;
+                        }
+                        match arm.pattern {
+                            HirPattern::Int(k) => {
+                                let arm_st = refine_i64_eq(&rem_st, scrutinee, k, true);
+                                rem_st = refine_i64_eq(&rem_st, scrutinee, k, false);
+                                if arm_st.is_feasible() {
+                                    let res = abs_exec_stmts_rel(
+                                        &arm.body,
+                                        arm_st,
+                                        fn_map,
+                                        proved,
+                                        all_loops_terminating,
+                                    )?;
+                                    breaks.extend(res.breaks);
+                                    continues.extend(res.continues);
+                                    returns.extend(res.returns);
+                                    if let Some(f) = res.fallthrough {
+                                        falls.push(f);
+                                    }
+                                }
+                            }
+                            HirPattern::Wildcard => {
+                                let res = abs_exec_stmts_rel(
+                                    &arm.body,
+                                    rem_st.clone(),
+                                    fn_map,
+                                    proved,
+                                    all_loops_terminating,
+                                )?;
+                                breaks.extend(res.breaks);
+                                continues.extend(res.continues);
+                                returns.extend(res.returns);
+                                if let Some(f) = res.fallthrough {
+                                    falls.push(f);
+                                }
+                                hit_wild = true;
+                                break;
+                            }
+                            _ => return None,
+                        }
+                    }
+                    if !hit_wild && rem_st.is_feasible() {
+                        return None;
+                    }
+                }
+                if falls.is_empty() {
+                    return Some(RelExecOutcome {
+                        fallthrough: None,
+                        breaks,
+                        continues,
+                        returns,
+                    });
+                }
+                let mut joined = falls.remove(0);
+                for f in falls {
+                    joined = joined.join(&f);
+                }
+                state = joined;
             }
             HirStmtKind::While {
                 cond,
@@ -2254,7 +2596,7 @@ fn abs_exec_stmts_rel(
                 decreases,
                 body,
             } => {
-                if invariants.is_empty() || stmts_have_continue(body) {
+                if invariants.is_empty() {
                     return None;
                 }
                 if decreases.is_none() {
@@ -2284,6 +2626,7 @@ fn abs_exec_stmts_rel(
                     return Some(RelExecOutcome {
                         fallthrough: None,
                         breaks,
+                        continues,
                         returns,
                     });
                 }
@@ -2291,7 +2634,8 @@ fn abs_exec_stmts_rel(
                     return None;
                 }
                 // 3. Inductive step: assume `inv && cond`, check `decreases >= 0`, execute body,
-                //    prove `inv` preserved AND `decreases_after < decreases_before` on back-edge.
+                //    prove `inv` preserved AND `decreases_after < decreases_before` on EVERY
+                //    back-edge (normal body fallthrough AND every `continue` path!).
                 //    Any `break` inside `body` immediately terminates the loop and contributes its
                 //    exact refined state to the loop exit join.
                 let mut break_exits: Vec<RelState> = Vec::new();
@@ -2316,29 +2660,40 @@ fn abs_exec_stmts_rel(
                         abs_exec_stmts_rel(body, body_in, fn_map, proved, all_loops_terminating)?;
                     returns.extend(body_res.returns);
                     break_exits.extend(body_res.breaks.into_iter().filter(RelState::is_feasible));
-                    if let Some(mut after_body) = body_res.fallthrough {
+                    let mut back_edges: Vec<RelState> = body_res
+                        .continues
+                        .into_iter()
+                        .filter(RelState::is_feasible)
+                        .collect();
+                    if let Some(after_body) = body_res.fallthrough {
+                        if after_body.is_feasible() {
+                            back_edges.push(after_body);
+                        }
+                    }
+                    for mut back_st in back_edges {
                         for inv in invariants {
-                            if !eval_rel_pred_safe(inv, &after_body, fn_map, proved)
-                                || !eval_rel_pred_holds(inv, &after_body)
+                            if !eval_rel_pred_safe(inv, &back_st, fn_map, proved)
+                                || !eval_rel_pred_holds(inv, &back_st)
                             {
                                 return None;
                             }
                         }
-                        if let (Some(dec), Some((b_iv, b_lin))) = (decreases, dec_before) {
+                        if let (Some(dec), Some((b_iv, ref b_lin))) = (decreases, &dec_before) {
                             let (a_iv, a_lin) = eval_rel_expr(
                                 dec,
-                                &mut after_body,
+                                &mut back_st,
                                 fn_map,
                                 proved,
                                 all_loops_terminating,
                             )?;
-                            let strictly_decreases = if let (Some(al), Some(bl)) = (a_lin, b_lin) {
-                                al.sub(&bl)
-                                    .and_then(|d| d.bound_in(&after_body))
-                                    .is_some_and(|iv| iv.hi < 0)
-                            } else {
-                                false
-                            } || a_iv.hi < b_iv.lo;
+                            let strictly_decreases =
+                                if let (Some(al), Some(bl)) = (a_lin, b_lin.as_ref()) {
+                                    al.sub(bl)
+                                        .and_then(|d| d.bound_in(&back_st))
+                                        .is_some_and(|iv| iv.hi < 0)
+                                } else {
+                                    false
+                                } || a_iv.hi < b_iv.lo;
                             if !strictly_decreases {
                                 return None;
                             }
@@ -2356,6 +2711,7 @@ fn abs_exec_stmts_rel(
                     return Some(RelExecOutcome {
                         fallthrough: None,
                         breaks,
+                        continues,
                         returns,
                     });
                 }
@@ -2413,6 +2769,7 @@ fn abs_exec_stmts_rel(
                             return Some(RelExecOutcome {
                                 fallthrough: None,
                                 breaks,
+                                continues,
                                 returns,
                             });
                         };
@@ -2459,7 +2816,10 @@ fn abs_exec_stmts_rel(
                 }
                 let probe_res =
                     abs_exec_stmts_rel(body, probe, fn_map, proved, all_loops_terminating)?;
-                if !probe_res.returns.is_empty() || !probe_res.breaks.is_empty() {
+                if !probe_res.returns.is_empty()
+                    || !probe_res.breaks.is_empty()
+                    || !probe_res.continues.is_empty()
+                {
                     return None;
                 }
                 let after_probe = probe_res.fallthrough?;
@@ -2524,7 +2884,10 @@ fn abs_exec_stmts_rel(
                 }
                 let v_res =
                     abs_exec_stmts_rel(body, verify_st, fn_map, proved, all_loops_terminating)?;
-                if !v_res.returns.is_empty() || !v_res.breaks.is_empty() {
+                if !v_res.returns.is_empty()
+                    || !v_res.breaks.is_empty()
+                    || !v_res.continues.is_empty()
+                {
                     return None;
                 }
                 let after_verify = v_res.fallthrough?;
@@ -2565,6 +2928,7 @@ fn abs_exec_stmts_rel(
     Some(RelExecOutcome {
         fallthrough: Some(state),
         breaks,
+        continues,
         returns,
     })
 }
@@ -2629,7 +2993,11 @@ fn prove_fn_intervals_universally_with_summaries(
     };
     let fallthrough = exec_res.fallthrough;
     let return_paths = exec_res.returns;
-    if fallthrough.is_some() || !exec_res.breaks.is_empty() || return_paths.is_empty() {
+    if fallthrough.is_some()
+        || !exec_res.breaks.is_empty()
+        || !exec_res.continues.is_empty()
+        || return_paths.is_empty()
+    {
         return FnProofOutcome {
             overflow_free: false,
             univ_proven: false,
@@ -2935,18 +3303,42 @@ fn bit_weight_and_early_break(n: i64, mask: i64) -> i64
         false => acc,
     };
 }
+
+fn sum_odd_continue_and_match_i64(n: i64, div_code: i64) -> i64
+    requires(n >= 0 && n <= 200 && div_code >= 0 && div_code <= 100)
+    ensures(result >= 0 && result <= 300)
+{
+    let mut i = 0;
+    let mut acc = 0;
+    while i < n
+        invariant(i >= 0 && i <= n && acc >= 0 && acc <= i)
+        decreases(n - i)
+    {
+        if i % 2 == 0 {
+            i += 1;
+            continue;
+        }
+        acc += 1;
+        i += 1;
+    }
+    let bonus = match div_code {
+        0 => 0,
+        _ => 100 / div_code,
+    };
+    return acc + bonus;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 9
+    if rep.functions_checked != 10
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 9
-        || rep.termination_proven_functions != 9
+        || rep.universally_proven_functions != 10
+        || rep.termination_proven_functions != 10
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 9 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 10 funciones de referencia"
                 .to_string(),
         );
     }
@@ -2988,7 +3380,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 9);
+        assert_eq!(rep.contracts_universally_proven, 10);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -3637,6 +4029,106 @@ fn unsafe_break_mutation(n: i64) -> i64
         assert!(
             ov && !univ,
             "mutation before break violates ensures(result <= 10) and MUST NOT universally prove"
+        );
+    }
+
+    #[test]
+    fn i64_match_rotations_and_while_continue_prover() {
+        let src = r#"
+fn safe_reciprocal_match(x: i64) -> i64
+    requires(x >= 0 && x <= 1000)
+    ensures(result >= 0 && result <= 1000)
+{
+    return match x {
+        0 => 0,
+        _ => 1000 / x,
+    };
+}
+
+fn rotate_safe_weight(x: i64, shift: i64) -> i64
+    requires(shift >= 0 && shift <= 63)
+    ensures(result >= 0 && result <= 64)
+{
+    let r = rotate_left(x, shift);
+    return count_ones(r);
+}
+
+fn skip_evens_continue(n: i64) -> i64
+    requires(n >= 0 && n <= 500)
+    ensures(result >= 0 && result <= 500)
+{
+    let mut i = 0;
+    let mut acc = 0;
+    while i < n
+        invariant(i >= 0 && i <= n && acc >= 0 && acc <= i)
+        decreases(n - i)
+    {
+        if i % 2 == 0 {
+            i += 1;
+            continue;
+        }
+        acc += 1;
+        i += 1;
+    }
+    return acc;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness 1: `continue` without decrementing `decreases(n - i)` (infinite loop!) MUST NOT prove!
+        let bad_cont = r#"
+fn infinite_continue(n: i64) -> i64
+    requires(n >= 1 && n <= 10)
+    ensures(result >= 0)
+{
+    let mut i = 0;
+    while i < n
+        invariant(i >= 0 && i <= n)
+        decreases(n - i)
+    {
+        if i == 0 {
+            continue;
+        }
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_cont).expect("p")).expect("s")).expect("m");
+        let (ov, univ, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !ov && !univ,
+            "continue without variant decrement MUST NOT prove"
+        );
+
+        // Soundness 2: `rotate_left` with unproven shift (could be < 0 or > 63) MUST NOT prove!
+        let bad_rot = r#"
+fn risky_rotate(x: i64, shift: i64) -> i64
+    ensures(result >= 0)
+{
+    return count_ones(rotate_left(x, shift));
+}
+"#;
+        let rot_mir =
+            lower_and_check(&analyze(&parse(bad_rot).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&rot_mir.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "rotate_left without shift in [0, 63] can trap and MUST NOT prove"
         );
     }
 }
