@@ -1,0 +1,71 @@
+// Conformance 56: Stdlib Tier-10 (`copysign_f64`, `is_nan_f64`, `is_finite_f64`,
+// `str_is_empty`, `str_trim_matches`, `list_sort_desc`, `list_zip_str`, `map_is_empty`, `bytes_eq`).
+
+fn classify_f64(x: f64) -> i64 {
+    if is_nan_f64(x) {
+        return -1;
+    }
+    if is_finite_f64(x) {
+        return 1;
+    }
+    return 0;
+}
+
+print(copysign_f64(3.5, -1.0));
+print(copysign_f64(-3.5, 2.0));
+print(classify_f64(12.5));
+print(classify_f64(1.0 / 0.0));
+print(classify_f64(0.0 / 0.0));
+
+print(str_is_empty(""));
+print(str_is_empty("nexary"));
+print(str_trim_matches("///api/v1///", "/"));
+print(str_trim_matches("...--hello--...", ".-"));
+
+let nums = list_sort_desc([3, 9, 1, 7]);
+print(nums[0]);
+print(nums[3]);
+
+let floats = list_sort_desc([1.5, 9.25, 4.0]);
+print(floats[0]);
+print(floats[2]);
+
+let rows = list_zip_str(["core", "http", "ui"], ["1.0", "1.2"], "|");
+print(len(rows));
+print(rows[0]);
+print(rows[1]);
+
+let m_empty: Map<String, i64> = map {};
+let m_full = map { "ok": 1 };
+print(map_is_empty(m_empty));
+print(map_is_empty(m_full));
+
+let b1 = bytes_from_str("NXP");
+let b2 = bytes_from_str("NXP");
+let b3 = bytes_from_str("NXQ");
+print(bytes_eq(b1, b2));
+print(bytes_eq(b1, b3));
+
+test "stdlib tier10 f64 predicates copysign trim_matches sort_desc zip map_is_empty bytes_eq" {
+    assert_eq(copysign_f64(5.25, -2.0), -5.25);
+    assert_eq(copysign_f64(-5.25, 2.0), 5.25);
+    assert(is_finite_f64(0.0));
+    assert(!is_finite_f64(1.0 / 0.0));
+    assert(is_nan_f64(0.0 / 0.0));
+    assert(!is_nan_f64(42.0));
+    assert(str_is_empty(""));
+    assert(!str_is_empty("x"));
+    assert_eq(str_trim_matches("///api/v1///", "/"), "api/v1");
+    let desc = list_sort_desc(["alpha", "gamma", "beta"]);
+    assert_eq(desc[0], "gamma");
+    assert_eq(desc[2], "alpha");
+    let zipped = list_zip_str(["a", "b"], ["1", "2", "3"], ":");
+    assert_eq(len(zipped), 2);
+    assert_eq(zipped[0], "a:1");
+    assert_eq(zipped[1], "b:2");
+    let empty_m: Map<String, String> = map {};
+    assert(map_is_empty(empty_m));
+    assert(!map_is_empty(map { "k": "v" }));
+    assert(bytes_eq(bytes_from_str("abc"), bytes_from_str("abc")));
+    assert(!bytes_eq(bytes_from_str("abc"), bytes_from_str("abd")));
+}

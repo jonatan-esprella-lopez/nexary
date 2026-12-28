@@ -1282,6 +1282,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let a = self.lower_expr(&args[0])?;
                 Ok(self.builder.ins().nearest(a))
             }
+            BuiltinOp::CopysignF64 => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().fcopysign(a, b))
+            }
+            BuiltinOp::IsNanF64 => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().fcmp(FloatCC::Unordered, a, a))
+            }
+            BuiltinOp::IsFiniteF64 => {
+                let a = self.lower_expr(&args[0])?;
+                let diff = self.builder.ins().fsub(a, a);
+                let zero = self.builder.ins().f64const(0.0);
+                Ok(self.builder.ins().fcmp(FloatCC::Equal, diff, zero))
+            }
             BuiltinOp::I64ToF64 => {
                 let a = self.lower_expr(&args[0])?;
                 Ok(self.builder.ins().fcvt_from_sint(types::F64, a))
@@ -2230,5 +2245,43 @@ fn wrap_mul(a: i64, b: i64) -> i64 { return wrapping_mul(a, b); }
                 assert_eq!(wm.call(a, b), Ok(a.wrapping_mul(b)));
             }
         }
+    }
+
+    #[test]
+    fn cranelift_compiles_f64_copysign_nan_and_finite() {
+        let src = r#"
+fn neg_mag(x: f64) -> f64 {
+    return copysign_f64(x, -1.0);
+}
+
+fn pos_mag(x: f64) -> f64 {
+    return copysign_f64(x, 2.0);
+}
+
+fn classify_f64(x: f64) -> f64 {
+    if is_nan_f64(x) {
+        return -1.0;
+    }
+    if is_finite_f64(x) {
+        return 1.0;
+    }
+    return 0.0;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let nm = compile_unary_f64_fn(&mir, "neg_mag").expect("neg_mag");
+        let pm = compile_unary_f64_fn(&mir, "pos_mag").expect("pos_mag");
+        assert_eq!(nm.call(3.5).expect("neg").to_bits(), (-3.5f64).to_bits());
+        assert_eq!(pm.call(-3.5).expect("pos").to_bits(), (3.5f64).to_bits());
+        assert_eq!(nm.call(0.0).expect("nz").to_bits(), (-0.0f64).to_bits());
+        assert_eq!(pm.call(-0.0).expect("pz").to_bits(), (0.0f64).to_bits());
+
+        let clf = compile_unary_f64_fn(&mir, "classify_f64").expect("classify_f64");
+        assert_eq!(clf.call(42.25), Ok(1.0));
+        assert_eq!(clf.call(-0.0), Ok(1.0));
+        assert_eq!(clf.call(f64::INFINITY), Ok(0.0));
+        assert_eq!(clf.call(f64::NEG_INFINITY), Ok(0.0));
+        assert_eq!(clf.call(f64::NAN), Ok(-1.0));
     }
 }

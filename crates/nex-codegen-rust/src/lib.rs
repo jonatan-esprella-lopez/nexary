@@ -2631,6 +2631,9 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::Ceil
         | BuiltinOp::Trunc
         | BuiltinOp::Round
+        | BuiltinOp::CopysignF64
+        | BuiltinOp::IsNanF64
+        | BuiltinOp::IsFiniteF64
         | BuiltinOp::I64ToF64
         | BuiltinOp::F64ToI64
         | BuiltinOp::F64ToI64Checked
@@ -2669,9 +2672,14 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::ListCount
         | BuiltinOp::MapGetOr
         | BuiltinOp::MapMerge
+        | BuiltinOp::MapIsEmpty
         | BuiltinOp::ListIndexOf
         | BuiltinOp::ListRange
-        | BuiltinOp::StrReverse => emit_builtin_part1(op, args, ctx),
+        | BuiltinOp::ListSortDesc
+        | BuiltinOp::ListZipStr
+        | BuiltinOp::StrReverse
+        | BuiltinOp::StrIsEmpty
+        | BuiltinOp::StrTrimMatches => emit_builtin_part1(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -2968,6 +2976,52 @@ fn emit_builtin_part1(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String 
             let s = emit_expr(&args[0], true, ctx);
             format!("({s}).chars().rev().collect::<String>()")
         }
+        BuiltinOp::CopysignF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).copysign({b}))")
+        }
+        BuiltinOp::IsNanF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).is_nan())")
+        }
+        BuiltinOp::IsFiniteF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).is_finite())")
+        }
+        BuiltinOp::StrIsEmpty => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("({s}).is_empty()")
+        }
+        BuiltinOp::StrTrimMatches => {
+            let s = emit_expr(&args[0], true, ctx);
+            let ch = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __pat = {ch}; ({s}).trim_matches(|__c| __pat.contains(__c)).to_string() }}"
+            )
+        }
+        BuiltinOp::ListSortDesc => {
+            let xs = emit_expr(&args[0], true, ctx);
+            if args[0].ty == TypeId::ListF64 {
+                format!("{{ let mut __v = ({xs}).clone(); __v.sort_by(|__a, __b| __b.total_cmp(__a)); __v }}")
+            } else {
+                format!(
+                    "{{ let mut __v = ({xs}).clone(); __v.sort_by(|__a, __b| __b.cmp(__a)); __v }}"
+                )
+            }
+        }
+        BuiltinOp::ListZipStr => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            let sep = emit_expr(&args[2], true, ctx);
+            format!(
+                "{{ let __sep = {sep}; ({a}).iter().zip(({b}).iter()).map(|(__x, __y)| format!(\"{{__x}}{{__sep}}{{__y}}\")).collect::<Vec<String>>() }}"
+            )
+        }
+        BuiltinOp::MapIsEmpty => {
+            let m = emit_expr(&args[0], true, ctx);
+            format!("({m}).is_empty()")
+        }
         _ => unreachable!(),
     }
 }
@@ -3232,6 +3286,11 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let a = emit_expr(&args[0], true, ctx);
             let b = emit_expr(&args[1], true, ctx);
             format!("({a}).as_slice().ends_with(({b}).as_slice())")
+        }
+        BuiltinOp::BytesEq => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("(({a}).as_slice() == ({b}).as_slice())")
         }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);

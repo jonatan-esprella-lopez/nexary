@@ -650,11 +650,14 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListCount
                     | BuiltinOp::ListIndexOf
                     | BuiltinOp::ListRange
+                    | BuiltinOp::ListSortDesc
+                    | BuiltinOp::ListZipStr
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
                     | BuiltinOp::MapContainsKey
                     | BuiltinOp::MapMerge
+                    | BuiltinOp::MapIsEmpty
                     | BuiltinOp::Sort
                     | BuiltinOp::Reverse
                     | BuiltinOp::StartsWith
@@ -676,6 +679,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrStripSuffix
                     | BuiltinOp::StrIsAscii
                     | BuiltinOp::StrReverse
+                    | BuiltinOp::StrIsEmpty
+                    | BuiltinOp::StrTrimMatches
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::ParseBool
@@ -710,6 +715,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesXor
                     | BuiltinOp::BytesStartsWith
                     | BuiltinOp::BytesEndsWith
+                    | BuiltinOp::BytesEq
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -3777,6 +3783,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesToHex
             | BuiltinOp::BytesStartsWith
             | BuiltinOp::BytesEndsWith
+            | BuiltinOp::BytesEq
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -3849,6 +3856,33 @@ impl<'a> Runtime<'a> {
                     _ => unreachable!(),
                 };
                 Ok(Value::F64(out.to_bits()))
+            }
+            BuiltinOp::CopysignF64 => {
+                let Value::F64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "copysign_f64 espera f64"));
+                };
+                let Value::F64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "copysign_f64 espera f64"));
+                };
+                Ok(Value::F64(
+                    f64::from_bits(a).copysign(f64::from_bits(b)).to_bits(),
+                ))
+            }
+            BuiltinOp::IsNanF64 | BuiltinOp::IsFiniteF64 => {
+                let Value::F64(b) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "operación de predicado f64 inválida",
+                    ));
+                };
+                let x = f64::from_bits(b);
+                let out = if op == BuiltinOp::IsNanF64 {
+                    x.is_nan()
+                } else {
+                    x.is_finite()
+                };
+                Ok(Value::Bool(out))
             }
             BuiltinOp::I64ToF64 => {
                 let Value::I64(n) = self.eval_expr(&args[0], env)? else {
@@ -4548,6 +4582,89 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::String(s.chars().rev().collect()))
             }
+            BuiltinOp::StrIsEmpty => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_is_empty espera String",
+                    ));
+                };
+                Ok(Value::Bool(s.is_empty()))
+            }
+            BuiltinOp::StrTrimMatches => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_trim_matches espera String",
+                    ));
+                };
+                let Value::String(chars) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_trim_matches espera patrón String",
+                    ));
+                };
+                let trimmed = s.trim_matches(|c| chars.contains(c)).to_string();
+                Ok(Value::String(trimmed))
+            }
+            BuiltinOp::ListSortDesc => match self.eval_expr(&args[0], env)? {
+                Value::ListI64(mut xs) => {
+                    xs.sort_by(|a, b| b.cmp(a));
+                    Ok(Value::ListI64(xs))
+                }
+                Value::ListF64(mut xs) => {
+                    xs.sort_by(|a, b| f64::from_bits(*b).total_cmp(&f64::from_bits(*a)));
+                    Ok(Value::ListF64(xs))
+                }
+                Value::ListString(mut xs) => {
+                    xs.sort_by(|a, b| b.cmp(a));
+                    Ok(Value::ListString(xs))
+                }
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    span,
+                    "list_sort_desc requiere List<i64|f64|String>",
+                )),
+            },
+            BuiltinOp::ListZipStr => {
+                let Value::ListString(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_zip_str espera List<String>",
+                    ));
+                };
+                let Value::ListString(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_zip_str espera List<String>",
+                    ));
+                };
+                let Value::String(sep) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_zip_str espera separador String",
+                    ));
+                };
+                let zipped = a
+                    .into_iter()
+                    .zip(b)
+                    .map(|(x, y)| format!("{x}{sep}{y}"))
+                    .collect();
+                Ok(Value::ListString(zipped))
+            }
+            BuiltinOp::MapIsEmpty => match self.eval_expr(&args[0], env)? {
+                Value::MapStringI64(m) => Ok(Value::Bool(m.is_empty())),
+                Value::MapStringF64(m) => Ok(Value::Bool(m.is_empty())),
+                Value::MapStringBool(m) => Ok(Value::Bool(m.is_empty())),
+                Value::MapStringString(m) => Ok(Value::Bool(m.is_empty())),
+                _ => Err(Diagnostic::error("NX300", span, "map_is_empty espera Map")),
+            },
             BuiltinOp::StrLines => {
                 let Value::String(s) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "str_lines espera String"));
@@ -5382,25 +5499,25 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::String(encode_hex(&bs)))
             }
-            BuiltinOp::BytesStartsWith | BuiltinOp::BytesEndsWith => {
+            BuiltinOp::BytesStartsWith | BuiltinOp::BytesEndsWith | BuiltinOp::BytesEq => {
                 let Value::Bytes(data) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "bytes_starts_with/bytes_ends_with espera Bytes",
+                        "bytes_starts_with/bytes_ends_with/bytes_eq espera Bytes",
                     ));
                 };
                 let Value::Bytes(pat) = self.eval_expr(&args[1], env)? else {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "bytes_starts_with/bytes_ends_with espera Bytes",
+                        "bytes_starts_with/bytes_ends_with/bytes_eq espera Bytes",
                     ));
                 };
-                let ok = if op == BuiltinOp::BytesStartsWith {
-                    data.starts_with(&pat)
-                } else {
-                    data.ends_with(&pat)
+                let ok = match op {
+                    BuiltinOp::BytesStartsWith => data.starts_with(&pat),
+                    BuiltinOp::BytesEndsWith => data.ends_with(&pat),
+                    _ => data == pat,
                 };
                 Ok(Value::Bool(ok))
             }

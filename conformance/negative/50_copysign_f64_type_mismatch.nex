@@ -1,0 +1,4 @@
+// Negative conformance 50: `copysign_f64` requires (f64, f64); passing i64 must fail with NX300.
+
+let x = copysign_f64(1, -1.0);
+print(x);

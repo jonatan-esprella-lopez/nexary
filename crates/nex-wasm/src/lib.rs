@@ -1156,6 +1156,30 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(&args[0])?;
                     self.code.push(0x9F); // f64.sqrt
                 }
+                (BuiltinOp::CopysignF64, TypeId::F64) => {
+                    self.emit_expr(&args[0])?;
+                    self.emit_expr(&args[1])?;
+                    self.code.push(0xA6); // f64.copysign
+                }
+                (BuiltinOp::IsNanF64, TypeId::F64) => {
+                    let x_loc = self.alloc_local(WASM_F64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.code.push(0x62); // f64.ne (NaN != NaN -> 1)
+                }
+                (BuiltinOp::IsFiniteF64, TypeId::F64) => {
+                    let x_loc = self.alloc_local(WASM_F64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.code.push(0xA1); // f64.sub (Inf - Inf = NaN; finite - finite = 0.0)
+                    self.code.push(0x44); // f64.const 0.0
+                    self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                    self.code.push(0x61); // f64.eq
+                }
                 (BuiltinOp::I64ToF64, TypeId::I64) => {
                     self.emit_expr(&args[0])?;
                     self.code.push(0xB9); // f64.convert_i64_s
@@ -2693,5 +2717,59 @@ fn wrap_mul(a: i64, b: i64) -> i64 { return wrapping_mul(a, b); }
                 assert_eq!(wm.call(&mut store, (a, b)).expect("wm"), a.wrapping_mul(b));
             }
         }
+    }
+
+    #[test]
+    fn wasm_executes_f64_copysign_nan_and_finite() {
+        let src = r#"
+fn signed_mag(mag: f64, sign: f64) -> f64 {
+    return copysign_f64(mag, sign);
+}
+
+fn classify_f64(x: f64) -> i64 {
+    if is_nan_f64(x) {
+        return -1;
+    }
+    if is_finite_f64(x) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let sm = instance
+            .get_typed_func::<(f64, f64), f64>(&store, "signed_mag")
+            .expect("signed_mag");
+        assert_eq!(
+            sm.call(&mut store, (3.5, -1.0)).expect("neg").to_bits(),
+            (-3.5f64).to_bits()
+        );
+        assert_eq!(
+            sm.call(&mut store, (-3.5, 2.0)).expect("pos").to_bits(),
+            (3.5f64).to_bits()
+        );
+        assert_eq!(
+            sm.call(&mut store, (0.0, -0.0)).expect("nz").to_bits(),
+            (-0.0f64).to_bits()
+        );
+
+        let clf = instance
+            .get_typed_func::<f64, i64>(&store, "classify_f64")
+            .expect("classify_f64");
+        assert_eq!(clf.call(&mut store, 42.25).expect("fin"), 1);
+        assert_eq!(clf.call(&mut store, -0.0).expect("nz"), 1);
+        assert_eq!(clf.call(&mut store, f64::INFINITY).expect("inf"), 0);
+        assert_eq!(clf.call(&mut store, f64::NEG_INFINITY).expect("ninf"), 0);
+        assert_eq!(clf.call(&mut store, f64::NAN).expect("nan"), -1);
     }
 }
