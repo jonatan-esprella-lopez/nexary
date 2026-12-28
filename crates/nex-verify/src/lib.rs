@@ -12,8 +12,8 @@ use nex_mir::{
     ContractEvalOutcome, MirProgram, Value,
 };
 use nex_sema::{
-    analyze, analyze_with_policy, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId,
-    TypeId,
+    analyze, analyze_with_policy, BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirStmt,
+    HirStmtKind, SymbolId, TypeId,
 };
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
@@ -660,28 +660,55 @@ impl LinearExpr {
     fn base_bound_in(&self, state: &RelState) -> Option<Interval> {
         let mut base = self.raw_interval(&state.sym_intervals)?;
 
-        // Relational difference-bound tightening for `constant + k*x - k*y` (k > 0)
-        if self.coeffs.len() == 2 {
-            let mut it = self.coeffs.iter();
-            if let (Some((&s1, &c1)), Some((&s2, &c2))) = (it.next(), it.next()) {
-                if let Some(neg_c2) = c2.checked_neg() {
-                    if c1 == neg_c2 {
-                        let (pos, neg, k) = if c1 > 0 { (s1, s2, c1) } else { (s2, s1, c2) };
-                        if let Some(&u) = state.diff_upper.get(&(pos, neg)) {
-                            if let Some(hi_rel) =
-                                k.checked_mul(u).and_then(|v| v.checked_add(self.constant))
-                            {
-                                base.hi = base.hi.min(hi_rel);
-                            }
+        // Sound relational DBM substitution for ANY pair `(pos, neg)` with opposite signs
+        // in `self`: `self = k*(pos - neg) + rem` where `k = min(c_pos, -c_neg) > 0`.
+        if self.coeffs.len() >= 2 {
+            for (&s1, &c1) in &self.coeffs {
+                if c1 <= 0 {
+                    continue;
+                }
+                for (&s2, &c2) in &self.coeffs {
+                    if c2 >= 0 {
+                        continue;
+                    }
+                    let Some(neg_c2) = c2.checked_neg() else {
+                        continue;
+                    };
+                    let k = c1.min(neg_c2);
+                    let mut rem_coeffs = self.coeffs.clone();
+                    let rem1 = c1 - k;
+                    if rem1 == 0 {
+                        rem_coeffs.remove(&s1);
+                    } else {
+                        rem_coeffs.insert(s1, rem1);
+                    }
+                    let rem2 = c2 + k;
+                    if rem2 == 0 {
+                        rem_coeffs.remove(&s2);
+                    } else {
+                        rem_coeffs.insert(s2, rem2);
+                    }
+                    let rem = LinearExpr {
+                        constant: self.constant,
+                        coeffs: rem_coeffs,
+                    };
+                    let Some(rem_iv) = rem.raw_interval(&state.sym_intervals) else {
+                        continue;
+                    };
+                    if let Some(&u) = state.diff_upper.get(&(s1, s2)) {
+                        if let Some(hi_rel) =
+                            k.checked_mul(u).and_then(|v| v.checked_add(rem_iv.hi))
+                        {
+                            base.hi = base.hi.min(hi_rel);
                         }
-                        if let Some(&u_rev) = state.diff_upper.get(&(neg, pos)) {
-                            if let Some(lo_rel) = u_rev
-                                .checked_neg()
-                                .and_then(|v| k.checked_mul(v))
-                                .and_then(|v| v.checked_add(self.constant))
-                            {
-                                base.lo = base.lo.max(lo_rel);
-                            }
+                    }
+                    if let Some(&u_rev) = state.diff_upper.get(&(s2, s1)) {
+                        if let Some(lo_rel) = u_rev
+                            .checked_neg()
+                            .and_then(|v| k.checked_mul(v))
+                            .and_then(|v| v.checked_add(rem_iv.lo))
+                        {
+                            base.lo = base.lo.max(lo_rel);
                         }
                     }
                 }
@@ -1048,9 +1075,51 @@ fn eval_linear_expr(expr: &HirExpr, state: &RelState) -> Option<LinearExpr> {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ProvedFnSummary {
+    termination_proven: bool,
+}
+
+fn extract_result_linear_eq(
+    expr: &HirExpr,
+    rsid: SymbolId,
+    state: &RelState,
+) -> Option<LinearExpr> {
+    match &expr.kind {
+        HirExprKind::Binary {
+            op: BinaryOp::And,
+            left,
+            right,
+        } => extract_result_linear_eq(left, rsid, state)
+            .or_else(|| extract_result_linear_eq(right, rsid, state)),
+        HirExprKind::Binary {
+            op: BinaryOp::Eq,
+            left,
+            right,
+        } => {
+            if matches!(left.kind, HirExprKind::Var(s) if s == rsid) {
+                eval_linear_expr(right, state)
+            } else if matches!(right.kind, HirExprKind::Var(s) if s == rsid) {
+                eval_linear_expr(left, state)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Evaluates an expression safely in `RelState`, verifying EVERY intermediate arithmetic op
 /// cannot overflow `i64` or divide by zero, returning `(tight_interval, optional_linear_expr)`.
-fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<LinearExpr>)> {
+/// Supports modular interprocedural calls to already-proven functions via their `requires`/`ensures`
+/// contracts, plus `abs`/`min`/`max` builtins.
+fn eval_rel_expr(
+    expr: &HirExpr,
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
     let lin = eval_linear_expr(expr, state);
     let mut iv = match &expr.kind {
         HirExprKind::IntLit(v) => Interval::point(*v),
@@ -1059,12 +1128,12 @@ fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<L
             op: UnaryOp::Neg,
             operand,
         } => {
-            let (ov, _) = eval_rel_expr(operand, state)?;
+            let (ov, _) = eval_rel_expr(operand, state, fn_map, proved, all_loops_terminating)?;
             ov.checked_neg()?
         }
         HirExprKind::Binary { op, left, right } => {
-            let (l, _) = eval_rel_expr(left, state)?;
-            let (r, _) = eval_rel_expr(right, state)?;
+            let (l, _) = eval_rel_expr(left, state, fn_map, proved, all_loops_terminating)?;
+            let (r, _) = eval_rel_expr(right, state, fn_map, proved, all_loops_terminating)?;
             match op {
                 BinaryOp::Add => {
                     let raw = Interval {
@@ -1119,6 +1188,179 @@ fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<L
                 _ => return None,
             }
         }
+        HirExprKind::Builtin { op, args } => match op {
+            BuiltinOp::Abs if args.len() == 1 && args[0].ty == TypeId::I64 => {
+                let (a_iv, _) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                if a_iv.lo <= Interval::I64_MIN {
+                    return None; // abs(i64::MIN) overflows!
+                }
+                let abs_lo = if a_iv.lo <= 0 && a_iv.hi >= 0 {
+                    0
+                } else {
+                    a_iv.lo.abs().min(a_iv.hi.abs())
+                };
+                let abs_hi = a_iv.lo.abs().max(a_iv.hi.abs());
+                let res_iv = Interval {
+                    lo: abs_lo,
+                    hi: abs_hi,
+                };
+                let rk = state.fresh_key(res_iv);
+                return res_iv
+                    .fits_i64()
+                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            BuiltinOp::Min | BuiltinOp::Max if args.len() == 2 && args[0].ty == TypeId::I64 => {
+                let (a_iv, a_lin) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                let (b_iv, b_lin) =
+                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+                let res_iv = if *op == BuiltinOp::Min {
+                    Interval {
+                        lo: a_iv.lo.min(b_iv.lo),
+                        hi: a_iv.hi.min(b_iv.hi),
+                    }
+                } else {
+                    Interval {
+                        lo: a_iv.lo.max(b_iv.lo),
+                        hi: a_iv.hi.max(b_iv.hi),
+                    }
+                };
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(al) = a_lin {
+                    if *op == BuiltinOp::Min {
+                        if let Some(d) = rlin.sub(&al) {
+                            state.assume_linear_le_zero(&d);
+                        }
+                    } else if let Some(d) = al.sub(&rlin) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                if let Some(bl) = b_lin {
+                    if *op == BuiltinOp::Min {
+                        if let Some(d) = rlin.sub(&bl) {
+                            state.assume_linear_le_zero(&d);
+                        }
+                    } else if let Some(d) = bl.sub(&rlin) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            _ => return None,
+        },
+        HirExprKind::Call { callee, args } => {
+            let callee_summary = proved.get(callee)?;
+            let callee_fn = fn_map.get(callee)?;
+            if callee_fn.return_type != TypeId::I64
+                || callee_fn.param_inouts.iter().any(|&b| b)
+                || callee_fn.params.len() != args.len()
+                || !callee_fn.params.iter().all(|(_, t)| *t == TypeId::I64)
+            {
+                return None;
+            }
+            // 1. Safely evaluate every argument in caller state
+            let mut eval_args = Vec::with_capacity(args.len());
+            for arg in args {
+                eval_args.push(eval_rel_expr(
+                    arg,
+                    state,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                )?);
+            }
+            // 2. Temporarily bind callee formal parameters in caller relational state
+            let mut saved_iv: Vec<(SymbolId, Option<Interval>)> =
+                Vec::with_capacity(callee_fn.params.len() + 1);
+            let mut saved_lin: Vec<(SymbolId, Option<LinearExpr>)> =
+                Vec::with_capacity(callee_fn.params.len() + 1);
+            for (&(psid, _), (a_iv, a_lin)) in callee_fn.params.iter().zip(eval_args) {
+                saved_iv.push((psid, state.var_iv.insert(psid, a_iv)));
+                let bound_lin = match a_lin {
+                    Some(le) => le,
+                    None => {
+                        let ak = state.fresh_key(a_iv);
+                        LinearExpr::from_key(ak)
+                    }
+                };
+                saved_lin.push((psid, state.var_lin.insert(psid, bound_lin)));
+            }
+            // 3. Prove EVERY precondition of callee holds universally at this call site!
+            let pre_ok = callee_fn.requires.iter().all(|req| {
+                eval_rel_pred_safe(req, state, fn_map, proved) && eval_rel_pred_holds(req, state)
+            });
+            if !pre_ok {
+                for (sid, old) in saved_iv.into_iter().rev() {
+                    if let Some(v) = old {
+                        state.var_iv.insert(sid, v);
+                    } else {
+                        state.var_iv.remove(&sid);
+                    }
+                }
+                for (sid, old) in saved_lin.into_iter().rev() {
+                    if let Some(v) = old {
+                        state.var_lin.insert(sid, v);
+                    } else {
+                        state.var_lin.remove(&sid);
+                    }
+                }
+                return None;
+            }
+            // 4. Assume callee's proven postconditions on a fresh return symbolic key
+            let ret_key = state.fresh_key(Interval::full_i64());
+            let mut exact_ret_lin: Option<LinearExpr> = None;
+            if let Some(rsid) = callee_fn.result_symbol {
+                for ens in &callee_fn.ensures {
+                    if exact_ret_lin.is_none() {
+                        exact_ret_lin = extract_result_linear_eq(ens, rsid, state);
+                    }
+                }
+                saved_iv.push((rsid, state.var_iv.insert(rsid, Interval::full_i64())));
+                saved_lin.push((
+                    rsid,
+                    state.var_lin.insert(rsid, LinearExpr::from_key(ret_key)),
+                ));
+                for ens in &callee_fn.ensures {
+                    *state = refine_rel_state(state, ens, true);
+                }
+            }
+            let mut ret_iv = state
+                .sym_intervals
+                .get(&ret_key)
+                .copied()
+                .unwrap_or_else(Interval::full_i64);
+            let ret_lin = match exact_ret_lin {
+                Some(le) => {
+                    if let Some(rb) = le.bound_in(state) {
+                        ret_iv = ret_iv.intersect(rb);
+                    }
+                    Some(le)
+                }
+                None => Some(LinearExpr::from_key(ret_key)),
+            };
+            // 5. Restore callee formal/result symbol slots (safe for repeated calls to same callee)
+            for (sid, old) in saved_iv.into_iter().rev() {
+                if let Some(v) = old {
+                    state.var_iv.insert(sid, v);
+                } else {
+                    state.var_iv.remove(&sid);
+                }
+            }
+            for (sid, old) in saved_lin.into_iter().rev() {
+                if let Some(v) = old {
+                    state.var_lin.insert(sid, v);
+                } else {
+                    state.var_lin.remove(&sid);
+                }
+            }
+            if !callee_summary.termination_proven {
+                *all_loops_terminating = false;
+            }
+            return (state.is_feasible() && ret_iv.fits_i64()).then_some((ret_iv, ret_lin));
+        }
         _ => return None,
     };
     if let Some(ref le) = lin {
@@ -1130,24 +1372,38 @@ fn eval_rel_expr(expr: &HirExpr, state: &RelState) -> Option<(Interval, Option<L
 }
 
 /// Checks that evaluating boolean predicate `expr` cannot overflow or trap under `state`.
-fn eval_rel_pred_safe(expr: &HirExpr, state: &RelState) -> bool {
+fn eval_rel_pred_safe(
+    expr: &HirExpr,
+    state: &RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+) -> bool {
     match &expr.kind {
         HirExprKind::BoolLit(_) => true,
         HirExprKind::Unary {
             op: UnaryOp::Not,
             operand,
-        } => eval_rel_pred_safe(operand, state),
+        } => eval_rel_pred_safe(operand, state, fn_map, proved),
         HirExprKind::Binary {
             op: BinaryOp::And | BinaryOp::Or,
             left,
             right,
-        } => eval_rel_pred_safe(left, state) && eval_rel_pred_safe(right, state),
+        } => {
+            eval_rel_pred_safe(left, state, fn_map, proved)
+                && eval_rel_pred_safe(right, state, fn_map, proved)
+        }
         HirExprKind::Binary {
             op:
                 BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Eq | BinaryOp::Ne,
             left,
             right,
-        } => eval_rel_expr(left, state).is_some() && eval_rel_expr(right, state).is_some(),
+        } => {
+            let mut st_l = state.clone();
+            let mut st_r = state.clone();
+            let mut term_dummy = true;
+            eval_rel_expr(left, &mut st_l, fn_map, proved, &mut term_dummy).is_some()
+                && eval_rel_expr(right, &mut st_r, fn_map, proved, &mut term_dummy).is_some()
+        }
         _ => false,
     }
 }
@@ -1250,8 +1506,15 @@ fn eval_rel_cmp_holds(op: BinaryOp, left: &HirExpr, right: &HirExpr, state: &Rel
         }
     }
     // 2. Fallback to sound non-relational interval comparison
-    let (Some((l, _)), Some((r, _))) = (eval_rel_expr(left, state), eval_rel_expr(right, state))
-    else {
+    let empty_fns = HashMap::new();
+    let empty_proved = HashMap::new();
+    let mut st_l = state.clone();
+    let mut st_r = state.clone();
+    let mut term_dummy = true;
+    let (Some((l, _)), Some((r, _))) = (
+        eval_rel_expr(left, &mut st_l, &empty_fns, &empty_proved, &mut term_dummy),
+        eval_rel_expr(right, &mut st_r, &empty_fns, &empty_proved, &mut term_dummy),
+    ) else {
         return false;
     };
     match op {
@@ -1357,6 +1620,8 @@ const MAX_REL_PATHS: usize = 32;
 fn abs_exec_stmts_rel(
     stmts: &[HirStmt],
     mut state: RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
     all_loops_terminating: &mut bool,
 ) -> Option<RelExecOutcome> {
     if !state.is_feasible() {
@@ -1366,7 +1631,8 @@ fn abs_exec_stmts_rel(
     for stmt in stmts {
         match &stmt.kind {
             HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
-                let (iv, lin) = eval_rel_expr(expr, &state)?;
+                let (iv, lin) =
+                    eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
                 state.var_iv.insert(*symbol, iv);
                 if let Some(le) = lin {
                     state.var_lin.insert(*symbol, le);
@@ -1374,8 +1640,16 @@ fn abs_exec_stmts_rel(
                     state.var_lin.remove(symbol);
                 }
             }
+            HirStmtKind::Assert(cond) => {
+                if !eval_rel_pred_safe(cond, &state, fn_map, proved)
+                    || !eval_rel_pred_holds(cond, &state)
+                {
+                    return None;
+                }
+            }
             HirStmtKind::Return(Some(expr)) => {
-                let (iv, lin) = eval_rel_expr(expr, &state)?;
+                let (iv, lin) =
+                    eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
                 returns.push((state, iv, lin));
                 return Some((None, returns));
             }
@@ -1384,18 +1658,30 @@ fn abs_exec_stmts_rel(
                 then_stmts,
                 else_stmts,
             } => {
-                if !eval_rel_pred_safe(cond, &state) {
+                if !eval_rel_pred_safe(cond, &state, fn_map, proved) {
                     return None;
                 }
                 let then_state = refine_rel_state(&state, cond, true);
                 let else_state = refine_rel_state(&state, cond, false);
                 let (then_fall, then_rets) = if then_state.is_feasible() {
-                    abs_exec_stmts_rel(then_stmts, then_state, all_loops_terminating)?
+                    abs_exec_stmts_rel(
+                        then_stmts,
+                        then_state,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?
                 } else {
                     (None, Vec::new())
                 };
                 let (else_fall, else_rets) = if else_state.is_feasible() {
-                    abs_exec_stmts_rel(else_stmts, else_state, all_loops_terminating)?
+                    abs_exec_stmts_rel(
+                        else_stmts,
+                        else_state,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?
                 } else {
                     (None, Vec::new())
                 };
@@ -1434,7 +1720,9 @@ fn abs_exec_stmts_rel(
                 }
                 // 1. Base case: prove every invariant is overflow-free and holds at loop entry
                 for inv in invariants {
-                    if !eval_rel_pred_safe(inv, &state) || !eval_rel_pred_holds(inv, &state) {
+                    if !eval_rel_pred_safe(inv, &state, fn_map, proved)
+                        || !eval_rel_pred_holds(inv, &state)
+                    {
                         return None;
                     }
                 }
@@ -1453,15 +1741,21 @@ fn abs_exec_stmts_rel(
                 if !inv_state.is_feasible() {
                     return Some((None, returns));
                 }
-                if !eval_rel_pred_safe(cond, &inv_state) {
+                if !eval_rel_pred_safe(cond, &inv_state, fn_map, proved) {
                     return None;
                 }
                 // 3. Inductive step: assume `inv && cond`, check `decreases >= 0`, execute body,
                 //    prove `inv` preserved AND `decreases_after < decreases_before`
-                let body_in = refine_rel_state(&inv_state, cond, true);
+                let mut body_in = refine_rel_state(&inv_state, cond, true);
                 if body_in.is_feasible() {
                     let dec_before = if let Some(dec) = decreases {
-                        let (b_iv, b_lin) = eval_rel_expr(dec, &body_in)?;
+                        let (b_iv, b_lin) = eval_rel_expr(
+                            dec,
+                            &mut body_in,
+                            fn_map,
+                            proved,
+                            all_loops_terminating,
+                        )?;
                         if b_iv.lo < 0 {
                             return None; // Cannot universally prove variant >= 0 on iteration entry
                         }
@@ -1470,18 +1764,24 @@ fn abs_exec_stmts_rel(
                         None
                     };
                     let (body_fall, body_rets) =
-                        abs_exec_stmts_rel(body, body_in, all_loops_terminating)?;
+                        abs_exec_stmts_rel(body, body_in, fn_map, proved, all_loops_terminating)?;
                     returns.extend(body_rets);
-                    if let Some(after_body) = body_fall {
+                    if let Some(mut after_body) = body_fall {
                         for inv in invariants {
-                            if !eval_rel_pred_safe(inv, &after_body)
+                            if !eval_rel_pred_safe(inv, &after_body, fn_map, proved)
                                 || !eval_rel_pred_holds(inv, &after_body)
                             {
                                 return None;
                             }
                         }
                         if let (Some(dec), Some((b_iv, b_lin))) = (decreases, dec_before) {
-                            let (a_iv, a_lin) = eval_rel_expr(dec, &after_body)?;
+                            let (a_iv, a_lin) = eval_rel_expr(
+                                dec,
+                                &mut after_body,
+                                fn_map,
+                                proved,
+                                all_loops_terminating,
+                            )?;
                             let strictly_decreases = if let (Some(al), Some(bl)) = (a_lin, b_lin) {
                                 al.sub(&bl)
                                     .and_then(|d| d.bound_in(&after_body))
@@ -1509,9 +1809,14 @@ fn abs_exec_stmts_rel(
 }
 
 /// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive
-/// relational linear + difference-bound abstract interpretation + loop induction/termination.
+/// relational linear + difference-bound abstract interpretation, loop induction/termination,
+/// and modular interprocedural contract summaries of already-proven callees.
 /// Returns `(overflow_free_proven, postconditions_universally_proven, termination_proven)`.
-fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
+fn prove_fn_intervals_universally_with_summaries(
+    func: &HirFn,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+) -> (bool, bool, bool) {
     if func.return_type != TypeId::I64
         || func.param_inouts.iter().any(|&b| b)
         || !func.params.iter().all(|(_, t)| *t == TypeId::I64)
@@ -1523,9 +1828,13 @@ fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
         state = refine_rel_state(&state, req, true);
     }
     let mut all_loops_terminating = true;
-    let Some((fallthrough, return_paths)) =
-        abs_exec_stmts_rel(&func.body, state, &mut all_loops_terminating)
-    else {
+    let Some((fallthrough, return_paths)) = abs_exec_stmts_rel(
+        &func.body,
+        state,
+        fn_map,
+        proved,
+        &mut all_loops_terminating,
+    ) else {
         return (false, false, false);
     };
     if fallthrough.is_some() || return_paths.is_empty() {
@@ -1554,6 +1863,45 @@ fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
     (overflow_free, all_ensures, termination_proven)
 }
 
+#[cfg(test)]
+fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
+    prove_fn_intervals_universally_with_summaries(func, &HashMap::new(), &HashMap::new())
+}
+
+/// Computes order-independent modular universal proofs across all `i64` functions in `mir`
+/// via acyclic least-fixpoint propagation (callees are only assumed AFTER they are independently
+/// proven overflow-free and postcondition-valid, preventing circular reasoning).
+fn compute_modular_proofs(mir: &MirProgram) -> HashMap<FnId, (bool, bool, bool)> {
+    let fn_map: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
+    let mut proved_summaries: HashMap<FnId, ProvedFnSummary> = HashMap::new();
+    let mut results: HashMap<FnId, (bool, bool, bool)> = HashMap::new();
+    let max_rounds = mir.hir.functions.len().max(1);
+    for _ in 0..max_rounds {
+        let mut changed = false;
+        for func in &mir.hir.functions {
+            if proved_summaries.contains_key(&func.id) {
+                continue;
+            }
+            let res =
+                prove_fn_intervals_universally_with_summaries(func, &fn_map, &proved_summaries);
+            results.insert(func.id, res);
+            if res.0 && res.1 {
+                proved_summaries.insert(
+                    func.id,
+                    ProvedFnSummary {
+                        termination_proven: res.2,
+                    },
+                );
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    results
+}
+
 /// Bounded + symbolic interval formal contract verifier (`nexary verify --contracts <file.nex>`).
 /// 1. Evaluates every function declaring `requires(...)` or `ensures(...)` over an adversarial
 ///    boundary grid (`i64::MIN..i64::MAX`, `bool`), reporting an exact counterexample on any failure.
@@ -1565,6 +1913,8 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
     let mut total_admissible = 0usize;
     let mut universally_proven_functions = 0usize;
     let mut termination_proven_functions = 0usize;
+
+    let modular_proofs = compute_modular_proofs(mir);
 
     for func in &mir.hir.functions {
         if func.requires.is_empty() && func.ensures.is_empty() {
@@ -1609,7 +1959,10 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
                 }
             }
         }
-        let (overflow_free, univ_proven, termination_proven) = prove_fn_intervals_universally(func);
+        let (overflow_free, univ_proven, termination_proven) = modular_proofs
+            .get(&func.id)
+            .copied()
+            .unwrap_or((false, false, false));
         if univ_proven {
             universally_proven_functions += 1;
         }
@@ -1688,18 +2041,29 @@ fn sum_range_proven(n: i64) -> i64
     }
     return acc;
 }
+
+fn transfer_fee_safe(balance: i64, raw_amount: i64) -> i64
+    requires(balance >= 100 && balance <= 1000000)
+    ensures(result >= 0 && result <= balance)
+{
+    let amt = clamp_percent(raw_amount);
+    if amt > 0 {
+        return withdraw(balance, amt);
+    }
+    return balance;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 4
+    if rep.functions_checked != 5
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 4
-        || rep.termination_proven_functions != 4
+        || rep.universally_proven_functions != 5
+        || rep.termination_proven_functions != 5
     {
         return Err(
-            "verificador relacional inductivo no probó universalmente (y terminación total) las 4 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 5 funciones de referencia"
                 .to_string(),
         );
     }
@@ -1741,7 +2105,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 4);
+        assert_eq!(rep.contracts_universally_proven, 5);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -1995,5 +2359,110 @@ fn shift_var(s: i64) -> i64 {
                 );
             }
         }
+    }
+
+    #[test]
+    fn interprocedural_contract_prover_verifies_modular_composition_and_rejects_bad_callsite() {
+        // Order-independent modular composition: caller declared BEFORE its callees!
+        let src = r#"
+fn double_debit(balance: i64, req1: i64, req2: i64) -> i64
+    requires(balance >= 200 && balance <= 1000000)
+    ensures(result >= 0 && result <= balance)
+{
+    let after1 = apply_safe_debit(balance, req1);
+    let step2 = clamp_percent(req2);
+    if step2 > 0 && step2 <= after1 {
+        return withdraw(after1, step2);
+    }
+    return after1;
+}
+
+fn apply_safe_debit(balance: i64, raw_req: i64) -> i64
+    requires(balance >= 100 && balance <= 1000000)
+    ensures(result >= 0 && result <= balance)
+{
+    let bounded = clamp_percent(raw_req);
+    if bounded > 0 {
+        let after_debit = withdraw(balance, bounded);
+        assert(after_debit >= 0 && after_debit < balance);
+        return after_debit;
+    }
+    return balance;
+}
+
+fn clamp_percent(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    return max(0, min(v, 100));
+}
+
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("modular composition must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert!(f.overflow_free_proven, "{} must be overflow-free", f.name);
+            assert!(f.termination_proven, "{} must be terminating", f.name);
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven",
+                f.name
+            );
+        }
+
+        // Unproven call-site precondition: balance >= 0 does NOT guarantee 50 <= balance!
+        let bad_call = r#"
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn unsafe_caller(balance: i64) -> i64
+    requires(balance >= 0 && balance <= 1000)
+    ensures(result >= 0)
+{
+    return withdraw(balance, 50);
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_call).expect("p")).expect("s")).expect("m");
+        let proofs = compute_modular_proofs(&bad_mir);
+        let caller_id = bad_mir.hir.functions[1].id;
+        assert_eq!(
+            proofs.get(&caller_id).copied(),
+            Some((false, false, false)),
+            "unsafe_caller MUST NOT be universally proven when callee precondition can fail"
+        );
+        let err = verify_contracts_bounded(&bad_mir)
+            .expect_err("unsafe_caller must produce counterexample");
+        assert!(err.contains("CONTRAEJEMPLO"));
+
+        // Direct recursion MUST NOT assume its own contract circularly!
+        let rec_src = r#"
+fn bogus_rec(n: i64) -> i64
+    requires(n >= 0 && n <= 10)
+    ensures(result == 42)
+{
+    return bogus_rec(n);
+}
+"#;
+        let rec_mir =
+            lower_and_check(&analyze(&parse(rec_src).expect("p")).expect("s")).expect("m");
+        let rec_proofs = compute_modular_proofs(&rec_mir);
+        assert_eq!(
+            rec_proofs.get(&rec_mir.hir.functions[0].id).copied(),
+            Some((false, false, false)),
+            "recursive function MUST NOT assume its own contract circularly"
+        );
     }
 }

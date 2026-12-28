@@ -1,0 +1,49 @@
+// Conformance test 33: Interprocedural modular formal verification
+// Demonstrates order-independent contract summary instantiation across helper calls,
+// relational bounds, loop invariants + decreases, and abs/min/max builtins.
+
+fn apply_safe_debit(balance: i64, raw_req: i64) -> i64
+    requires(balance >= 100 && balance <= 1000000)
+    ensures(result >= 0 && result <= balance)
+{
+    let bounded = clamp_percent(raw_req);
+    if bounded > 0 {
+        let after_debit = withdraw(balance, bounded);
+        assert(after_debit >= 0 && after_debit < balance);
+        return after_debit;
+    }
+    return balance;
+}
+
+fn clamp_percent(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    return max(0, min(v, 100));
+}
+
+fn withdraw(balance: i64, amount: i64) -> i64
+    requires(amount > 0 && amount <= balance)
+    ensures(result >= 0 && result == balance - amount)
+{
+    return balance - amount;
+}
+
+fn double_debit(balance: i64, req1: i64, req2: i64) -> i64
+    requires(balance >= 200 && balance <= 1000000)
+    ensures(result >= 0 && result <= balance)
+{
+    let after1 = apply_safe_debit(balance, req1);
+    let step2 = clamp_percent(req2);
+    if step2 > 0 && step2 <= after1 {
+        return withdraw(after1, step2);
+    }
+    return after1;
+}
+
+fn main() {
+    print(apply_safe_debit(500, 75));
+    print(apply_safe_debit(500, 999));
+    print(apply_safe_debit(500, -10));
+    print(double_debit(250, 80, 50));
+    print(double_debit(250, 120, 200));
+}
