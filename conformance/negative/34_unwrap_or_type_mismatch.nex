@@ -1,0 +1,6 @@
+// Negative test 34: unwrap_or default value type must match Option<T> inner type
+fn bad_unwrap() -> i64 {
+    let opt: Option<i64> = None;
+    return unwrap_or(opt, "wrong");
+}
+print(bad_unwrap());

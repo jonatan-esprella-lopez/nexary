@@ -506,6 +506,11 @@ pub enum BuiltinOp {
     StartsWith,
     EndsWith,
     ParseI64,
+    IsSome,
+    IsNone,
+    IsOk,
+    IsErr,
+    UnwrapOr,
     InputValue,
     ClearInput,
     ChannelNew,
@@ -571,6 +576,18 @@ pub enum HirExprKind {
         body: Box<HirExpr>,
     },
     ListFilter {
+        list: Box<HirExpr>,
+        param: SymbolId,
+        param_ty: TypeId,
+        body: Box<HirExpr>,
+    },
+    ListAny {
+        list: Box<HirExpr>,
+        param: SymbolId,
+        param_ty: TypeId,
+        body: Box<HirExpr>,
+    },
+    ListAll {
         list: Box<HirExpr>,
         param: SymbolId,
         param_ty: TypeId,
@@ -1226,7 +1243,10 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
                 collect_hir_expr_vars(a, out);
             }
         }
-        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. } => {
             collect_hir_expr_vars(list, out);
             collect_hir_expr_vars(body, out);
         }
@@ -2752,7 +2772,9 @@ impl<'a> SemaCtx<'a> {
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }
             HirExprKind::ListMap { list, body, .. }
-            | HirExprKind::ListFilter { list, body, .. } => self
+            | HirExprKind::ListFilter { list, body, .. }
+            | HirExprKind::ListAny { list, body, .. }
+            | HirExprKind::ListAll { list, body, .. } => self
                 .find_impure_effect(list)
                 .or_else(|| self.find_impure_effect(body)),
             HirExprKind::ListFold {
@@ -4632,7 +4654,7 @@ impl<'a> SemaCtx<'a> {
                 return Err(Diagnostic::error(
                     "NX300",
                     expr.span,
-                    "en v0.2 los closures '|x| ...' se pasan directamente a list_map, list_filter o list_fold",
+                    "en v0.2 los closures '|x| ...' se pasan directamente a list_map, list_filter, list_fold, list_any o list_all",
                 ));
             }
             ExprKind::EnumVariant {
@@ -5444,6 +5466,198 @@ impl<'a> SemaCtx<'a> {
                         body: Box::new(hbody),
                     },
                     out_ty,
+                ))
+            }
+            "list_any" | "list_all" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (lista, |x| pred)"),
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let param_ty = match list.ty {
+                    TypeId::ListI64 => TypeId::I64,
+                    TypeId::ListF64 => TypeId::F64,
+                    TypeId::ListString => TypeId::String,
+                    TypeId::ListStruct(sid) => TypeId::Struct(sid),
+                    TypeId::ListEnum(eid) => TypeId::Enum(eid),
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "{callee} requiere List (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                let ExprKind::Closure { params, body } = &args[1].kind else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!("{callee} requiere un closure '|x| ...' como segundo argumento"),
+                    ));
+                };
+                if params.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!("el closure de {callee} espera exactamente 1 parámetro"),
+                    ));
+                }
+                self.push_scope();
+                let sid = self.define_symbol(params[0].clone(), param_ty, false, args[1].span)?;
+                let hbody = self.analyze_expr(body);
+                self.pop_scope();
+                let hbody = hbody?;
+                if hbody.ty != TypeId::Bool {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        body.span,
+                        format!(
+                            "el predicado de {callee} debe retornar bool (recibido '{}')",
+                            hbody.ty.display_name()
+                        ),
+                    ));
+                }
+                let kind = if callee == "list_any" {
+                    HirExprKind::ListAny {
+                        list: Box::new(list),
+                        param: sid,
+                        param_ty,
+                        body: Box::new(hbody),
+                    }
+                } else {
+                    HirExprKind::ListAll {
+                        list: Box::new(list),
+                        param: sid,
+                        param_ty,
+                        body: Box::new(hbody),
+                    }
+                };
+                Ok((kind, TypeId::Bool))
+            }
+            "is_some" | "is_none" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento Option<T>"),
+                    ));
+                }
+                let opt = self.analyze_expr(&args[0])?;
+                if !matches!(
+                    opt.ty,
+                    TypeId::OptionI64
+                        | TypeId::OptionF64
+                        | TypeId::OptionString
+                        | TypeId::OptionStruct(_)
+                        | TypeId::OptionEnum(_)
+                ) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere Option<T> (recibido '{}')",
+                            opt.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = if callee == "is_some" {
+                    BuiltinOp::IsSome
+                } else {
+                    BuiltinOp::IsNone
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![opt],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "is_ok" | "is_err" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento Result<T, String>"),
+                    ));
+                }
+                let res = self.analyze_expr(&args[0])?;
+                if !matches!(
+                    res.ty,
+                    TypeId::ResultI64 | TypeId::ResultString | TypeId::ResultStruct(_)
+                ) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere Result<T, String> (recibido '{}')",
+                            res.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = if callee == "is_ok" {
+                    BuiltinOp::IsOk
+                } else {
+                    BuiltinOp::IsErr
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![res],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "unwrap_or" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "unwrap_or espera 2 argumentos (Option/Result, valor_por_defecto)",
+                    ));
+                }
+                let container = self.analyze_expr(&args[0])?;
+                let inner_ty = match container.ty {
+                    TypeId::OptionI64 | TypeId::ResultI64 => TypeId::I64,
+                    TypeId::OptionF64 => TypeId::F64,
+                    TypeId::OptionString | TypeId::ResultString => TypeId::String,
+                    TypeId::OptionStruct(sid) | TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                    TypeId::OptionEnum(eid) => TypeId::Enum(eid),
+                    other => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "unwrap_or requiere Option<T> o Result<T, String> (recibido '{}')",
+                                other.display_name()
+                            ),
+                        ));
+                    }
+                };
+                let default_val = self.analyze_expr_with_hint(&args[1], Some(inner_ty))?;
+                if default_val.ty != inner_ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!(
+                            "valor por defecto de unwrap_or incompatible: esperado '{}', recibido '{}'",
+                            inner_ty.display_name(),
+                            default_val.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::UnwrapOr,
+                        args: vec![container, default_val],
+                    },
+                    inner_ty,
                 ))
             }
             "list_fold" => {

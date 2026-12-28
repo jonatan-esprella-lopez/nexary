@@ -166,7 +166,10 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_sha256(p),
-        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. } => {
             expr_uses_sha256(list) || expr_uses_sha256(body)
         }
         HirExprKind::ListFold {
@@ -288,7 +291,10 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_channel(p),
-        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. } => {
             expr_uses_channel(list) || expr_uses_channel(body)
         }
         HirExprKind::ListFold {
@@ -414,7 +420,10 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_cancel_token(p),
-        HirExprKind::ListMap { list, body, .. } | HirExprKind::ListFilter { list, body, .. } => {
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. } => {
             expr_uses_cancel_token(list) || expr_uses_cancel_token(body)
         }
         HirExprKind::ListFold {
@@ -589,6 +598,12 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
             list, param, body, ..
         }
         | HirExprKind::ListFilter {
+            list, param, body, ..
+        }
+        | HirExprKind::ListAny {
+            list, param, body, ..
+        }
+        | HirExprKind::ListAll {
             list, param, body, ..
         } => {
             collect_expr_vars(list, defined, used);
@@ -2036,6 +2051,34 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         "({s}).trim().parse::<i64>().map_err(|_| String::from(\"entero i64 inválido\"))"
                     )
             }
+            BuiltinOp::IsSome => {
+                let a = emit_expr(&args[0], true, ctx);
+                format!("({a}).is_some()")
+            }
+            BuiltinOp::IsNone => {
+                let a = emit_expr(&args[0], true, ctx);
+                format!("({a}).is_none()")
+            }
+            BuiltinOp::IsOk => {
+                let a = emit_expr(&args[0], true, ctx);
+                format!("({a}).is_ok()")
+            }
+            BuiltinOp::IsErr => {
+                let a = emit_expr(&args[0], true, ctx);
+                format!("({a}).is_err()")
+            }
+            BuiltinOp::UnwrapOr => {
+                let a = emit_expr(&args[0], true, ctx);
+                let d = emit_expr(&args[1], false, ctx);
+                if matches!(
+                    args[0].ty,
+                    TypeId::ResultI64 | TypeId::ResultString | TypeId::ResultStruct(_)
+                ) {
+                    format!("({a}).as_ref().ok().cloned().unwrap_or({d})")
+                } else {
+                    format!("({a}).as_ref().cloned().unwrap_or({d})")
+                }
+            }
             BuiltinOp::InputValue => {
                 let id = emit_expr(&args[0], true, ctx);
                 format!("self.inputs.get(({id}).as_str()).cloned().unwrap_or_default()")
@@ -2256,6 +2299,50 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     "({xs}).iter().filter(|&&v{}| {b}).copied().collect::<Vec<i64>>()",
                     param.0
                 )
+            }
+        }
+        HirExprKind::ListAny {
+            list,
+            param,
+            param_ty,
+            body,
+        } => {
+            let xs = emit_expr(list, true, ctx);
+            let b = emit_expr(body, false, ctx);
+            if *param_ty == TypeId::String
+                || matches!(*param_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
+                format!(
+                    "({xs}).iter().any(|v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }})",
+                    param.0,
+                    param.0,
+                    param_ty.rust_name(),
+                    param.0
+                )
+            } else {
+                format!("({xs}).iter().any(|&v{}| {b})", param.0)
+            }
+        }
+        HirExprKind::ListAll {
+            list,
+            param,
+            param_ty,
+            body,
+        } => {
+            let xs = emit_expr(list, true, ctx);
+            let b = emit_expr(body, false, ctx);
+            if *param_ty == TypeId::String
+                || matches!(*param_ty, TypeId::Struct(_) | TypeId::Enum(_))
+            {
+                format!(
+                    "({xs}).iter().all(|v{}_ref| {{ let v{}: {} = v{}_ref.clone(); {b} }})",
+                    param.0,
+                    param.0,
+                    param_ty.rust_name(),
+                    param.0
+                )
+            } else {
+                format!("({xs}).iter().all(|&v{}| {b})", param.0)
             }
         }
         HirExprKind::ListFold {

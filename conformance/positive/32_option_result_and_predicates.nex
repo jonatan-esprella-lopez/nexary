@@ -1,0 +1,69 @@
+// Conformance test 32: Option/Result ergonomics (is_some, is_none, is_ok, is_err, unwrap_or)
+// and short-circuit list predicates (list_any, list_all) across primitive, String, Struct, and Enum lists.
+
+struct Node {
+    name: String,
+    healthy: bool,
+    load: i64,
+}
+
+enum Tier {
+    Edge,
+    Core,
+}
+
+fn find_port(raw: String) -> Result<i64, String> {
+    return parse_i64(raw);
+}
+
+fn main() {
+    let some_i: Option<i64> = Some(42);
+    let none_i: Option<i64> = None;
+    let some_s: Option<String> = Some("nexary");
+    let none_s: Option<String> = None;
+    let some_t: Option<Tier> = Some(Tier::Core);
+    let none_t: Option<Tier> = None;
+
+    print(is_some(some_i));
+    print(is_none(none_i));
+    print(unwrap_or(some_i, -1));
+    print(unwrap_or(none_i, 99));
+    // Borrowing check: is_some does not move Option<String>, so unwrap_or still works!
+    print(is_some(some_s));
+    print(unwrap_or(some_s, "fallback"));
+    print(unwrap_or(none_s, "default_host"));
+
+    let ok_port = find_port("8080");
+    let err_port = find_port("not_a_number");
+    print(is_ok(ok_port));
+    print(is_err(err_port));
+    print(unwrap_or(ok_port, 3000));
+    print(unwrap_or(err_port, 3000));
+
+    let chosen_tier = unwrap_or(none_t, Tier::Edge);
+    let kept_tier = unwrap_or(some_t, Tier::Edge);
+    print(to_string(chosen_tier));
+    print(to_string(kept_tier));
+
+    let nums: List<i64> = [2, 4, 6, 8];
+    print(list_all(nums, |n| n % 2 == 0));
+    print(list_any(nums, |n| n > 7));
+    print(list_any(nums, |n| n > 10));
+
+    let empty_nums: List<i64> = [];
+    print(list_any(empty_nums, |n| n == 0));
+    print(list_all(empty_nums, |n| n > 100));
+
+    let nodes: List<Node> = [
+        Node { name: "api-1", healthy: true, load: 40 },
+        Node { name: "api-2", healthy: true, load: 85 },
+        Node { name: "worker-1", healthy: false, load: 12 },
+    ];
+    print(list_any(nodes, |n| !n.healthy));
+    print(list_all(nodes, |n| n.load < 90));
+    print(list_all(nodes, |n| n.healthy));
+
+    let tiers: List<Tier> = [Tier::Edge, Tier::Core];
+    print(list_any(tiers, |t| t == Tier::Core));
+    print(list_all(tiers, |t| t == Tier::Edge));
+}

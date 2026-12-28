@@ -547,6 +547,11 @@ impl<'a> MoveState<'a> {
                 Ok(())
             }
             HirExprKind::Builtin { op, args } => {
+                if *op == BuiltinOp::UnwrapOr {
+                    self.check_expr(&args[0], UseMode::BorrowRead)?;
+                    self.check_expr(&args[1], UseMode::MoveOrCopy)?;
+                    return Ok(());
+                }
                 let arg_mode = match op {
                     BuiltinOp::Contains
                     | BuiltinOp::Trim
@@ -565,6 +570,10 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StartsWith
                     | BuiltinOp::EndsWith
                     | BuiltinOp::ParseI64
+                    | BuiltinOp::IsSome
+                    | BuiltinOp::IsNone
+                    | BuiltinOp::IsOk
+                    | BuiltinOp::IsErr
                     | BuiltinOp::InputValue
                     | BuiltinOp::ClearInput
                     | BuiltinOp::ChannelNew
@@ -605,6 +614,18 @@ impl<'a> MoveState<'a> {
                 body,
             }
             | HirExprKind::ListFilter {
+                list,
+                param,
+                param_ty,
+                body,
+            }
+            | HirExprKind::ListAny {
+                list,
+                param,
+                param_ty,
+                body,
+            }
+            | HirExprKind::ListAll {
                 list,
                 param,
                 param_ty,
@@ -2513,6 +2534,70 @@ impl<'a> Runtime<'a> {
                     "list_filter espera List",
                 )),
             },
+            HirExprKind::ListAny {
+                list, param, body, ..
+            } => {
+                let elems: Vec<Value> = match self.eval_expr(list, env)? {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            list.span,
+                            "list_any espera List",
+                        ));
+                    }
+                };
+                for elem in elems {
+                    self.tick(body.span)?;
+                    env.insert(*param, elem);
+                    let Value::Bool(matched) = self.eval_expr(body, env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            body.span,
+                            "list_any esperaba bool",
+                        ));
+                    };
+                    if matched {
+                        return Ok(Value::Bool(true));
+                    }
+                }
+                Ok(Value::Bool(false))
+            }
+            HirExprKind::ListAll {
+                list, param, body, ..
+            } => {
+                let elems: Vec<Value> = match self.eval_expr(list, env)? {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            list.span,
+                            "list_all espera List",
+                        ));
+                    }
+                };
+                for elem in elems {
+                    self.tick(body.span)?;
+                    env.insert(*param, elem);
+                    let Value::Bool(matched) = self.eval_expr(body, env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            body.span,
+                            "list_all esperaba bool",
+                        ));
+                    };
+                    if !matched {
+                        return Ok(Value::Bool(false));
+                    }
+                }
+                Ok(Value::Bool(true))
+            }
             HirExprKind::ListFold {
                 list,
                 init,
@@ -3066,6 +3151,72 @@ impl<'a> Runtime<'a> {
                     .parse::<i64>()
                     .map_err(|_| "entero i64 inválido".to_string());
                 Ok(Value::ResultI64(parsed))
+            }
+            BuiltinOp::IsSome | BuiltinOp::IsNone => {
+                let is_some = match self.eval_expr(&args[0], env)? {
+                    Value::OptionI64(o) => o.is_some(),
+                    Value::OptionF64(o) => o.is_some(),
+                    Value::OptionString(o) => o.is_some(),
+                    Value::OptionStruct(o) | Value::OptionEnum(o) => o.is_some(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "is_some/is_none espera Option",
+                        ));
+                    }
+                };
+                Ok(Value::Bool(if op == BuiltinOp::IsSome {
+                    is_some
+                } else {
+                    !is_some
+                }))
+            }
+            BuiltinOp::IsOk | BuiltinOp::IsErr => {
+                let is_ok = match self.eval_expr(&args[0], env)? {
+                    Value::ResultI64(r) => r.is_ok(),
+                    Value::ResultString(r) => r.is_ok(),
+                    Value::ResultStruct(r) => r.is_ok(),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "is_ok/is_err espera Result",
+                        ));
+                    }
+                };
+                Ok(Value::Bool(if op == BuiltinOp::IsOk {
+                    is_ok
+                } else {
+                    !is_ok
+                }))
+            }
+            BuiltinOp::UnwrapOr => {
+                let container = self.eval_expr(&args[0], env)?;
+                let default_val = self.eval_expr(&args[1], env)?;
+                match container {
+                    Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
+                    Value::OptionF64(Some(v)) => Ok(Value::F64(v)),
+                    Value::OptionString(Some(v)) | Value::ResultString(Ok(v)) => {
+                        Ok(Value::String(v))
+                    }
+                    Value::OptionStruct(Some(v))
+                    | Value::OptionEnum(Some(v))
+                    | Value::ResultStruct(Ok(v)) => Ok(*v),
+                    Value::OptionI64(None)
+                    | Value::OptionF64(None)
+                    | Value::OptionString(None)
+                    | Value::OptionStruct(None)
+                    | Value::OptionEnum(None)
+                    | Value::ResultI64(Err(_))
+                    | Value::ResultString(Err(_))
+                    | Value::ResultStruct(Err(_)) => Ok(default_val),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "unwrap_or espera Option o Result",
+                    )),
+                }
             }
             BuiltinOp::InputValue => {
                 let Value::String(id) = self.eval_expr(&args[0], env)? else {
