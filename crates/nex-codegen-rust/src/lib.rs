@@ -1693,6 +1693,34 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::pagination(format!(\"page_{idx}_{{__nex_key_seq}}\"), {p}, {tot}, {prefix}));\n"
                 ));
             }
+            HirViewItem::Stepper {
+                steps,
+                active_step,
+                action_prefix,
+            } => {
+                let xs = emit_expr(steps, false, ctx);
+                let act = emit_expr(active_step, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::stepper(format!(\"step_{idx}_{{__nex_key_seq}}\"), {xs}, ({act}).max(0) as usize, {prefix}));\n"
+                ));
+            }
+            HirViewItem::TreeView {
+                label,
+                nodes,
+                selected,
+                action_prefix,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let xs = emit_expr(nodes, false, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::tree_view(format!(\"tree_{idx}_{{__nex_key_seq}}\"), {lbl}, {xs}, ({sel}).max(0) as usize, {prefix}));\n"
+                ));
+            }
         }
     }
 }

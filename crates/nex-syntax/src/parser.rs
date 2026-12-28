@@ -917,6 +917,33 @@ impl Parser {
                     action_prefix,
                 }
             }
+            "stepper" => {
+                let steps = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_step = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Stepper {
+                    steps,
+                    active_step,
+                    action_prefix,
+                }
+            }
+            "tree_view" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let nodes = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::TreeView {
+                    label,
+                    nodes,
+                    selected: Box::new(selected),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

@@ -1712,6 +1712,61 @@ fn eval_view_items_into(
                     action_prefix: prefix,
                 });
             }
+            HirViewItem::Stepper {
+                steps,
+                active_step,
+                action_prefix,
+            } => {
+                let Value::ListString(xs) = rt.eval_expr(steps, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        steps.span,
+                        "stepper(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_step, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_step.span,
+                        "stepper(...) requiere i64 en paso activo",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Stepper {
+                    steps: xs,
+                    active_step: act.max(0) as usize,
+                    action_prefix: prefix,
+                });
+            }
+            HirViewItem::TreeView {
+                label,
+                nodes,
+                selected,
+                action_prefix,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::ListString(xs) = rt.eval_expr(nodes, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        nodes.span,
+                        "tree_view(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "tree_view(...) requiere i64 en nodo seleccionado",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::TreeView {
+                    label: lbl,
+                    nodes: xs,
+                    selected: sel.max(0) as usize,
+                    action_prefix: prefix,
+                });
+            }
         }
     }
     Ok(())
@@ -1839,6 +1894,17 @@ pub enum RenderedViewItem {
     Pagination {
         page: i64,
         total_pages: i64,
+        action_prefix: String,
+    },
+    Stepper {
+        steps: Vec<String>,
+        active_step: usize,
+        action_prefix: String,
+    },
+    TreeView {
+        label: String,
+        nodes: Vec<String>,
+        selected: usize,
         action_prefix: String,
     },
 }

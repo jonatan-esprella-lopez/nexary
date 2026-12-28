@@ -246,6 +246,21 @@ pub mod package_registry {
     include!(concat!(env!("OUT_DIR"), "/package_registry.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod ci_pipeline {
+    include!(concat!(env!("OUT_DIR"), "/ci_pipeline.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1370,5 +1385,92 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, n)| { n.label() == Some("Next") && !nex_ui::a11y::is_disabled(n) }));
+    }
+
+    #[test]
+    fn aot_ci_pipeline_stepper_tree_view_keyboard_nav_and_tier10() {
+        let mut session = HeadlessSession::new(ci_pipeline::CiPipelineApp::default(), 840, 740);
+
+        // Initial state: Stepper at step 1 (Lint=completed, Build=current, Verify=upcoming), TreeView selected=0 (workspace)
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY CI Pipeline"));
+        assert!(labels.iter().any(|l| l == "Rama: main (ok)"));
+        assert!(labels.iter().any(|l| l == "Exito: 100% (retries:4)"));
+        assert!(labels.iter().any(|l| l == "Artefacto: true (top:98)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Stepper"
+                && n.value.as_deref() == Some("2/4")
+        }));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.name == "Lint" && n.value.as_deref() == Some("completed")));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.name == "Build" && n.value.as_deref() == Some("current")));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.name == "Verify" && n.value.as_deref() == Some("upcoming")));
+
+        // Verify AccessKit Role::Tree + Role::TreeItem (`workspace` selected!)
+        let a11y0 = session.accesskit_tree();
+        assert!(a11y0.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Tree)
+                && n.label() == Some("Arbol de Trabajos")
+        }));
+        assert!(a11y0.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TreeItem)
+                && n.label() == Some("workspace")
+                && nex_ui::a11y::is_selected(n)
+        }));
+
+        // Advance Stepper to Verify (step_2) -> Build becomes completed, Verify becomes current!
+        session.app.on_action("step_2");
+        session.render_frame();
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.name == "Build" && n.value.as_deref() == Some("completed")));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.name == "Verify" && n.value.as_deref() == Some("current")));
+
+        // Focus first TreeItem via Tab and navigate via ArrowDown -> `forge-compiler` -> `nex-verify-prover`!
+        let mut on_tree_item = false;
+        for _ in 0..12 {
+            if let Some(k) = session.focus_next() {
+                if k.ends_with("_item_0") {
+                    on_tree_item = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_tree_item, "expected Tab focus to reach TreeItem 0");
+        assert!(session.press_arrow_down());
+        assert!(session.press_arrow_down());
+        let a11y_sel2 = session.accesskit_tree();
+        assert!(a11y_sel2.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TreeItem)
+                && n.label() == Some("nex-verify-prover")
+                && nex_ui::a11y::is_selected(n)
+        }));
+
+        // ArrowUp returns to `forge-compiler`!
+        assert!(session.press_arrow_up());
+        let a11y_sel1 = session.accesskit_tree();
+        assert!(a11y_sel1.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TreeItem)
+                && n.label() == Some("forge-compiler")
+                && nex_ui::a11y::is_selected(n)
+        }));
     }
 }

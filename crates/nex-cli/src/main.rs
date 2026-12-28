@@ -3000,6 +3000,17 @@ fn rendered_to_ui_node(
             total_pages,
             action_prefix,
         } => UiNode::pagination(key, page, total_pages, action_prefix),
+        RenderedViewItem::Stepper {
+            steps,
+            active_step,
+            action_prefix,
+        } => UiNode::stepper(key, steps, active_step, action_prefix),
+        RenderedViewItem::TreeView {
+            label,
+            nodes,
+            selected,
+            action_prefix,
+        } => UiNode::tree_view(key, label, nodes, selected, action_prefix),
     }
 }
 

@@ -158,5 +158,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "package_registry.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../ci_pipeline.nex",
+        None,
+        "ci_pipeline.rs",
+    )?;
     Ok(())
 }

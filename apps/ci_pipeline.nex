@@ -1,0 +1,136 @@
+// NEXARY 17th Real AOT App — CI Pipeline Monitor (`apps/ci_pipeline.nex`)
+// Exercises `if let`, `while let`, checked Option<i64> math (`checked_add`, `checked_mul`,
+// `checked_div`), 4-way IEEE-754 f64 (`copysign_f64`, `is_finite_f64`, `is_nan_f64`),
+// Tier-10 stdlib (`str_is_empty`, `str_trim_matches`, `list_sort_desc`, `list_zip_str`,
+// `map_is_empty`, `bytes_eq`), and Canvas UI Tier-11 (`stepper` + `tree_view` Role::Tree/TreeItem).
+
+fn safe_retry_budget(base_ms: i64, limit_ms: i64) -> i64 {
+    let mut cur = base_ms;
+    let mut retries = 0;
+    while let Some(next) = checked_mul(cur, 2) {
+        if next > limit_ms {
+            break;
+        }
+        cur = next;
+        retries += 1;
+    }
+    return retries;
+}
+
+fn clean_branch(raw: String) -> String {
+    let trimmed = str_trim_matches(raw, "/ ");
+    if str_is_empty(trimmed) {
+        return "main";
+    }
+    return trimmed;
+}
+
+fn pass_rate_pct(passed: i64, total: i64) -> i64 {
+    if let Some(scaled) = checked_mul(passed, 100) {
+        if let Some(pct) = checked_div(scaled, total) {
+            return pct;
+        }
+    }
+    return 0;
+}
+
+fn artifact_digest_matches(a: String, b: String) -> bool {
+    return bytes_eq(bytes_from_str(a), bytes_from_str(b));
+}
+
+fn job_rows() -> List<String> {
+    let names = ["lint", "verify", "release"];
+    let scores = ["99.8%", "100%", "98.5%"];
+    return list_zip_str(names, scores, " | ");
+}
+
+app CiPipeline {
+    state active_step: i64 = 1;
+    state selected_node: i64 = 0;
+    state passed_jobs: i64 = 12;
+    state total_jobs: i64 = 12;
+    state toast_visible: bool = true;
+    state toast_msg: String = "Pipeline main en etapa Build";
+
+    on "step_0" {
+        active_step = 0;
+        toast_msg = "Etapa seleccionada: Lint";
+        toast_visible = true;
+    }
+    on "step_1" {
+        active_step = 1;
+        toast_msg = "Etapa seleccionada: Build";
+        toast_visible = true;
+    }
+    on "step_2" {
+        active_step = 2;
+        toast_msg = "Etapa seleccionada: Verify";
+        toast_visible = true;
+    }
+    on "step_3" {
+        active_step = 3;
+        toast_msg = "Etapa seleccionada: Release";
+        toast_visible = true;
+    }
+    on "node_0" {
+        selected_node = 0;
+        toast_msg = "Nodo: workspace";
+        toast_visible = true;
+    }
+    on "node_1" {
+        selected_node = 1;
+        toast_msg = "Nodo: forge-compiler";
+        toast_visible = true;
+    }
+    on "node_2" {
+        selected_node = 2;
+        toast_msg = "Nodo: nex-verify-prover";
+        toast_visible = true;
+    }
+    on "node_3" {
+        selected_node = 3;
+        toast_msg = "Nodo: canvas-gpu-aot";
+        toast_visible = true;
+    }
+    on "dismiss_toast" {
+        toast_visible = false;
+    }
+
+    view {
+        heading("NEXARY CI Pipeline");
+        stepper(["Lint", "Build", "Verify", "Release"], active_step, "step_");
+        toast("success", toast_msg, toast_visible, "dismiss_toast");
+        row {
+            stat("Rama", clean_branch("///main///"), "ok");
+            stat("Exito", to_string(pass_rate_pct(passed_jobs, total_jobs)) + "%", "retries:" + to_string(safe_retry_budget(100, 1600)));
+            stat("Artefacto", to_string(artifact_digest_matches("SHA256:OK", "SHA256:OK")), "top:" + to_string(list_sort_desc([14, 98, 42])[0]));
+        }
+        tree_view(
+            "Arbol de Trabajos",
+            ["0|workspace", "1|forge-compiler", "2|nex-verify-prover", "1|canvas-gpu-aot"],
+            selected_node,
+            "node_"
+        );
+        table(["Trabajo", "Cobertura"], job_rows());
+    }
+}
+
+test "ci_pipeline_if_let_while_let_checked_and_tier10_stdlib" {
+    assert_eq(safe_retry_budget(100, 1600), 4);
+    assert_eq(clean_branch("///release/v1///"), "release/v1");
+    assert_eq(clean_branch("///"), "main");
+    assert_eq(pass_rate_pct(12, 12), 100);
+    assert_eq(pass_rate_pct(12, 0), 0);
+    assert(artifact_digest_matches("NXP", "NXP"));
+    assert(!artifact_digest_matches("NXP", "BAD"));
+    assert_eq(copysign_f64(4.5, -1.0), -4.5);
+    assert(is_finite_f64(4.5));
+    assert(!is_nan_f64(4.5));
+    let empty_m: Map<String, i64> = map {};
+    assert(map_is_empty(empty_m));
+    let desc = list_sort_desc([5, 19, 2]);
+    assert_eq(desc[0], 19);
+    assert_eq(len(job_rows()), 3);
+    assert_eq(job_rows()[1], "verify | 100%");
+    assert_eq(unwrap_or(checked_add(40, 2), -1), 42);
+}

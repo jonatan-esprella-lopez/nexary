@@ -78,6 +78,8 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Dialog => Role::Dialog,
         SemanticRole::Disclosure => Role::Button,
         SemanticRole::Navigation => Role::Navigation,
+        SemanticRole::Tree => Role::Tree,
+        SemanticRole::TreeItem => Role::TreeItem,
     }
 }
 
@@ -155,7 +157,7 @@ fn convert_node(sem: &SemanticNode) -> Node {
             Toggled::False
         });
     }
-    if sem.role == SemanticRole::Tab {
+    if matches!(sem.role, SemanticRole::Tab | SemanticRole::TreeItem) {
         node.set_selected(sem.value.as_deref() == Some("selected"));
     }
     if sem.role == SemanticRole::Disclosure {

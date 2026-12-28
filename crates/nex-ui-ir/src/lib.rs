@@ -513,6 +513,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible multi-step workflow stepper (`Role::List` + clickable step buttons).
+    pub fn stepper(
+        key: impl Into<String>,
+        steps: Vec<String>,
+        active_step: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Stepper {
+                steps,
+                active_step,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible hierarchical tree view (`Role::Tree` + `Role::TreeItem` with ArrowUp/Down nav).
+    pub fn tree_view(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        nodes: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::TreeView {
+                label: label.into(),
+                nodes,
+                selected,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -654,6 +690,19 @@ pub enum UiNodeKind {
         total_pages: i64,
         action_prefix: String,
     },
+    /// Accessible workflow stepper (`Role::List` + step buttons).
+    Stepper {
+        steps: Vec<String>,
+        active_step: usize,
+        action_prefix: String,
+    },
+    /// Accessible hierarchical tree view (`Role::Tree` + `Role::TreeItem`).
+    TreeView {
+        label: String,
+        nodes: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -716,6 +765,8 @@ pub enum SemanticRole {
     Dialog,
     Disclosure,
     Navigation,
+    Tree,
+    TreeItem,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -876,6 +927,42 @@ pub fn resolve_vertical_arrow_key(
     };
     if cur_node.role == SemanticRole::ComboBox {
         resolve_arrow_key(semantics, focused_key, is_down)
+    } else if cur_node.role == SemanticRole::TreeItem {
+        let prefix = cur_key
+            .rsplit_once("_item_")
+            .map(|(p, _)| format!("{p}_item_"));
+        let siblings: Vec<&SemanticNode> = semantics
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.role == SemanticRole::TreeItem
+                    && n.enabled
+                    && match &prefix {
+                        Some(p) => n.key.starts_with(p),
+                        None => true,
+                    }
+            })
+            .collect();
+        if siblings.is_empty() {
+            return KeyNavOutcome::None;
+        }
+        let cur_idx = siblings.iter().position(|n| n.key == cur_key).unwrap_or(0);
+        let next_idx = if is_down {
+            (cur_idx + 1) % siblings.len()
+        } else if cur_idx == 0 {
+            siblings.len() - 1
+        } else {
+            cur_idx - 1
+        };
+        let target = siblings[next_idx];
+        if let Some(ref aid) = target.action_id {
+            KeyNavOutcome::FocusAndAction {
+                focus_key: target.key.clone(),
+                action_id: aid.clone(),
+            }
+        } else {
+            KeyNavOutcome::None
+        }
     } else {
         KeyNavOutcome::None
     }
@@ -3049,6 +3136,249 @@ fn layout_node(
             });
             h
         }
+        UiNodeKind::Stepper {
+            steps,
+            active_step,
+            action_prefix,
+        } => {
+            let h = (44.0 * scale).max(40.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let count = steps.len().max(1);
+            let cur = (*active_step).min(count - 1);
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: "Stepper".to_string(),
+                value: Some(format!("{}/{count}", cur + 1)),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            if !steps.is_empty() {
+                let pad = 6.0;
+                let gap = 6.0;
+                let slot_w =
+                    ((avail.w - 2.0 * pad - gap * ((count - 1) as f32)) / (count as f32)).max(48.0);
+                let item_h = (h - 8.0).max(24.0);
+                for (idx, lbl) in steps.iter().enumerate() {
+                    let step_key = format!("{}_step_{idx}", node.key);
+                    let act = format!("{action_prefix}{idx}");
+                    let status = if idx < cur {
+                        "completed"
+                    } else if idx == cur {
+                        "current"
+                    } else {
+                        "upcoming"
+                    };
+                    let glyph = if idx < cur {
+                        "[v]"
+                    } else if idx == cur {
+                        "[*]"
+                    } else {
+                        "[ ]"
+                    };
+                    let is_focused = focused_key == Some(step_key.as_str());
+                    let x = if theme.direction == TextDirection::Rtl {
+                        avail.x + avail.w - pad - ((idx + 1) as f32) * slot_w - (idx as f32) * gap
+                    } else {
+                        avail.x + pad + (idx as f32) * (slot_w + gap)
+                    };
+                    let step_rect = Rect {
+                        x,
+                        y: avail.y + 4.0,
+                        w: slot_w,
+                        h: item_h,
+                    };
+                    let fill = if idx == cur { theme.primary } else { theme.bg };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: step_rect,
+                        color: fill,
+                    });
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: step_rect,
+                        color: if is_focused {
+                            theme.focus_ring
+                        } else if idx <= cur {
+                            theme.primary
+                        } else {
+                            theme.border
+                        },
+                        thickness: if is_focused { 2.5 } else { 1.0 },
+                    });
+                    let fg = if idx == cur && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if idx > cur {
+                        theme.muted_text
+                    } else {
+                        theme.text
+                    };
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: step_rect.x + 8.0,
+                        y: step_rect.y + (item_h - 8.0 * scale) * 0.5,
+                        text: format!("{glyph} {}. {lbl}", idx + 1),
+                        color: fg,
+                        scale: 0.88 * scale,
+                    });
+                    dl.hit_regions.push(HitRegion {
+                        key: step_key.clone(),
+                        rect: step_rect,
+                        action_id: Some(act.clone()),
+                        input_id: None,
+                        focusable: true,
+                    });
+                    dl.semantics.nodes.push(SemanticNode {
+                        key: step_key,
+                        role: SemanticRole::Button,
+                        name: lbl.clone(),
+                        value: Some(status.to_string()),
+                        focusable: true,
+                        focused: is_focused,
+                        enabled: true,
+                        bounds: step_rect,
+                        action_id: Some(act),
+                    });
+                }
+            }
+            h
+        }
+        UiNodeKind::TreeView {
+            label,
+            nodes,
+            selected,
+            action_prefix,
+        } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible_count = nodes.len().clamp(1, 64);
+            let total_h = header_h + (visible_count as f32) * row_h + 6.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: label.clone(),
+                color: theme.muted_text,
+                scale: 0.88 * scale,
+            });
+            let sel = if nodes.is_empty() {
+                0
+            } else {
+                (*selected).min(nodes.len() - 1)
+            };
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Tree,
+                name: label.clone(),
+                value: Some(sel.to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            for (idx, raw) in nodes.iter().take(64).enumerate() {
+                let (depth, display_name) = match raw.split_once('|') {
+                    Some((d_str, rest)) => (
+                        d_str.trim().parse::<usize>().unwrap_or(0).min(6),
+                        rest.trim(),
+                    ),
+                    None => (0, raw.as_str()),
+                };
+                let indent_px = (depth as f32) * 16.0 * scale;
+                let item_key = format!("{}_item_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_sel = idx == sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 4.0,
+                    y: row_y,
+                    w: (rect.w - 8.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if is_sel { theme.primary } else { theme.bg },
+                });
+                if is_focused || is_sel {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: if is_focused {
+                            theme.focus_ring
+                        } else {
+                            theme.primary
+                        },
+                        thickness: if is_focused { 2.5 } else { 1.0 },
+                    });
+                }
+                let text_x = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - 10.0 - indent_px).max(row_rect.x + 6.0)
+                } else {
+                    row_rect.x + 10.0 + indent_px
+                };
+                let prefix_glyph = if depth == 0 { "[-] " } else { "|- " };
+                let fg = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("{prefix_glyph}{display_name}"),
+                    color: fg,
+                    scale: 0.88 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: row_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::TreeItem,
+                    name: display_name.to_string(),
+                    value: Some(if is_sel { "selected" } else { "unselected" }.to_string()),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -3182,5 +3512,64 @@ mod tests {
             .hit_regions
             .iter()
             .any(|r| r.action_id.as_deref() == Some("page_next")));
+    }
+
+    #[test]
+    fn stepper_and_tree_view_emit_semantics_and_vertical_keyboard_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::stepper(
+                    "stp",
+                    vec![
+                        "Lint".to_string(),
+                        "Build".to_string(),
+                        "Deploy".to_string(),
+                    ],
+                    1,
+                    "step_",
+                ),
+                UiNode::tree_view(
+                    "tv",
+                    "Jobs",
+                    vec![
+                        "0|pipeline".to_string(),
+                        "1|build-x64".to_string(),
+                        "1|test-wasm".to_string(),
+                    ],
+                    0,
+                    "node_",
+                ),
+            ],
+        );
+        let dl = build_scene(&tree, 640.0, 320.0, &Theme::default(), None);
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.name == "Lint" && n.value.as_deref() == Some("completed")));
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.name == "Build" && n.value.as_deref() == Some("current")));
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.name == "Deploy" && n.value.as_deref() == Some("upcoming")));
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.role == SemanticRole::Tree && n.name == "Jobs"));
+        let nav = resolve_vertical_arrow_key(&dl.semantics, Some("tv_item_0"), true);
+        assert_eq!(
+            nav,
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "tv_item_1".to_string(),
+                action_id: "node_1".to_string(),
+            }
+        );
     }
 }

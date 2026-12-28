@@ -3759,6 +3759,26 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(total_pages, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
+            ViewItemKind::Stepper {
+                steps,
+                active_step,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(steps, out);
+                collect_call_sites_in_expr(active_step, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::TreeView {
+                label,
+                nodes,
+                selected,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(nodes, out);
+                collect_call_sites_in_expr(selected, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
             ViewItemKind::Divider => {}
         }
     }

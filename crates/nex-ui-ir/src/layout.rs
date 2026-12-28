@@ -178,6 +178,12 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
         }
         UiNodeKind::Breadcrumb { .. } => (34.0 * scale).max(32.0),
         UiNodeKind::Pagination { .. } => (38.0 * scale).max(34.0),
+        UiNodeKind::Stepper { .. } => (44.0 * scale).max(40.0),
+        UiNodeKind::TreeView { nodes, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            header_h + (nodes.len().clamp(1, 64) as f32) * row_h + 6.0
+        }
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

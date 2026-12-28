@@ -372,6 +372,17 @@ pub enum HirViewItem {
         total_pages: HirExpr,
         action_prefix: HirExpr,
     },
+    Stepper {
+        steps: HirExpr,
+        active_step: HirExpr,
+        action_prefix: HirExpr,
+    },
+    TreeView {
+        label: HirExpr,
+        nodes: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3338,6 +3349,117 @@ impl<'a> SemaCtx<'a> {
                         page: hpage,
                         total_pages: htotal,
                         action_prefix: hprefix,
+                    }
+                }
+                ViewItemKind::Stepper {
+                    steps,
+                    active_step,
+                    action_prefix,
+                } => {
+                    let hsteps = self.analyze_expr(steps)?;
+                    if let Some(impure) = self.find_impure_effect(&hsteps) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            steps.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hsteps.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            steps.span,
+                            format!(
+                                "stepper(...) requiere List<String> en pasos (recibido '{}')",
+                                hsteps.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hact = self.analyze_expr(active_step)?;
+                    if let Some(impure) = self.find_impure_effect(&hact) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            active_step.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hact.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            active_step.span,
+                            format!(
+                                "stepper(...) requiere i64 en paso activo (recibido '{}')",
+                                hact.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::Stepper {
+                        steps: hsteps,
+                        active_step: hact,
+                        action_prefix: hprefix,
+                    }
+                }
+                ViewItemKind::TreeView {
+                    label,
+                    nodes,
+                    selected,
+                    action_prefix,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hnodes = self.analyze_expr(nodes)?;
+                    if let Some(impure) = self.find_impure_effect(&hnodes) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            nodes.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hnodes.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            nodes.span,
+                            format!(
+                                "tree_view(...) requiere List<String> en nodos (recibido '{}')",
+                                hnodes.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hsel = self.analyze_expr(selected)?;
+                    if let Some(impure) = self.find_impure_effect(&hsel) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            selected.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "tree_view(...) requiere i64 en nodo seleccionado (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::TreeView {
+                        label: hlabel,
+                        nodes: hnodes,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hprefix),
                     }
                 }
             };

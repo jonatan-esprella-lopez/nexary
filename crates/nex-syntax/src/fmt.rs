@@ -556,6 +556,37 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Stepper {
+            steps,
+            active_step,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("stepper(");
+            format_expr(steps, out);
+            out.push_str(", ");
+            format_expr(active_step, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::TreeView {
+            label,
+            nodes,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("tree_view(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(nodes, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
     }
 }
 

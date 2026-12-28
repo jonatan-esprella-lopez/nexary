@@ -246,6 +246,17 @@ pub enum ViewItemKind {
         total_pages: Expr,
         action_prefix: Expr,
     },
+    Stepper {
+        steps: Expr,
+        active_step: Expr,
+        action_prefix: Expr,
+    },
+    TreeView {
+        label: Expr,
+        nodes: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
