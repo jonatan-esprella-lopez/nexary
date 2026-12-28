@@ -1,0 +1,49 @@
+// Conformance 57: Formal Prover Tier-11 (relational abs/min/max/clamp equalities,
+// proven assert/assert_eq, and `if let` range division safety).
+
+fn abs_gap_exact(a: i64, b: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= a && b <= 1000)
+    ensures(result >= 0 && result == b - a)
+{
+    let gap = abs(a - b);
+    assert_eq(gap, b - a);
+    return gap;
+}
+
+fn clamp_identity_in_bounds(a: i64, b: i64, x: i64) -> i64
+    requires(a >= -100 && a <= 100 && b >= a && b <= 100 && x >= a && x <= b)
+    ensures(result == x)
+{
+    let lo = min(a, b);
+    let hi = max(a, b);
+    assert_eq(lo, a);
+    assert_eq(hi, b);
+    return clamp(x, lo, hi);
+}
+
+fn if_let_safe_ratio(x: i64) -> i64
+    requires(x >= -10 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    let mut r = 0;
+    if let 1..=100 = x {
+        r = 100 / x;
+    } else {
+        r = 0;
+    }
+    return r;
+}
+
+print(abs_gap_exact(-5, 15));
+print(clamp_identity_in_bounds(-10, 20, 7));
+print(if_let_safe_ratio(0));
+print(if_let_safe_ratio(4));
+
+test "prover tier11 relational abs min max clamp assert_eq and if let" {
+    assert_eq(abs_gap_exact(-5, 15), 20);
+    assert_eq(abs_gap_exact(10, 10), 0);
+    assert_eq(clamp_identity_in_bounds(-10, 20, 7), 7);
+    assert_eq(if_let_safe_ratio(-5), 0);
+    assert_eq(if_let_safe_ratio(0), 0);
+    assert_eq(if_let_safe_ratio(4), 25);
+}

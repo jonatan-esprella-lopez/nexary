@@ -1432,9 +1432,13 @@ fn eval_rel_builtin(
                 .then_some((res_iv, Some(LinearExpr::from_key(rk))))
         }
         BuiltinOp::Abs if args.len() == 1 && args[0].ty == TypeId::I64 => {
-            let (a_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
             if a_iv.lo <= Interval::I64_MIN {
                 return None;
+            }
+            if a_iv.lo >= 0 {
+                return a_iv.fits_i64().then_some((a_iv, a_lin));
             }
             let abs_lo = if a_iv.lo <= 0 && a_iv.hi >= 0 {
                 0
@@ -1446,16 +1450,66 @@ fn eval_rel_builtin(
                 lo: abs_lo,
                 hi: abs_hi,
             };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if a_iv.hi <= 0 {
+                let neg_lin = a_lin.and_then(|al| al.scale(-1));
+                let final_lin =
+                    neg_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                return Some((res_iv, final_lin));
+            }
             let rk = state.fresh_key(res_iv);
-            res_iv
-                .fits_i64()
-                .then_some((res_iv, Some(LinearExpr::from_key(rk))))
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = a_lin {
+                // Sound universal properties of abs(a): abs(a) >= a  AND  abs(a) >= -a
+                if let Some(d1) = al.sub(&rlin) {
+                    state.assume_linear_le_zero(&d1);
+                }
+                if let Some(neg_al) = al.scale(-1) {
+                    if let Some(d2) = neg_al.sub(&rlin) {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
         }
         BuiltinOp::Min | BuiltinOp::Max if args.len() == 2 && args[0].ty == TypeId::I64 => {
             let (a_iv, a_lin) =
                 eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
             let (b_iv, b_lin) =
                 eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let a_le_b = a_iv.hi <= b_iv.lo
+                || match (&a_lin, &b_lin) {
+                    (Some(al), Some(bl)) => al
+                        .sub(bl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if a_le_b {
+                return if op == BuiltinOp::Min {
+                    a_iv.fits_i64().then_some((a_iv, a_lin))
+                } else {
+                    b_iv.fits_i64().then_some((b_iv, b_lin))
+                };
+            }
+            let b_le_a = b_iv.hi <= a_iv.lo
+                || match (&a_lin, &b_lin) {
+                    (Some(al), Some(bl)) => bl
+                        .sub(al)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if b_le_a {
+                return if op == BuiltinOp::Min {
+                    b_iv.fits_i64().then_some((b_iv, b_lin))
+                } else {
+                    a_iv.fits_i64().then_some((a_iv, a_lin))
+                };
+            }
             let res_iv = if op == BuiltinOp::Min {
                 Interval {
                     lo: a_iv.lo.min(b_iv.lo),
@@ -1491,7 +1545,8 @@ fn eval_rel_builtin(
             final_iv.fits_i64().then_some((final_iv, Some(rlin)))
         }
         BuiltinOp::Clamp if args.len() == 3 && args[0].ty == TypeId::I64 => {
-            let (x_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (x_iv, x_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
             let (lo_iv, lo_lin) =
                 eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
             let (hi_iv, hi_lin) =
@@ -1506,6 +1561,47 @@ fn eval_rel_builtin(
                 };
             if !lo_le_hi {
                 return None;
+            }
+            let x_le_lo = x_iv.hi <= lo_iv.lo
+                || match (&x_lin, &lo_lin) {
+                    (Some(xl), Some(ll)) => xl
+                        .sub(ll)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if x_le_lo {
+                return lo_iv.fits_i64().then_some((lo_iv, lo_lin));
+            }
+            let x_ge_hi = x_iv.lo >= hi_iv.hi
+                || match (&x_lin, &hi_lin) {
+                    (Some(xl), Some(hl)) => hl
+                        .sub(xl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if x_ge_hi {
+                return hi_iv.fits_i64().then_some((hi_iv, hi_lin));
+            }
+            let lo_le_x = lo_iv.hi <= x_iv.lo
+                || match (&lo_lin, &x_lin) {
+                    (Some(ll), Some(xl)) => ll
+                        .sub(xl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            let x_le_hi = x_iv.hi <= hi_iv.lo
+                || match (&x_lin, &hi_lin) {
+                    (Some(xl), Some(hl)) => xl
+                        .sub(hl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if lo_le_x && x_le_hi {
+                return x_iv.fits_i64().then_some((x_iv, x_lin));
             }
             let res_iv = Interval {
                 lo: lo_iv.lo.max(x_iv.lo.min(hi_iv.lo)),
@@ -2869,6 +2965,18 @@ fn abs_exec_stmts_rel(
                 {
                     return None;
                 }
+                state = refine_rel_state(&state, cond, true);
+            }
+            HirStmtKind::AssertEq { left, right }
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
+                let mut st_l = state.clone();
+                let mut st_r = state.clone();
+                eval_rel_expr(left, &mut st_l, fn_map, proved, all_loops_terminating)?;
+                eval_rel_expr(right, &mut st_r, fn_map, proved, all_loops_terminating)?;
+                if !eval_rel_cmp_holds(BinaryOp::Eq, left, right, &state) {
+                    return None;
+                }
             }
             HirStmtKind::Break => {
                 breaks.push(state);
@@ -3948,18 +4056,35 @@ fn guarded_match_and_wrapping_mix(x: i64, seed: i64, flag: i64) -> i64
     let safe_mix = clamp(mixed, 0, 200);
     return ratio + bonus + safe_mix;
 }
+
+fn relational_min_max_abs_and_if_let(a: i64, b: i64, x: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= a && b <= 1000 && x >= -50 && x <= 100)
+    ensures(result >= b - a && result <= 2100)
+{
+    let gap = abs(a - b);
+    let lo = min(a, b);
+    let hi = max(a, b);
+    let exact = clamp(hi, lo, hi);
+    assert_eq(gap, b - a);
+    assert_eq(exact, b);
+    if let 1..=100 = x {
+        return gap + 100 / x;
+    } else {
+        return gap;
+    }
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 12
+    if rep.functions_checked != 13
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 12
-        || rep.termination_proven_functions != 12
+        || rep.universally_proven_functions != 13
+        || rep.termination_proven_functions != 13
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 12 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 13 funciones de referencia"
                 .to_string(),
         );
     }
@@ -4001,7 +4126,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 12);
+        assert_eq!(rep.contracts_universally_proven, 13);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -4988,6 +5113,87 @@ fn bad_guard_fallthrough(x: i64) -> i64
         assert!(
             !ov2 && !univ2,
             "failing match guard falling through with x == 0 into 100 / x MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn relational_abs_min_max_clamp_assert_and_if_let_prover() {
+        let src = r#"
+fn abs_straddling_zero_dominates(x: i64) -> i64
+    requires(x >= -1000000 && x <= 1000000)
+    ensures(result >= 0 && result >= x)
+{
+    let a = abs(x);
+    assert(a >= x);
+    assert(a + x >= 0);
+    return a;
+}
+
+fn abs_neg_exact_identity(a: i64, b: i64) -> i64
+    requires(a >= -500 && a <= 500 && b >= a && b <= 500)
+    ensures(result == b - a)
+{
+    let diff = abs(a - b);
+    assert_eq(diff, b - a);
+    return diff;
+}
+
+fn ordered_min_max_clamp_exact(a: i64, b: i64, x: i64) -> i64
+    requires(a >= -100 && a <= 100 && b >= a && b <= 100 && x >= a && x <= b)
+    ensures(result == x)
+{
+    let lo = min(a, b);
+    let hi = max(a, b);
+    assert_eq(lo, a);
+    assert_eq(hi, b);
+    return clamp(x, lo, hi);
+}
+
+fn if_let_range_div_safe(x: i64) -> i64
+    requires(x >= -20 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    let mut out = 0;
+    if let 1..=100 = x {
+        out = 100 / x;
+    } else {
+        out = 0;
+    }
+    return out;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 Tier-11 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: false `assert_eq(abs(x), x)` when x can be negative MUST NOT prove!
+        let bad_assert = r#"
+fn bad_abs_eq(x: i64) -> i64
+    requires(x >= -10 && x <= 10)
+    ensures(result >= 0)
+{
+    let a = abs(x);
+    assert_eq(a, x);
+    return a;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_assert).expect("p")).expect("s")).expect("m");
+        let (_, univ_bad, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !univ_bad,
+            "assert_eq(abs(x), x) when x can be negative MUST NOT prove universally"
         );
     }
 }
