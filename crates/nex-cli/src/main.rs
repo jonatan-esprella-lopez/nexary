@@ -111,7 +111,7 @@ fn print_help() {
         "nexary 0.1.0 — NEXARY Platform CLI\n\
          \n\
          USO:\n\
-           nexary new <dir> [--template counter|inventory|app] [--json]\n\
+           nexary new <dir> [--template counter|inventory|app|workspace] [--json]\n\
            nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--strict-contracts] [--json]\n\
            nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
@@ -340,6 +340,107 @@ fn cmd_new(args: &[String], json_mode: bool) -> u8 {
     };
     let template = flag_value(args, "--template").unwrap_or("counter");
     let root = PathBuf::from(dir);
+    if template == "workspace" {
+        let lib_src = root.join("packages/core_lib/src");
+        let app_src = root.join("packages/app_cli/src");
+        if let Err(e) = fs::create_dir_all(&lib_src).and_then(|()| fs::create_dir_all(&app_src)) {
+            emit_err("new", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        let ws_toml = "# NEXARY multi-package workspace\n[workspace]\nmembers = [\"packages/core_lib\", \"packages/app_cli\"]\n";
+        let lib_toml = "[package]\nname = \"core_lib\"\nversion = \"0.1.0\"\nentry = \"src/main.nex\"\nmanifest = \"manifest.json\"\n\n[build]\ntargets = [\"windows\", \"linux\"]\nincremental = true\n";
+        let app_toml = "[package]\nname = \"app_cli\"\nversion = \"0.1.0\"\nentry = \"src/main.nex\"\nmanifest = \"manifest.json\"\n\n[build]\ntargets = [\"windows\", \"linux\"]\nincremental = true\n\n[dependencies]\ncore_lib = \"^0.1.0\"\n";
+        let deny_manifest = |id: &str| {
+            format!(
+                "{{\n  \"schema_version\": 1,\n  \"application\": {{\"id\": \"{id}\", \"version\": \"0.1.0\"}},\n  \"targets\": [\"windows\", \"linux\"],\n  \"capabilities\": {{\n    \"camera\": false,\n    \"microphone\": false,\n    \"location\": false\n  }},\n  \"plugins\": {{\"default_policy\": \"deny\", \"allow\": []}},\n  \"resources\": {{\"cache_budget_bytes\": 8388608}}\n}}\n"
+            )
+        };
+        let lib_code = r#"// Shared verified library in NEXARY workspace
+fn bounded_scale(x: i64, factor: i64) -> i64
+    requires(x >= -1000 && x <= 1000 && factor >= 0 && factor <= 10)
+    ensures(result >= 0 && result <= 10000)
+{
+    let nonneg = clamp(x, 0, 1000);
+    return nonneg * factor;
+}
+"#;
+        let lib_main = r#"import "./lib.nex";
+
+print(bounded_scale(25, 4));
+
+test "core_lib_bounded_scale" {
+    assert_eq(bounded_scale(-5, 3), 0);
+    assert_eq(bounded_scale(25, 4), 100);
+}
+"#;
+        let app_main = r#"import "@core_lib/src/lib.nex";
+
+fn compute_score(raw: i64) -> i64
+    requires(raw >= -1000 && raw <= 1000)
+    ensures(result >= 0 && result <= 10000)
+{
+    return bounded_scale(raw, 5);
+}
+
+print(compute_score(40));
+
+test "app_cli_uses_core_lib" {
+    assert_eq(compute_score(40), 200);
+    assert_eq(compute_score(-10), 0);
+}
+"#;
+        let writes: Vec<(PathBuf, String)> = vec![
+            (root.join("nexary.toml"), ws_toml.to_string()),
+            (
+                root.join("packages/core_lib/nexary.toml"),
+                lib_toml.to_string(),
+            ),
+            (
+                root.join("packages/core_lib/manifest.json"),
+                deny_manifest("org.example.nexary.core_lib"),
+            ),
+            (lib_src.join("lib.nex"), lib_code.to_string()),
+            (lib_src.join("main.nex"), lib_main.to_string()),
+            (
+                root.join("packages/app_cli/nexary.toml"),
+                app_toml.to_string(),
+            ),
+            (
+                root.join("packages/app_cli/manifest.json"),
+                deny_manifest("org.example.nexary.app_cli"),
+            ),
+            (app_src.join("main.nex"), app_main.to_string()),
+        ];
+        for (p, content) in writes {
+            if let Err(e) = fs::write(&p, content) {
+                emit_err("new", json_mode, vec![], e.to_string());
+                return 2;
+            }
+        }
+        #[derive(Serialize)]
+        struct NewWsOut {
+            directory: String,
+            template: String,
+            members: Vec<String>,
+        }
+        emit_ok(
+            "new",
+            json_mode,
+            NewWsOut {
+                directory: root.display().to_string(),
+                template: "workspace".to_string(),
+                members: vec![
+                    "packages/core_lib".to_string(),
+                    "packages/app_cli".to_string(),
+                ],
+            },
+            &format!(
+                "Workspace NEXARY multi-paquete creado en {}",
+                root.display()
+            ),
+        );
+        return 0;
+    }
     if let Err(e) = fs::create_dir_all(root.join("src")) {
         emit_err("new", json_mode, vec![], e.to_string());
         return 2;

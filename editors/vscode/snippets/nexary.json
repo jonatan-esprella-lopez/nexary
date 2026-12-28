@@ -237,5 +237,19 @@
       "banner(\"${1|info,success,warning,error|}\", \"${2:Estado operativo normal}\");"
     ],
     "description": "Banner accesible (Role::Alert / Role::Status) con región Live en view"
+  },
+  "NEXARY KPI Stat Card": {
+    "prefix": "stat",
+    "body": [
+      "stat(\"${1:Latencia P95}\", \"${2:30 ms}\", \"${3:-12ms}\");"
+    ],
+    "description": "Tarjeta métrica KPI compacta accesible en view"
+  },
+  "NEXARY Accessible Switch Toggle": {
+    "prefix": "toggle",
+    "body": [
+      "toggle(\"${1:Activar funcion}\", ${2:enabled}, \"${3:toggle_feat}\");"
+    ],
+    "description": "Interruptor booleano accesible (Role::Switch) en view"
   }
 }

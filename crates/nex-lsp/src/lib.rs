@@ -68,6 +68,7 @@ impl LspServer {
                         "documentSymbolProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
+                        "foldingRangeProvider": true,
                         "signatureHelpProvider": {
                             "triggerCharacters": ["(", ","]
                         },
@@ -185,6 +186,10 @@ impl LspServer {
             }
             "textDocument/semanticTokens/full" => {
                 let res = self.compute_semantic_tokens_full(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/foldingRange" => {
+                let res = self.compute_folding_ranges(&params);
                 vec![json_response(id, res)]
             }
             _ => {
@@ -1531,6 +1536,27 @@ impl LspServer {
         json!({ "data": data })
     }
 
+    fn compute_folding_ranges(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return json!([]);
+        };
+        let ranges = extract_folding_ranges(src);
+        let out: Vec<Value> = ranges
+            .into_iter()
+            .map(|(start_line, end_line, kind)| {
+                json!({
+                    "startLine": start_line,
+                    "endLine": end_line,
+                    "kind": kind
+                })
+            })
+            .collect();
+        json!(out)
+    }
+
     fn load_workspace_ast(
         &self,
         uri: &str,
@@ -1771,6 +1797,12 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "list_last" => Some("```nex\nfn list_last(xs: List<T>) -> Option<T> [pure]\n```\nDevuelve `Some(último_elemento)` o `None` si la lista está vacía."),
         "select" => Some("```nex\nselect(label: String, options: List<String>, selected: i64, action_prefix: String)\n```\nSelector accesible en bloque `view` (`Role::ComboBox`, navegación `ArrowDown`/`ArrowUp`/`Enter`/`Space`)."),
         "banner" => Some("```nex\nbanner(kind: String, text: String)\n```\nBanner de estado/alerta accesible en bloque `view` (`\"info\"`|`\"success\"` `Role::Status` `Live::Polite`, `\"warning\"`|`\"error\"` `Role::Alert` `Live::Assertive`)."),
+        "stat" => Some("```nex\nstat(label: String, value: String, delta: String)\n```\nTarjeta métrica KPI compacta accesible (`Role::Group`) con delta coloreado en bloque `view`."),
+        "toggle" => Some("```nex\ntoggle(label: String, on: bool, action_id: String)\n```\nInterruptor booleano accesible (`Role::Switch` + `Toggled`) conmutado por click/`Space`/`Enter`."),
+        "clamp" => Some("```nex\nfn clamp(x: T, lo: T, hi: T) -> T [pure]\n```\nAcota `x` en `[lo, hi]` para `i64`/`f64` comprobando `lo <= hi` (paridad 4-vías + probado simbólico en `nex-verify`)."),
+        "list_contains" => Some("```nex\nfn list_contains(xs: List<T>, item: T) -> bool [pure]\n```\nComprueba pertenencia homogénea en listas `i64`/`f64`/`bool`/`String`."),
+        "str_lines" => Some("```nex\nfn str_lines(s: String) -> List<String> [pure]\n```\nDivide una cadena en líneas descartando `\\r\\n` o `\\n`."),
+        "str_chars" => Some("```nex\nfn str_chars(s: String) -> List<String> [pure]\n```\nDivide una cadena UTF-8 en su lista de escalares Unicode individuales."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2248,8 +2280,112 @@ fn builtin_signature_info(
             "Banner accesible (Role::Alert / Role::Status) en bloque view.",
             &["kind: String", "text: String"],
         )),
+        "stat" => Some((
+            "stat(label: String, value: String, delta: String)",
+            "Tarjeta métrica KPI compacta accesible en bloque view.",
+            &["label: String", "value: String", "delta: String"],
+        )),
+        "toggle" => Some((
+            "toggle(label: String, on: bool, action_id: String)",
+            "Interruptor accesible (Role::Switch) en bloque view.",
+            &["label: String", "on: bool", "action_id: String"],
+        )),
+        "clamp" => Some((
+            "fn clamp(x: T, lo: T, hi: T) -> T",
+            "Acota x en [lo, hi] comprobando lo <= hi (4 backends + nex-verify).",
+            &["x: T", "lo: T", "hi: T"],
+        )),
+        "list_contains" => Some((
+            "fn list_contains(xs: List<T>, item: T) -> bool",
+            "Comprueba si item pertenece a la lista homogénea xs.",
+            &["xs: List<T>", "item: T"],
+        )),
         _ => None,
     }
+}
+
+/// Extracts LSP folding ranges for brace blocks (`region`), multi-line `import` runs (`imports`),
+/// and multi-line `//` comment blocks (`comment`), ignoring braces inside strings and comments.
+fn extract_folding_ranges(src: &str) -> Vec<(u32, u32, &'static str)> {
+    let mut ranges: Vec<(u32, u32, &'static str)> = Vec::new();
+    let mut brace_stack: Vec<u32> = Vec::new();
+    let mut import_run: Option<(u32, u32)> = None;
+    let mut comment_run: Option<(u32, u32)> = None;
+
+    for (line_idx, raw_line) in src.lines().enumerate() {
+        let line = line_idx as u32;
+        let trimmed = raw_line.trim();
+
+        // Consecutive `import ...;` lines
+        if trimmed.starts_with("import ") {
+            match import_run {
+                Some((_, ref mut end)) => *end = line,
+                None => import_run = Some((line, line)),
+            }
+        } else if let Some((st, en)) = import_run.take() {
+            if en > st {
+                ranges.push((st, en, "imports"));
+            }
+        }
+
+        // Consecutive `//` comment-only lines
+        if trimmed.starts_with("//") {
+            match comment_run {
+                Some((_, ref mut end)) => *end = line,
+                None => comment_run = Some((line, line)),
+            }
+        } else if let Some((st, en)) = comment_run.take() {
+            if en > st {
+                ranges.push((st, en, "comment"));
+            }
+        }
+
+        // Brace matching ignoring comments and string literals
+        let bytes = raw_line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                break;
+            }
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'{' {
+                brace_stack.push(line);
+            } else if bytes[i] == b'}' {
+                if let Some(open_line) = brace_stack.pop() {
+                    if line > open_line {
+                        ranges.push((open_line, line, "region"));
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if let Some((st, en)) = import_run {
+        if en > st {
+            ranges.push((st, en, "imports"));
+        }
+    }
+    if let Some((st, en)) = comment_run {
+        if en > st {
+            ranges.push((st, en, "comment"));
+        }
+    }
+    ranges.sort_by_key(|&(st, en, _)| (st, en));
+    ranges
 }
 
 /// Encodes LSP 3.17 delta-compressed semantic tokens `[deltaLine, deltaStart, length, tokenType, tokenModifiers]`.
@@ -3377,5 +3513,54 @@ fn sum_to(n: i64) -> i64 {
         assert!(decoded.contains(&(4, 14, 3, 7, 0)));
         // Line 5: `pow_i64` call (function 2, mod 0)
         assert!(decoded.contains(&(5, 15, 7, 2, 0)));
+    }
+
+    #[test]
+    fn lsp_folding_ranges_for_imports_comments_and_blocks() {
+        let uri = "file:///fold_demo.nex";
+        let src = "\
+// Doc line 1
+// Doc line 2
+import \"./a.nex\";
+import \"./b.nex\";
+
+fn demo(x: i64) -> String {
+    let s = \"ignored { brace }\";
+    if x > 0 {
+        return s;
+    }
+    return \"ok\";
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["foldingRangeProvider"],
+            json!(true)
+        );
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+        let resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/foldingRange",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let ranges = resp[0]["result"].as_array().expect("folding ranges");
+        assert!(ranges
+            .iter()
+            .any(|r| r["startLine"] == 0 && r["endLine"] == 1 && r["kind"] == "comment"));
+        assert!(ranges
+            .iter()
+            .any(|r| r["startLine"] == 2 && r["endLine"] == 3 && r["kind"] == "imports"));
+        assert!(ranges
+            .iter()
+            .any(|r| r["startLine"] == 5 && r["endLine"] == 11 && r["kind"] == "region"));
+        assert!(ranges
+            .iter()
+            .any(|r| r["startLine"] == 7 && r["endLine"] == 9 && r["kind"] == "region"));
     }
 }
