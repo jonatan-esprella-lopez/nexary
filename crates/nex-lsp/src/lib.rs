@@ -62,6 +62,7 @@ impl LspServer {
                         "textDocumentSync": 1,
                         "hoverProvider": true,
                         "definitionProvider": true,
+                        "typeDefinitionProvider": true,
                         "referencesProvider": true,
                         "renameProvider": {
                             "prepareProvider": true
@@ -71,6 +72,9 @@ impl LspServer {
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
                         "selectionRangeProvider": true,
+                        "codeLensProvider": {
+                            "resolveProvider": false
+                        },
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
                         "foldingRangeProvider": true,
@@ -155,6 +159,14 @@ impl LspServer {
             }
             "textDocument/definition" => {
                 let res = self.compute_definition(&params).unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "textDocument/typeDefinition" => {
+                let res = self.compute_type_definition(&params).unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "textDocument/codeLens" => {
+                let res = self.compute_code_lenses(&params);
                 vec![json_response(id, res)]
             }
             "textDocument/references" => {
@@ -934,6 +946,161 @@ impl LspServer {
             }
         }
         None
+    }
+
+    fn compute_type_definition(&self, params: &Value) -> Option<Value> {
+        let (uri, src, word) = self.doc_and_word(params)?;
+        let hir = self.compile_hir_for_uri(&uri, &src).ok()?;
+
+        let nominal_from_ty = |ty: TypeId| -> Option<String> {
+            match ty {
+                TypeId::Struct(sid)
+                | TypeId::ListStruct(sid)
+                | TypeId::OptionStruct(sid)
+                | TypeId::ResultStruct(sid) => {
+                    hir.structs.get(sid.0 as usize).map(|s| s.name.clone())
+                }
+                TypeId::Enum(eid)
+                | TypeId::ListEnum(eid)
+                | TypeId::OptionEnum(eid)
+                | TypeId::ResultEnum(eid) => hir.enums.get(eid.0 as usize).map(|e| e.name.clone()),
+                _ => None,
+            }
+        };
+
+        let mut target_type: Option<String> = None;
+        for sym in &hir.symbols {
+            if sym.name == word {
+                target_type = nominal_from_ty(sym.ty);
+                if target_type.is_some() {
+                    break;
+                }
+            }
+        }
+        if target_type.is_none() {
+            'apps: for app in &hir.apps {
+                for st in &app.states {
+                    if st.name == word {
+                        target_type = nominal_from_ty(st.ty);
+                        if target_type.is_some() {
+                            break 'apps;
+                        }
+                    }
+                }
+            }
+        }
+        if target_type.is_none() {
+            for f in &hir.functions {
+                if f.name == word {
+                    target_type = nominal_from_ty(f.return_type);
+                    if target_type.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        if target_type.is_none()
+            && (hir.structs.iter().any(|s| s.name == word)
+                || hir.enums.iter().any(|e| e.name == word))
+        {
+            target_type = Some(word.clone());
+        }
+        if target_type.is_none() {
+            'fields: for st in &hir.structs {
+                for (fname, fty) in &st.fields {
+                    if fname == &word {
+                        target_type = nominal_from_ty(*fty);
+                        if target_type.is_some() {
+                            break 'fields;
+                        }
+                    }
+                }
+            }
+        }
+
+        let resolved = target_type?;
+        let base_name = resolved.split("__").next().unwrap_or(resolved.as_str());
+        if let Ok((entry_ast, imported)) = self.load_workspace_ast(&uri, &src) {
+            for candidate in [resolved.as_str(), base_name] {
+                if let Some(span) = find_type_decl_span_in_program(&entry_ast, candidate) {
+                    return Some(json!({
+                        "uri": uri,
+                        "range": span_to_lsp_range(span)
+                    }));
+                }
+                for (imp_path, imp_ast) in &imported {
+                    if let Some(span) = find_type_decl_span_in_program(imp_ast, candidate) {
+                        return Some(json!({
+                            "uri": path_to_uri(imp_path),
+                            "range": span_to_lsp_range(span)
+                        }));
+                    }
+                }
+            }
+        }
+        for st in &hir.structs {
+            if st.name == resolved || st.name == base_name {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(st.span)
+                }));
+            }
+        }
+        for en in &hir.enums {
+            if en.name == resolved || en.name == base_name {
+                return Some(json!({
+                    "uri": uri,
+                    "range": span_to_lsp_range(en.span)
+                }));
+            }
+        }
+        None
+    }
+
+    fn compute_code_lenses(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return json!([]);
+        };
+        let Ok(ast) = parse(src) else {
+            return json!([]);
+        };
+        let mut lenses: Vec<Value> = Vec::new();
+        for f in &ast.functions {
+            if !f.requires.is_empty() || !f.ensures.is_empty() {
+                lenses.push(json!({
+                    "range": span_to_lsp_range(f.span),
+                    "command": {
+                        "title": "✓ Verify contracts",
+                        "command": "nexary.verifyContracts",
+                        "arguments": [uri, f.name]
+                    }
+                }));
+            }
+        }
+        for app in &ast.apps {
+            lenses.push(json!({
+                "range": span_to_lsp_range(app.span),
+                "command": {
+                    "title": "▶ Preview app",
+                    "command": "nexary.previewApp",
+                    "arguments": [uri, app.name]
+                }
+            }));
+        }
+        for t in &ast.tests {
+            lenses.push(json!({
+                "range": span_to_lsp_range(t.span),
+                "command": {
+                    "title": "▶ Run test",
+                    "command": "nexary.runTest",
+                    "arguments": [uri, t.name]
+                }
+            }));
+        }
+        json!(lenses)
     }
 
     fn compute_references(&self, params: &Value) -> Value {
@@ -2038,6 +2205,18 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "map_contains_key" => Some("```nex\nfn map_contains_key(m: Map<String, V>, key: String) -> bool [pure]\n```\nComprueba si `key` existe en el mapa determinista `m`."),
         "chip" => Some("```nex\nchip(label: String, selected: bool, action_id: String)\n```\nPíldora de selección/filtro accesible (`Role::Button` + `Toggled`) en bloque `view`."),
         "modal" => Some("```nex\nmodal(title: String, visible: bool, close_action_id: String) { ... }\n```\nDiálogo modal accesible (`Role::Dialog`) cerrable con botón `[X]` o tecla `Escape`."),
+        "saturating_add" => Some("```nex\nfn saturating_add(a: i64, b: i64) -> i64 [pure]\n```\nSuma `i64` saturada sin traps (satura en `i64::MIN`/`i64::MAX`; paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal `nex-verify`)."),
+        "saturating_sub" => Some("```nex\nfn saturating_sub(a: i64, b: i64) -> i64 [pure]\n```\nResta `i64` saturada sin traps (satura en `i64::MIN`/`i64::MAX`; paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal `nex-verify`)."),
+        "saturating_mul" => Some("```nex\nfn saturating_mul(a: i64, b: i64) -> i64 [pure]\n```\nMultiplicación `i64` saturada sin traps (satura en `i64::MIN`/`i64::MAX`; paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal `nex-verify`)."),
+        "str_strip_prefix" => Some("```nex\nfn str_strip_prefix(s: String, prefix: String) -> Option<String> [pure]\n```\nElimina `prefix` al inicio de `s`, devolviendo `Some(resto)` o `None` si no coincide."),
+        "str_strip_suffix" => Some("```nex\nfn str_strip_suffix(s: String, suffix: String) -> Option<String> [pure]\n```\nElimina `suffix` al final de `s`, devolviendo `Some(resto)` o `None` si no coincide."),
+        "str_is_ascii" => Some("```nex\nfn str_is_ascii(s: String) -> bool [pure]\n```\nDevuelve `true` si todos los bytes UTF-8 de `s` son ASCII (0..=127)."),
+        "list_min_f64" => Some("```nex\nfn list_min_f64(xs: List<f64>) -> Option<f64> [pure]\n```\nMínimo determinista de `List<f64>` usando `f64::total_cmp`, o `None` si está vacía."),
+        "list_max_f64" => Some("```nex\nfn list_max_f64(xs: List<f64>) -> Option<f64> [pure]\n```\nMáximo determinista de `List<f64>` usando `f64::total_cmp`, o `None` si está vacía."),
+        "list_count" => Some("```nex\nfn list_count(xs: List<T>, item: T) -> i64 [pure]\n```\nCuenta cuántas veces aparece `item` en `xs` (`i64`/`f64`/`bool`/`String`)."),
+        "map_get_or" => Some("```nex\nfn map_get_or(m: Map<String, V>, key: String, default: V) -> V [pure]\n```\nObtiene `m[key]` o devuelve `default` si la clave no existe."),
+        "accordion" => Some("```nex\naccordion(title: String, expanded: bool, toggle_action_id: String) { ... }\n```\nPanel desplegable accesible (`Role::Button` + `expanded`) en bloque `view`."),
+        "toast" => Some("```nex\ntoast(kind: String, text: String, visible: bool, dismiss_action_id: String)\n```\nNotificación toast accesible (`Role::Alert`/`Role::Status`) descartable con `[x]` o tecla `Escape`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2640,8 +2819,91 @@ fn builtin_signature_info(
             "Diálogo modal accesible (Role::Dialog) cerrable con Escape o botón [X].",
             &["title: String", "visible: bool", "close_action_id: String"],
         )),
+        "saturating_add" => Some((
+            "fn saturating_add(a: i64, b: i64) -> i64",
+            "Suma saturada i64 libre de overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "saturating_sub" => Some((
+            "fn saturating_sub(a: i64, b: i64) -> i64",
+            "Resta saturada i64 libre de overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "saturating_mul" => Some((
+            "fn saturating_mul(a: i64, b: i64) -> i64",
+            "Multiplicación saturada i64 libre de overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "str_strip_prefix" => Some((
+            "fn str_strip_prefix(s: String, prefix: String) -> Option<String>",
+            "Elimina prefijo devolviendo Option<String>.",
+            &["s: String", "prefix: String"],
+        )),
+        "str_strip_suffix" => Some((
+            "fn str_strip_suffix(s: String, suffix: String) -> Option<String>",
+            "Elimina sufijo devolviendo Option<String>.",
+            &["s: String", "suffix: String"],
+        )),
+        "str_is_ascii" => Some((
+            "fn str_is_ascii(s: String) -> bool",
+            "Comprueba si todos los caracteres de s son ASCII.",
+            &["s: String"],
+        )),
+        "list_min_f64" => Some((
+            "fn list_min_f64(xs: List<f64>) -> Option<f64>",
+            "Mínimo determinista (total_cmp) de List<f64>.",
+            &["xs: List<f64>"],
+        )),
+        "list_max_f64" => Some((
+            "fn list_max_f64(xs: List<f64>) -> Option<f64>",
+            "Máximo determinista (total_cmp) de List<f64>.",
+            &["xs: List<f64>"],
+        )),
+        "list_count" => Some((
+            "fn list_count(xs: List<T>, item: T) -> i64",
+            "Cuenta ocurrencias de item en xs.",
+            &["xs: List<T>", "item: T"],
+        )),
+        "map_get_or" => Some((
+            "fn map_get_or(m: Map<String, V>, key: String, default: V) -> V",
+            "Obtiene el valor de key en m o devuelve default.",
+            &["m: Map<String, V>", "key: String", "default: V"],
+        )),
+        "accordion" => Some((
+            "accordion(title: String, expanded: bool, toggle_action_id: String) { ... }",
+            "Panel desplegable accesible (Role::Button + expanded) en view.",
+            &[
+                "title: String",
+                "expanded: bool",
+                "toggle_action_id: String",
+            ],
+        )),
+        "toast" => Some((
+            "toast(kind: String, text: String, visible: bool, dismiss_action_id: String)",
+            "Notificación toast accesible (Role::Alert/Status) descartable con Escape o [x].",
+            &[
+                "kind: String",
+                "text: String",
+                "visible: bool",
+                "dismiss_action_id: String",
+            ],
+        )),
         _ => None,
     }
+}
+
+fn find_type_decl_span_in_program(ast: &Program, name: &str) -> Option<Span> {
+    for st in &ast.structs {
+        if st.name == name {
+            return Some(st.span);
+        }
+    }
+    for en in &ast.enums {
+        if en.name == name {
+            return Some(en.span);
+        }
+    }
+    None
 }
 
 fn collect_nex_files_bounded(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
@@ -4217,5 +4479,121 @@ fn compute(seed: i64) -> i64 {
         assert_eq!(items[1]["kind"], 3); // Write (acc += 10)
         assert_eq!(items[2]["range"]["start"]["line"], 5);
         assert_eq!(items[2]["kind"], 2); // Read (return acc)
+    }
+
+    #[test]
+    fn lsp_code_lens_and_type_definition() {
+        let uri = "file:///codelens_typedef.nex";
+        let src = "\
+struct DeployConfig {
+    replicas: i64,
+}
+
+enum DeployPhase {
+    Canary,
+    Live,
+}
+
+fn bounded_scale(n: i64) -> i64
+    requires(n >= 0 && n <= 100)
+    ensures(result >= 0)
+{
+    return saturating_add(n, 1);
+}
+
+fn plain_helper(x: i64) -> Result<DeployPhase, String> {
+    let cfg = DeployConfig { replicas: x };
+    let phase: Result<DeployPhase, String> = Ok(DeployPhase::Canary);
+    let _r = cfg.replicas;
+    return phase;
+}
+
+app MiniDeploy {
+    state open: bool = true;
+    on \"close\" {
+        open = false;
+    }
+    view {
+        accordion(\"Info\", open, \"close\") {
+            toast(\"info\", \"ok\", open, \"close\");
+        }
+    }
+}
+
+test \"bounded_scale works\" {
+    assert_eq(bounded_scale(5), 6);
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["typeDefinitionProvider"],
+            json!(true)
+        );
+        assert_eq!(
+            init[0]["result"]["capabilities"]["codeLensProvider"]["resolveProvider"],
+            json!(false)
+        );
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. textDocument/codeLens -> 3 lenses (bounded_scale contract, MiniDeploy preview, test runner); plain_helper gets none!
+        let lenses_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/codeLens",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let lenses = lenses_resp[0]["result"].as_array().expect("codeLens array");
+        assert_eq!(lenses.len(), 3);
+        assert_eq!(lenses[0]["command"]["command"], "nexary.verifyContracts");
+        assert_eq!(lenses[0]["command"]["arguments"][1], "bounded_scale");
+        assert_eq!(lenses[1]["command"]["command"], "nexary.previewApp");
+        assert_eq!(lenses[1]["command"]["arguments"][1], "MiniDeploy");
+        assert_eq!(lenses[2]["command"]["command"], "nexary.runTest");
+        assert_eq!(lenses[2]["command"]["arguments"][1], "bounded_scale works");
+
+        // 2. textDocument/typeDefinition on `cfg` (line 19, col 14) -> jumps to `struct DeployConfig` (line 0)!
+        let td_struct = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/typeDefinition",
+            "params":{"textDocument":{"uri":uri},"position":{"line":19,"character":14}}
+        }));
+        assert_eq!(td_struct[0]["result"]["uri"], uri);
+        assert_eq!(td_struct[0]["result"]["range"]["start"]["line"], 0);
+
+        // 3. textDocument/typeDefinition on `phase` (line 20, col 12, `Result<DeployPhase, String>`) -> unwraps to `enum DeployPhase` (line 4)!
+        let td_enum = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/typeDefinition",
+            "params":{"textDocument":{"uri":uri},"position":{"line":20,"character":12}}
+        }));
+        assert_eq!(td_enum[0]["result"]["uri"], uri);
+        assert_eq!(td_enum[0]["result"]["range"]["start"]["line"], 4);
+
+        // 4. textDocument/typeDefinition on primitive `n` (line 13, col 27, `i64`) -> null
+        let td_prim = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/typeDefinition",
+            "params":{"textDocument":{"uri":uri},"position":{"line":13,"character":27}}
+        }));
+        assert!(td_prim[0]["result"].is_null());
+
+        // 5. Hover on Sprint 15 builtins (`saturating_add`, `accordion`, `toast`)
+        let h_sat = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":13,"character":14}}
+        }));
+        assert!(h_sat[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("saturating_add"));
+        let h_acc = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":29,"character":11}}
+        }));
+        assert!(h_acc[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("accordion("));
     }
 }

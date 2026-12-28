@@ -292,5 +292,21 @@
       "}"
     ],
     "description": "Diálogo modal accesible (Role::Dialog) cerrable con tecla Escape o botón [X]"
+  },
+  "NEXARY Accessible Accordion": {
+    "prefix": "accordion",
+    "body": [
+      "accordion(\"${1:Detalles}\", ${2:details_open}, \"${3:toggle_details}\") {",
+      "    text(\"${4:Contenido desplegable}\");",
+      "}"
+    ],
+    "description": "Panel desplegable accesible (Role::Button + expanded) en view"
+  },
+  "NEXARY Accessible Dismissible Toast": {
+    "prefix": "toast",
+    "body": [
+      "toast(\"${1|info,success,warning,error|}\", \"${2:Operacion completada}\", ${3:toast_visible}, \"${4:dismiss_toast}\");"
+    ],
+    "description": "Notificación toast accesible (Role::Alert/Status) descartable con [x] o tecla Escape"
   }
 }
