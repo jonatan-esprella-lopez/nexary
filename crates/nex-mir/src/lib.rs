@@ -615,6 +615,12 @@ impl<'a> MoveState<'a> {
                     self.check_expr(&args[1], UseMode::MoveOrCopy)?;
                     return Ok(());
                 }
+                if *op == BuiltinOp::MapGetOr {
+                    self.check_expr(&args[0], UseMode::BorrowRead)?;
+                    self.check_expr(&args[1], UseMode::BorrowRead)?;
+                    self.check_expr(&args[2], UseMode::MoveOrCopy)?;
+                    return Ok(());
+                }
                 let arg_mode = match op {
                     BuiltinOp::Contains
                     | BuiltinOp::Trim
@@ -636,6 +642,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListSumF64
                     | BuiltinOp::ListMinI64
                     | BuiltinOp::ListMaxI64
+                    | BuiltinOp::ListMinF64
+                    | BuiltinOp::ListMaxF64
+                    | BuiltinOp::ListCount
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
@@ -657,6 +666,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrTrimStart
                     | BuiltinOp::StrTrimEnd
                     | BuiltinOp::StrCount
+                    | BuiltinOp::StrStripPrefix
+                    | BuiltinOp::StrStripSuffix
+                    | BuiltinOp::StrIsAscii
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
@@ -4049,6 +4061,108 @@ impl<'a> Runtime<'a> {
                     }
                 };
                 Ok(Value::Bool(found))
+            }
+            BuiltinOp::StrStripPrefix | BuiltinOp::StrStripSuffix => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_strip_prefix/str_strip_suffix espera String",
+                    ));
+                };
+                let Value::String(pat) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_strip_prefix/str_strip_suffix espera String",
+                    ));
+                };
+                let out = if op == BuiltinOp::StrStripPrefix {
+                    s.strip_prefix(pat.as_str()).map(str::to_string)
+                } else {
+                    s.strip_suffix(pat.as_str()).map(str::to_string)
+                };
+                Ok(Value::OptionString(out))
+            }
+            BuiltinOp::StrIsAscii => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_is_ascii espera String",
+                    ));
+                };
+                Ok(Value::Bool(s.is_ascii()))
+            }
+            BuiltinOp::ListMinF64 | BuiltinOp::ListMaxF64 => {
+                let Value::ListF64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_min_f64/list_max_f64 espera List<f64>",
+                    ));
+                };
+                let res = if op == BuiltinOp::ListMinF64 {
+                    xs.into_iter()
+                        .map(f64::from_bits)
+                        .min_by(f64::total_cmp)
+                        .map(f64::to_bits)
+                } else {
+                    xs.into_iter()
+                        .map(f64::from_bits)
+                        .max_by(f64::total_cmp)
+                        .map(f64::to_bits)
+                };
+                Ok(Value::OptionF64(res))
+            }
+            BuiltinOp::ListCount => {
+                let list = self.eval_expr(&args[0], env)?;
+                let item = self.eval_expr(&args[1], env)?;
+                let count = match (list, item) {
+                    (Value::ListI64(xs), Value::I64(v)) => {
+                        xs.iter().filter(|&&el| el == v).count() as i64
+                    }
+                    (Value::ListF64(xs), Value::F64(vb)) => {
+                        let target = f64::from_bits(vb);
+                        xs.iter()
+                            .filter(|&&el| f64::from_bits(el) == target)
+                            .count() as i64
+                    }
+                    (Value::ListBool(xs), Value::Bool(v)) => {
+                        xs.iter().filter(|&&el| el == v).count() as i64
+                    }
+                    (Value::ListString(xs), Value::String(v)) => {
+                        xs.iter().filter(|el| el.as_str() == v.as_str()).count() as i64
+                    }
+                    _ => return Err(Diagnostic::error("NX300", span, "list_count inválido")),
+                };
+                Ok(Value::I64(count))
+            }
+            BuiltinOp::MapGetOr => {
+                let m = self.eval_expr(&args[0], env)?;
+                let Value::String(k) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_get_or clave no String",
+                    ));
+                };
+                let def = self.eval_expr(&args[2], env)?;
+                match (m, def) {
+                    (Value::MapStringI64(map), Value::I64(d)) => {
+                        Ok(Value::I64(map.get(&k).copied().unwrap_or(d)))
+                    }
+                    (Value::MapStringF64(map), Value::F64(d)) => {
+                        Ok(Value::F64(map.get(&k).copied().unwrap_or(d)))
+                    }
+                    (Value::MapStringBool(map), Value::Bool(d)) => {
+                        Ok(Value::Bool(map.get(&k).copied().unwrap_or(d)))
+                    }
+                    (Value::MapStringString(map), Value::String(d)) => {
+                        Ok(Value::String(map.get(&k).cloned().unwrap_or(d)))
+                    }
+                    _ => Err(Diagnostic::error("NX300", span, "map_get_or inválido")),
+                }
             }
             BuiltinOp::StrLines => {
                 let Value::String(s) = self.eval_expr(&args[0], env)? else {

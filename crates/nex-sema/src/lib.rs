@@ -597,10 +597,14 @@ pub enum BuiltinOp {
     ListSumF64,
     ListMinI64,
     ListMaxI64,
+    ListMinF64,
+    ListMaxF64,
+    ListCount,
     MapKeys,
     MapValues,
     MapRemove,
     MapContainsKey,
+    MapGetOr,
     Sort,
     Reverse,
     StartsWith,
@@ -618,6 +622,9 @@ pub enum BuiltinOp {
     StrTrimStart,
     StrTrimEnd,
     StrCount,
+    StrStripPrefix,
+    StrStripSuffix,
+    StrIsAscii,
     ParseI64,
     ParseF64,
     IsSome,
@@ -7013,6 +7020,187 @@ impl<'a> SemaCtx<'a> {
                         args: vec![m, k],
                     },
                     TypeId::Bool,
+                ))
+            }
+            "str_strip_prefix" | "str_strip_suffix" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (String, String)"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let pat = self.analyze_expr(&args[1])?;
+                if s.ty != TypeId::String || pat.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (String, String)"),
+                    ));
+                }
+                let op = if callee == "str_strip_prefix" {
+                    BuiltinOp::StrStripPrefix
+                } else {
+                    BuiltinOp::StrStripSuffix
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![s, pat],
+                    },
+                    TypeId::OptionString,
+                ))
+            }
+            "str_is_ascii" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_is_ascii espera 1 argumento String",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "str_is_ascii requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::StrIsAscii,
+                        args: vec![s],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "list_min_f64" | "list_max_f64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento List<f64>"),
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                if list.ty != TypeId::ListF64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere List<f64> (recibido '{}')",
+                            list.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = if callee == "list_min_f64" {
+                    BuiltinOp::ListMinF64
+                } else {
+                    BuiltinOp::ListMaxF64
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![list],
+                    },
+                    TypeId::OptionF64,
+                ))
+            }
+            "list_count" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_count espera 2 argumentos (List<T>, item: T)",
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                let item = self.analyze_expr(&args[1])?;
+                let ok = matches!(
+                    (list.ty, item.ty),
+                    (TypeId::ListI64, TypeId::I64)
+                        | (TypeId::ListF64, TypeId::F64)
+                        | (TypeId::ListBool, TypeId::Bool)
+                        | (TypeId::ListString, TypeId::String)
+                );
+                if !ok {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "list_count requiere (List<T>, T) homogéneo sobre i64/f64/bool/String (recibido '{}' y '{}')",
+                            list.ty.display_name(),
+                            item.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListCount,
+                        args: vec![list, item],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "map_get_or" => {
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_get_or espera 3 argumentos (Map<String, V>, key: String, default: V)",
+                    ));
+                }
+                let m = self.analyze_expr(&args[0])?;
+                let k = self.analyze_expr(&args[1])?;
+                let d = self.analyze_expr(&args[2])?;
+                let val_ty = match m.ty {
+                    TypeId::MapStringI64 => TypeId::I64,
+                    TypeId::MapStringF64 => TypeId::F64,
+                    TypeId::MapStringBool => TypeId::Bool,
+                    TypeId::MapStringString => TypeId::String,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            format!(
+                                "map_get_or requiere Map (recibido '{}')",
+                                m.ty.display_name()
+                            ),
+                        ));
+                    }
+                };
+                if k.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!(
+                            "map_get_or requiere clave String (recibido '{}')",
+                            k.ty.display_name()
+                        ),
+                    ));
+                }
+                if d.ty != val_ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[2].span,
+                        format!(
+                            "map_get_or requiere valor por defecto '{}' compatible con el mapa (recibido '{}')",
+                            val_ty.display_name(),
+                            d.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapGetOr,
+                        args: vec![m, k, d],
+                    },
+                    val_ty,
                 ))
             }
             "map_keys" => {

@@ -2398,6 +2398,48 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let k = emit_expr(&args[1], true, ctx);
                 format!("({m}).contains_key(({k}).as_str())")
             }
+            BuiltinOp::StrStripPrefix => {
+                let s = emit_expr(&args[0], true, ctx);
+                let p = emit_expr(&args[1], true, ctx);
+                format!("({s}).strip_prefix(({p}).as_str()).map(str::to_string)")
+            }
+            BuiltinOp::StrStripSuffix => {
+                let s = emit_expr(&args[0], true, ctx);
+                let p = emit_expr(&args[1], true, ctx);
+                format!("({s}).strip_suffix(({p}).as_str()).map(str::to_string)")
+            }
+            BuiltinOp::StrIsAscii => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).is_ascii()")
+            }
+            BuiltinOp::ListMinF64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).iter().copied().min_by(f64::total_cmp)")
+            }
+            BuiltinOp::ListMaxF64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).iter().copied().max_by(f64::total_cmp)")
+            }
+            BuiltinOp::ListCount => {
+                let xs = emit_expr(&args[0], true, ctx);
+                if args[1].ty == TypeId::String {
+                    let v = emit_expr(&args[1], true, ctx);
+                    format!(
+                        "{{ let __t = {v}; ({xs}).iter().filter(|__el| __el.as_str() == __t.as_str()).count() as i64 }}"
+                    )
+                } else {
+                    let v = emit_expr(&args[1], false, ctx);
+                    format!(
+                        "{{ let __t = {v}; ({xs}).iter().filter(|&&__el| __el == __t).count() as i64 }}"
+                    )
+                }
+            }
+            BuiltinOp::MapGetOr => {
+                let m = emit_expr(&args[0], true, ctx);
+                let k = emit_expr(&args[1], true, ctx);
+                let d = emit_expr(&args[2], false, ctx);
+                format!("({m}).get(({k}).as_str()).cloned().unwrap_or({d})")
+            }
             BuiltinOp::StrLines => {
                 let s = emit_expr(&args[0], true, ctx);
                 format!("({s}).lines().map(str::to_string).collect::<Vec<String>>()")

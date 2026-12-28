@@ -1,0 +1,5 @@
+// Conformance negative 46: map_get_or default value type mismatch must fail with NX300.
+
+let ports = map { "http": 80 };
+let bad = map_get_or(ports, "https", "443");
+print(bad);

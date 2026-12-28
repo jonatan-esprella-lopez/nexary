@@ -1,0 +1,86 @@
+// Conformance 50: Stdlib Tier-8 (str_strip_prefix, str_strip_suffix, str_is_ascii,
+// list_min_f64, list_max_f64, list_count, map_get_or).
+
+fn normalize_route(raw: String) -> String {
+    let trimmed = unwrap_or(str_strip_prefix(raw, "https://"), "fallback");
+    return unwrap_or(str_strip_suffix(trimmed, "/"), trimmed);
+}
+
+fn check_ascii(s: String) -> bool {
+    return str_is_ascii(s);
+}
+
+fn analyze_latencies(xs: List<f64>) -> i64 {
+    let empty: List<f64> = [];
+    let lo = unwrap_or(list_min_f64(xs), -1.0);
+    let hi = unwrap_or(list_max_f64(xs), -1.0);
+    let empty_min = is_none(list_min_f64(empty));
+    let hits = list_count(xs, 12.5);
+    if lo == 4.25 && hi == 29.75 && empty_min && hits == 2 {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+fn check_counts_and_maps() -> i64 {
+    let nums = [10, 20, 10, 30, 10];
+    let flags = [true, false, true];
+    let tags = ["prod", "edge", "prod", "canary"];
+    let c_num = list_count(nums, 10);
+    let c_flag = list_count(flags, true);
+    let c_tag = list_count(tags, "prod");
+
+    let ports = map { "http": 80, "https": 443 };
+    let p_https = map_get_or(ports, "https", 8080);
+    let p_grpc = map_get_or(ports, "grpc", 50051);
+
+    let weights = map { "eu": 0.75 };
+    let w_eu = map_get_or(weights, "eu", 0.5);
+    let w_ap = map_get_or(weights, "ap", 0.25);
+
+    let gates = map { "canary": true };
+    let g_c = map_get_or(gates, "canary", false);
+    let g_b = map_get_or(gates, "beta", false);
+
+    let labels = map { "env": "prod" };
+    let l_env = map_get_or(labels, "env", "dev");
+    let l_tier = map_get_or(labels, "tier", "standard");
+
+    if c_num == 3
+        && c_flag == 2
+        && c_tag == 2
+        && p_https == 443
+        && p_grpc == 50051
+        && w_eu == 0.75
+        && w_ap == 0.25
+        && g_c
+        && !g_b
+        && l_env == "prod"
+        && l_tier == "standard"
+    {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+let r1 = normalize_route("https://nexary.dev/docs/");
+let r2 = normalize_route("http://plain");
+print(r1);
+print(r2);
+print(is_none(str_strip_prefix("nexary", "rust-")));
+print(is_none(str_strip_suffix("nexary", ".rs")));
+print(check_ascii("nexary-v1.0"));
+print(check_ascii("nexary-é"));
+print(analyze_latencies([12.5, 4.25, 29.75, 12.5]));
+print(check_counts_and_maps());
+
+test "tier8 stdlib strings lists maps" {
+    assert(normalize_route("https://nexary.dev/docs/") == "nexary.dev/docs");
+    assert(normalize_route("http://plain") == "fallback");
+    assert(check_ascii("nexary-v1.0"));
+    assert(!check_ascii("nexary-é"));
+    assert(analyze_latencies([12.5, 4.25, 29.75, 12.5]) == 1);
+    assert(check_counts_and_maps() == 1);
+}
