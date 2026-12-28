@@ -251,5 +251,29 @@
       "toggle(\"${1:Activar funcion}\", ${2:enabled}, \"${3:toggle_feat}\");"
     ],
     "description": "Interruptor booleano accesible (Role::Switch) en view"
+  },
+  "NEXARY Match Expression": {
+    "prefix": "matchexpr",
+    "body": [
+      "match ${1:value} {",
+      "    ${2:Some(v)} => ${3:v},",
+      "    ${4:None} => ${5:0},",
+      "}"
+    ],
+    "description": "Expresión match exhaustiva que retorna un valor tipado"
+  },
+  "NEXARY Accessible Data Table": {
+    "prefix": "table",
+    "body": [
+      "table([\"${1:ID}\", \"${2:Estado}\", \"${3:Detalle}\"], [\"${4:01 | OK | Verificado}\"]);"
+    ],
+    "description": "Tabla accesible (Role::Table/Row/Cell) con soporte RTL en view"
+  },
+  "NEXARY Code Block Viewer": {
+    "prefix": "codeblock",
+    "body": [
+      "code_block(${1:\"fn main() {\\n    print(42);\\n}\"});"
+    ],
+    "description": "Visor de código numerado de solo lectura (Role::Code) en view"
   }
 }

@@ -66,6 +66,8 @@ impl LspServer {
                         "renameProvider": true,
                         "inlayHintProvider": true,
                         "documentSymbolProvider": true,
+                        "workspaceSymbolProvider": true,
+                        "selectionRangeProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
                         "foldingRangeProvider": true,
@@ -190,6 +192,14 @@ impl LspServer {
             }
             "textDocument/foldingRange" => {
                 let res = self.compute_folding_ranges(&params);
+                vec![json_response(id, res)]
+            }
+            "workspace/symbol" => {
+                let res = self.compute_workspace_symbols(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/selectionRange" => {
+                let res = self.compute_selection_ranges(&params);
                 vec![json_response(id, res)]
             }
             _ => {
@@ -1557,6 +1567,137 @@ impl LspServer {
         json!(out)
     }
 
+    fn compute_workspace_symbols(&self, params: &Value) -> Value {
+        let query = params
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        // Collect all open docs (deterministic order) plus workspace `.nex` files on disk.
+        let mut sources: BTreeMap<String, String> = BTreeMap::new();
+        let mut ws_roots: HashSet<PathBuf> = HashSet::new();
+        for (uri, src) in &self.docs {
+            sources.insert(uri.clone(), src.clone());
+            if let Some(p) = uri_to_path(uri) {
+                for root in discover_workspace_pkg_roots(&p).into_values() {
+                    ws_roots.insert(root);
+                }
+            }
+        }
+        let mut discovered_files: Vec<PathBuf> = Vec::new();
+        for root in ws_roots {
+            collect_nex_files_bounded(&root, &mut discovered_files, 256);
+        }
+        discovered_files.sort();
+        for path in discovered_files {
+            let uri = path_to_uri(&path);
+            if let std::collections::btree_map::Entry::Vacant(e) = sources.entry(uri) {
+                if let Ok(text) = fs::read_to_string(&path) {
+                    e.insert(text);
+                }
+            }
+        }
+
+        let mut results: Vec<Value> = Vec::new();
+        for (uri, src) in &sources {
+            let Ok(ast) = parse(src) else {
+                continue;
+            };
+            let matches_query =
+                |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
+            for st in &ast.structs {
+                if matches_query(&st.name) {
+                    results.push(json!({
+                        "name": st.name,
+                        "kind": 23,
+                        "location": { "uri": uri, "range": span_to_lsp_range(st.span) }
+                    }));
+                }
+            }
+            for en in &ast.enums {
+                if matches_query(&en.name) {
+                    results.push(json!({
+                        "name": en.name,
+                        "kind": 10,
+                        "location": { "uri": uri, "range": span_to_lsp_range(en.span) }
+                    }));
+                }
+                for v in &en.variants {
+                    if matches_query(&v.name) {
+                        results.push(json!({
+                            "name": v.name,
+                            "kind": 22,
+                            "containerName": en.name,
+                            "location": { "uri": uri, "range": span_to_lsp_range(v.span) }
+                        }));
+                    }
+                }
+            }
+            for tr in &ast.traits {
+                if matches_query(&tr.name) {
+                    results.push(json!({
+                        "name": tr.name,
+                        "kind": 11,
+                        "location": { "uri": uri, "range": span_to_lsp_range(tr.span) }
+                    }));
+                }
+            }
+            for f in &ast.functions {
+                if matches_query(&f.name) {
+                    results.push(json!({
+                        "name": f.name,
+                        "kind": 12,
+                        "location": { "uri": uri, "range": span_to_lsp_range(f.span) }
+                    }));
+                }
+            }
+            for imp in &ast.impls {
+                for m in &imp.methods {
+                    if matches_query(&m.name) {
+                        results.push(json!({
+                            "name": m.name,
+                            "kind": 6,
+                            "containerName": imp.target_type,
+                            "location": { "uri": uri, "range": span_to_lsp_range(m.span) }
+                        }));
+                    }
+                }
+            }
+            for app in &ast.apps {
+                if matches_query(&app.name) {
+                    results.push(json!({
+                        "name": app.name,
+                        "kind": 5,
+                        "location": { "uri": uri, "range": span_to_lsp_range(app.span) }
+                    }));
+                }
+            }
+        }
+        json!(results)
+    }
+
+    fn compute_selection_ranges(&self, params: &Value) -> Value {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(src) = self.docs.get(uri) else {
+            return json!([]);
+        };
+        let Some(positions) = params.get("positions").and_then(|v| v.as_array()) else {
+            return json!([]);
+        };
+        let out: Vec<Value> = positions
+            .iter()
+            .filter_map(|p| {
+                let line = p.get("line")?.as_u64()? as usize;
+                let col = p.get("character")?.as_u64()? as usize;
+                Some(build_selection_range_json(src, line, col))
+            })
+            .collect();
+        json!(out)
+    }
+
     fn load_workspace_ast(
         &self,
         uri: &str,
@@ -1803,6 +1944,16 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "list_contains" => Some("```nex\nfn list_contains(xs: List<T>, item: T) -> bool [pure]\n```\nComprueba pertenencia homogénea en listas `i64`/`f64`/`bool`/`String`."),
         "str_lines" => Some("```nex\nfn str_lines(s: String) -> List<String> [pure]\n```\nDivide una cadena en líneas descartando `\\r\\n` o `\\n`."),
         "str_chars" => Some("```nex\nfn str_chars(s: String) -> List<String> [pure]\n```\nDivide una cadena UTF-8 en su lista de escalares Unicode individuales."),
+        "count_ones" => Some("```nex\nfn count_ones(x: i64) -> i64 [pure]\n```\nConteo hardware de bits a 1 (`popcnt`, 4-vías MIR/Rust/Cranelift/Wasm + probado `[0, 64]` en `nex-verify`)."),
+        "leading_zeros" => Some("```nex\nfn leading_zeros(x: i64) -> i64 [pure]\n```\nCeros líderes hardware (`clz`, 4-vías MIR/Rust/Cranelift/Wasm + probado en `nex-verify`)."),
+        "trailing_zeros" => Some("```nex\nfn trailing_zeros(x: i64) -> i64 [pure]\n```\nCeros finales hardware (`ctz`, 4-vías MIR/Rust/Cranelift/Wasm + probado en `nex-verify`)."),
+        "str_split_whitespace" => Some("```nex\nfn str_split_whitespace(s: String) -> List<String> [pure]\n```\nDivide la cadena por cualquier secuencia de espacios Unicode."),
+        "str_replace_first" => Some("```nex\nfn str_replace_first(s: String, from: String, to: String) -> String [pure]\n```\nReemplaza únicamente la primera aparición de `from` por `to`."),
+        "list_dedup" => Some("```nex\nfn list_dedup(xs: List<T>) -> List<T> [pure]\n```\nElimina duplicados preservando el orden de primera aparición (`i64`/`bool`/`String`)."),
+        "list_sum_i64" => Some("```nex\nfn list_sum_i64(xs: List<i64>) -> i64 [pure]\n```\nSuma comprobada contra overflow de todos los elementos `i64` (trap `NX300` en overflow)."),
+        "list_sum_f64" => Some("```nex\nfn list_sum_f64(xs: List<f64>) -> f64 [pure]\n```\nSuma IEEE-754 izquierda-a-derecha bit-exacta de `List<f64>`."),
+        "table" => Some("```nex\ntable(headers: List<String>, rows: List<String>)\n```\nTabla accesible en bloque `view` (`Role::Table`/`Role::Row`/`Role::Cell`, filas separadas por `|`, soporte RTL)."),
+        "code_block" => Some("```nex\ncode_block(text: String)\n```\nBloque de código de solo lectura con numeración de líneas en bloque `view` (`Role::Code`)."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2300,8 +2451,213 @@ fn builtin_signature_info(
             "Comprueba si item pertenece a la lista homogénea xs.",
             &["xs: List<T>", "item: T"],
         )),
+        "count_ones" => Some((
+            "fn count_ones(x: i64) -> i64",
+            "Conteo hardware popcnt de bits en 1 (4 backends + nex-verify).",
+            &["x: i64"],
+        )),
+        "leading_zeros" => Some((
+            "fn leading_zeros(x: i64) -> i64",
+            "Conteo hardware clz de ceros iniciales (4 backends + nex-verify).",
+            &["x: i64"],
+        )),
+        "trailing_zeros" => Some((
+            "fn trailing_zeros(x: i64) -> i64",
+            "Conteo hardware ctz de ceros finales (4 backends + nex-verify).",
+            &["x: i64"],
+        )),
+        "str_split_whitespace" => Some((
+            "fn str_split_whitespace(s: String) -> List<String>",
+            "Divide s por espacios Unicode en lista de palabras.",
+            &["s: String"],
+        )),
+        "str_replace_first" => Some((
+            "fn str_replace_first(s: String, from: String, to: String) -> String",
+            "Reemplaza la primera aparición de from por to.",
+            &["s: String", "from: String", "to: String"],
+        )),
+        "list_dedup" => Some((
+            "fn list_dedup(xs: List<T>) -> List<T>",
+            "Elimina duplicados preservando orden de primera aparición.",
+            &["xs: List<T>"],
+        )),
+        "list_sum_i64" => Some((
+            "fn list_sum_i64(xs: List<i64>) -> i64",
+            "Suma comprobada contra overflow de List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "list_sum_f64" => Some((
+            "fn list_sum_f64(xs: List<f64>) -> f64",
+            "Suma IEEE-754 izquierda-a-derecha bit-exacta de List<f64>.",
+            &["xs: List<f64>"],
+        )),
+        "table" => Some((
+            "table(headers: List<String>, rows: List<String>)",
+            "Tabla accesible (Role::Table/Row/Cell) con columnas separadas por '|'.",
+            &["headers: List<String>", "rows: List<String>"],
+        )),
+        "code_block" => Some((
+            "code_block(text: String)",
+            "Bloque de código numerado de solo lectura (Role::Code) en view.",
+            &["text: String"],
+        )),
         _ => None,
     }
+}
+
+fn collect_nex_files_bounded(dir: &Path, out: &mut Vec<PathBuf>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            return;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, "target" | ".git" | "node_modules" | "dist"));
+            if !skip {
+                collect_nex_files_bounded(&path, out, limit);
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("nex") {
+            out.push(path);
+        }
+    }
+}
+
+/// Builds a nested LSP `SelectionRange` chain expanding from identifier -> trimmed line ->
+/// enclosing `{ ... }` blocks (innermost to outermost) -> full document.
+fn build_selection_range_json(src: &str, line: usize, col: usize) -> Value {
+    let lines: Vec<&str> = src.lines().collect();
+    if lines.is_empty() {
+        return json!({
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 0, "character": 0 }
+            }
+        });
+    }
+
+    let mut ranges: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    let clamped_line = line.min(lines.len() - 1);
+    let raw_line = lines[clamped_line];
+    let bytes = raw_line.as_bytes();
+    let clamped_col = col.min(bytes.len());
+
+    // 1. Word/identifier token under cursor
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut w_start = clamped_col;
+    if w_start == bytes.len() && w_start > 0 && is_word(bytes[w_start - 1]) {
+        w_start -= 1;
+    }
+    if w_start < bytes.len() && is_word(bytes[w_start]) {
+        let mut s = w_start;
+        while s > 0 && is_word(bytes[s - 1]) {
+            s -= 1;
+        }
+        let mut e = w_start + 1;
+        while e < bytes.len() && is_word(bytes[e]) {
+            e += 1;
+        }
+        ranges.push(((clamped_line, s), (clamped_line, e)));
+    }
+
+    // 2. Trimmed current line
+    let lead = raw_line.len() - raw_line.trim_start().len();
+    let trail_end = raw_line.trim_end().len();
+    if trail_end > lead {
+        ranges.push(((clamped_line, lead), (clamped_line, trail_end)));
+    }
+
+    // 3. Enclosing `{ ... }` blocks from innermost to outermost (ignoring strings & comments)
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut enclosing: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    let pos = (clamped_line, clamped_col);
+    for (li, ltext) in lines.iter().enumerate() {
+        let lb = ltext.as_bytes();
+        let mut i = 0usize;
+        while i < lb.len() {
+            if lb[i] == b'/' && i + 1 < lb.len() && lb[i + 1] == b'/' {
+                break;
+            }
+            if lb[i] == b'"' {
+                i += 1;
+                while i < lb.len() {
+                    if lb[i] == b'\\' && i + 1 < lb.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if lb[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if lb[i] == b'{' {
+                stack.push((li, i));
+            } else if lb[i] == b'}' {
+                if let Some(open) = stack.pop() {
+                    let close = (li, i + 1);
+                    if open <= pos && pos <= close {
+                        enclosing.push((open, close));
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    // `enclosing` is already innermost-first because inner `}` closes before outer `}`!
+    for r in enclosing {
+        ranges.push(r);
+    }
+
+    // 4. Full document range
+    let last_line = lines.len() - 1;
+    ranges.push(((0, 0), (last_line, lines[last_line].len())));
+
+    // Strictly dedup/monotonic filter (keep only strictly larger enclosing ranges)
+    let mut chain: Vec<((usize, usize), (usize, usize))> = Vec::new();
+    for r in ranges {
+        if let Some(&prev) = chain.last() {
+            if r == prev {
+                continue;
+            }
+            if r.0 <= prev.0 && r.1 >= prev.1 {
+                chain.push(r);
+            }
+        } else {
+            chain.push(r);
+        }
+    }
+
+    // Build nested SelectionRange from outermost down to innermost
+    let mut node: Option<Value> = None;
+    for ((sl, sc), (el, ec)) in chain.into_iter().rev() {
+        let range = json!({
+            "start": { "line": sl, "character": sc },
+            "end": { "line": el, "character": ec }
+        });
+        node = Some(match node {
+            Some(parent) => json!({ "range": range, "parent": parent }),
+            None => json!({ "range": range }),
+        });
+    }
+    node.unwrap_or_else(|| {
+        json!({
+            "range": {
+                "start": { "line": clamped_line, "character": clamped_col },
+                "end": { "line": clamped_line, "character": clamped_col }
+            }
+        })
+    })
 }
 
 /// Extracts LSP folding ranges for brace blocks (`region`), multi-line `import` runs (`imports`),
@@ -3562,5 +3918,96 @@ fn demo(x: i64) -> String {
         assert!(ranges
             .iter()
             .any(|r| r["startLine"] == 7 && r["endLine"] == 9 && r["kind"] == "region"));
+    }
+
+    #[test]
+    fn lsp_workspace_symbols_and_selection_ranges() {
+        let uri_a = "file:///ws_alpha.nex";
+        let src_a = "\
+struct AuditEntry {
+    code: i64,
+}
+fn audit_score(x: i64) -> i64 {
+    if x > 0 {
+        let bonus = count_ones(x);
+        return bonus;
+    }
+    return 0;
+}
+";
+        let uri_b = "file:///ws_beta.nex";
+        let src_b = "\
+enum AuditLevel {
+    Low,
+    Critical,
+}
+app AuditConsole {
+    state count: i64 = 0;
+    view {
+        heading(\"Audit\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["workspaceSymbolProvider"],
+            json!(true)
+        );
+        assert_eq!(
+            init[0]["result"]["capabilities"]["selectionRangeProvider"],
+            json!(true)
+        );
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri_a,"languageId":"nexary","version":1,"text":src_a}}
+        }));
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri_b,"languageId":"nexary","version":1,"text":src_b}}
+        }));
+
+        // 1. workspace/symbol case-insensitive query across both documents
+        let ws_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"workspace/symbol",
+            "params":{"query":"audit"}
+        }));
+        let syms = ws_resp[0]["result"]
+            .as_array()
+            .expect("workspace symbols array");
+        let names: Vec<&str> = syms.iter().filter_map(|s| s["name"].as_str()).collect();
+        assert!(names.contains(&"AuditEntry"));
+        assert!(names.contains(&"audit_score"));
+        assert!(names.contains(&"AuditLevel"));
+        assert!(names.contains(&"AuditConsole"));
+
+        // 2. textDocument/selectionRange at `count_ones` on line 5 col 22
+        let sel_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/selectionRange",
+            "params":{
+                "textDocument":{"uri":uri_a},
+                "positions":[{"line":5,"character":22}]
+            }
+        }));
+        let arr = sel_resp[0]["result"]
+            .as_array()
+            .expect("selectionRange array");
+        assert_eq!(arr.len(), 1);
+        // Innermost range must be `count_ones` (line 5, chars 20..30)
+        assert_eq!(arr[0]["range"]["start"]["line"], 5);
+        assert_eq!(arr[0]["range"]["start"]["character"], 20);
+        assert_eq!(arr[0]["range"]["end"]["character"], 30);
+        // Walk parents: trimmed line -> `if` block -> `fn` block -> full doc (depth >= 4)
+        let mut depth = 1usize;
+        let mut cur = &arr[0];
+        while let Some(parent) = cur.get("parent") {
+            depth += 1;
+            cur = parent;
+        }
+        assert!(depth >= 4, "expected >=4 selection levels, got {depth}");
+        assert_eq!(cur["range"]["start"]["line"], 0);
+        assert_eq!(cur["range"]["end"]["line"], 9);
     }
 }
