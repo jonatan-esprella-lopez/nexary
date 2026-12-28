@@ -170,6 +170,12 @@ fn wit_type_name(
             })?;
             Ok(format!("result<{inner}, string>"))
         }
+        TypeId::ResultEnum(eid) => {
+            let inner = enum_names.get(&eid).ok_or_else(|| {
+                WasmError::Unsupported(format!("enum {:?} no registrado en WIT", eid))
+            })?;
+            Ok(format!("result<{inner}, string>"))
+        }
         TypeId::ListI64 => Ok("list<s64>".to_string()),
         TypeId::ListF64 => Ok("list<f64>".to_string()),
         TypeId::ListBool => Ok("list<bool>".to_string()),

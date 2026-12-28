@@ -79,6 +79,7 @@ pub enum Value {
     ResultBool(Result<bool, String>),
     ResultString(Result<String, String>),
     ResultStruct(Result<Box<Value>, String>),
+    ResultEnum(Result<Box<Value>, String>),
     ListI64(Vec<i64>),
     ListF64(Vec<u64>),
     ListBool(Vec<bool>),
@@ -133,8 +134,10 @@ impl Value {
             Value::ResultBool(Err(e)) => format!("Err({e:?})"),
             Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
             Value::ResultString(Err(e)) => format!("Err({e:?})"),
-            Value::ResultStruct(Ok(v)) => format!("Ok({})", v.format_output()),
-            Value::ResultStruct(Err(e)) => format!("Err({e:?})"),
+            Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)) => {
+                format!("Ok({})", v.format_output())
+            }
+            Value::ResultStruct(Err(e)) | Value::ResultEnum(Err(e)) => format!("Err({e:?})"),
             Value::ListI64(xs) => format!("{xs:?}"),
             Value::ListF64(xs) => {
                 let floats: Vec<f64> = xs.iter().map(|b| f64::from_bits(*b)).collect();
@@ -530,7 +533,7 @@ impl<'a> MoveState<'a> {
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
-                                TypeId::OptionEnum(e) => TypeId::Enum(e),
+                                TypeId::OptionEnum(e) | TypeId::ResultEnum(e) => TypeId::Enum(e),
                                 _ => TypeId::I64,
                             };
                             self.initialized.insert(sid);
@@ -629,9 +632,12 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListDedup
                     | BuiltinOp::ListSumI64
                     | BuiltinOp::ListSumF64
+                    | BuiltinOp::ListMinI64
+                    | BuiltinOp::ListMaxI64
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
+                    | BuiltinOp::MapContainsKey
                     | BuiltinOp::Sort
                     | BuiltinOp::Reverse
                     | BuiltinOp::StartsWith
@@ -646,6 +652,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrChars
                     | BuiltinOp::StrSplitWhitespace
                     | BuiltinOp::StrReplaceFirst
+                    | BuiltinOp::StrTrimStart
+                    | BuiltinOp::StrTrimEnd
+                    | BuiltinOp::StrCount
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
@@ -810,7 +819,7 @@ impl<'a> MoveState<'a> {
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
-                                TypeId::OptionEnum(e) => TypeId::Enum(e),
+                                TypeId::OptionEnum(e) | TypeId::ResultEnum(e) => TypeId::Enum(e),
                                 _ => TypeId::I64,
                             };
                             self.initialized.insert(sid);
@@ -2348,10 +2357,11 @@ impl<'a> Runtime<'a> {
                 Value::Bool(b) => Ok(Value::ResultBool(Ok(b))),
                 Value::String(s) => Ok(Value::ResultString(Ok(s))),
                 v @ Value::Struct { .. } => Ok(Value::ResultStruct(Ok(Box::new(v)))),
+                v @ Value::Enum { .. } => Ok(Value::ResultEnum(Ok(Box::new(v)))),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "Ok espera i64, f64, bool, String o struct",
+                    "Ok espera i64, f64, bool, String, struct o enum",
                 )),
             },
             HirExprKind::Err(inner) => {
@@ -2363,6 +2373,7 @@ impl<'a> Runtime<'a> {
                     TypeId::ResultBool => Ok(Value::ResultBool(Err(s))),
                     TypeId::ResultString => Ok(Value::ResultString(Err(s))),
                     TypeId::ResultStruct(_) => Ok(Value::ResultStruct(Err(s))),
+                    TypeId::ResultEnum(_) => Ok(Value::ResultEnum(Err(s))),
                     _ => Ok(Value::ResultI64(Err(s))),
                 }
             }
@@ -2373,7 +2384,8 @@ impl<'a> Runtime<'a> {
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionStruct(Some(v))
                 | Value::OptionEnum(Some(v))
-                | Value::ResultStruct(Ok(v)) => Ok(*v),
+                | Value::ResultStruct(Ok(v))
+                | Value::ResultEnum(Ok(v)) => Ok(*v),
                 Value::OptionI64(None) => {
                     self.pending_return = Some(Value::OptionI64(None));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
@@ -2416,6 +2428,10 @@ impl<'a> Runtime<'a> {
                 }
                 Value::ResultStruct(Err(e)) => {
                     self.pending_return = Some(Value::ResultStruct(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultEnum(Err(e)) => {
+                    self.pending_return = Some(Value::ResultEnum(Err(e)));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 _ => Err(Diagnostic::error(
@@ -2962,7 +2978,7 @@ impl<'a> Runtime<'a> {
                     }
                 }
                 let ret = match self.exec_stmts(&func.body, &mut fn_env)? {
-                    ExecFlow::Return(v) => v,
+                    ExecFlow::Return(v) => coerce_try_return_value(v, func.return_type),
                     _ => Value::Unit,
                 };
                 if !func.ensures.is_empty() {
@@ -3905,6 +3921,74 @@ impl<'a> Runtime<'a> {
                     .fold(0.0_f64, |acc, b| acc + f64::from_bits(b));
                 Ok(Value::F64(total.to_bits()))
             }
+            BuiltinOp::ListMinI64 | BuiltinOp::ListMaxI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_min_i64/list_max_i64 espera List<i64>",
+                    ));
+                };
+                let res = if op == BuiltinOp::ListMinI64 {
+                    xs.into_iter().min()
+                } else {
+                    xs.into_iter().max()
+                };
+                Ok(Value::OptionI64(res))
+            }
+            BuiltinOp::StrTrimStart | BuiltinOp::StrTrimEnd => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_trim_start/str_trim_end espera String",
+                    ));
+                };
+                let out = if op == BuiltinOp::StrTrimStart {
+                    s.trim_start().to_string()
+                } else {
+                    s.trim_end().to_string()
+                };
+                Ok(Value::String(out))
+            }
+            BuiltinOp::StrCount => {
+                let Value::String(hay) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_count espera String"));
+                };
+                let Value::String(needle) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_count espera String"));
+                };
+                let n = if needle.is_empty() {
+                    0
+                } else {
+                    hay.matches(needle.as_str()).count() as i64
+                };
+                Ok(Value::I64(n))
+            }
+            BuiltinOp::MapContainsKey => {
+                let m = self.eval_expr(&args[0], env)?;
+                let Value::String(k) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_contains_key clave no String",
+                    ));
+                };
+                let found = match m {
+                    Value::MapStringI64(map) => map.contains_key(&k),
+                    Value::MapStringF64(map) => map.contains_key(&k),
+                    Value::MapStringBool(map) => map.contains_key(&k),
+                    Value::MapStringString(map) => map.contains_key(&k),
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "map_contains_key espera Map",
+                        ));
+                    }
+                };
+                Ok(Value::Bool(found))
+            }
             BuiltinOp::StrLines => {
                 let Value::String(s) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "str_lines espera String"));
@@ -4252,7 +4336,7 @@ impl<'a> Runtime<'a> {
                     Value::ResultF64(r) => r.is_ok(),
                     Value::ResultBool(r) => r.is_ok(),
                     Value::ResultString(r) => r.is_ok(),
-                    Value::ResultStruct(r) => r.is_ok(),
+                    Value::ResultStruct(r) | Value::ResultEnum(r) => r.is_ok(),
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -4279,7 +4363,8 @@ impl<'a> Runtime<'a> {
                     }
                     Value::OptionStruct(Some(v))
                     | Value::OptionEnum(Some(v))
-                    | Value::ResultStruct(Ok(v)) => Ok(*v),
+                    | Value::ResultStruct(Ok(v))
+                    | Value::ResultEnum(Ok(v)) => Ok(*v),
                     Value::OptionI64(None)
                     | Value::OptionF64(None)
                     | Value::OptionBool(None)
@@ -4290,7 +4375,8 @@ impl<'a> Runtime<'a> {
                     | Value::ResultF64(Err(_))
                     | Value::ResultBool(Err(_))
                     | Value::ResultString(Err(_))
-                    | Value::ResultStruct(Err(_)) => Ok(default_val),
+                    | Value::ResultStruct(Err(_))
+                    | Value::ResultEnum(Err(_)) => Ok(default_val),
                     _ => Err(Diagnostic::error(
                         "NX300",
                         span,
@@ -5018,6 +5104,38 @@ fn sha256_hex_bytes(data: &[u8]) -> String {
     encode_hex(&digest)
 }
 
+fn coerce_try_return_value(val: Value, ret_ty: TypeId) -> Value {
+    match val {
+        Value::OptionI64(None)
+        | Value::OptionF64(None)
+        | Value::OptionBool(None)
+        | Value::OptionString(None)
+        | Value::OptionStruct(None)
+        | Value::OptionEnum(None) => match ret_ty {
+            TypeId::OptionF64 => Value::OptionF64(None),
+            TypeId::OptionBool => Value::OptionBool(None),
+            TypeId::OptionString => Value::OptionString(None),
+            TypeId::OptionStruct(_) => Value::OptionStruct(None),
+            TypeId::OptionEnum(_) => Value::OptionEnum(None),
+            _ => Value::OptionI64(None),
+        },
+        Value::ResultI64(Err(e))
+        | Value::ResultF64(Err(e))
+        | Value::ResultBool(Err(e))
+        | Value::ResultString(Err(e))
+        | Value::ResultStruct(Err(e))
+        | Value::ResultEnum(Err(e)) => match ret_ty {
+            TypeId::ResultF64 => Value::ResultF64(Err(e)),
+            TypeId::ResultBool => Value::ResultBool(Err(e)),
+            TypeId::ResultString => Value::ResultString(Err(e)),
+            TypeId::ResultStruct(_) => Value::ResultStruct(Err(e)),
+            TypeId::ResultEnum(_) => Value::ResultEnum(Err(e)),
+            _ => Value::ResultI64(Err(e)),
+        },
+        other => other,
+    }
+}
+
 fn bind_match_pattern(
     val: &Value,
     pattern: &HirPattern,
@@ -5082,11 +5200,11 @@ fn bind_match_pattern(
             env.insert(*sid, Value::String(e.clone()));
             true
         }
-        (Value::ResultStruct(Ok(v)), HirPattern::Ok(sid)) => {
+        (Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)), HirPattern::Ok(sid)) => {
             env.insert(*sid, (**v).clone());
             true
         }
-        (Value::ResultStruct(Err(e)), HirPattern::Err(sid)) => {
+        (Value::ResultStruct(Err(e)) | Value::ResultEnum(Err(e)), HirPattern::Err(sid)) => {
             env.insert(*sid, Value::String(e.clone()));
             true
         }

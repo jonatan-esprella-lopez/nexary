@@ -1,0 +1,64 @@
+// Conformance 47: Result<Enum, String> (`?` propagation, match-expr, is_ok/is_err, unwrap_or)
+// + Tier-7 Stdlib (`list_min_i64`, `list_max_i64`, `str_trim_start`, `str_trim_end`, `str_count`, `map_contains_key`).
+
+enum ReleaseStage {
+    Canary(i64),
+    Stable,
+}
+
+fn parse_stage(raw: String) -> Result<ReleaseStage, String> {
+    let clean = to_lower(trim(raw));
+    if clean == "stable" {
+        return Ok(ReleaseStage::Stable);
+    }
+    if starts_with(clean, "canary:") {
+        let pct = parse_i64(str_replace_first(clean, "canary:", ""))?;
+        return Ok(ReleaseStage::Canary(pct));
+    }
+    return Err("unknown stage: " + clean);
+}
+
+fn promote_stage(raw: String) -> Result<ReleaseStage, String> {
+    let st = parse_stage(raw)?;
+    return match st {
+        ReleaseStage::Canary(p) => Ok(ReleaseStage::Canary(clamp(p + 10, 0, 100))),
+        ReleaseStage::Stable => Ok(ReleaseStage::Stable),
+    };
+}
+
+fn describe_stage_res(r: Result<ReleaseStage, String>) -> String {
+    return match r {
+        Ok(st) => match st {
+            ReleaseStage::Canary(p) => "canary@" + to_string(p),
+            ReleaseStage::Stable => "stable",
+        },
+        Err(e) => "err:" + e,
+    };
+}
+
+let s1 = promote_stage("  CANARY:25 ");
+let s2 = promote_stage("stable");
+let s3 = promote_stage("nightly");
+print(is_ok(s1));
+print(is_err(s3));
+print(describe_stage_res(s1));
+print(describe_stage_res(s2));
+print(describe_stage_res(s3));
+let fallback = unwrap_or(promote_stage("bad"), ReleaseStage::Stable);
+print(fallback);
+
+let nums = [14, -7, 42, 3, -7];
+let empty: List<i64> = [];
+print(list_min_i64(nums));
+print(list_max_i64(nums));
+print(list_min_i64(empty));
+print(list_max_i64(empty));
+
+print("[" + str_trim_start("   nexary   ") + "]");
+print("[" + str_trim_end("   nexary   ") + "]");
+print(str_count("ababa-aba-ab", "aba"));
+print(str_count("nexary", ""));
+
+let cfg = map { "region": "us-east", "tier": "prod" };
+print(map_contains_key(cfg, "region"));
+print(map_contains_key(cfg, "missing"));

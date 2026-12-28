@@ -43,14 +43,15 @@ fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usi
                 .iter()
                 .any(|(_, ft)| type_has_f64(*ft, structs, enums, depth + 1))
         }),
-        TypeId::Enum(eid) | TypeId::OptionEnum(eid) | TypeId::ListEnum(eid) => {
-            enums.get(eid.0 as usize).is_some_and(|e| {
-                e.variants
-                    .iter()
-                    .filter_map(|v| v.payload)
-                    .any(|pt| type_has_f64(pt, structs, enums, depth + 1))
-            })
-        }
+        TypeId::Enum(eid)
+        | TypeId::OptionEnum(eid)
+        | TypeId::ResultEnum(eid)
+        | TypeId::ListEnum(eid) => enums.get(eid.0 as usize).is_some_and(|e| {
+            e.variants
+                .iter()
+                .filter_map(|v| v.payload)
+                .any(|pt| type_has_f64(pt, structs, enums, depth + 1))
+        }),
         _ => false,
     }
 }
@@ -1036,6 +1037,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListBool
@@ -1592,6 +1594,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::ResultBool
         | TypeId::ResultString
         | TypeId::ResultStruct(_)
+        | TypeId::ResultEnum(_)
         | TypeId::ListI64
         | TypeId::ListF64
         | TypeId::ListBool
@@ -1770,6 +1773,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::ResultBool
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
+                | TypeId::ResultEnum(_)
                 | TypeId::ListI64
                 | TypeId::ListF64
                 | TypeId::ListBool
@@ -2063,6 +2067,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
                         | TypeId::ListI64
                         | TypeId::ListF64
                         | TypeId::ListBool
@@ -2352,6 +2357,34 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let xs = emit_expr(&args[0], true, ctx);
                 format!("({xs}).iter().copied().fold(0.0_f64, |__acc, __x| __acc + __x)")
             }
+            BuiltinOp::ListMinI64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).iter().copied().min()")
+            }
+            BuiltinOp::ListMaxI64 => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).iter().copied().max()")
+            }
+            BuiltinOp::StrTrimStart => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).trim_start().to_string()")
+            }
+            BuiltinOp::StrTrimEnd => {
+                let s = emit_expr(&args[0], true, ctx);
+                format!("({s}).trim_end().to_string()")
+            }
+            BuiltinOp::StrCount => {
+                let hay = emit_expr(&args[0], true, ctx);
+                let needle = emit_expr(&args[1], true, ctx);
+                format!(
+                    "{{ let __h = {hay}; let __n = {needle}; if __n.is_empty() {{ 0i64 }} else {{ __h.matches(__n.as_str()).count() as i64 }} }}"
+                )
+            }
+            BuiltinOp::MapContainsKey => {
+                let m = emit_expr(&args[0], true, ctx);
+                let k = emit_expr(&args[1], true, ctx);
+                format!("({m}).contains_key(({k}).as_str())")
+            }
             BuiltinOp::StrLines => {
                 let s = emit_expr(&args[0], true, ctx);
                 format!("({s}).lines().map(str::to_string).collect::<Vec<String>>()")
@@ -2496,6 +2529,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
                 ) {
                     format!("({a}).as_ref().ok().cloned().unwrap_or({d})")
                 } else {
@@ -2872,6 +2906,11 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 sid.0,
                 emit_expr(inner, false, ctx)
             ),
+            TypeId::ResultEnum(eid) => format!(
+                "Ok::<NexEnum{}, String>({})",
+                eid.0,
+                emit_expr(inner, false, ctx)
+            ),
             _ => format!("Ok::<i64, String>({})", emit_expr(inner, false, ctx)),
         },
         HirExprKind::Err(inner) => match expr.ty {
@@ -2887,6 +2926,11 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             TypeId::ResultStruct(sid) => format!(
                 "Err::<NexStruct{}, String>({})",
                 sid.0,
+                emit_expr(inner, false, ctx)
+            ),
+            TypeId::ResultEnum(eid) => format!(
+                "Err::<NexEnum{}, String>({})",
+                eid.0,
                 emit_expr(inner, false, ctx)
             ),
             _ => format!("Err::<i64, String>({})", emit_expr(inner, false, ctx)),

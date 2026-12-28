@@ -54,6 +54,7 @@ pub enum TypeId {
     ResultBool,
     ResultString,
     ResultStruct(StructId),
+    ResultEnum(EnumId),
     ListI64,
     ListF64,
     ListBool,
@@ -105,6 +106,7 @@ impl TypeId {
             TypeId::ResultBool => "Result<bool, String>".to_string(),
             TypeId::ResultString => "Result<String, String>".to_string(),
             TypeId::ResultStruct(sid) => format!("Result<NexStruct{}, String>", sid.0),
+            TypeId::ResultEnum(eid) => format!("Result<NexEnum{}, String>", eid.0),
             TypeId::ListI64 => "Vec<i64>".to_string(),
             TypeId::ListF64 => "Vec<f64>".to_string(),
             TypeId::ListBool => "Vec<bool>".to_string(),
@@ -142,6 +144,7 @@ impl TypeId {
             TypeId::ResultBool => "Result<bool, String>",
             TypeId::ResultString => "Result<String, String>",
             TypeId::ResultStruct(_) => "Result<struct, String>",
+            TypeId::ResultEnum(_) => "Result<enum, String>",
             TypeId::ListI64 => "List<i64>",
             TypeId::ListF64 => "List<f64>",
             TypeId::ListBool => "List<bool>",
@@ -579,9 +582,12 @@ pub enum BuiltinOp {
     ListDedup,
     ListSumI64,
     ListSumF64,
+    ListMinI64,
+    ListMaxI64,
     MapKeys,
     MapValues,
     MapRemove,
+    MapContainsKey,
     Sort,
     Reverse,
     StartsWith,
@@ -596,6 +602,9 @@ pub enum BuiltinOp {
     StrChars,
     StrSplitWhitespace,
     StrReplaceFirst,
+    StrTrimStart,
+    StrTrimEnd,
+    StrCount,
     ParseI64,
     ParseF64,
     IsSome,
@@ -1293,7 +1302,11 @@ fn coerce_contextual_expr(expr: &mut HirExpr, expected: TypeId) {
         }
         (
             HirExprKind::Err(_),
-            TypeId::ResultF64 | TypeId::ResultBool | TypeId::ResultString | TypeId::ResultStruct(_),
+            TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_),
         ) => {
             expr.ty = expected;
         }
@@ -1519,10 +1532,11 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool => Ok(TypeId::ResultBool),
                     TypeId::String => Ok(TypeId::ResultString),
                     TypeId::Struct(sid) => Ok(TypeId::ResultStruct(sid)),
+                    TypeId::Enum(eid) => Ok(TypeId::ResultEnum(eid)),
                     _ => Err(Diagnostic::error(
                         "NX300",
                         t.span,
-                        "Result soporta Result<i64, String>, Result<f64, String>, Result<bool, String>, Result<String, String> y Result<Struct, String>",
+                        "Result soporta Result<i64|f64|bool|String|Struct|Enum, String>",
                     )),
                 }
             }
@@ -2073,6 +2087,10 @@ impl<'a> SemaCtx<'a> {
                 }
                 ("Result", [ok_t, err_t], TypeId::ResultStruct(sid)) => {
                     self.unify_type_ref(ok_t, TypeId::Struct(sid), param_names, inferred, span)?;
+                    self.unify_type_ref(err_t, TypeId::String, param_names, inferred, span)?;
+                }
+                ("Result", [ok_t, err_t], TypeId::ResultEnum(eid)) => {
+                    self.unify_type_ref(ok_t, TypeId::Enum(eid), param_names, inferred, span)?;
                     self.unify_type_ref(err_t, TypeId::String, param_names, inferred, span)?;
                 }
                 ("List", [inner], TypeId::ListI64) => {
@@ -3856,6 +3874,7 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
                         | TypeId::Bool
                         | TypeId::I64
                         | TypeId::Enum(_)
@@ -3906,7 +3925,9 @@ impl<'a> SemaCtx<'a> {
                                 TypeId::OptionF64 => TypeId::F64,
                                 TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                                 TypeId::OptionStruct(sid) => TypeId::Struct(sid),
-                                TypeId::OptionEnum(eid) => TypeId::Enum(eid),
+                                TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => {
+                                    TypeId::Enum(eid)
+                                }
                                 _ => TypeId::I64,
                             };
                             let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
@@ -3937,7 +3958,8 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultF64
                             | TypeId::ResultBool
                             | TypeId::ResultString
-                            | TypeId::ResultStruct(_),
+                            | TypeId::ResultStruct(_)
+                            | TypeId::ResultEnum(_),
                             Pattern::Ok(b),
                         ) => {
                             if seen_ok {
@@ -3954,6 +3976,7 @@ impl<'a> SemaCtx<'a> {
                                 TypeId::ResultBool => TypeId::Bool,
                                 TypeId::ResultString => TypeId::String,
                                 TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                                TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                                 _ => TypeId::I64,
                             };
                             let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
@@ -3964,7 +3987,8 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultF64
                             | TypeId::ResultBool
                             | TypeId::ResultString
-                            | TypeId::ResultStruct(_),
+                            | TypeId::ResultStruct(_)
+                            | TypeId::ResultEnum(_),
                             Pattern::Err(b),
                         ) => {
                             if seen_err {
@@ -4134,7 +4158,8 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultF64
                         | TypeId::ResultBool
                         | TypeId::ResultString
-                        | TypeId::ResultStruct(_) => seen_ok && seen_err,
+                        | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_) => seen_ok && seen_err,
                         TypeId::Bool => seen_true && seen_false,
                         TypeId::Enum(eid) => {
                             seen_enum_variants.len() == self.enums[eid.0 as usize].variants.len()
@@ -4586,11 +4611,12 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Struct(sid) => {
                         (HirExprKind::Ok(Box::new(hi)), TypeId::ResultStruct(sid))
                     }
+                    TypeId::Enum(eid) => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultEnum(eid)),
                     _ => {
                         return Err(Diagnostic::error(
                             "NX300",
                             inner.span,
-                            "Ok(...) espera i64, f64, bool, String o struct",
+                            "Ok(...) espera i64, f64, bool, String, struct o enum",
                         ));
                     }
                 }
@@ -4609,6 +4635,7 @@ impl<'a> SemaCtx<'a> {
                     Some(TypeId::ResultBool) => TypeId::ResultBool,
                     Some(TypeId::ResultString) => TypeId::ResultString,
                     Some(TypeId::ResultStruct(sid)) => TypeId::ResultStruct(sid),
+                    Some(TypeId::ResultEnum(eid)) => TypeId::ResultEnum(eid),
                     _ => TypeId::ResultI64,
                 };
                 (HirExprKind::Err(Box::new(hi)), ty)
@@ -5275,33 +5302,46 @@ impl<'a> SemaCtx<'a> {
             }
             ExprKind::Try(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                match (hi.ty, self.current_return_type) {
-                    (TypeId::OptionI64, Some(TypeId::OptionI64))
-                    | (TypeId::ResultI64, Some(TypeId::ResultI64)) => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::I64)
-                    }
-                    (TypeId::OptionF64, Some(TypeId::OptionF64))
-                    | (TypeId::ResultF64, Some(TypeId::ResultF64)) => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::F64)
-                    }
-                    (TypeId::OptionBool, Some(TypeId::OptionBool))
-                    | (TypeId::ResultBool, Some(TypeId::ResultBool)) => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::Bool)
-                    }
-                    (TypeId::OptionString, Some(TypeId::OptionString))
-                    | (TypeId::ResultString, Some(TypeId::ResultString)) => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::String)
-                    }
-                    (TypeId::OptionStruct(s1), Some(TypeId::OptionStruct(s2))) if s1 == s2 => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::Struct(s1))
-                    }
-                    (TypeId::OptionEnum(e1), Some(TypeId::OptionEnum(e2))) if e1 == e2 => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::Enum(e1))
-                    }
-                    (TypeId::ResultStruct(s1), Some(TypeId::ResultStruct(s2))) if s1 == s2 => {
-                        (HirExprKind::Try(Box::new(hi)), TypeId::Struct(s1))
-                    }
-                    _ => {
+                let ret_is_option = matches!(
+                    self.current_return_type,
+                    Some(
+                        TypeId::OptionI64
+                            | TypeId::OptionF64
+                            | TypeId::OptionBool
+                            | TypeId::OptionString
+                            | TypeId::OptionStruct(_)
+                            | TypeId::OptionEnum(_)
+                    )
+                );
+                let ret_is_result = matches!(
+                    self.current_return_type,
+                    Some(
+                        TypeId::ResultI64
+                            | TypeId::ResultF64
+                            | TypeId::ResultBool
+                            | TypeId::ResultString
+                            | TypeId::ResultStruct(_)
+                            | TypeId::ResultEnum(_)
+                    )
+                );
+                let ok_ty = match hi.ty {
+                    TypeId::OptionI64 if ret_is_option => Some(TypeId::I64),
+                    TypeId::OptionF64 if ret_is_option => Some(TypeId::F64),
+                    TypeId::OptionBool if ret_is_option => Some(TypeId::Bool),
+                    TypeId::OptionString if ret_is_option => Some(TypeId::String),
+                    TypeId::OptionStruct(s) if ret_is_option => Some(TypeId::Struct(s)),
+                    TypeId::OptionEnum(e) if ret_is_option => Some(TypeId::Enum(e)),
+                    TypeId::ResultI64 if ret_is_result => Some(TypeId::I64),
+                    TypeId::ResultF64 if ret_is_result => Some(TypeId::F64),
+                    TypeId::ResultBool if ret_is_result => Some(TypeId::Bool),
+                    TypeId::ResultString if ret_is_result => Some(TypeId::String),
+                    TypeId::ResultStruct(s) if ret_is_result => Some(TypeId::Struct(s)),
+                    TypeId::ResultEnum(e) if ret_is_result => Some(TypeId::Enum(e)),
+                    _ => None,
+                };
+                match ok_ty {
+                    Some(inner_ty) => (HirExprKind::Try(Box::new(hi)), inner_ty),
+                    None => {
                         return Err(Diagnostic::error(
                             "NX300",
                             expr.span,
@@ -5534,6 +5574,7 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultBool
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
+                | TypeId::ResultEnum(_)
                 | TypeId::Bool
                 | TypeId::I64
                 | TypeId::Enum(_)
@@ -5585,7 +5626,7 @@ impl<'a> SemaCtx<'a> {
                         TypeId::OptionF64 => TypeId::F64,
                         TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                         TypeId::OptionStruct(sid) => TypeId::Struct(sid),
-                        TypeId::OptionEnum(eid) => TypeId::Enum(eid),
+                        TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                         _ => TypeId::I64,
                     };
                     let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
@@ -5616,7 +5657,8 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultF64
                     | TypeId::ResultBool
                     | TypeId::ResultString
-                    | TypeId::ResultStruct(_),
+                    | TypeId::ResultStruct(_)
+                    | TypeId::ResultEnum(_),
                     Pattern::Ok(b),
                 ) => {
                     if seen_ok {
@@ -5633,6 +5675,7 @@ impl<'a> SemaCtx<'a> {
                         TypeId::ResultBool => TypeId::Bool,
                         TypeId::ResultString => TypeId::String,
                         TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                        TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                         _ => TypeId::I64,
                     };
                     let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
@@ -5643,7 +5686,8 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultF64
                     | TypeId::ResultBool
                     | TypeId::ResultString
-                    | TypeId::ResultStruct(_),
+                    | TypeId::ResultStruct(_)
+                    | TypeId::ResultEnum(_),
                     Pattern::Err(b),
                 ) => {
                     if seen_err {
@@ -5830,7 +5874,8 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
-                | TypeId::ResultStruct(_) => seen_ok && seen_err,
+                | TypeId::ResultStruct(_)
+                | TypeId::ResultEnum(_) => seen_ok && seen_err,
                 TypeId::Bool => seen_true && seen_false,
                 TypeId::Enum(eid) => {
                     seen_enum_variants.len() == self.enums[eid.0 as usize].variants.len()
@@ -6558,6 +6603,133 @@ impl<'a> SemaCtx<'a> {
                         args: vec![list],
                     },
                     TypeId::F64,
+                ))
+            }
+            "list_min_i64" | "list_max_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento List<i64>"),
+                    ));
+                }
+                let list = self.analyze_expr(&args[0])?;
+                if list.ty != TypeId::ListI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere List<i64> (recibido '{}')",
+                            list.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = if callee == "list_min_i64" {
+                    BuiltinOp::ListMinI64
+                } else {
+                    BuiltinOp::ListMaxI64
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![list],
+                    },
+                    TypeId::OptionI64,
+                ))
+            }
+            "str_trim_start" | "str_trim_end" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento String"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                let op = if callee == "str_trim_start" {
+                    BuiltinOp::StrTrimStart
+                } else {
+                    BuiltinOp::StrTrimEnd
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![s] }, TypeId::String))
+            }
+            "str_count" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_count espera 2 argumentos (haystack: String, needle: String)",
+                    ));
+                }
+                let hay = self.analyze_expr(&args[0])?;
+                let needle = self.analyze_expr(&args[1])?;
+                if hay.ty != TypeId::String || needle.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_count requiere (String, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::StrCount,
+                        args: vec![hay, needle],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "map_contains_key" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_contains_key espera 2 argumentos (Map<String, V>, key: String)",
+                    ));
+                }
+                let m = self.analyze_expr(&args[0])?;
+                let k = self.analyze_expr(&args[1])?;
+                if !matches!(
+                    m.ty,
+                    TypeId::MapStringI64
+                        | TypeId::MapStringF64
+                        | TypeId::MapStringBool
+                        | TypeId::MapStringString
+                ) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "map_contains_key requiere Map (recibido '{}')",
+                            m.ty.display_name()
+                        ),
+                    ));
+                }
+                if k.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!(
+                            "map_contains_key requiere clave String (recibido '{}')",
+                            k.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapContainsKey,
+                        args: vec![m, k],
+                    },
+                    TypeId::Bool,
                 ))
             }
             "map_keys" => {
@@ -7291,6 +7463,7 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultBool
                         | TypeId::ResultString
                         | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
                 ) {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -7329,7 +7502,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                     TypeId::OptionString | TypeId::ResultString => TypeId::String,
                     TypeId::OptionStruct(sid) | TypeId::ResultStruct(sid) => TypeId::Struct(sid),
-                    TypeId::OptionEnum(eid) => TypeId::Enum(eid),
+                    TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                     other => {
                         return Err(Diagnostic::error(
                             "NX300",
