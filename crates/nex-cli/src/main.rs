@@ -4,6 +4,7 @@
 //! Exit codes: 0 = ok, 1 = user/validation error, 2 = internal error.
 
 mod compliance;
+mod docgen;
 mod repl;
 
 use nex_arena::{run_e04_experiment, E04Report};
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
         "run" => cmd_run(rest, json_mode),
         "test" => cmd_test(rest, json_mode),
         "fmt" => cmd_fmt(rest, json_mode),
+        "doc" => cmd_doc(rest, json_mode),
         "doctor" => cmd_doctor(json_mode),
         "bench" => cmd_bench(rest, json_mode),
         "audit" => cmd_audit(rest, json_mode),
@@ -115,6 +117,7 @@ fn print_help() {
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
+           nexary doc <file.nex> [-o out.md] [--manifest manifest.json] [--json]\n\
            nexary doctor [--json]\n\
            nexary bench [--output samples.csv] [--reps 30] [--json]\n\
            nexary audit [--manifest manifest.json] [--workspace .] [--verify-bundle sig.json --sign-key key] [--json]\n\
@@ -2342,6 +2345,80 @@ fn rendered_to_ui_node(
             action_prefix,
         } => UiNode::tabs(key, labels, active, action_prefix),
     }
+}
+
+fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
+    let Some(file) = first_positional(args) else {
+        emit_err(
+            "doc",
+            json_mode,
+            vec![],
+            "especifica un archivo .nex (ej: nexary doc app.nex [-o docs.md])".to_string(),
+        );
+        return 1;
+    };
+    let path = Path::new(file);
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            emit_err(
+                "doc",
+                json_mode,
+                vec![],
+                format!("no se pudo leer '{file}': {e}"),
+            );
+            return 1;
+        }
+    };
+    let ast = match parse(&raw) {
+        Ok(p) => p,
+        Err(d) => {
+            emit_err(
+                "doc",
+                json_mode,
+                vec![d],
+                "error de sintaxis al generar docs".to_string(),
+            );
+            return 1;
+        }
+    };
+    let policy = load_policy(args).unwrap_or_default();
+    let mir = compile_file(path, &policy).ok();
+    let out_path = flag_value(args, "-o")
+        .or_else(|| flag_value(args, "--output"))
+        .map(str::to_string);
+    let report = docgen::generate_markdown_doc(file, &ast, mir.as_ref(), out_path.clone());
+    if let Some(ref dest) = out_path {
+        if let Some(parent) = Path::new(dest).parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = fs::create_dir_all(parent);
+            }
+        }
+        if let Err(e) = fs::write(dest, &report.markdown) {
+            emit_err(
+                "doc",
+                json_mode,
+                vec![],
+                format!("no se pudo escribir '{dest}': {e}"),
+            );
+            return 1;
+        }
+    }
+    if json_mode {
+        emit_ok("doc", true, report, "");
+    } else if let Some(ref dest) = out_path {
+        println!(
+            "Documentación generada en {dest} ({} structs, {} enums, {} fns, {} apps, {} universally_proven)",
+            report.structs,
+            report.enums,
+            report.functions,
+            report.apps,
+            report.universally_proven_functions
+        );
+    } else {
+        print!("{}", report.markdown);
+    }
+    0
 }
 
 fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {

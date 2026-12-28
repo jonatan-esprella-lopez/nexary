@@ -191,5 +191,12 @@
       "}"
     ],
     "description": "Recepción multiplexada determinista entre dos canales acotados"
+  },
+  "NEXARY Accessible Tabs View": {
+    "prefix": "tabs",
+    "body": [
+      "tabs([\"${1:Resumen}\", \"${2:Detalles}\", \"${3:Ajustes}\"], ${4:active_tab}, \"${5:tab_}\");"
+    ],
+    "description": "Barra de pestañas accesible (Role::TabList/Role::Tab) con navegación ArrowLeft/ArrowRight"
   }
 }

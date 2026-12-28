@@ -373,6 +373,40 @@ impl LspServer {
                 "Control deslizable accesible slider(etiqueta, valor, min, max, accion_id) en view",
             ),
             (
+                "tabs",
+                3,
+                "Barra de pestañas accesible tabs(etiquetas, activo, prefijo_accion) en view",
+            ),
+            ("abs_f64", 3, "Valor absoluto IEEE-754 sobre f64"),
+            ("sqrt", 3, "Raíz cuadrada IEEE-754 f64 (MIR/Rust/Cranelift/Wasm)"),
+            ("floor", 3, "Piso IEEE-754 f64 (MIR/Rust/Cranelift/Wasm)"),
+            ("ceil", 3, "Techo IEEE-754 f64 (MIR/Rust/Cranelift/Wasm)"),
+            ("trunc", 3, "Truncado IEEE-754 hacia cero f64 (MIR/Rust/Cranelift/Wasm)"),
+            (
+                "round",
+                3,
+                "Redondeo IEEE-754 ties-to-even f64 (MIR/Rust/Cranelift/Wasm)",
+            ),
+            ("is_some", 3, "Devuelve true si Option<T> contiene Some(...)"),
+            ("is_none", 3, "Devuelve true si Option<T> es None"),
+            ("is_ok", 3, "Devuelve true si Result<T, String> contiene Ok(...)"),
+            ("is_err", 3, "Devuelve true si Result<T, String> contiene Err(...)"),
+            (
+                "unwrap_or",
+                3,
+                "Extrae el valor de Option<T>/Result<T, String> o usa valor por defecto",
+            ),
+            (
+                "list_any",
+                3,
+                "Devuelve true si algún elemento cumple el predicado |x| pred",
+            ),
+            (
+                "list_all",
+                3,
+                "Devuelve true si todos los elementos cumplen el predicado |x| pred",
+            ),
+            (
                 "heading",
                 3,
                 "Encabezado declarativo heading(texto) dentro de view",
@@ -811,26 +845,35 @@ impl LspServer {
             .pointer("/context/includeDeclaration")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let decl_line = if !include_decl {
-            self.compute_definition(params)
-                .and_then(|d| d.pointer("/range/start/line").and_then(|v| v.as_u64()))
-                .map(|l| l as usize)
+        let decl_loc = if !include_decl {
+            self.compute_definition(params).and_then(|d| {
+                let d_uri = d.get("uri")?.as_str()?.to_string();
+                let d_line = d.pointer("/range/start/line")?.as_u64()? as usize;
+                Some((d_uri, d_line))
+            })
         } else {
             None
         };
 
+        let targets = self.reference_target_sources(&uri, &src, &word);
         let mut locs = Vec::new();
-        for (line, start_col, end_col) in find_identifier_ranges(&src, &word) {
-            if decl_line == Some(line) && !include_decl {
-                continue;
-            }
-            locs.push(json!({
-                "uri": uri,
-                "range": {
-                    "start": { "line": line, "character": start_col },
-                    "end": { "line": line, "character": end_col }
+        for (doc_uri, doc_src) in targets {
+            for (line, start_col, end_col) in find_identifier_ranges(&doc_src, &word) {
+                if !include_decl
+                    && decl_loc
+                        .as_ref()
+                        .is_some_and(|(du, dl)| *dl == line && uris_refer_same_file(du, &doc_uri))
+                {
+                    continue;
                 }
-            }));
+                locs.push(json!({
+                    "uri": doc_uri,
+                    "range": {
+                        "start": { "line": line, "character": start_col },
+                        "end": { "line": line, "character": end_col }
+                    }
+                }));
+            }
         }
         Value::Array(locs)
     }
@@ -850,26 +893,122 @@ impl LspServer {
         if is_reserved_keyword(&word) {
             return Err(format!("no se puede renombrar palabra reservada '{word}'"));
         }
-        let edits: Vec<Value> = find_identifier_ranges(&src, &word)
-            .into_iter()
-            .map(|(line, start_col, end_col)| {
-                json!({
-                    "range": {
-                        "start": { "line": line, "character": start_col },
-                        "end": { "line": line, "character": end_col }
-                    },
-                    "newText": new_name
+        let targets = self.reference_target_sources(&uri, &src, &word);
+        let mut changes = serde_json::Map::new();
+        for (doc_uri, doc_src) in targets {
+            let edits: Vec<Value> = find_identifier_ranges(&doc_src, &word)
+                .into_iter()
+                .map(|(line, start_col, end_col)| {
+                    json!({
+                        "range": {
+                            "start": { "line": line, "character": start_col },
+                            "end": { "line": line, "character": end_col }
+                        },
+                        "newText": new_name
+                    })
                 })
-            })
-            .collect();
-        if edits.is_empty() {
+                .collect();
+            if !edits.is_empty() {
+                changes.insert(doc_uri, Value::Array(edits));
+            }
+        }
+        if changes.is_empty() {
             return Ok(Value::Null);
         }
-        Ok(json!({
-            "changes": {
-                uri: edits
+        Ok(json!({ "changes": Value::Object(changes) }))
+    }
+
+    fn reference_target_sources(&self, uri: &str, src: &str, word: &str) -> Vec<(String, String)> {
+        let ws_docs = self.collect_workspace_sources(uri, src);
+        let is_top_level_symbol = ws_docs.iter().any(|(_, doc_src)| {
+            parse(doc_src)
+                .ok()
+                .and_then(|ast| find_decl_span_in_program(&ast, word))
+                .is_some()
+        });
+        if is_top_level_symbol {
+            ws_docs
+        } else {
+            vec![(uri.to_string(), src.to_string())]
+        }
+    }
+
+    fn collect_workspace_sources(&self, uri: &str, src: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut seen_keys: HashSet<String> = HashSet::new();
+
+        let mut push_doc = |doc_uri: String, doc_src: String| {
+            let dedup = canonical_uri_key(&doc_uri);
+            if seen_keys.insert(dedup) {
+                out.push((doc_uri, doc_src));
             }
-        }))
+        };
+
+        push_doc(uri.to_string(), src.to_string());
+
+        // 1. Transitively imported modules from the current document
+        if let Ok((_, imported)) = self.load_workspace_ast(uri, src) {
+            for (imp_path, _) in imported {
+                let imp_uri = path_to_uri(&imp_path);
+                let imp_src = self
+                    .docs
+                    .get(&imp_uri)
+                    .cloned()
+                    .or_else(|| fs::read_to_string(&imp_path).ok());
+                if let Some(s) = imp_src {
+                    push_doc(imp_uri, s);
+                }
+            }
+        }
+
+        // 2. Peer `.nex` files inside discovered workspace package roots
+        if let Some(entry_path) = uri_to_path(uri) {
+            let pkg_roots = discover_workspace_pkg_roots(&entry_path);
+            let mut scanned = 0usize;
+            for pkg_root in pkg_roots.values() {
+                for scan_dir in [pkg_root.join("src"), pkg_root.clone()] {
+                    if !scan_dir.is_dir() {
+                        continue;
+                    }
+                    let Ok(rd) = fs::read_dir(&scan_dir) else {
+                        continue;
+                    };
+                    let mut paths: Vec<PathBuf> = rd
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "nex"))
+                        .collect();
+                    paths.sort();
+                    for p in paths {
+                        if scanned >= 64 {
+                            break;
+                        }
+                        scanned += 1;
+                        let canon = fs::canonicalize(&p).unwrap_or(p);
+                        let p_uri = path_to_uri(&canon);
+                        let p_src = self
+                            .docs
+                            .get(&p_uri)
+                            .cloned()
+                            .or_else(|| fs::read_to_string(&canon).ok());
+                        if let Some(s) = p_src {
+                            push_doc(p_uri, s);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Any other open documents in the LSP session
+        let mut open_uris: Vec<&String> = self.docs.keys().collect();
+        open_uris.sort();
+        for other_uri in open_uris {
+            if let Some(other_src) = self.docs.get(other_uri) {
+                push_doc(other_uri.clone(), other_src.clone());
+            }
+        }
+
+        out
     }
 
     fn compute_inlay_hints(&self, params: &Value) -> Value {
@@ -1335,8 +1474,22 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "badge" => Some("```nex\nbadge(etiqueta);\n```\nInsignia visual compacta para estados dentro de bloques `view`."),
         "divider" => Some("```nex\ndivider();\n```\nSeparador horizontal declarativo dentro de bloques `view`."),
         "progress" => Some("```nex\nprogress(etiqueta, porcentaje);\n```\nBarra de progreso accesible (`0..=100`, `Role::ProgressIndicator`) renderizada en CPU y GPU."),
-        "checkbox" => Some("```nex\ncheckbox(etiqueta, marcado_bool, accion_id);\n```\nCasilla interactiva accesible (`Role::CheckBox`, `Toggled::True/False`) que dispara `on \"<accion_id>\"`."),
-        "slider" => Some("```nex\nslider(etiqueta, valor, min, max, accion_id);\n```\nControl deslizable accesible (`Role::Slider`) con pista, barra de progreso y manejador."),
+        "checkbox" => Some("```nex\ncheckbox(etiqueta, marcado_bool, accion_id);\n```\nCasilla interactiva accesible (`Role::CheckBox`, `Toggled::True/False`) que dispara `on \"<accion_id>\"` con clic, `Space` o `Enter`."),
+        "slider" => Some("```nex\nslider(etiqueta, valor, min, max, accion_id);\n```\nControl deslizable accesible (`Role::Slider`); soporta `ArrowRight` (`accion_id`) y `ArrowLeft` (`<accion_id>_dec`)."),
+        "tabs" => Some("```nex\ntabs(etiquetas: List<String>, activo: i64, prefijo_accion: String);\n```\nBarra de pestañas accesible (`Role::TabList` / `Role::Tab`, `is_selected`) con navegación `ArrowRight`/`ArrowLeft` que dispara `on \"<prefijo><idx>\"`."),
+        "abs_f64" => Some("```nex\nfn abs_f64(x: f64) -> f64 [pure]\n```\nValor absoluto IEEE-754 binary64 (paridad 4-vías MIR/Rust/Cranelift/Wasm)."),
+        "sqrt" => Some("```nex\nfn sqrt(x: f64) -> f64 [pure]\n```\nRaíz cuadrada IEEE-754 binary64 nativa (`sqrtsd` / `f64.sqrt`, paridad 4-vías)."),
+        "floor" => Some("```nex\nfn floor(x: f64) -> f64 [pure]\n```\nPiso IEEE-754 binary64 hacia -∞ (`f64.floor`, paridad 4-vías)."),
+        "ceil" => Some("```nex\nfn ceil(x: f64) -> f64 [pure]\n```\nTecho IEEE-754 binary64 hacia +∞ (`f64.ceil`, paridad 4-vías)."),
+        "trunc" => Some("```nex\nfn trunc(x: f64) -> f64 [pure]\n```\nTruncado IEEE-754 binary64 hacia cero (`f64.trunc`, paridad 4-vías)."),
+        "round" => Some("```nex\nfn round(x: f64) -> f64 [pure]\n```\nRedondeo IEEE-754 *ties-to-even* (`round_ties_even` / `nearest` / `f64.nearest`, paridad 4-vías)."),
+        "is_some" => Some("```nex\nfn is_some(opt: Option<T>) -> bool [pure]\n```\nDevuelve `true` si `opt` contiene `Some(_)` sin mover el valor."),
+        "is_none" => Some("```nex\nfn is_none(opt: Option<T>) -> bool [pure]\n```\nDevuelve `true` si `opt` es `None` sin mover el valor."),
+        "is_ok" => Some("```nex\nfn is_ok(res: Result<T, String>) -> bool [pure]\n```\nDevuelve `true` si `res` contiene `Ok(_)` sin mover el valor."),
+        "is_err" => Some("```nex\nfn is_err(res: Result<T, String>) -> bool [pure]\n```\nDevuelve `true` si `res` contiene `Err(_)` sin mover el valor."),
+        "unwrap_or" => Some("```nex\nfn unwrap_or(val: Option<T> | Result<T, String>, default: T) -> T [pure]\n```\nExtrae el valor interno o devuelve `default` si es `None`/`Err` sin hacer panic."),
+        "list_any" => Some("```nex\nfn list_any(xs: List<T>, |x| pred) -> bool [pure]\n```\nComprueba con cortocircuito si algún elemento cumple el predicado booleano."),
+        "list_all" => Some("```nex\nfn list_all(xs: List<T>, |x| pred) -> bool [pure]\n```\nComprueba con cortocircuito si todos los elementos cumplen el predicado booleano."),
         "list_slice" => Some("```nex\nfn list_slice(xs: List<T>, start: i64, end: i64) -> List<T> [pure]\n```\nDevuelve la sub-lista comprobada `[start, end)` sin mutar la original."),
         "list_concat" => Some("```nex\nfn list_concat(a: List<T>, b: List<T>) -> List<T> [pure]\n```\nConcatena dos listas homogéneas en una nueva lista."),
         "map_keys" => Some("```nex\nfn map_keys(m: Map<String, V>) -> List<String> [pure]\n```\nDevuelve las claves ordenadas deterministamente en una `List<String>`."),
@@ -1641,6 +1794,24 @@ fn path_to_uri(path: &Path) -> String {
     } else {
         format!("file:///{stripped}")
     }
+}
+
+fn canonical_uri_key(uri: &str) -> String {
+    if let Some(p) = uri_to_path(uri) {
+        let canon = fs::canonicalize(&p).unwrap_or(p);
+        let key = path_to_uri(&canon);
+        if cfg!(windows) {
+            key.to_ascii_lowercase()
+        } else {
+            key
+        }
+    } else {
+        uri.to_string()
+    }
+}
+
+fn uris_refer_same_file(a: &str, b: &str) -> bool {
+    canonical_uri_key(a) == canonical_uri_key(b)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -2293,6 +2464,128 @@ print(compute(len(list)));
         }));
         let hint_arr = hints[0]["result"].as_array().expect("inlay hints");
         assert!(hint_arr.iter().any(|h| h["label"] == ": i64"));
+
+        // 5. Cross-file references on `scale_score` finds BOTH pkg_b/src/main.nex and pkg_a/src/lib.nex!
+        let refs = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15},"context":{"includeDeclaration":true}}
+        }));
+        let ref_arr = refs[0]["result"].as_array().expect("cross-file refs");
+        assert_eq!(ref_arr.len(), 2, "expected 2 cross-file refs: {ref_arr:?}");
+        assert!(ref_arr.iter().any(|r| r["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_a/src/lib.nex")));
+        assert!(ref_arr.iter().any(|r| r["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_b/src/main.nex")));
+
+        // includeDeclaration: false omits the declaration in pkg_a/src/lib.nex
+        let refs_no_decl = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15},"context":{"includeDeclaration":false}}
+        }));
+        let no_decl_arr = refs_no_decl[0]["result"].as_array().expect("refs no decl");
+        assert_eq!(no_decl_arr.len(), 1);
+        assert!(no_decl_arr[0]["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_b/src/main.nex"));
+
+        // 6. Cross-file rename `scale_score` -> `boost_score` produces multi-file WorkspaceEdit!
+        let lib_uri = path_to_uri(&lib_path);
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":lib_uri,"languageId":"nexary","version":1,"text":"// Shared math lib\nfn scale_score(x: i64) -> i64 {\n    return x * 10;\n}\n"}}
+        }));
+        let ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":lib_uri},"position":{"line":1,"character":5},"newName":"boost_score"}
+        }));
+        let changes = ren[0]["result"]["changes"]
+            .as_object()
+            .expect("multi-file workspace edit changes");
+        assert_eq!(
+            changes.len(),
+            2,
+            "expected edits across both pkg_a and pkg_b: {changes:?}"
+        );
+        assert!(changes.keys().any(|k| k.ends_with("pkg_a/src/lib.nex")));
+        assert!(changes.keys().any(|k| k.ends_with("pkg_b/src/main.nex")));
+
+        // Local variable rename (`result` in main.nex) stays strictly scoped to main.nex!
+        let local_ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":8,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":5},"newName":"computed_val"}
+        }));
+        let local_changes = local_ren[0]["result"]["changes"]
+            .as_object()
+            .expect("local rename changes");
+        assert_eq!(local_changes.len(), 1);
+        assert!(local_changes.contains_key(&main_uri));
+
+        // 5. Cross-file references on `scale_score` finds BOTH pkg_b/src/main.nex and pkg_a/src/lib.nex!
+        let refs = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15},"context":{"includeDeclaration":true}}
+        }));
+        let ref_arr = refs[0]["result"].as_array().expect("cross-file refs");
+        assert_eq!(ref_arr.len(), 2, "expected 2 cross-file refs: {ref_arr:?}");
+        assert!(ref_arr.iter().any(|r| r["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_a/src/lib.nex")));
+        assert!(ref_arr.iter().any(|r| r["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_b/src/main.nex")));
+
+        // includeDeclaration: false omits the declaration in pkg_a/src/lib.nex
+        let refs_no_decl = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/references",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":15},"context":{"includeDeclaration":false}}
+        }));
+        let no_decl_arr = refs_no_decl[0]["result"].as_array().expect("refs no decl");
+        assert_eq!(no_decl_arr.len(), 1);
+        assert!(no_decl_arr[0]["uri"]
+            .as_str()
+            .unwrap_or("")
+            .ends_with("pkg_b/src/main.nex"));
+
+        // 6. Cross-file rename `scale_score` -> `boost_score` produces multi-file WorkspaceEdit!
+        let lib_uri = path_to_uri(&lib_path);
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0",
+            "method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":lib_uri,"languageId":"nexary","version":1,"text":"// Shared math lib\nfn scale_score(x: i64) -> i64 {\n    return x * 10;\n}\n"}}
+        }));
+        let ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":lib_uri},"position":{"line":1,"character":5},"newName":"boost_score"}
+        }));
+        let changes = ren[0]["result"]["changes"]
+            .as_object()
+            .expect("multi-file workspace edit changes");
+        assert_eq!(
+            changes.len(),
+            2,
+            "expected edits across both pkg_a and pkg_b: {changes:?}"
+        );
+        assert!(changes.keys().any(|k| k.ends_with("pkg_a/src/lib.nex")));
+        assert!(changes.keys().any(|k| k.ends_with("pkg_b/src/main.nex")));
+
+        // Local variable rename (`result` in main.nex) stays strictly scoped to main.nex!
+        let local_ren = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":8,"method":"textDocument/rename",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":1,"character":5},"newName":"computed_val"}
+        }));
+        let local_changes = local_ren[0]["result"]["changes"]
+            .as_object()
+            .expect("local rename changes");
+        assert_eq!(local_changes.len(), 1);
+        assert!(local_changes.contains_key(&main_uri));
 
         let _ = fs::remove_dir_all(&tmp);
     }
