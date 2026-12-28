@@ -176,6 +176,8 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
                 0.0
             }
         }
+        UiNodeKind::Breadcrumb { .. } => (34.0 * scale).max(32.0),
+        UiNodeKind::Pagination { .. } => (38.0 * scale).max(34.0),
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

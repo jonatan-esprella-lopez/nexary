@@ -1663,6 +1663,49 @@ fn eval_view_items_into(
                     dismiss_action_id: dismiss_act,
                 });
             }
+            HirViewItem::Breadcrumb {
+                items,
+                action_prefix,
+            } => {
+                let Value::ListString(xs) = rt.eval_expr(items, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        items.span,
+                        "breadcrumb(...) requiere List<String>",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Breadcrumb {
+                    items: xs,
+                    action_prefix: prefix,
+                });
+            }
+            HirViewItem::Pagination {
+                page,
+                total_pages,
+                action_prefix,
+            } => {
+                let Value::I64(p) = rt.eval_expr(page, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        page.span,
+                        "pagination(...) requiere i64 en pagina actual",
+                    ));
+                };
+                let Value::I64(tot) = rt.eval_expr(total_pages, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        total_pages.span,
+                        "pagination(...) requiere i64 en total de paginas",
+                    ));
+                };
+                let prefix = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Pagination {
+                    page: p,
+                    total_pages: tot,
+                    action_prefix: prefix,
+                });
+            }
         }
     }
     Ok(())
@@ -1782,6 +1825,15 @@ pub enum RenderedViewItem {
         text: String,
         visible: bool,
         dismiss_action_id: String,
+    },
+    Breadcrumb {
+        items: Vec<String>,
+        action_prefix: String,
+    },
+    Pagination {
+        page: i64,
+        total_pages: i64,
+        action_prefix: String,
     },
 }
 

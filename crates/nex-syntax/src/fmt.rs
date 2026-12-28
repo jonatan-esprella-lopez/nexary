@@ -531,6 +531,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(dismiss_action_id, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Breadcrumb {
+            items,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("breadcrumb(");
+            format_expr(items, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Pagination {
+            page,
+            total_pages,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("pagination(");
+            format_expr(page, out);
+            out.push_str(", ");
+            format_expr(total_pages, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
     }
 }
 

@@ -77,7 +77,13 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::ToggleButton => Role::Button,
         SemanticRole::Dialog => Role::Dialog,
         SemanticRole::Disclosure => Role::Button,
+        SemanticRole::Navigation => Role::Navigation,
     }
+}
+
+/// Returns `true` when an AccessKit node is explicitly disabled.
+pub fn is_disabled(node: &Node) -> bool {
+    node.is_disabled()
 }
 
 /// Returns `true` when an AccessKit disclosure/accordion node reports `expanded == true`.

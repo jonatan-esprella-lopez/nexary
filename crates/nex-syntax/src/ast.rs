@@ -237,6 +237,15 @@ pub enum ViewItemKind {
         visible: Box<Expr>,
         dismiss_action_id: Box<Expr>,
     },
+    Breadcrumb {
+        items: Expr,
+        action_prefix: Expr,
+    },
+    Pagination {
+        page: Expr,
+        total_pages: Expr,
+        action_prefix: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

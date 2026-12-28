@@ -896,6 +896,27 @@ impl Parser {
                     dismiss_action_id: Box::new(dismiss_action_id),
                 }
             }
+            "breadcrumb" => {
+                let items = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Breadcrumb {
+                    items,
+                    action_prefix,
+                }
+            }
+            "pagination" => {
+                let page = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let total_pages = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Pagination {
+                    page,
+                    total_pages,
+                    action_prefix,
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

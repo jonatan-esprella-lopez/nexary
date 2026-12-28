@@ -231,6 +231,21 @@ pub mod deploy_orchestrator {
     include!(concat!(env!("OUT_DIR"), "/deploy_orchestrator.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod package_registry {
+    include!(concat!(env!("OUT_DIR"), "/package_registry.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1258,5 +1273,102 @@ mod tests {
                 && n.name == "Rollback activado por error 503"
                 && n.value.as_deref() == Some("error")
         }));
+    }
+
+    #[test]
+    fn aot_package_registry_breadcrumb_pagination_guards_and_tier9() {
+        let mut session =
+            HeadlessSession::new(package_registry::PackageRegistryApp::default(), 820, 700);
+
+        // Initial state: breadcrumb 3 items (Registry > Stdlib > nex-http), pagination 1/3 (Prev disabled, Next enabled)
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Package Registry"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Tier nex-http: GOLD-VERIFIED (5400)"));
+        assert!(labels.iter().any(|l| l == "Checksum: 1302 (xen)"));
+        assert!(labels.iter().any(|l| l == "Firma: true (idx:1)"));
+        assert!(labels.iter().any(|l| l == "Page 1 / 3"));
+
+        // Verify SemanticRole::Navigation + AccessKit Role::Navigation & disabled Prev on page 1
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Navigation
+                && n.name == "Breadcrumb"
+                && n.value.as_deref() == Some("nex-http")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Navigation
+                && n.name == "Pagination"
+                && n.value.as_deref() == Some("1/3")
+        }));
+        let a11y_p1 = session.accesskit_tree();
+        assert!(a11y_p1.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Navigation)
+                && n.label() == Some("Breadcrumb")
+        }));
+        assert!(a11y_p1.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Navigation)
+                && n.label() == Some("Pagination")
+        }));
+        assert!(a11y_p1
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Prev") && nex_ui::a11y::is_disabled(n) }));
+        assert!(a11y_p1
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Next") && !nex_ui::a11y::is_disabled(n) }));
+
+        // Click Breadcrumb ancestor `crumb_1` ("Stdlib") -> navigates up to ["Registry", "Stdlib"]
+        session.app.on_action("crumb_1");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Navigation
+                && n.name == "Breadcrumb"
+                && n.value.as_deref() == Some("Stdlib")
+        }));
+
+        // Click `crumb_0` ("Registry") -> navigates to root ["Registry"]
+        session.app.on_action("crumb_0");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Navigation
+                && n.name == "Breadcrumb"
+                && n.value.as_deref() == Some("Registry")
+        }));
+
+        // Advance pagination 1 -> 2 -> 3: Checksum updates (1302 -> 1303 -> 1304), Next becomes disabled!
+        session.app.on_action("page_next");
+        session.render_frame();
+        assert!(semantic_labels(&session).iter().any(|l| l == "Page 2 / 3"));
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Checksum: 1303 (xen)"));
+
+        session.app.on_action("page_next");
+        session.render_frame();
+        assert!(semantic_labels(&session).iter().any(|l| l == "Page 3 / 3"));
+        let a11y_p3 = session.accesskit_tree();
+        assert!(a11y_p3
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Prev") && !nex_ui::a11y::is_disabled(n) }));
+        assert!(a11y_p3
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Next") && nex_ui::a11y::is_disabled(n) }));
+
+        // Step back with `page_prev` -> page 2, both Prev & Next enabled!
+        session.app.on_action("page_prev");
+        session.render_frame();
+        let a11y_p2 = session.accesskit_tree();
+        assert!(a11y_p2
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Prev") && !nex_ui::a11y::is_disabled(n) }));
+        assert!(a11y_p2
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Next") && !nex_ui::a11y::is_disabled(n) }));
     }
 }

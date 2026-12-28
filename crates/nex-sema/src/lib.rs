@@ -363,6 +363,15 @@ pub enum HirViewItem {
         visible: Box<HirExpr>,
         dismiss_action_id: Box<HirExpr>,
     },
+    Breadcrumb {
+        items: HirExpr,
+        action_prefix: HirExpr,
+    },
+    Pagination {
+        page: HirExpr,
+        total_pages: HirExpr,
+        action_prefix: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3231,6 +3240,91 @@ impl<'a> SemaCtx<'a> {
                         text: htext,
                         visible: Box::new(hvis),
                         dismiss_action_id: Box::new(hdismiss),
+                    }
+                }
+                ViewItemKind::Breadcrumb {
+                    items,
+                    action_prefix,
+                } => {
+                    let hitems = self.analyze_expr(items)?;
+                    if let Some(impure) = self.find_impure_effect(&hitems) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            items.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hitems.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            items.span,
+                            format!(
+                                "breadcrumb(...) requiere List<String> en rutas (recibido '{}')",
+                                hitems.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::Breadcrumb {
+                        items: hitems,
+                        action_prefix: hprefix,
+                    }
+                }
+                ViewItemKind::Pagination {
+                    page,
+                    total_pages,
+                    action_prefix,
+                } => {
+                    let hpage = self.analyze_expr(page)?;
+                    if let Some(impure) = self.find_impure_effect(&hpage) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            page.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hpage.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            page.span,
+                            format!(
+                                "pagination(...) requiere i64 en pagina actual (recibido '{}')",
+                                hpage.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let htotal = self.analyze_expr(total_pages)?;
+                    if let Some(impure) = self.find_impure_effect(&htotal) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            total_pages.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if htotal.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            total_pages.span,
+                            format!(
+                                "pagination(...) requiere i64 en total de paginas (recibido '{}')",
+                                htotal.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hprefix = self.analyze_pure_view_printable(action_prefix)?;
+                    HirViewItem::Pagination {
+                        page: hpage,
+                        total_pages: htotal,
+                        action_prefix: hprefix,
                     }
                 }
             };

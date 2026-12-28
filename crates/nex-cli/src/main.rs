@@ -2991,6 +2991,15 @@ fn rendered_to_ui_node(
             visible,
             dismiss_action_id,
         } => UiNode::toast(key, kind, text, visible, dismiss_action_id),
+        RenderedViewItem::Breadcrumb {
+            items,
+            action_prefix,
+        } => UiNode::breadcrumb(key, items, action_prefix),
+        RenderedViewItem::Pagination {
+            page,
+            total_pages,
+            action_prefix,
+        } => UiNode::pagination(key, page, total_pages, action_prefix),
     }
 }
 

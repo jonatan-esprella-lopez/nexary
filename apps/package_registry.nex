@@ -1,0 +1,138 @@
+// NEXARY 16th Real AOT App — Package Registry (`apps/package_registry.nex`)
+// Exercises `match` arm guards (`pattern if cond`), wrapping i64 arithmetic
+// (`wrapping_add`, `wrapping_sub`, `wrapping_mul`), Tier-9 stdlib (`parse_bool`,
+// `str_reverse`, `list_index_of`, `list_range`, `map_merge`, `bytes_starts_with`,
+// `bytes_ends_with`), and Canvas UI Tier-10 (`breadcrumb` + `pagination` Navigation).
+
+fn tier_badge(downloads: i64, verified: bool) -> String {
+    return match downloads {
+        1000..=1000000 if verified => "GOLD-VERIFIED",
+        1000..=1000000 => "POPULAR",
+        1..=999 if verified => "VERIFIED",
+        _ => "NEW",
+    };
+}
+
+fn pkg_fingerprint(seed: i64, page_num: i64) -> i64 {
+    let h1 = wrapping_mul(seed, 31);
+    let h2 = wrapping_add(h1, wrapping_sub(page_num, 1));
+    return bit_and(h2, 65535);
+}
+
+fn trail_for_depth(depth: i64) -> List<String> {
+    if depth <= 0 {
+        return ["Registry"];
+    }
+    if depth == 1 {
+        return ["Registry", "Stdlib"];
+    }
+    return ["Registry", "Stdlib", "nex-http"];
+}
+
+fn page_rows(page_num: i64) -> List<String> {
+    if page_num <= 1 {
+        return [
+            "nex-core|0.16.0|GOLD-VERIFIED",
+            "nex-http|0.16.0|GOLD-VERIFIED"
+        ];
+    }
+    if page_num == 2 {
+        return [
+            "nex-sql|0.15.2|VERIFIED",
+            "nex-json|0.16.0|GOLD-VERIFIED"
+        ];
+    }
+    return [
+        "nex-canvas|0.16.0|GOLD-VERIFIED",
+        "nex-wasm|0.16.0|POPULAR"
+    ];
+}
+
+fn merged_download_count(pkg_name: String) -> i64 {
+    let base = map { "nex-core": 4200, "nex-http": 3100 };
+    let extra = map { "nex-http": 5400, "nex-wasm": 1800 };
+    let merged = map_merge(base, extra);
+    return map_get_or(merged, pkg_name, 0);
+}
+
+fn header_signature_valid(raw: String) -> bool {
+    let buf = bytes_from_str(raw);
+    return bytes_starts_with(buf, bytes_from_str("NXP1:"))
+        && bytes_ends_with(buf, bytes_from_str(":OK"));
+}
+
+app PackageRegistry {
+    state depth: i64 = 2;
+    state page_num: i64 = 1;
+    state total_pages: i64 = 3;
+    state verified_flag: bool = true;
+    state toast_visible: bool = true;
+    state toast_msg: String = "Indice sincronizado (pagina 1/3)";
+
+    on "crumb_0" {
+        depth = 0;
+        toast_msg = "Nivel raiz: Registry";
+        toast_visible = true;
+    }
+    on "crumb_1" {
+        depth = 1;
+        toast_msg = "Categoria: Stdlib";
+        toast_visible = true;
+    }
+    on "open_pkg" {
+        depth = 2;
+        toast_msg = "Detalle: nex-http";
+        toast_visible = true;
+    }
+    on "page_prev" {
+        if page_num > 1 {
+            page_num = page_num - 1;
+            toast_msg = "Pagina " + to_string(page_num) + "/" + to_string(total_pages);
+            toast_visible = true;
+        }
+    }
+    on "page_next" {
+        if page_num < total_pages {
+            page_num = page_num + 1;
+            toast_msg = "Pagina " + to_string(page_num) + "/" + to_string(total_pages);
+            toast_visible = true;
+        }
+    }
+    on "dismiss_toast" {
+        toast_visible = false;
+    }
+
+    view {
+        heading("NEXARY Package Registry");
+        breadcrumb(trail_for_depth(depth), "crumb_");
+        toast("info", toast_msg, toast_visible, "dismiss_toast");
+        row {
+            stat("Tier nex-http", tier_badge(merged_download_count("nex-http"), verified_flag), to_string(merged_download_count("nex-http")));
+            stat("Checksum", to_string(pkg_fingerprint(42, page_num)), str_reverse("nex"));
+            stat("Firma", to_string(header_signature_valid("NXP1:nex-http:OK")), "idx:" + to_string(unwrap_or(list_index_of(["nex-core", "nex-http", "nex-wasm"], "nex-http"), -1)));
+        }
+        table(["Paquete", "Version", "Tier"], page_rows(page_num));
+        pagination(page_num, total_pages, "page_");
+        row {
+            button("Abrir nex-http", "open_pkg");
+        }
+    }
+}
+
+test "package_registry_guards_wrapping_and_tier9_stdlib" {
+    assert_eq(tier_badge(5400, true), "GOLD-VERIFIED");
+    assert_eq(tier_badge(5400, false), "POPULAR");
+    assert_eq(tier_badge(250, true), "VERIFIED");
+    assert_eq(tier_badge(0, false), "NEW");
+    assert_eq(pkg_fingerprint(42, 1), 1302);
+    assert_eq(pkg_fingerprint(42, 2), 1303);
+    assert_eq(merged_download_count("nex-http"), 5400);
+    assert_eq(merged_download_count("nex-core"), 4200);
+    assert_eq(merged_download_count("unknown"), 0);
+    assert(header_signature_valid("NXP1:nex-http:OK"));
+    assert(!header_signature_valid("BAD:nex-http:OK"));
+    assert_eq(unwrap_or(parse_bool(" TRUE "), false), true);
+    assert_eq(str_reverse("nex-http"), "ptth-xen");
+    assert_eq(list_sum_i64(list_range(1, 4)), 6);
+    assert_eq(unwrap_or(list_index_of(["nex-core", "nex-http"], "nex-http"), -1), 1);
+}

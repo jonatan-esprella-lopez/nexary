@@ -481,6 +481,38 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible navigation breadcrumb trail (`Role::Navigation` + ancestor buttons).
+    pub fn breadcrumb(
+        key: impl Into<String>,
+        items: Vec<String>,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Breadcrumb {
+                items,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible pagination control (`Role::Navigation` + Prev/Next buttons with disabled states).
+    pub fn pagination(
+        key: impl Into<String>,
+        page: i64,
+        total_pages: i64,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Pagination {
+                page,
+                total_pages,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -611,6 +643,17 @@ pub enum UiNodeKind {
         visible: bool,
         dismiss_action_id: String,
     },
+    /// Accessible breadcrumb navigation trail (`Role::Navigation` + clickable ancestors).
+    Breadcrumb {
+        items: Vec<String>,
+        action_prefix: String,
+    },
+    /// Accessible pagination bar (`Role::Navigation` + Prev/Next buttons).
+    Pagination {
+        page: i64,
+        total_pages: i64,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -672,6 +715,7 @@ pub enum SemanticRole {
     ToggleButton,
     Dialog,
     Disclosure,
+    Navigation,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2698,6 +2742,313 @@ fn layout_node(
             });
             h
         }
+        UiNodeKind::Breadcrumb {
+            items,
+            action_prefix,
+        } => {
+            let h = (34.0 * scale).max(32.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Navigation,
+                name: "Breadcrumb".to_string(),
+                value: items.last().cloned(),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            if !items.is_empty() {
+                let count = items.len();
+                let pad = 8.0;
+                let gap = 4.0;
+                let sep_w = (14.0 * scale).max(12.0);
+                let total_sep = if count > 1 {
+                    ((count - 1) as f32) * (sep_w + 2.0 * gap)
+                } else {
+                    0.0
+                };
+                let slot_w = (((avail.w - 2.0 * pad - total_sep) / (count as f32)).max(44.0))
+                    .min(180.0 * scale);
+                let step = slot_w + sep_w + 2.0 * gap;
+                let item_h = (h - 6.0).max(20.0);
+                for (idx, lbl) in items.iter().enumerate() {
+                    let is_last = idx + 1 == count;
+                    let item_key = format!("{}_crumb_{idx}", node.key);
+                    let item_focused = focused_key == Some(item_key.as_str());
+                    let x = if theme.direction == TextDirection::Rtl {
+                        avail.x + avail.w - pad - slot_w - (idx as f32) * step
+                    } else {
+                        avail.x + pad + (idx as f32) * step
+                    };
+                    let item_rect = Rect {
+                        x,
+                        y: avail.y + 3.0,
+                        w: slot_w,
+                        h: item_h,
+                    };
+                    if !is_last {
+                        let act = format!("{action_prefix}{idx}");
+                        dl.commands.push(DrawCmd::FillRect {
+                            rect: item_rect,
+                            color: theme.bg,
+                        });
+                        dl.commands.push(DrawCmd::StrokeRect {
+                            rect: item_rect,
+                            color: if item_focused {
+                                theme.focus_ring
+                            } else {
+                                theme.border
+                            },
+                            thickness: if item_focused { 2.5 } else { 1.0 },
+                        });
+                        dl.commands.push(DrawCmd::DrawText {
+                            x: item_rect.x + 6.0,
+                            y: item_rect.y + (item_h - 8.0 * scale) * 0.5,
+                            text: lbl.clone(),
+                            color: if theme.high_contrast {
+                                theme.text
+                            } else {
+                                theme.primary
+                            },
+                            scale: 0.9 * scale,
+                        });
+                        dl.hit_regions.push(HitRegion {
+                            key: item_key.clone(),
+                            rect: item_rect,
+                            action_id: Some(act.clone()),
+                            input_id: None,
+                            focusable: true,
+                        });
+                        dl.semantics.nodes.push(SemanticNode {
+                            key: item_key,
+                            role: SemanticRole::Button,
+                            name: lbl.clone(),
+                            value: None,
+                            focusable: true,
+                            focused: item_focused,
+                            enabled: true,
+                            bounds: item_rect,
+                            action_id: Some(act),
+                        });
+                        let sep_x = if theme.direction == TextDirection::Rtl {
+                            x - gap - sep_w
+                        } else {
+                            x + slot_w + gap
+                        };
+                        dl.commands.push(DrawCmd::DrawText {
+                            x: sep_x + 2.0,
+                            y: avail.y + (h - 8.0 * scale) * 0.5,
+                            text: if theme.direction == TextDirection::Rtl {
+                                "<".to_string()
+                            } else {
+                                ">".to_string()
+                            },
+                            color: theme.muted_text,
+                            scale: 0.9 * scale,
+                        });
+                    } else {
+                        dl.commands.push(DrawCmd::DrawText {
+                            x: item_rect.x + 6.0,
+                            y: item_rect.y + (item_h - 8.0 * scale) * 0.5,
+                            text: lbl.clone(),
+                            color: theme.text,
+                            scale: 0.92 * scale,
+                        });
+                        dl.semantics.nodes.push(SemanticNode {
+                            key: item_key,
+                            role: SemanticRole::Text,
+                            name: lbl.clone(),
+                            value: Some("current".to_string()),
+                            focusable: false,
+                            focused: false,
+                            enabled: true,
+                            bounds: item_rect,
+                            action_id: None,
+                        });
+                    }
+                }
+            }
+            h
+        }
+        UiNodeKind::Pagination {
+            page,
+            total_pages,
+            action_prefix,
+        } => {
+            let h = (38.0 * scale).max(34.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let total = (*total_pages).max(1);
+            let cur = (*page).clamp(1, total);
+            let can_prev = cur > 1;
+            let can_next = cur < total;
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Navigation,
+                name: "Pagination".to_string(),
+                value: Some(format!("{cur}/{total}")),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let pad = 8.0;
+            let btn_w = (88.0 * scale).min((avail.w * 0.28).max(56.0));
+            let btn_h = (h - 8.0).max(22.0);
+            let (prev_x, next_x) = if theme.direction == TextDirection::Rtl {
+                let nx = rect.x + pad;
+                let px = (rect.x + rect.w - pad - btn_w).max(nx + btn_w + 8.0);
+                (px, nx)
+            } else {
+                let px = rect.x + pad;
+                let nx = (rect.x + rect.w - pad - btn_w).max(px + btn_w + 8.0);
+                (px, nx)
+            };
+            let prev_rect = Rect {
+                x: prev_x,
+                y: rect.y + 4.0,
+                w: btn_w,
+                h: btn_h,
+            };
+            let next_rect = Rect {
+                x: next_x,
+                y: rect.y + 4.0,
+                w: btn_w,
+                h: btn_h,
+            };
+            let prev_key = format!("{}_prev", node.key);
+            let next_key = format!("{}_next", node.key);
+            let prev_act = format!("{action_prefix}prev");
+            let next_act = format!("{action_prefix}next");
+            let prev_focused = can_prev && focused_key == Some(prev_key.as_str());
+            let next_focused = can_next && focused_key == Some(next_key.as_str());
+
+            for (key, label, act, enabled, is_focused, brect) in [
+                (
+                    prev_key,
+                    "Prev",
+                    prev_act,
+                    can_prev,
+                    prev_focused,
+                    prev_rect,
+                ),
+                (
+                    next_key,
+                    "Next",
+                    next_act,
+                    can_next,
+                    next_focused,
+                    next_rect,
+                ),
+            ] {
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: brect,
+                    color: if enabled { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: brect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                let fg = if !enabled {
+                    theme.muted_text
+                } else if theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: brect.x + 12.0,
+                    y: brect.y + (btn_h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: fg,
+                    scale: 0.9 * scale,
+                });
+                if enabled {
+                    dl.hit_regions.push(HitRegion {
+                        key: key.clone(),
+                        rect: brect,
+                        action_id: Some(act.clone()),
+                        input_id: None,
+                        focusable: true,
+                    });
+                }
+                dl.semantics.nodes.push(SemanticNode {
+                    key,
+                    role: SemanticRole::Button,
+                    name: label.to_string(),
+                    value: None,
+                    focusable: enabled,
+                    focused: is_focused,
+                    enabled,
+                    bounds: brect,
+                    action_id: Some(act),
+                });
+            }
+
+            let status_text = format!("Page {cur} / {total}");
+            let mid_x = rect.x + pad + btn_w + 8.0;
+            let mid_w = (rect.w - 2.0 * (pad + btn_w + 8.0)).max(40.0);
+            let status_rect = Rect {
+                x: mid_x,
+                y: rect.y + 4.0,
+                w: mid_w,
+                h: btn_h,
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: status_rect.x + (mid_w * 0.25).max(4.0),
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: status_text.clone(),
+                color: theme.text,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: format!("{}_status", node.key),
+                role: SemanticRole::Text,
+                name: status_text,
+                value: None,
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: status_rect,
+                action_id: None,
+            });
+            h
+        }
     }
 }
 
@@ -2770,5 +3121,66 @@ mod tests {
             .find(|r| r.key == "second")
             .expect("b");
         assert!(first.rect.x > second.rect.x);
+    }
+
+    #[test]
+    fn breadcrumb_and_pagination_emit_navigation_semantics_and_rtl() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::breadcrumb(
+                    "bc",
+                    vec![
+                        "Registry".to_string(),
+                        "Stdlib".to_string(),
+                        "nex-http".to_string(),
+                    ],
+                    "crumb_",
+                ),
+                UiNode::pagination("pg", 1, 3, "page_"),
+            ],
+        );
+        let mut theme = Theme::default();
+        theme.direction = TextDirection::Rtl;
+        let dl = build_scene(&tree, 600.0, 200.0, &theme, None);
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.role == SemanticRole::Navigation && n.name == "Breadcrumb"));
+        assert!(dl.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::Navigation
+                && n.name == "Pagination"
+                && n.value.as_deref() == Some("1/3")
+        }));
+        let c0 = dl
+            .hit_regions
+            .iter()
+            .find(|r| r.action_id.as_deref() == Some("crumb_0"))
+            .expect("crumb 0");
+        let c1 = dl
+            .hit_regions
+            .iter()
+            .find(|r| r.action_id.as_deref() == Some("crumb_1"))
+            .expect("crumb 1");
+        assert!(
+            c0.rect.x > c1.rect.x,
+            "RTL breadcrumb must flow right-to-left"
+        );
+        assert!(
+            !dl.hit_regions
+                .iter()
+                .any(|r| r.action_id.as_deref() == Some("page_prev")),
+            "Prev must not be clickable on page 1"
+        );
+        assert!(dl
+            .semantics
+            .nodes
+            .iter()
+            .any(|n| n.name == "Prev" && !n.enabled));
+        assert!(dl
+            .hit_regions
+            .iter()
+            .any(|r| r.action_id.as_deref() == Some("page_next")));
     }
 }

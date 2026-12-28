@@ -1669,6 +1669,30 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::toast(format!(\"toast_{idx}_{{__nex_key_seq}}\"), {k}, {txt}, {vis}, {dismiss_act}));\n"
                 ));
             }
+            HirViewItem::Breadcrumb {
+                items,
+                action_prefix,
+            } => {
+                let xs = emit_expr(items, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::breadcrumb(format!(\"crumb_{idx}_{{__nex_key_seq}}\"), {xs}, {prefix}));\n"
+                ));
+            }
+            HirViewItem::Pagination {
+                page,
+                total_pages,
+                action_prefix,
+            } => {
+                let p = emit_expr(page, false, ctx);
+                let tot = emit_expr(total_pages, false, ctx);
+                let prefix = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::pagination(format!(\"page_{idx}_{{__nex_key_seq}}\"), {p}, {tot}, {prefix}));\n"
+                ));
+            }
         }
     }
 }

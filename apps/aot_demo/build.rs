@@ -151,5 +151,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "deploy_orchestrator.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../package_registry.nex",
+        None,
+        "package_registry.rs",
+    )?;
     Ok(())
 }
