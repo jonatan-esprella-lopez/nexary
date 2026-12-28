@@ -275,5 +275,22 @@
       "code_block(${1:\"fn main() {\\n    print(42);\\n}\"});"
     ],
     "description": "Visor de código numerado de solo lectura (Role::Code) en view"
+  },
+  "NEXARY Accessible Filter Chip": {
+    "prefix": "chip",
+    "body": [
+      "chip(\"${1:Filtro}\", ${2:active}, \"${3:toggle_filter}\");"
+    ],
+    "description": "Píldora de selección/filtro accesible (Role::Button + Toggled) en view"
+  },
+  "NEXARY Accessible Modal Dialog": {
+    "prefix": "modal",
+    "body": [
+      "modal(\"${1:Confirmar}\", ${2:show_modal}, \"${3:close_modal}\") {",
+      "    text(\"${4:¿Desea continuar?}\");",
+      "    button(\"${5:Aceptar}\", \"${6:confirm}\");",
+      "}"
+    ],
+    "description": "Diálogo modal accesible (Role::Dialog) cerrable con tecla Escape o botón [X]"
   }
 }

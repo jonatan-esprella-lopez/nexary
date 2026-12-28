@@ -1662,18 +1662,151 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
     }
 }
 
+fn collect_nex_files_in_dir(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            let skip = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, "target" | ".git" | "node_modules" | "dist"));
+            if !skip {
+                collect_nex_files_in_dir(&p, out);
+            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("nex") {
+            out.push(p);
+        }
+    }
+}
+
 fn cmd_fmt(args: &[String], json_mode: bool) -> u8 {
-    let Some(file) = first_positional(args) else {
+    let target_str = first_positional(args).map(PathBuf::from).or_else(|| {
+        Path::new("nexary.toml")
+            .is_file()
+            .then(|| PathBuf::from("."))
+    });
+    let Some(target_path) = target_str else {
         emit_err(
             "fmt",
             json_mode,
             vec![],
-            "especifica archivo .nex".to_string(),
+            "especifica archivo .nex o directorio de proyecto/workspace".to_string(),
         );
         return 1;
     };
     let check_only = args.iter().any(|a| a == "--check");
-    let src = match fs::read_to_string(file) {
+
+    if target_path.is_dir() {
+        let mut files = Vec::new();
+        match resolve_project_or_file(&target_path) {
+            Ok(ResolvedTarget::Workspace(ws)) => {
+                for m in &ws.members {
+                    collect_nex_files_in_dir(&m.root, &mut files);
+                }
+            }
+            Ok(ResolvedTarget::Project(proj)) => {
+                collect_nex_files_in_dir(&proj.root, &mut files);
+            }
+            _ => {
+                collect_nex_files_in_dir(&target_path, &mut files);
+            }
+        }
+        files.sort();
+        files.dedup();
+        if files.is_empty() {
+            emit_err(
+                "fmt",
+                json_mode,
+                vec![],
+                format!(
+                    "no se encontraron archivos .nex en {}",
+                    target_path.display()
+                ),
+            );
+            return 1;
+        }
+        #[derive(Serialize)]
+        struct DirFmtOut {
+            target: String,
+            files_checked: usize,
+            files_formatted: usize,
+            needs_formatting: Vec<String>,
+        }
+        let mut needs_formatting = Vec::new();
+        let mut files_formatted = 0usize;
+        for fpath in &files {
+            let src = match fs::read_to_string(fpath) {
+                Ok(s) => s,
+                Err(e) => {
+                    emit_err("fmt", json_mode, vec![], e.to_string());
+                    return 1;
+                }
+            };
+            let ast = match parse(&src) {
+                Ok(a) => a,
+                Err(d) => {
+                    emit_err(
+                        "fmt",
+                        json_mode,
+                        vec![d.clone()],
+                        format!("{}: {d}", fpath.display()),
+                    );
+                    return 1;
+                }
+            };
+            let formatted = format_program(&ast);
+            if src != formatted {
+                if check_only {
+                    needs_formatting.push(fpath.display().to_string());
+                } else {
+                    if let Err(e) = fs::write(fpath, &formatted) {
+                        emit_err("fmt", json_mode, vec![], e.to_string());
+                        return 2;
+                    }
+                    files_formatted += 1;
+                }
+            }
+        }
+        if check_only && !needs_formatting.is_empty() {
+            emit_err(
+                "fmt",
+                json_mode,
+                vec![],
+                format!(
+                    "{} archivo(s) requieren formateo en {}: {}",
+                    needs_formatting.len(),
+                    target_path.display(),
+                    needs_formatting.join(", ")
+                ),
+            );
+            return 1;
+        }
+        let out = DirFmtOut {
+            target: target_path.display().to_string(),
+            files_checked: files.len(),
+            files_formatted,
+            needs_formatting,
+        };
+        let human = if check_only {
+            format!(
+                "FMT CHECK OK ({}): {} archivo(s) formateados",
+                out.target, out.files_checked
+            )
+        } else {
+            format!(
+                "FMT OK ({}): {} revisados, {} actualizados",
+                out.target, out.files_checked, out.files_formatted
+            )
+        };
+        emit_ok("fmt", json_mode, out, &human);
+        return 0;
+    }
+
+    let file = target_path.display().to_string();
+    let src = match fs::read_to_string(&target_path) {
         Ok(s) => s,
         Err(e) => {
             emit_err("fmt", json_mode, vec![], e.to_string());
@@ -1702,11 +1835,16 @@ fn cmd_fmt(args: &[String], json_mode: bool) -> u8 {
             1
         }
     } else {
-        if let Err(e) = fs::write(file, &formatted) {
+        if let Err(e) = fs::write(&target_path, &formatted) {
             emit_err("fmt", json_mode, vec![], e.to_string());
             return 2;
         }
-        emit_ok("fmt", json_mode, file, &format!("Formateado: {file}"));
+        emit_ok(
+            "fmt",
+            json_mode,
+            file.clone(),
+            &format!("Formateado: {file}"),
+        );
         0
     }
 }

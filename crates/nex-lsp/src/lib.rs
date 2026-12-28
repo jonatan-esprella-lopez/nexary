@@ -63,7 +63,10 @@ impl LspServer {
                         "hoverProvider": true,
                         "definitionProvider": true,
                         "referencesProvider": true,
-                        "renameProvider": true,
+                        "renameProvider": {
+                            "prepareProvider": true
+                        },
+                        "documentHighlightProvider": true,
                         "inlayHintProvider": true,
                         "documentSymbolProvider": true,
                         "workspaceSymbolProvider": true,
@@ -166,6 +169,14 @@ impl LspServer {
                     "error": { "code": -32602, "message": msg }
                 })],
             },
+            "textDocument/prepareRename" => {
+                let res = self.compute_prepare_rename(&params).unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "textDocument/documentHighlight" => {
+                let res = self.compute_document_highlights(&params);
+                vec![json_response(id, res)]
+            }
             "textDocument/inlayHint" => {
                 let res = self.compute_inlay_hints(&params);
                 vec![json_response(id, res)]
@@ -1007,6 +1018,69 @@ impl LspServer {
             return Ok(Value::Null);
         }
         Ok(json!({ "changes": Value::Object(changes) }))
+    }
+
+    fn compute_prepare_rename(&self, params: &Value) -> Option<Value> {
+        let uri = params.pointer("/textDocument/uri")?.as_str()?;
+        let line = params.pointer("/position/line")?.as_u64()? as usize;
+        let col = params.pointer("/position/character")?.as_u64()? as usize;
+        let src = self.docs.get(uri)?;
+        let word = word_at_position(src, line, col)?;
+        if !is_valid_rename_ident(&word) || builtin_hover_doc(&word).is_some() {
+            return None;
+        }
+        let (l, sc, ec) = find_identifier_ranges(src, &word)
+            .into_iter()
+            .find(|&(rl, rsc, rec)| rl == line && col >= rsc && col <= rec)?;
+        Some(json!({
+            "range": {
+                "start": { "line": l, "character": sc },
+                "end": { "line": l, "character": ec }
+            },
+            "placeholder": word
+        }))
+    }
+
+    fn compute_document_highlights(&self, params: &Value) -> Value {
+        let Some((_uri, src, word)) = self.doc_and_word(params) else {
+            return json!([]);
+        };
+        if is_reserved_keyword(&word) {
+            return json!([]);
+        }
+        let lines: Vec<&str> = src.lines().collect();
+        let out: Vec<Value> = find_identifier_ranges(&src, &word)
+            .into_iter()
+            .map(|(line, start_col, end_col)| {
+                let is_write = lines.get(line).is_some_and(|l| {
+                    let before = l[..start_col.min(l.len())].trim_end();
+                    let after = l[end_col.min(l.len())..].trim_start();
+                    let is_decl = before.ends_with("let")
+                        || before.ends_with("mut")
+                        || before.ends_with("state")
+                        || before.ends_with("fn")
+                        || before.ends_with("struct")
+                        || before.ends_with("enum")
+                        || before.ends_with("trait")
+                        || before.ends_with("app");
+                    let is_assign = (after.starts_with('=')
+                        && !after.starts_with("==")
+                        && !after.starts_with("=>"))
+                        || after.starts_with("+=")
+                        || after.starts_with("-=")
+                        || after.starts_with("*=");
+                    is_decl || is_assign
+                });
+                json!({
+                    "range": {
+                        "start": { "line": line, "character": start_col },
+                        "end": { "line": line, "character": end_col }
+                    },
+                    "kind": if is_write { 3 } else { 2 }
+                })
+            })
+            .collect();
+        json!(out)
     }
 
     fn reference_target_sources(&self, uri: &str, src: &str, word: &str) -> Vec<(String, String)> {
@@ -1954,6 +2028,16 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "list_sum_f64" => Some("```nex\nfn list_sum_f64(xs: List<f64>) -> f64 [pure]\n```\nSuma IEEE-754 izquierda-a-derecha bit-exacta de `List<f64>`."),
         "table" => Some("```nex\ntable(headers: List<String>, rows: List<String>)\n```\nTabla accesible en bloque `view` (`Role::Table`/`Role::Row`/`Role::Cell`, filas separadas por `|`, soporte RTL)."),
         "code_block" => Some("```nex\ncode_block(text: String)\n```\nBloque de código de solo lectura con numeración de líneas en bloque `view` (`Role::Code`)."),
+        "rotate_left" => Some("```nex\nfn rotate_left(x: i64, n: i64) -> i64 [pure]\n```\nRotación circular izquierda de 64 bits comprobada (`n` en `0..=63`; paridad 4-vías MIR/Rust/Cranelift `rotl`/Wasm `i64.rotl`)."),
+        "rotate_right" => Some("```nex\nfn rotate_right(x: i64, n: i64) -> i64 [pure]\n```\nRotación circular derecha de 64 bits comprobada (`n` en `0..=63`; paridad 4-vías MIR/Rust/Cranelift `rotr`/Wasm `i64.rotr`)."),
+        "list_min_i64" => Some("```nex\nfn list_min_i64(xs: List<i64>) -> Option<i64> [pure]\n```\nDevuelve `Some(mínimo)` o `None` si la lista está vacía."),
+        "list_max_i64" => Some("```nex\nfn list_max_i64(xs: List<i64>) -> Option<i64> [pure]\n```\nDevuelve `Some(máximo)` o `None` si la lista está vacía."),
+        "str_trim_start" => Some("```nex\nfn str_trim_start(s: String) -> String [pure]\n```\nElimina espacios Unicode al inicio de la cadena."),
+        "str_trim_end" => Some("```nex\nfn str_trim_end(s: String) -> String [pure]\n```\nElimina espacios Unicode al final de la cadena."),
+        "str_count" => Some("```nex\nfn str_count(haystack: String, needle: String) -> i64 [pure]\n```\nCuenta ocurrencias no solapadas de `needle` en `haystack` (`0` si `needle` es vacío)."),
+        "map_contains_key" => Some("```nex\nfn map_contains_key(m: Map<String, V>, key: String) -> bool [pure]\n```\nComprueba si `key` existe en el mapa determinista `m`."),
+        "chip" => Some("```nex\nchip(label: String, selected: bool, action_id: String)\n```\nPíldora de selección/filtro accesible (`Role::Button` + `Toggled`) en bloque `view`."),
+        "modal" => Some("```nex\nmodal(title: String, visible: bool, close_action_id: String) { ... }\n```\nDiálogo modal accesible (`Role::Dialog`) cerrable con botón `[X]` o tecla `Escape`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -1987,6 +2071,11 @@ fn format_hir_type(ty: TypeId, hir: &HirProgram) -> String {
             .get(sid.0 as usize)
             .map(|s| format!("Result<{}, String>", s.name))
             .unwrap_or_else(|| "Result<struct, String>".to_string()),
+        TypeId::ResultEnum(eid) => hir
+            .enums
+            .get(eid.0 as usize)
+            .map(|e| format!("Result<{}, String>", e.name))
+            .unwrap_or_else(|| "Result<enum, String>".to_string()),
         TypeId::ListEnum(eid) => hir
             .enums
             .get(eid.0 as usize)
@@ -2500,6 +2589,56 @@ fn builtin_signature_info(
             "code_block(text: String)",
             "Bloque de código numerado de solo lectura (Role::Code) en view.",
             &["text: String"],
+        )),
+        "rotate_left" => Some((
+            "fn rotate_left(x: i64, n: i64) -> i64",
+            "Rotación circular izquierda de 64 bits con n en 0..=63 (4 backends).",
+            &["x: i64", "n: i64"],
+        )),
+        "rotate_right" => Some((
+            "fn rotate_right(x: i64, n: i64) -> i64",
+            "Rotación circular derecha de 64 bits con n en 0..=63 (4 backends).",
+            &["x: i64", "n: i64"],
+        )),
+        "list_min_i64" => Some((
+            "fn list_min_i64(xs: List<i64>) -> Option<i64>",
+            "Valor mínimo de List<i64> o None si está vacía.",
+            &["xs: List<i64>"],
+        )),
+        "list_max_i64" => Some((
+            "fn list_max_i64(xs: List<i64>) -> Option<i64>",
+            "Valor máximo de List<i64> o None si está vacía.",
+            &["xs: List<i64>"],
+        )),
+        "str_trim_start" => Some((
+            "fn str_trim_start(s: String) -> String",
+            "Elimina espacios Unicode iniciales.",
+            &["s: String"],
+        )),
+        "str_trim_end" => Some((
+            "fn str_trim_end(s: String) -> String",
+            "Elimina espacios Unicode finales.",
+            &["s: String"],
+        )),
+        "str_count" => Some((
+            "fn str_count(haystack: String, needle: String) -> i64",
+            "Cuenta apariciones no solapadas de needle en haystack.",
+            &["haystack: String", "needle: String"],
+        )),
+        "map_contains_key" => Some((
+            "fn map_contains_key(m: Map<String, V>, key: String) -> bool",
+            "Comprueba si key existe en el mapa m.",
+            &["m: Map<String, V>", "key: String"],
+        )),
+        "chip" => Some((
+            "chip(label: String, selected: bool, action_id: String)",
+            "Píldora interactiva accesible (Role::Button + Toggled) en view.",
+            &["label: String", "selected: bool", "action_id: String"],
+        )),
+        "modal" => Some((
+            "modal(title: String, visible: bool, close_action_id: String) { ... }",
+            "Diálogo modal accesible (Role::Dialog) cerrable con Escape o botón [X].",
+            &["title: String", "visible: bool", "close_action_id: String"],
         )),
         _ => None,
     }
@@ -3474,7 +3613,10 @@ print(compute(len(list)));
             init[0]["result"]["capabilities"]["referencesProvider"],
             true
         );
-        assert_eq!(init[0]["result"]["capabilities"]["renameProvider"], true);
+        assert_eq!(
+            init[0]["result"]["capabilities"]["renameProvider"]["prepareProvider"],
+            true
+        );
         assert_eq!(init[0]["result"]["capabilities"]["inlayHintProvider"], true);
 
         let _ = server.handle_message(&json!({
@@ -4009,5 +4151,71 @@ app AuditConsole {
         assert!(depth >= 4, "expected >=4 selection levels, got {depth}");
         assert_eq!(cur["range"]["start"]["line"], 0);
         assert_eq!(cur["range"]["end"]["line"], 9);
+    }
+
+    #[test]
+    fn lsp_prepare_rename_and_document_highlight() {
+        let uri = "file:///highlight_demo.nex";
+        let src = "\
+fn compute(seed: i64) -> i64 {
+    let mut acc = rotate_left(seed, 3);
+    // acc inside comment is ignored
+    acc += 10;
+    let label = \"acc inside string\";
+    return acc;
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["renameProvider"]["prepareProvider"],
+            json!(true)
+        );
+        assert_eq!(
+            init[0]["result"]["capabilities"]["documentHighlightProvider"],
+            json!(true)
+        );
+
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. prepareRename on user variable `acc` (line 1 col 13) -> range + placeholder
+        let prep_ok = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/prepareRename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":13}}
+        }));
+        assert_eq!(prep_ok[0]["result"]["placeholder"], "acc");
+        assert_eq!(prep_ok[0]["result"]["range"]["start"]["line"], 1);
+        assert_eq!(prep_ok[0]["result"]["range"]["start"]["character"], 12);
+        assert_eq!(prep_ok[0]["result"]["range"]["end"]["character"], 15);
+
+        // 2. prepareRename on reserved keyword `fn` (line 0 col 1) or builtin `rotate_left` (line 1 col 20) -> null
+        let prep_kw = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/prepareRename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":0,"character":1}}
+        }));
+        assert!(prep_kw[0]["result"].is_null());
+        let prep_builtin = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/prepareRename",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":20}}
+        }));
+        assert!(prep_builtin[0]["result"].is_null());
+
+        // 3. documentHighlight on `acc` (line 5 col 12) -> 3 occurrences (2 writes + 1 read), skipping comment & string!
+        let hl = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/documentHighlight",
+            "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":12}}
+        }));
+        let items = hl[0]["result"].as_array().expect("highlights array");
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["range"]["start"]["line"], 1);
+        assert_eq!(items[0]["kind"], 3); // Write (let mut acc)
+        assert_eq!(items[1]["range"]["start"]["line"], 3);
+        assert_eq!(items[1]["kind"], 3); // Write (acc += 10)
+        assert_eq!(items[2]["range"]["start"]["line"], 5);
+        assert_eq!(items[2]["kind"], 2); // Read (return acc)
     }
 }
