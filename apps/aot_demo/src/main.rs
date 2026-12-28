@@ -216,6 +216,21 @@ pub mod release_gate {
     include!(concat!(env!("OUT_DIR"), "/release_gate.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod deploy_orchestrator {
+    include!(concat!(env!("OUT_DIR"), "/deploy_orchestrator.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1145,5 +1160,103 @@ mod tests {
         assert!(semantic_labels(&session)
             .iter()
             .any(|l| l.starts_with("Despliegues: 1")));
+    }
+
+    #[test]
+    fn aot_deploy_orchestrator_accordion_toast_escape_and_tier8() {
+        let mut session = HeadlessSession::new(
+            deploy_orchestrator::DeployOrchestratorApp::default(),
+            800,
+            680,
+        );
+
+        // Initial state: toast visible (Status/success), accordion collapsed, Canary 25%, Min Latencia 6.25 ms, Nodos EU: 2
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Deploy Orchestrator"));
+        assert!(labels.iter().any(|l| l == "Canary: 25% (success)"));
+        assert!(labels.iter().any(|l| l == "Min Latencia: 6.25 ms (p50)"));
+        assert!(labels.iter().any(|l| l == "Nodos EU: 2 (rep:6)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Despliegue canary sincronizado"
+                && n.value.as_deref() == Some("success")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Disclosure
+                && n.name == "Topologia del Cluster"
+                && n.value.as_deref() == Some("false")
+        }));
+        assert!(!session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Table));
+
+        // Verify AccessKit Disclosure initially NOT expanded (`expanded == false`)
+        let a11y_init = session.accesskit_tree();
+        assert!(a11y_init.nodes.iter().any(|(_, n)| {
+            n.label() == Some("Topologia del Cluster") && !nex_ui::a11y::is_expanded(n)
+        }));
+
+        // Press Escape -> dismisses the visible Status toast cleanly!
+        assert!(session.press_escape());
+        assert!(!session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Status));
+
+        // Focus accordion header via Tab and press Enter -> expands accordion & reveals Table + endpoint!
+        let mut on_acc = false;
+        for _ in 0..8 {
+            if let Some(k) = session.focus_next() {
+                if k.starts_with("acc_") {
+                    on_acc = true;
+                    break;
+                }
+            }
+        }
+        assert!(on_acc, "expected Tab focus to reach Accordion Disclosure");
+        assert!(session.press_enter());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Disclosure
+                && n.name == "Topologia del Cluster"
+                && n.value.as_deref() == Some("true")
+        }));
+        assert!(session
+            .semantics()
+            .nodes
+            .iter()
+            .any(|n| n.role == nex_ui_ir::SemanticRole::Table));
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Endpoint: deploy.nexary.dev"));
+
+        // Verify AccessKit Disclosure now reports `is_expanded == true`!
+        let a11y_open = session.accesskit_tree();
+        assert!(a11y_open.nodes.iter().any(|(_, n)| {
+            n.label() == Some("Topologia del Cluster") && nex_ui::a11y::is_expanded(n)
+        }));
+
+        // Step canary (+25% -> 50%, http 204 -> success toast), then rollback (503 -> error Alert toast)!
+        session.app.on_action("step_canary");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Canary: 50% (success)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status && n.name == "Trafico canary elevado a 50%"
+        }));
+
+        session.app.on_action("rollback_canary");
+        session.render_frame();
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "Canary: 25% (error)"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert
+                && n.name == "Rollback activado por error 503"
+                && n.value.as_deref() == Some("error")
+        }));
     }
 }

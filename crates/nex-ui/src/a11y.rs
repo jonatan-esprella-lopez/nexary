@@ -76,7 +76,13 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Code => Role::Code,
         SemanticRole::ToggleButton => Role::Button,
         SemanticRole::Dialog => Role::Dialog,
+        SemanticRole::Disclosure => Role::Button,
     }
+}
+
+/// Returns `true` when an AccessKit disclosure/accordion node reports `expanded == true`.
+pub fn is_expanded(node: &Node) -> bool {
+    node.is_expanded() == Some(true)
 }
 
 /// Returns `true` when an AccessKit node reports `Toggled::True`.
@@ -145,6 +151,9 @@ fn convert_node(sem: &SemanticNode) -> Node {
     }
     if sem.role == SemanticRole::Tab {
         node.set_selected(sem.value.as_deref() == Some("selected"));
+    }
+    if sem.role == SemanticRole::Disclosure {
+        node.set_expanded(sem.value.as_deref() == Some("true"));
     }
     if sem.role == SemanticRole::Alert {
         node.set_live(Live::Assertive);

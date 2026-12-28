@@ -150,6 +150,32 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             };
             sum + gaps + 1.75 * pad + header_h
         }
+        UiNodeKind::Accordion {
+            expanded, children, ..
+        } => {
+            let header_h = (34.0 * scale).max(32.0);
+            if !*expanded {
+                return header_h;
+            }
+            let pad = 10.0 * scale;
+            let sum: f32 = children
+                .iter()
+                .map(|c| estimate_node_height(c, avail_h, font_scale))
+                .sum();
+            let gaps = if children.len() > 1 {
+                6.0 * ((children.len() - 1) as f32)
+            } else {
+                0.0
+            };
+            header_h + sum + gaps + 2.0 * pad
+        }
+        UiNodeKind::Toast { visible, .. } => {
+            if *visible {
+                (40.0 * scale).max(36.0)
+            } else {
+                0.0
+            }
+        }
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

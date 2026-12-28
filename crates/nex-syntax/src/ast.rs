@@ -225,6 +225,18 @@ pub enum ViewItemKind {
         close_action_id: Box<Expr>,
         items: Vec<ViewItem>,
     },
+    Accordion {
+        title: Expr,
+        expanded: Box<Expr>,
+        toggle_action_id: Box<Expr>,
+        items: Vec<ViewItem>,
+    },
+    Toast {
+        kind: Expr,
+        text: Expr,
+        visible: Box<Expr>,
+        dismiss_action_id: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

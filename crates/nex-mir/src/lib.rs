@@ -1601,6 +1601,55 @@ fn eval_view_items_into(
                     items: children,
                 });
             }
+            HirViewItem::Accordion {
+                title,
+                expanded,
+                toggle_action_id,
+                items,
+            } => {
+                let ttl = rt.eval_expr(title, env)?.format_output();
+                let Value::Bool(exp) = rt.eval_expr(expanded, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expanded.span,
+                        "accordion(...) requiere bool en estado expandido",
+                    ));
+                };
+                let act = rt.eval_expr(toggle_action_id, env)?.format_output();
+                let mut children = Vec::new();
+                if exp {
+                    eval_view_items_into(rt, items, env, &mut children)?;
+                }
+                out.push(RenderedViewItem::Accordion {
+                    title: ttl,
+                    expanded: exp,
+                    toggle_action_id: act,
+                    items: children,
+                });
+            }
+            HirViewItem::Toast {
+                kind,
+                text,
+                visible,
+                dismiss_action_id,
+            } => {
+                let k = rt.eval_expr(kind, env)?.format_output();
+                let txt = rt.eval_expr(text, env)?.format_output();
+                let Value::Bool(vis) = rt.eval_expr(visible, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        visible.span,
+                        "toast(...) requiere bool en visibilidad",
+                    ));
+                };
+                let dismiss_act = rt.eval_expr(dismiss_action_id, env)?.format_output();
+                out.push(RenderedViewItem::Toast {
+                    kind: k,
+                    text: txt,
+                    visible: vis,
+                    dismiss_action_id: dismiss_act,
+                });
+            }
         }
     }
     Ok(())
@@ -1708,6 +1757,18 @@ pub enum RenderedViewItem {
         visible: bool,
         close_action_id: String,
         items: Vec<RenderedViewItem>,
+    },
+    Accordion {
+        title: String,
+        expanded: bool,
+        toggle_action_id: String,
+        items: Vec<RenderedViewItem>,
+    },
+    Toast {
+        kind: String,
+        text: String,
+        visible: bool,
+        dismiss_action_id: String,
     },
 }
 

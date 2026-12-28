@@ -2972,6 +2972,25 @@ fn rendered_to_ui_node(
                 .collect();
             UiNode::modal(key, title, visible, close_action_id, children)
         }
+        RenderedViewItem::Accordion {
+            title,
+            expanded,
+            toggle_action_id,
+            items,
+        } => {
+            let children = items
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs, scroll_offset))
+                .collect();
+            UiNode::accordion(key, title, expanded, toggle_action_id, children)
+        }
+        RenderedViewItem::Toast {
+            kind,
+            text,
+            visible,
+            dismiss_action_id,
+        } => UiNode::toast(key, kind, text, visible, dismiss_action_id),
     }
 }
 

@@ -144,5 +144,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "release_gate.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../deploy_orchestrator.nex",
+        None,
+        "deploy_orchestrator.rs",
+    )?;
     Ok(())
 }

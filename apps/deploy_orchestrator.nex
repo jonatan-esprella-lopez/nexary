@@ -1,0 +1,105 @@
+// NEXARY 15th Real AOT App — Deploy Orchestrator (`apps/deploy_orchestrator.nex`)
+// Exercises inclusive range & or-patterns in `match` (`200..=299 | 304`), saturating i64 math
+// (`saturating_add`, `saturating_sub`), Tier-8 stdlib (`str_strip_prefix`, `str_strip_suffix`,
+// `str_is_ascii`, `list_min_f64`, `list_max_f64`, `list_count`, `map_get_or`),
+// and Canvas UI Tier-9 (`accordion` Disclosure + dismissible `toast` Alert/Status).
+
+fn status_kind(code: i64) -> String {
+    return match code {
+        200..=299 | 304 => "success",
+        400..=499 => "warning",
+        500..=599 => "error",
+        _ => "info",
+    };
+}
+
+fn status_summary(code: i64) -> String {
+    return match code {
+        200..=299 | 304 => "Cluster saludable (" + to_string(code) + ")",
+        400..=499 => "Advertencia de cuota (" + to_string(code) + ")",
+        500..=599 => "Incidente critico en despliegue (" + to_string(code) + ")",
+        _ => "Estado en espera (" + to_string(code) + ")",
+    };
+}
+
+fn clean_endpoint(raw: String) -> String {
+    let no_proto = unwrap_or(str_strip_prefix(raw, "https://"), raw);
+    return unwrap_or(str_strip_suffix(no_proto, "/"), no_proto);
+}
+
+fn region_replicas(region: String) -> i64 {
+    let quotas = map { "eu-west": 6, "us-east": 8, "ap-south": 4 };
+    return map_get_or(quotas, region, 2);
+}
+
+app DeployOrchestrator {
+    state probe_code: i64 = 200;
+    state canary_pct: i64 = 25;
+    state details_open: bool = false;
+    state toast_visible: bool = true;
+    state toast_msg: String = "Despliegue canary sincronizado";
+    state latencies: List<f64> = [11.5, 6.25, 24.75, 11.5];
+    state regions: List<String> = ["eu-west", "us-east", "eu-west", "ap-south"];
+
+    on "toggle_details" {
+        details_open = !details_open;
+    }
+    on "dismiss_toast" {
+        toast_visible = false;
+    }
+    on "step_canary" {
+        canary_pct = clamp(saturating_add(canary_pct, 25), 0, 100);
+        probe_code = 204;
+        toast_msg = "Trafico canary elevado a " + to_string(canary_pct) + "%";
+        toast_visible = true;
+    }
+    on "rollback_canary" {
+        canary_pct = clamp(saturating_sub(canary_pct, 25), 0, 100);
+        probe_code = 503;
+        toast_msg = "Rollback activado por error 503";
+        toast_visible = true;
+    }
+
+    view {
+        heading("NEXARY Deploy Orchestrator");
+        toast(status_kind(probe_code), toast_msg, toast_visible, "dismiss_toast");
+        row {
+            stat("Canary", to_string(canary_pct) + "%", status_kind(probe_code));
+            stat("Min Latencia", to_string(unwrap_or(list_min_f64(latencies), 0.0)) + " ms", "p50");
+            stat("Nodos EU", to_string(list_count(regions, "eu-west")), "rep:" + to_string(region_replicas("eu-west")));
+        }
+        row {
+            button("Subir Canary +25%", "step_canary");
+            button("Simular 503", "rollback_canary");
+        }
+        accordion("Topologia del Cluster", details_open, "toggle_details") {
+            text("Endpoint: " + clean_endpoint("https://deploy.nexary.dev/"));
+            text(status_summary(probe_code));
+            table(
+                ["Region", "Replicas", "Estado"],
+                ["eu-west|6|OK", "us-east|8|OK", "ap-south|4|CANARY"]
+            );
+        }
+    }
+}
+
+test "deploy_orchestrator_range_match_saturating_and_tier8_stdlib" {
+    assert_eq(status_kind(200), "success");
+    assert_eq(status_kind(204), "success");
+    assert_eq(status_kind(304), "success");
+    assert_eq(status_kind(429), "warning");
+    assert_eq(status_kind(503), "error");
+    assert_eq(status_kind(102), "info");
+
+    assert_eq(clean_endpoint("https://deploy.nexary.dev/"), "deploy.nexary.dev");
+    assert(str_is_ascii("deploy.nexary.dev"));
+    assert_eq(region_replicas("eu-west"), 6);
+    assert_eq(region_replicas("latam"), 2);
+
+    let lats = [11.5, 6.25, 24.75, 11.5];
+    assert_eq(unwrap_or(list_min_f64(lats), -1.0), 6.25);
+    assert_eq(unwrap_or(list_max_f64(lats), -1.0), 24.75);
+    assert_eq(list_count(lats, 11.5), 2);
+    assert_eq(saturating_add(9223372036854775807, 10), 9223372036854775807);
+    assert_eq(saturating_sub(-9223372036854775807, 10), -9223372036854775807 - 1);
+}

@@ -715,6 +715,30 @@ impl Parser {
                 span: elem_span.merge(close.span),
             });
         }
+        if elem == "accordion" {
+            self.expect(TokenKind::LParen, "'('")?;
+            let title = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Comma, "','")?;
+            let expanded = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Comma, "','")?;
+            let toggle_action_id = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut items = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                items.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::Accordion {
+                    title,
+                    expanded: Box::new(expanded),
+                    toggle_action_id: Box::new(toggle_action_id),
+                    items,
+                },
+                span: elem_span.merge(close.span),
+            });
+        }
         self.expect(TokenKind::LParen, "'('")?;
         let kind = match elem.as_str() {
             "heading" => {
@@ -855,6 +879,21 @@ impl Parser {
                     label,
                     selected,
                     action_id,
+                }
+            }
+            "toast" => {
+                let kind = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let text = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let visible = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let dismiss_action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Toast {
+                    kind,
+                    text,
+                    visible: Box::new(visible),
+                    dismiss_action_id: Box::new(dismiss_action_id),
                 }
             }
             "button" => {

@@ -351,6 +351,18 @@ pub enum HirViewItem {
         close_action_id: Box<HirExpr>,
         items: Vec<HirViewItem>,
     },
+    Accordion {
+        title: HirExpr,
+        expanded: Box<HirExpr>,
+        toggle_action_id: Box<HirExpr>,
+        items: Vec<HirViewItem>,
+    },
+    Toast {
+        kind: HirExpr,
+        text: HirExpr,
+        visible: Box<HirExpr>,
+        dismiss_action_id: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3173,6 +3185,40 @@ impl<'a> SemaCtx<'a> {
                         visible: Box::new(hvis),
                         close_action_id: Box::new(hclose),
                         items: hitems,
+                    }
+                }
+                ViewItemKind::Accordion {
+                    title,
+                    expanded,
+                    toggle_action_id,
+                    items,
+                } => {
+                    let htitle = self.analyze_pure_view_printable(title)?;
+                    let hexp = self.analyze_pure_view_bool(expanded)?;
+                    let hact = self.analyze_pure_view_printable(toggle_action_id)?;
+                    let hitems = self.analyze_view_items(items)?;
+                    HirViewItem::Accordion {
+                        title: htitle,
+                        expanded: Box::new(hexp),
+                        toggle_action_id: Box::new(hact),
+                        items: hitems,
+                    }
+                }
+                ViewItemKind::Toast {
+                    kind,
+                    text,
+                    visible,
+                    dismiss_action_id,
+                } => {
+                    let hkind = self.analyze_pure_view_printable(kind)?;
+                    let htext = self.analyze_pure_view_printable(text)?;
+                    let hvis = self.analyze_pure_view_bool(visible)?;
+                    let hdismiss = self.analyze_pure_view_printable(dismiss_action_id)?;
+                    HirViewItem::Toast {
+                        kind: hkind,
+                        text: htext,
+                        visible: Box::new(hvis),
+                        dismiss_action_id: Box::new(hdismiss),
                     }
                 }
             };

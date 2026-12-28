@@ -1608,6 +1608,43 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::modal(format!(\"modal_{idx}_{{__nex_key_seq}}\"), {ttl}, __modal_vis_{idx}, {close_act}, {modal_vec}));\n"
                 ));
             }
+            HirViewItem::Accordion {
+                title,
+                expanded,
+                toggle_action_id,
+                items,
+            } => {
+                let acc_vec = format!("acc_children_{idx}");
+                let ttl = emit_display_string(title, ctx);
+                let exp = emit_expr(expanded, false, ctx);
+                let act = emit_display_string(toggle_action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}let mut {acc_vec} = Vec::new();\n\
+                     {pad}let __acc_exp_{idx} = {exp};\n\
+                     {pad}if __acc_exp_{idx} {{\n"
+                ));
+                emit_app_view_items(items, &acc_vec, indent + 1, counter, ctx, out);
+                out.push_str(&format!(
+                    "{pad}}}\n\
+                     {pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::accordion(format!(\"acc_{idx}_{{__nex_key_seq}}\"), {ttl}, __acc_exp_{idx}, {act}, {acc_vec}));\n"
+                ));
+            }
+            HirViewItem::Toast {
+                kind,
+                text,
+                visible,
+                dismiss_action_id,
+            } => {
+                let k = emit_display_string(kind, ctx);
+                let txt = emit_display_string(text, ctx);
+                let vis = emit_expr(visible, false, ctx);
+                let dismiss_act = emit_display_string(dismiss_action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::toast(format!(\"toast_{idx}_{{__nex_key_seq}}\"), {k}, {txt}, {vis}, {dismiss_act}));\n"
+                ));
+            }
         }
     }
 }

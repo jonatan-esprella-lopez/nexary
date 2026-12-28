@@ -494,6 +494,43 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        ViewItemKind::Accordion {
+            title,
+            expanded,
+            toggle_action_id,
+            items,
+        } => {
+            out.push_str(&pad);
+            out.push_str("accordion(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(expanded, out);
+            out.push_str(", ");
+            format_expr(toggle_action_id, out);
+            out.push_str(") {\n");
+            for sub in items {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
+        ViewItemKind::Toast {
+            kind,
+            text,
+            visible,
+            dismiss_action_id,
+        } => {
+            out.push_str(&pad);
+            out.push_str("toast(");
+            format_expr(kind, out);
+            out.push_str(", ");
+            format_expr(text, out);
+            out.push_str(", ");
+            format_expr(visible, out);
+            out.push_str(", ");
+            format_expr(dismiss_action_id, out);
+            out.push_str(");\n");
+        }
     }
 }
 
