@@ -1,0 +1,35 @@
+// Conformance test 36: Formal contracts with counted `for i in a..b` (auto-proven termination & bounds)
+// and safe checked modulo `%` (proven divisor != 0 and remainder bounds).
+
+fn static_offset_sum(base: i64) -> i64
+    requires(base >= 0 && base <= 1000)
+    ensures(result == base + 10)
+{
+    let mut acc = base;
+    for i in 0..5 {
+        acc += i;
+    }
+    return acc;
+}
+
+fn bucket_index(id: i64, shards: i64) -> i64
+    requires(id >= 0 && shards >= 1 && shards <= 32)
+    ensures(result >= 0 && result < 32)
+{
+    return id % shards;
+}
+
+fn bounded_bucket_sum(n: i64, shards: i64) -> i64
+    requires(n >= 0 && n <= 100 && shards >= 2 && shards <= 16)
+    ensures(result >= 0 && result <= 3100)
+{
+    let mut total = 0;
+    for i in 0..n {
+        total += bucket_index(i, shards);
+    }
+    return total;
+}
+
+print(static_offset_sum(20));
+print(bucket_index(17, 5));
+print(bounded_bucket_sum(10, 4));

@@ -33,6 +33,8 @@ pub struct ContractFnSummary {
     pub overflow_free_proven: bool,
     pub termination_proven: bool,
     pub proof_level: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proof_notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -563,6 +565,34 @@ impl Interval {
         let res = Self {
             lo: q1.min(q2).min(q3).min(q4),
             hi: q1.max(q2).max(q3).max(q4),
+        };
+        res.fits_i64().then_some(res)
+    }
+
+    fn checked_rem(self, other: Self) -> Option<Self> {
+        if other.lo <= 0 && other.hi >= 0 {
+            return None; // Divisor interval includes 0
+        }
+        if self.lo <= Self::I64_MIN && other.lo <= -1 && other.hi >= -1 {
+            return None; // i64::MIN % -1 overflows
+        }
+        let max_abs_d = other.lo.abs().max(other.hi.abs());
+        let bound = max_abs_d.checked_sub(1)?;
+        let res = if self.lo >= 0 {
+            Self {
+                lo: 0,
+                hi: self.hi.min(bound),
+            }
+        } else if self.hi <= 0 {
+            Self {
+                lo: self.lo.max(-bound),
+                hi: 0,
+            }
+        } else {
+            Self {
+                lo: self.lo.max(-bound),
+                hi: self.hi.min(bound),
+            }
         };
         res.fits_i64().then_some(res)
     }
@@ -1120,7 +1150,7 @@ fn eval_rel_expr(
     proved: &HashMap<FnId, ProvedFnSummary>,
     all_loops_terminating: &mut bool,
 ) -> Option<(Interval, Option<LinearExpr>)> {
-    let lin = eval_linear_expr(expr, state);
+    let mut lin = eval_linear_expr(expr, state);
     let mut iv = match &expr.kind {
         HirExprKind::IntLit(v) => Interval::point(*v),
         HirExprKind::Var(sid) => *state.var_iv.get(sid)?,
@@ -1128,14 +1158,22 @@ fn eval_rel_expr(
             op: UnaryOp::Neg,
             operand,
         } => {
-            let (ov, _) = eval_rel_expr(operand, state, fn_map, proved, all_loops_terminating)?;
+            let (ov, olin) = eval_rel_expr(operand, state, fn_map, proved, all_loops_terminating)?;
+            if lin.is_none() {
+                lin = olin.and_then(|l| l.neg());
+            }
             ov.checked_neg()?
         }
         HirExprKind::Binary { op, left, right } => {
-            let (l, _) = eval_rel_expr(left, state, fn_map, proved, all_loops_terminating)?;
-            let (r, _) = eval_rel_expr(right, state, fn_map, proved, all_loops_terminating)?;
+            let (l, l_lin) = eval_rel_expr(left, state, fn_map, proved, all_loops_terminating)?;
+            let (r, r_lin) = eval_rel_expr(right, state, fn_map, proved, all_loops_terminating)?;
             match op {
                 BinaryOp::Add => {
+                    if lin.is_none() {
+                        if let (Some(ll), Some(rl)) = (&l_lin, &r_lin) {
+                            lin = ll.add(rl);
+                        }
+                    }
                     let raw = Interval {
                         lo: l.lo.checked_add(r.lo)?,
                         hi: l.hi.checked_add(r.hi)?,
@@ -1151,6 +1189,11 @@ fn eval_rel_expr(
                     tight
                 }
                 BinaryOp::Sub => {
+                    if lin.is_none() {
+                        if let (Some(ll), Some(rl)) = (&l_lin, &r_lin) {
+                            lin = ll.sub(rl);
+                        }
+                    }
                     let raw = Interval {
                         lo: l.lo.checked_sub(r.hi)?,
                         hi: l.hi.checked_sub(r.lo)?,
@@ -1166,6 +1209,15 @@ fn eval_rel_expr(
                     tight
                 }
                 BinaryOp::Mul => {
+                    if lin.is_none() {
+                        if let (Some(ll), Some(rl)) = (&l_lin, &r_lin) {
+                            if let Some(k) = ll.as_const() {
+                                lin = rl.scale(k);
+                            } else if let Some(k) = rl.as_const() {
+                                lin = ll.scale(k);
+                            }
+                        }
+                    }
                     let p1 = l.lo.checked_mul(r.lo)?;
                     let p2 = l.lo.checked_mul(r.hi)?;
                     let p3 = l.hi.checked_mul(r.lo)?;
@@ -1184,7 +1236,18 @@ fn eval_rel_expr(
                     }
                     tight
                 }
-                BinaryOp::Div => l.checked_div(r)?,
+                BinaryOp::Div => {
+                    let res = l.checked_div(r)?;
+                    let rk = state.fresh_key(res);
+                    lin = Some(LinearExpr::from_key(rk));
+                    res
+                }
+                BinaryOp::Rem => {
+                    let res = l.checked_rem(r)?;
+                    let rk = state.fresh_key(res);
+                    lin = Some(LinearExpr::from_key(rk));
+                    res
+                }
                 _ => return None,
             }
         }
@@ -1422,7 +1485,9 @@ fn collect_assigned_vars(stmts: &[HirStmt], out: &mut BTreeSet<SymbolId>) {
                 collect_assigned_vars(then_stmts, out);
                 collect_assigned_vars(else_stmts, out);
             }
-            HirStmtKind::While { body, .. } => collect_assigned_vars(body, out),
+            HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
+                collect_assigned_vars(body, out)
+            }
             _ => {}
         }
     }
@@ -1436,7 +1501,24 @@ fn stmts_have_break_or_continue(stmts: &[HirStmt]) -> bool {
             else_stmts,
             ..
         } => stmts_have_break_or_continue(then_stmts) || stmts_have_break_or_continue(else_stmts),
-        HirStmtKind::While { body, .. } => stmts_have_break_or_continue(body),
+        HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
+            stmts_have_break_or_continue(body)
+        }
+        _ => false,
+    })
+}
+
+fn stmts_have_unannotated_while(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        HirStmtKind::While {
+            invariants, body, ..
+        } => invariants.is_empty() || stmts_have_unannotated_while(body),
+        HirStmtKind::If {
+            then_stmts,
+            else_stmts,
+            ..
+        } => stmts_have_unannotated_while(then_stmts) || stmts_have_unannotated_while(else_stmts),
+        HirStmtKind::ForRange { body, .. } => stmts_have_unannotated_while(body),
         _ => false,
     })
 }
@@ -1802,26 +1884,222 @@ fn abs_exec_stmts_rel(
                 }
                 state = exit_state;
             }
+            HirStmtKind::ForRange {
+                var,
+                start,
+                end,
+                body,
+            } => {
+                if stmts_have_break_or_continue(body) {
+                    return None;
+                }
+                let (s_iv, _) =
+                    eval_rel_expr(start, &mut state, fn_map, proved, all_loops_terminating)?;
+                let (e_iv, _) =
+                    eval_rel_expr(end, &mut state, fn_map, proved, all_loops_terminating)?;
+                // 0 iterations proven statically
+                if e_iv.hi <= s_iv.lo {
+                    continue;
+                }
+                // Case A: small static constant range -> exact symbolic unrolling (<= 64 iters)
+                if s_iv.lo == s_iv.hi
+                    && e_iv.lo == e_iv.hi
+                    && e_iv.lo > s_iv.lo
+                    && (e_iv.lo - s_iv.lo) <= 64
+                {
+                    let mut cur_state = state;
+                    for k in s_iv.lo..e_iv.lo {
+                        cur_state.var_iv.insert(*var, Interval { lo: k, hi: k });
+                        cur_state.var_lin.insert(*var, LinearExpr::from_const(k));
+                        let (fall, rets) = abs_exec_stmts_rel(
+                            body,
+                            cur_state,
+                            fn_map,
+                            proved,
+                            all_loops_terminating,
+                        )?;
+                        returns.extend(rets);
+                        let Some(next) = fall else {
+                            return Some((None, returns));
+                        };
+                        cur_state = next;
+                    }
+                    cur_state.var_iv.remove(var);
+                    cur_state.var_lin.remove(var);
+                    state = cur_state;
+                    continue;
+                }
+                // Case B: symbolic bounded range `start..end` -> sound bounded-accumulator induction
+                // (counted `for i in start..end` terminates automatically in finite `i64` steps!)
+                let max_iters = e_iv.hi.checked_sub(s_iv.lo)?;
+                if max_iters < 0 {
+                    return None;
+                }
+                let iter_iv = Interval {
+                    lo: s_iv.lo,
+                    hi: e_iv.hi.checked_sub(1)?,
+                };
+                if !iter_iv.fits_i64() {
+                    return None;
+                }
+                let mut modified = BTreeSet::new();
+                collect_assigned_vars(body, &mut modified);
+                let outer_modified: Vec<SymbolId> = modified
+                    .iter()
+                    .copied()
+                    .filter(|s| state.var_iv.contains_key(s))
+                    .collect();
+
+                // Probe 1 iteration with fresh SSA keys initialized to entry intervals
+                let mut probe = state.clone();
+                let iter_key = probe.fresh_key(iter_iv);
+                probe.var_iv.insert(*var, iter_iv);
+                probe.var_lin.insert(*var, LinearExpr::from_key(iter_key));
+                let mut probe_keys: HashMap<SymbolId, SymKey> = HashMap::new();
+                for &m in &outer_modified {
+                    let init_iv = state.var_iv[&m];
+                    let mk = probe.fresh_key(init_iv);
+                    probe.var_iv.insert(m, init_iv);
+                    probe.var_lin.insert(m, LinearExpr::from_key(mk));
+                    probe_keys.insert(m, mk);
+                }
+                let (probe_fall, probe_rets) =
+                    abs_exec_stmts_rel(body, probe, fn_map, proved, all_loops_terminating)?;
+                if !probe_rets.is_empty() {
+                    return None;
+                }
+                let after_probe = probe_fall?;
+
+                // Compute extrapolated candidate bounds over `0..=max_iters` iterations
+                let mut cand_ivs: HashMap<SymbolId, Interval> = HashMap::new();
+                let mut step_deltas: HashMap<SymbolId, Option<Interval>> = HashMap::new();
+                for &m in &outer_modified {
+                    let init_iv = state.var_iv[&m];
+                    let after_iv = *after_probe.var_iv.get(&m)?;
+                    let mk = probe_keys[&m];
+                    let delta = after_probe
+                        .var_lin
+                        .get(&m)
+                        .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                        .and_then(|d| d.bound_in(&after_probe));
+                    if let Some(d_iv) = delta {
+                        let lo_ext = if d_iv.lo < 0 {
+                            init_iv.lo.checked_add(d_iv.lo.checked_mul(max_iters)?)?
+                        } else {
+                            init_iv.lo
+                        };
+                        let hi_ext = if d_iv.hi > 0 {
+                            init_iv.hi.checked_add(d_iv.hi.checked_mul(max_iters)?)?
+                        } else {
+                            init_iv.hi
+                        };
+                        let cand = Interval {
+                            lo: lo_ext,
+                            hi: hi_ext,
+                        };
+                        if !cand.fits_i64() {
+                            return None;
+                        }
+                        cand_ivs.insert(m, cand);
+                        step_deltas.insert(m, Some(d_iv));
+                    } else {
+                        let cand = init_iv.join(after_iv);
+                        if !cand.fits_i64() {
+                            return None;
+                        }
+                        cand_ivs.insert(m, cand);
+                        step_deltas.insert(m, None);
+                    }
+                }
+
+                // Inductive soundness verification: re-execute body under `cand_ivs` and verify
+                // BOTH overflow-freedom AND invariant/delta preservation!
+                let mut verify_st = state.clone();
+                let v_iter_key = verify_st.fresh_key(iter_iv);
+                verify_st.var_iv.insert(*var, iter_iv);
+                verify_st
+                    .var_lin
+                    .insert(*var, LinearExpr::from_key(v_iter_key));
+                let mut verify_keys: HashMap<SymbolId, SymKey> = HashMap::new();
+                for &m in &outer_modified {
+                    let civ = cand_ivs[&m];
+                    let mk = verify_st.fresh_key(civ);
+                    verify_st.var_iv.insert(m, civ);
+                    verify_st.var_lin.insert(m, LinearExpr::from_key(mk));
+                    verify_keys.insert(m, mk);
+                }
+                let (v_fall, v_rets) =
+                    abs_exec_stmts_rel(body, verify_st, fn_map, proved, all_loops_terminating)?;
+                if !v_rets.is_empty() {
+                    return None;
+                }
+                let after_verify = v_fall?;
+                for &m in &outer_modified {
+                    let civ = cand_ivs[&m];
+                    let mk = verify_keys[&m];
+                    match step_deltas[&m] {
+                        Some(expected_d) => {
+                            let verified_d = after_verify
+                                .var_lin
+                                .get(&m)
+                                .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                                .and_then(|d| d.bound_in(&after_verify))?;
+                            if verified_d.lo < expected_d.lo || verified_d.hi > expected_d.hi {
+                                return None;
+                            }
+                        }
+                        None => {
+                            let v_iv = *after_verify.var_iv.get(&m)?;
+                            if v_iv.lo < civ.lo || v_iv.hi > civ.hi {
+                                return None;
+                            }
+                        }
+                    }
+                }
+
+                // Commit proven exit bounds for every modified outer variable
+                for &m in &outer_modified {
+                    let final_iv = cand_ivs[&m];
+                    let fk = state.fresh_key(final_iv);
+                    state.var_iv.insert(m, final_iv);
+                    state.var_lin.insert(m, LinearExpr::from_key(fk));
+                }
+            }
             _ => return None,
         }
     }
     Some((Some(state), returns))
 }
 
+#[derive(Debug, Clone)]
+struct FnProofOutcome {
+    overflow_free: bool,
+    univ_proven: bool,
+    termination_proven: bool,
+    notes: Vec<String>,
+}
+
 /// Attempts a sound universal proof over all $2^{64}$ `i64` inputs using path-sensitive
 /// relational linear + difference-bound abstract interpretation, loop induction/termination,
-/// and modular interprocedural contract summaries of already-proven callees.
-/// Returns `(overflow_free_proven, postconditions_universally_proven, termination_proven)`.
+/// counted `for..range` induction, and modular interprocedural contract summaries.
 fn prove_fn_intervals_universally_with_summaries(
     func: &HirFn,
     fn_map: &HashMap<FnId, &HirFn>,
     proved: &HashMap<FnId, ProvedFnSummary>,
-) -> (bool, bool, bool) {
+) -> FnProofOutcome {
     if func.return_type != TypeId::I64
         || func.param_inouts.iter().any(|&b| b)
         || !func.params.iter().all(|(_, t)| *t == TypeId::I64)
     {
-        return (false, false, false);
+        return FnProofOutcome {
+            overflow_free: false,
+            univ_proven: false,
+            termination_proven: false,
+            notes: vec![
+                "parámetros o retorno no i64 (el probador simbólico cubre funciones i64 puras)"
+                    .to_string(),
+            ],
+        };
     }
     let mut state = RelState::from_params(&func.params);
     for req in &func.requires {
@@ -1835,16 +2113,47 @@ fn prove_fn_intervals_universally_with_summaries(
         proved,
         &mut all_loops_terminating,
     ) else {
-        return (false, false, false);
+        let mut notes = Vec::new();
+        if stmts_have_unannotated_while(&func.body) {
+            notes.push("contiene bucle while sin cláusula invariant(...) inductiva".to_string());
+        } else {
+            notes.push(
+                "no se pudo descartar overflow/división por cero o construcción no lineal/recursiva en todos los caminos"
+                    .to_string(),
+            );
+        }
+        return FnProofOutcome {
+            overflow_free: false,
+            univ_proven: false,
+            termination_proven: false,
+            notes,
+        };
     };
     if fallthrough.is_some() || return_paths.is_empty() {
-        return (false, false, false);
+        return FnProofOutcome {
+            overflow_free: false,
+            univ_proven: false,
+            termination_proven: false,
+            notes: vec!["existe un camino sin sentencia return explícita".to_string()],
+        };
     }
     // Reaching here guarantees EVERY arithmetic op along EVERY feasible path fits in [i64::MIN, i64::MAX]!
     let overflow_free = true;
     let termination_proven = all_loops_terminating;
+    let mut notes = Vec::new();
+    if !termination_proven {
+        notes.push(
+            "la terminación total no está probada (añade decreases(...) a cada bucle while)"
+                .to_string(),
+        );
+    }
     if func.ensures.is_empty() {
-        return (overflow_free, true, termination_proven);
+        return FnProofOutcome {
+            overflow_free,
+            univ_proven: true,
+            termination_proven,
+            notes,
+        };
     }
     let all_ensures = return_paths.iter().all(|(path_state, ret_iv, ret_lin)| {
         let mut post = path_state.clone();
@@ -1860,21 +2169,33 @@ fn prove_fn_intervals_universally_with_summaries(
             .iter()
             .all(|ens| eval_rel_pred_holds(ens, &post))
     });
-    (overflow_free, all_ensures, termination_proven)
+    if !all_ensures {
+        notes.push(
+            "no se pudo demostrar universalmente una postcondición ensures(...) sobre todos los caminos de retorno"
+                .to_string(),
+        );
+    }
+    FnProofOutcome {
+        overflow_free,
+        univ_proven: all_ensures,
+        termination_proven,
+        notes,
+    }
 }
 
 #[cfg(test)]
 fn prove_fn_intervals_universally(func: &HirFn) -> (bool, bool, bool) {
-    prove_fn_intervals_universally_with_summaries(func, &HashMap::new(), &HashMap::new())
+    let o = prove_fn_intervals_universally_with_summaries(func, &HashMap::new(), &HashMap::new());
+    (o.overflow_free, o.univ_proven, o.termination_proven)
 }
 
 /// Computes order-independent modular universal proofs across all `i64` functions in `mir`
 /// via acyclic least-fixpoint propagation (callees are only assumed AFTER they are independently
 /// proven overflow-free and postcondition-valid, preventing circular reasoning).
-fn compute_modular_proofs(mir: &MirProgram) -> HashMap<FnId, (bool, bool, bool)> {
+fn compute_modular_proofs(mir: &MirProgram) -> HashMap<FnId, FnProofOutcome> {
     let fn_map: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
     let mut proved_summaries: HashMap<FnId, ProvedFnSummary> = HashMap::new();
-    let mut results: HashMap<FnId, (bool, bool, bool)> = HashMap::new();
+    let mut results: HashMap<FnId, FnProofOutcome> = HashMap::new();
     let max_rounds = mir.hir.functions.len().max(1);
     for _ in 0..max_rounds {
         let mut changed = false;
@@ -1884,12 +2205,14 @@ fn compute_modular_proofs(mir: &MirProgram) -> HashMap<FnId, (bool, bool, bool)>
             }
             let res =
                 prove_fn_intervals_universally_with_summaries(func, &fn_map, &proved_summaries);
+            let is_proved = res.overflow_free && res.univ_proven;
+            let term = res.termination_proven;
             results.insert(func.id, res);
-            if res.0 && res.1 {
+            if is_proved {
                 proved_summaries.insert(
                     func.id,
                     ProvedFnSummary {
-                        termination_proven: res.2,
+                        termination_proven: term,
                     },
                 );
                 changed = true;
@@ -1959,10 +2282,16 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
                 }
             }
         }
-        let (overflow_free, univ_proven, termination_proven) = modular_proofs
-            .get(&func.id)
-            .copied()
-            .unwrap_or((false, false, false));
+        let outcome = modular_proofs.get(&func.id);
+        let (overflow_free, univ_proven, termination_proven, proof_notes) = match outcome {
+            Some(o) => (
+                o.overflow_free,
+                o.univ_proven,
+                o.termination_proven,
+                o.notes.clone(),
+            ),
+            None => (false, false, false, Vec::new()),
+        };
         if univ_proven {
             universally_proven_functions += 1;
         }
@@ -1984,6 +2313,7 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
             } else {
                 "bounded_grid_only".to_string()
             },
+            proof_notes,
         });
     }
 
@@ -2052,18 +2382,29 @@ fn transfer_fee_safe(balance: i64, raw_amount: i64) -> i64
     }
     return balance;
 }
+
+fn bucket_sum_for(n: i64, buckets: i64) -> i64
+    requires(n >= 0 && n <= 100 && buckets >= 2 && buckets <= 16)
+    ensures(result >= 0 && result <= 1500)
+{
+    let mut acc = 0;
+    for i in 0..n {
+        acc += i % buckets;
+    }
+    return acc;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 5
+    if rep.functions_checked != 6
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 5
-        || rep.termination_proven_functions != 5
+        || rep.universally_proven_functions != 6
+        || rep.termination_proven_functions != 6
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 5 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 6 funciones de referencia"
                 .to_string(),
         );
     }
@@ -2105,7 +2446,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 5);
+        assert_eq!(rep.contracts_universally_proven, 6);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2438,11 +2779,12 @@ fn unsafe_caller(balance: i64) -> i64
             lower_and_check(&analyze(&parse(bad_call).expect("p")).expect("s")).expect("m");
         let proofs = compute_modular_proofs(&bad_mir);
         let caller_id = bad_mir.hir.functions[1].id;
-        assert_eq!(
-            proofs.get(&caller_id).copied(),
-            Some((false, false, false)),
+        let caller_res = proofs.get(&caller_id).expect("caller proof outcome");
+        assert!(
+            !caller_res.overflow_free && !caller_res.univ_proven && !caller_res.termination_proven,
             "unsafe_caller MUST NOT be universally proven when callee precondition can fail"
         );
+        assert!(!caller_res.notes.is_empty());
         let err = verify_contracts_bounded(&bad_mir)
             .expect_err("unsafe_caller must produce counterexample");
         assert!(err.contains("CONTRAEJEMPLO"));
@@ -2459,10 +2801,93 @@ fn bogus_rec(n: i64) -> i64
         let rec_mir =
             lower_and_check(&analyze(&parse(rec_src).expect("p")).expect("s")).expect("m");
         let rec_proofs = compute_modular_proofs(&rec_mir);
-        assert_eq!(
-            rec_proofs.get(&rec_mir.hir.functions[0].id).copied(),
-            Some((false, false, false)),
+        let rec_res = rec_proofs
+            .get(&rec_mir.hir.functions[0].id)
+            .expect("rec proof outcome");
+        assert!(
+            !rec_res.overflow_free && !rec_res.univ_proven && !rec_res.termination_proven,
             "recursive function MUST NOT assume its own contract circularly"
+        );
+    }
+
+    #[test]
+    fn for_range_modulo_and_proof_notes_verifier() {
+        let src = r#"
+fn static_sum_5(base: i64) -> i64
+    requires(base >= 0 && base <= 1000)
+    ensures(result == base + 10)
+{
+    let mut acc = base;
+    for i in 0..5 {
+        acc += i;
+    }
+    return acc;
+}
+
+fn bucket_hash(x: i64, buckets: i64) -> i64
+    requires(x >= 0 && buckets >= 1 && buckets <= 64)
+    ensures(result >= 0 && result < 64)
+{
+    return x % buckets;
+}
+
+fn sum_bounded_for(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0 && result <= 1000000)
+{
+    let mut acc = 0;
+    for i in 0..n {
+        acc += i;
+    }
+    return acc;
+}
+
+fn unannotated_while(n: i64) -> i64
+    requires(n >= 0 && n <= 10)
+    ensures(result >= 0)
+{
+    let mut i = 0;
+    while i < n {
+        i += 1;
+    }
+    return i;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions[..3] {
+            assert_eq!(f.proof_level, "universally_proven", "{} must prove", f.name);
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+            assert!(f.proof_notes.is_empty());
+        }
+        let unann = &rep.functions[3];
+        assert_eq!(unann.name, "unannotated_while");
+        assert_eq!(unann.proof_level, "bounded_grid_only");
+        assert!(
+            unann.proof_notes.iter().any(|n| n.contains("invariant")),
+            "expected diagnostic note explaining missing while invariant: {:?}",
+            unann.proof_notes
+        );
+
+        // Soundness: modulo by divisor that can be 0 MUST NOT be proven!
+        let bad_mod = r#"
+fn risky_mod(x: i64, d: i64) -> i64
+    requires(x >= 0 && d >= 0 && d <= 10)
+    ensures(result >= 0)
+{
+    return x % d;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_mod).expect("p")).expect("s")).expect("m");
+        let (ov, univ, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !ov && !univ,
+            "modulo with possible 0 divisor MUST NOT prove"
         );
     }
 }
