@@ -464,6 +464,7 @@ impl<'a> MoveState<'a> {
                 start,
                 end,
                 body,
+                ..
             } => {
                 self.check_expr(start, UseMode::MoveOrCopy)?;
                 self.check_expr(end, UseMode::MoveOrCopy)?;
@@ -2011,6 +2012,7 @@ impl<'a> Runtime<'a> {
                 var,
                 start,
                 end,
+                inclusive,
                 body,
             } => {
                 let Value::I64(start_v) = self.eval_expr(start, env)? else {
@@ -2028,13 +2030,24 @@ impl<'a> Runtime<'a> {
                     ));
                 };
                 let mut cur = start_v;
-                while cur < end_v {
+                loop {
+                    let in_bounds = if *inclusive {
+                        cur <= end_v
+                    } else {
+                        cur < end_v
+                    };
+                    if !in_bounds {
+                        break;
+                    }
                     self.tick(stmt.span)?;
                     env.insert(*var, Value::I64(cur));
                     match self.exec_stmts(body, env)? {
                         ExecFlow::Next | ExecFlow::Continue => {}
                         ExecFlow::Break => break,
                         ExecFlow::Return(v) => return Ok(ExecFlow::Return(v)),
+                    }
+                    if *inclusive && cur == end_v {
+                        break;
                     }
                     cur += 1;
                 }
@@ -4139,6 +4152,12 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(res))
             }
+            BuiltinOp::BitNot => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bit_not requiere i64"));
+                };
+                Ok(Value::I64(!a))
+            }
             BuiltinOp::Shl | BuiltinOp::Shr => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
@@ -4163,6 +4182,42 @@ impl<'a> Runtime<'a> {
                     ((a as u64) >> (s as u32)) as i64
                 };
                 Ok(Value::I64(res))
+            }
+            BuiltinOp::PowI64 => {
+                let Value::I64(base) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "pow_i64 espera base i64"));
+                };
+                let Value::I64(exp) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "pow_i64 espera exponente i64",
+                    ));
+                };
+                if exp < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("pow_i64 no admite exponente negativo: {exp}"),
+                    ));
+                }
+                let mut acc: i64 = 1;
+                let mut b: i64 = base;
+                let mut e: i64 = exp;
+                while e > 0 {
+                    if (e & 1) != 0 {
+                        acc = acc.checked_mul(b).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, "desbordamiento entero en pow_i64")
+                        })?;
+                    }
+                    e >>= 1;
+                    if e > 0 {
+                        b = b.checked_mul(b).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, "desbordamiento entero en pow_i64")
+                        })?;
+                    }
+                }
+                Ok(Value::I64(acc))
             }
         }
     }

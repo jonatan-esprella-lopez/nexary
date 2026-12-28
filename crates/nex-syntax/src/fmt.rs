@@ -582,6 +582,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             var,
             start,
             end,
+            inclusive,
             body,
         } => {
             out.push_str(&pad);
@@ -589,7 +590,7 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(var);
             out.push_str(" in ");
             format_expr(start, out);
-            out.push_str("..");
+            out.push_str(if *inclusive { "..=" } else { ".." });
             format_expr(end, out);
             out.push_str(" {\n");
             for s in &body.statements {

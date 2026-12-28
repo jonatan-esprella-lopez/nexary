@@ -1888,6 +1888,7 @@ fn abs_exec_stmts_rel(
                 var,
                 start,
                 end,
+                inclusive,
                 body,
             } => {
                 if stmts_have_break_or_continue(body) {
@@ -1895,8 +1896,16 @@ fn abs_exec_stmts_rel(
                 }
                 let (s_iv, _) =
                     eval_rel_expr(start, &mut state, fn_map, proved, all_loops_terminating)?;
-                let (e_iv, _) =
+                let (e_raw, _) =
                     eval_rel_expr(end, &mut state, fn_map, proved, all_loops_terminating)?;
+                let e_iv = if *inclusive {
+                    Interval {
+                        lo: e_raw.lo.checked_add(1)?,
+                        hi: e_raw.hi.checked_add(1)?,
+                    }
+                } else {
+                    e_raw
+                };
                 // 0 iterations proven statically
                 if e_iv.hi <= s_iv.lo {
                     continue;

@@ -625,6 +625,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         Ok(v)
     }
 
+    fn declare_tmp_i64(&mut self) -> Variable {
+        let v = Variable::from_u32(self.next_var);
+        self.next_var += 1;
+        self.builder.declare_var(v, types::I64);
+        v
+    }
+
     fn lower_stmts(&mut self, stmts: &[HirStmt]) -> Result<(), CraneliftError> {
         for s in stmts {
             if self.terminated {
@@ -766,6 +773,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 var,
                 start,
                 end,
+                inclusive,
                 body,
             } => {
                 let start_v = self.lower_expr(start)?;
@@ -781,7 +789,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.ins().jump(header_bb, &[]);
                 self.builder.switch_to_block(header_bb);
                 let cur = self.builder.use_var(ivar);
-                let cond = self.builder.ins().icmp(IntCC::SignedLessThan, cur, end_v);
+                let cc = if *inclusive {
+                    IntCC::SignedLessThanOrEqual
+                } else {
+                    IntCC::SignedLessThan
+                };
+                let cond = self.builder.ins().icmp(cc, cur, end_v);
                 self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
 
                 self.builder.switch_to_block(body_bb);
@@ -797,6 +810,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.switch_to_block(step_bb);
                 self.builder.seal_block(step_bb);
                 let cur2 = self.builder.use_var(ivar);
+                if *inclusive {
+                    let is_last = self.builder.ins().icmp(IntCC::Equal, cur2, end_v);
+                    let inc_bb = self.builder.create_block();
+                    self.builder.ins().brif(is_last, exit_bb, &[], inc_bb, &[]);
+                    self.builder.switch_to_block(inc_bb);
+                    self.builder.seal_block(inc_bb);
+                }
                 let next = self.builder.ins().iadd_imm(cur2, 1);
                 self.builder.def_var(ivar, next);
                 self.builder.ins().jump(header_bb, &[]);
@@ -1148,6 +1168,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let b = self.lower_expr(&args[1])?;
                     Ok(self.builder.ins().bxor(a, b))
                 }
+                BuiltinOp::BitNot => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().bnot(a))
+                }
                 BuiltinOp::Shl | BuiltinOp::Shr => {
                     let a = self.lower_expr(&args[0])?;
                     let s = self.lower_expr(&args[1])?;
@@ -1165,6 +1189,79 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     } else {
                         Ok(self.builder.ins().ushr(a, s))
                     }
+                }
+                BuiltinOp::PowI64 => {
+                    let base_v = self.lower_expr(&args[0])?;
+                    let exp_v = self.lower_expr(&args[1])?;
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let neg_exp = self.builder.ins().icmp(IntCC::SignedLessThan, exp_v, zero);
+                    self.branch_if_overflow(neg_exp);
+
+                    let acc_var = self.declare_tmp_i64();
+                    let b_var = self.declare_tmp_i64();
+                    let e_var = self.declare_tmp_i64();
+                    let one = self.builder.ins().iconst(types::I64, 1);
+                    self.builder.def_var(acc_var, one);
+                    self.builder.def_var(b_var, base_v);
+                    self.builder.def_var(e_var, exp_v);
+
+                    let hdr_bb = self.builder.create_block();
+                    let body_bb = self.builder.create_block();
+                    let mul_acc_bb = self.builder.create_block();
+                    let shift_bb = self.builder.create_block();
+                    let sq_bb = self.builder.create_block();
+                    let exit_bb = self.builder.create_block();
+
+                    self.builder.ins().jump(hdr_bb, &[]);
+                    self.builder.switch_to_block(hdr_bb);
+                    let e_cur = self.builder.use_var(e_var);
+                    let e_pos = self
+                        .builder
+                        .ins()
+                        .icmp_imm(IntCC::SignedGreaterThan, e_cur, 0);
+                    self.builder.ins().brif(e_pos, body_bb, &[], exit_bb, &[]);
+
+                    self.builder.switch_to_block(body_bb);
+                    self.builder.seal_block(body_bb);
+                    let e_b = self.builder.use_var(e_var);
+                    let odd = self.builder.ins().band_imm(e_b, 1);
+                    let is_odd = self.builder.ins().icmp_imm(IntCC::NotEqual, odd, 0);
+                    self.builder
+                        .ins()
+                        .brif(is_odd, mul_acc_bb, &[], shift_bb, &[]);
+
+                    self.builder.switch_to_block(mul_acc_bb);
+                    self.builder.seal_block(mul_acc_bb);
+                    let cur_acc = self.builder.use_var(acc_var);
+                    let cur_b = self.builder.use_var(b_var);
+                    let (new_acc, ov1) = self.builder.ins().smul_overflow(cur_acc, cur_b);
+                    self.branch_if_overflow(ov1);
+                    self.builder.def_var(acc_var, new_acc);
+                    self.builder.ins().jump(shift_bb, &[]);
+
+                    self.builder.switch_to_block(shift_bb);
+                    self.builder.seal_block(shift_bb);
+                    let e_s = self.builder.use_var(e_var);
+                    let next_e = self.builder.ins().sshr_imm(e_s, 1);
+                    self.builder.def_var(e_var, next_e);
+                    let still_pos =
+                        self.builder
+                            .ins()
+                            .icmp_imm(IntCC::SignedGreaterThan, next_e, 0);
+                    self.builder.ins().brif(still_pos, sq_bb, &[], hdr_bb, &[]);
+
+                    self.builder.switch_to_block(sq_bb);
+                    self.builder.seal_block(sq_bb);
+                    let cur_b2 = self.builder.use_var(b_var);
+                    let (new_b, ov2) = self.builder.ins().smul_overflow(cur_b2, cur_b2);
+                    self.branch_if_overflow(ov2);
+                    self.builder.def_var(b_var, new_b);
+                    self.builder.ins().jump(hdr_bb, &[]);
+
+                    self.builder.seal_block(hdr_bb);
+                    self.builder.switch_to_block(exit_bb);
+                    self.builder.seal_block(exit_bb);
+                    Ok(self.builder.use_var(acc_var))
                 }
                 other => Err(CraneliftError::UnsupportedFeature(format!(
                     "builtin {other:?} no soportado en backend Cranelift"
@@ -1514,5 +1611,66 @@ print(round_trip_cast(10));
             decode_status(unsafe { func(-42.9, &mut out_v) }, out_v),
             Ok(-42)
         );
+    }
+
+    #[test]
+    fn cranelift_compiles_inclusive_range_bit_not_and_checked_pow() {
+        let src = r#"
+fn sum_inclusive(n: i64) -> i64 {
+    let mut s = 0;
+    for i in 1..=n {
+        if i == 3 {
+            continue;
+        }
+        s += i;
+    }
+    return s;
+}
+
+fn max_bound_tick(hi: i64) -> i64 {
+    let mut c = 0;
+    for i in hi..=hi {
+        c += 1;
+    }
+    return c;
+}
+
+fn mask_inv(x: i64) -> i64 {
+    return bit_not(x);
+}
+
+fn pow_checked(base: i64, exp: i64) -> i64 {
+    return pow_i64(base, exp);
+}
+print(sum_inclusive(5));
+print(mask_inv(0));
+print(pow_checked(2, 10));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+
+        let sum_fn = compile_unary_i64_fn(&mir, "sum_inclusive").expect("compile sum_inclusive");
+        assert_eq!(sum_fn.call(5).expect("sum(5)").to_string(), mir_out[0]);
+        assert_eq!(sum_fn.call(5).expect("val"), 12); // 1+2+4+5
+        assert_eq!(sum_fn.call(0).expect("empty"), 0);
+
+        // Inclusive range ending at i64::MAX must NOT overflow!
+        let max_fn = compile_unary_i64_fn(&mir, "max_bound_tick").expect("compile max_bound_tick");
+        assert_eq!(max_fn.call(i64::MAX).expect("i64::MAX..=i64::MAX"), 1);
+
+        let inv_fn = compile_unary_i64_fn(&mir, "mask_inv").expect("compile mask_inv");
+        assert_eq!(inv_fn.call(0).expect("bit_not(0)").to_string(), mir_out[1]);
+        assert_eq!(inv_fn.call(0).expect("bit_not(0)"), -1);
+        assert_eq!(inv_fn.call(-1).expect("bit_not(-1)"), 0);
+        assert_eq!(inv_fn.call(42).expect("bit_not(42)"), !42);
+
+        let pow_fn = compile_binary_i64_fn(&mir, "pow_checked").expect("compile pow_checked");
+        assert_eq!(pow_fn.call(2, 10).expect("2^10").to_string(), mir_out[2]);
+        assert_eq!(pow_fn.call(0, 0).expect("0^0"), 1);
+        assert_eq!(pow_fn.call(2, 62).expect("2^62"), 1i64 << 62);
+        assert_eq!(pow_fn.call(-2, 63).expect("(-2)^63"), i64::MIN);
+        assert_eq!(pow_fn.call(2, 63), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(pow_fn.call(3, -1), Err(CraneliftError::RuntimeOverflow));
     }
 }

@@ -1103,8 +1103,8 @@ impl Parser {
                 let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
                 self.expect(TokenKind::In, "'in'")?;
                 let first = self.parse_expr(0, depth + 1)?;
-                if self.peek().kind == TokenKind::DotDot {
-                    self.bump();
+                if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                    let inclusive = self.bump().kind == TokenKind::DotDotEq;
                     let end_expr = self.parse_expr(0, depth + 1)?;
                     let body = self.parse_block(depth + 1)?;
                     let span = start_sp.merge(body.span);
@@ -1113,6 +1113,7 @@ impl Parser {
                             var,
                             start: Box::new(first),
                             end: Box::new(end_expr),
+                            inclusive,
                             body,
                         },
                         span,

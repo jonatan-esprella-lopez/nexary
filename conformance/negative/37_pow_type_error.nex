@@ -1,0 +1,5 @@
+// Conformance negative 37: pow_i64 requires (i64, i64), rejects f64 argument
+fn bad_pow(x: f64) -> i64 {
+    return pow_i64(x, 2);
+}
+print(bad_pow(2.0));

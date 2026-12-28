@@ -1,0 +1,33 @@
+// Conformance 37: Inclusive counted ranges `for i in a..=b`, `bit_not`, and checked `pow_i64`
+// Verified across all 4 backends: MIR, Rust AOT, Cranelift native JIT, and Wasm.
+
+fn sum_inclusive(n: i64) -> i64 {
+    let mut acc = 0;
+    for i in 1..=n {
+        if i % 3 == 0 {
+            continue;
+        }
+        acc += i;
+    }
+    return acc;
+}
+
+fn bit_mask_demo(x: i64) -> i64 {
+    let inv = bit_not(x);
+    return bit_and(inv, 255);
+}
+
+fn power_ladder(base: i64, max_exp: i64) -> i64 {
+    let mut total = 0;
+    for e in 0..=max_exp {
+        total += pow_i64(base, e);
+    }
+    return total;
+}
+
+print(sum_inclusive(6));
+print(bit_mask_demo(15));
+print(bit_not(0));
+print(power_ladder(2, 5));
+print(pow_i64(-3, 3));
+print(pow_i64(0, 0));

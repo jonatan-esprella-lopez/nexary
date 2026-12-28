@@ -285,6 +285,7 @@ pub enum StmtKind {
         var: String,
         start: Box<Expr>,
         end: Box<Expr>,
+        inclusive: bool,
         body: Block,
     },
     Break,

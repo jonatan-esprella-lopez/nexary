@@ -457,6 +457,7 @@ pub enum HirStmtKind {
         var: SymbolId,
         start: Box<HirExpr>,
         end: Box<HirExpr>,
+        inclusive: bool,
         body: Vec<HirStmt>,
     },
     Break,
@@ -568,8 +569,10 @@ pub enum BuiltinOp {
     BitAnd,
     BitOr,
     BitXor,
+    BitNot,
     Shl,
     Shr,
+    PowI64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3443,15 +3446,17 @@ impl<'a> SemaCtx<'a> {
                 var,
                 start,
                 end,
+                inclusive,
                 body,
             } => {
+                let op_str = if *inclusive { "..=" } else { ".." };
                 let hstart = self.analyze_expr(start)?;
                 if hstart.ty != TypeId::I64 {
                     return Err(Diagnostic::error(
                         "NX300",
                         start.span,
                         format!(
-                            "inicio de rango 'for ... in a..b' requiere i64 (recibido '{}')",
+                            "inicio de rango 'for ... in a{op_str}b' requiere i64 (recibido '{}')",
                             hstart.ty.display_name()
                         ),
                     ));
@@ -3462,7 +3467,7 @@ impl<'a> SemaCtx<'a> {
                         "NX300",
                         end.span,
                         format!(
-                            "fin de rango 'for ... in a..b' requiere i64 (recibido '{}')",
+                            "fin de rango 'for ... in a{op_str}b' requiere i64 (recibido '{}')",
                             hend.ty.display_name()
                         ),
                     ));
@@ -3490,6 +3495,7 @@ impl<'a> SemaCtx<'a> {
                     var: var_sid,
                     start: Box::new(hstart),
                     end: Box::new(hend),
+                    inclusive: *inclusive,
                     body: body_stmts,
                 }
             }
@@ -6911,7 +6917,31 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" => {
+            "bit_not" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_not espera 1 argumento i64",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                if a.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!("bit_not requiere i64 (recibido '{}')", a.ty.display_name()),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BitNot,
+                        args: vec![a],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "pow_i64" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -6933,7 +6963,8 @@ impl<'a> SemaCtx<'a> {
                     "bit_or" => BuiltinOp::BitOr,
                     "bit_xor" => BuiltinOp::BitXor,
                     "shl" => BuiltinOp::Shl,
-                    _ => BuiltinOp::Shr,
+                    "shr" => BuiltinOp::Shr,
+                    _ => BuiltinOp::PowI64,
                 };
                 Ok((
                     HirExprKind::Builtin {

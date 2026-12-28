@@ -537,6 +537,7 @@ fn collect_stmts_vars(
                 start,
                 end,
                 body,
+                ..
             } => {
                 collect_expr_vars(start, defined, used);
                 collect_expr_vars(end, defined, used);
@@ -1766,12 +1767,14 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             var,
             start,
             end,
+            inclusive,
             body,
         } => {
             let s_expr = emit_expr(start, false, ctx);
             let e_expr = emit_expr(end, false, ctx);
+            let range_op = if *inclusive { "..=" } else { ".." };
             out.push_str(&format!(
-                "{pad}for v{} in ({s_expr})..({e_expr}) {{\n",
+                "{pad}for v{} in ({s_expr}){range_op}({e_expr}) {{\n",
                 var.0
             ));
             for s in body {
@@ -2385,6 +2388,10 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let b = emit_expr(&args[1], false, ctx);
                 format!("(({a}) ^ ({b}))")
             }
+            BuiltinOp::BitNot => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("(!({a}))")
+            }
             BuiltinOp::Shl => {
                 let a = emit_expr(&args[0], false, ctx);
                 let s = emit_expr(&args[1], false, ctx);
@@ -2398,6 +2405,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 format!(
                         "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
                     )
+            }
+            BuiltinOp::PowI64 => {
+                let base = emit_expr(&args[0], false, ctx);
+                let exp = emit_expr(&args[1], false, ctx);
+                format!(
+                    "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"pow_i64 negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.checked_mul(__b).expect(\"pow_i64 overflow\"); }} __e >>= 1; if __e > 0 {{ __b = __b.checked_mul(__b).expect(\"pow_i64 overflow\"); }} }} __acc }}"
+                )
             }
         },
         HirExprKind::ListMap {
