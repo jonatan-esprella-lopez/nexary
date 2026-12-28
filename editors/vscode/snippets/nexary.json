@@ -308,5 +308,19 @@
       "toast(\"${1|info,success,warning,error|}\", \"${2:Operacion completada}\", ${3:toast_visible}, \"${4:dismiss_toast}\");"
     ],
     "description": "Notificación toast accesible (Role::Alert/Status) descartable con [x] o tecla Escape"
+  },
+  "NEXARY Accessible Breadcrumb Navigation": {
+    "prefix": "breadcrumb",
+    "body": [
+      "breadcrumb([\"${1:Inicio}\", \"${2:Categoria}\", \"${3:Actual}\"], \"${4:crumb_}\");"
+    ],
+    "description": "Ruta de navegación breadcrumb accesible (Role::Navigation) con ancestros clicables y soporte RTL"
+  },
+  "NEXARY Accessible Pagination Bar": {
+    "prefix": "pagination",
+    "body": [
+      "pagination(${1:page_num}, ${2:total_pages}, \"${3:page_}\");"
+    ],
+    "description": "Barra de paginación accesible (Role::Navigation) con botones Prev/Next y estado deshabilitado en AccessKit"
   }
 }

@@ -9,7 +9,8 @@
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, HirProgram, TypeId};
 use nex_syntax::{
-    format_program, parse, resolve_import_path, Block, Diagnostic, Program, Span, Stmt, StmtKind,
+    format_program, parse, resolve_import_path, Block, Diagnostic, Expr, ExprKind, FnDecl, Program,
+    Span, Stmt, StmtKind, ViewItem, ViewItemKind,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -75,6 +76,7 @@ impl LspServer {
                         "codeLensProvider": {
                             "resolveProvider": false
                         },
+                        "callHierarchyProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
                         "foldingRangeProvider": true,
@@ -167,6 +169,20 @@ impl LspServer {
             }
             "textDocument/codeLens" => {
                 let res = self.compute_code_lenses(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let res = self
+                    .compute_prepare_call_hierarchy(&params)
+                    .unwrap_or(Value::Null);
+                vec![json_response(id, res)]
+            }
+            "callHierarchy/incomingCalls" => {
+                let res = self.compute_incoming_calls(&params);
+                vec![json_response(id, res)]
+            }
+            "callHierarchy/outgoingCalls" => {
+                let res = self.compute_outgoing_calls(&params);
                 vec![json_response(id, res)]
             }
             "textDocument/references" => {
@@ -1103,6 +1119,157 @@ impl LspServer {
         json!(lenses)
     }
 
+    fn compute_prepare_call_hierarchy(&self, params: &Value) -> Option<Value> {
+        let (uri, src, word) = self.doc_and_word(params)?;
+        if is_reserved_keyword(&word) || builtin_hover_doc(&word).is_some() {
+            return None;
+        }
+        let ws = self.collect_workspace_sources(&uri, &src);
+        let mut fallback: Option<Value> = None;
+        for (doc_uri, doc_src) in ws {
+            let Ok(ast) = parse(&doc_src) else {
+                continue;
+            };
+            let found_fn = ast.functions.iter().find(|f| f.name == word).or_else(|| {
+                ast.impls
+                    .iter()
+                    .flat_map(|imp| imp.methods.iter())
+                    .find(|m| m.name == word)
+            });
+            if let Some(f) = found_fn {
+                let item = fn_decl_to_call_hierarchy_item(&doc_uri, &doc_src, f);
+                if uris_refer_same_file(&doc_uri, &uri) {
+                    return Some(json!([item]));
+                }
+                if fallback.is_none() {
+                    fallback = Some(item);
+                }
+            }
+        }
+        fallback.map(|item| json!([item]))
+    }
+
+    fn compute_outgoing_calls(&self, params: &Value) -> Value {
+        let Some(item_uri) = params.pointer("/item/uri").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(item_name) = params.pointer("/item/name").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(item_src) = self
+            .docs
+            .get(item_uri)
+            .cloned()
+            .or_else(|| uri_to_path(item_uri).and_then(|p| fs::read_to_string(p).ok()))
+        else {
+            return json!([]);
+        };
+        let ws = self.collect_workspace_sources(item_uri, &item_src);
+        let mut parsed_ws: Vec<(String, String, Program)> = Vec::new();
+        for (u, s) in ws {
+            if let Ok(ast) = parse(&s) {
+                parsed_ws.push((u, s, ast));
+            }
+        }
+        let mut decl_map: HashMap<String, Value> = HashMap::new();
+        for (doc_uri, doc_src, ast) in &parsed_ws {
+            for f in ast
+                .functions
+                .iter()
+                .chain(ast.impls.iter().flat_map(|i| i.methods.iter()))
+            {
+                let item = fn_decl_to_call_hierarchy_item(doc_uri, doc_src, f);
+                if uris_refer_same_file(doc_uri, item_uri) {
+                    decl_map.insert(f.name.clone(), item);
+                } else {
+                    decl_map.entry(f.name.clone()).or_insert(item);
+                }
+            }
+        }
+        let Some((_, _, caller_ast)) = parsed_ws
+            .iter()
+            .find(|(u, _, _)| uris_refer_same_file(u, item_uri))
+        else {
+            return json!([]);
+        };
+        let Some(caller_fn) = caller_ast
+            .functions
+            .iter()
+            .chain(caller_ast.impls.iter().flat_map(|i| i.methods.iter()))
+            .find(|f| f.name == item_name)
+        else {
+            return json!([]);
+        };
+        let mut calls: Vec<(String, Span)> = Vec::new();
+        collect_calls_in_stmts(&caller_fn.body.statements, &mut calls);
+        let mut grouped_order: Vec<String> = Vec::new();
+        let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+        for (callee, span) in calls {
+            if !decl_map.contains_key(&callee) {
+                continue;
+            }
+            let entry = grouped.entry(callee.clone()).or_insert_with(|| {
+                grouped_order.push(callee);
+                Vec::new()
+            });
+            entry.push(span_to_lsp_range(span));
+        }
+        let mut out = Vec::new();
+        for callee in grouped_order {
+            if let (Some(to_item), Some(ranges)) = (decl_map.get(&callee), grouped.get(&callee)) {
+                out.push(json!({
+                    "to": to_item,
+                    "fromRanges": ranges
+                }));
+            }
+        }
+        Value::Array(out)
+    }
+
+    fn compute_incoming_calls(&self, params: &Value) -> Value {
+        let Some(item_uri) = params.pointer("/item/uri").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(item_name) = params.pointer("/item/name").and_then(|v| v.as_str()) else {
+            return json!([]);
+        };
+        let Some(item_src) = self
+            .docs
+            .get(item_uri)
+            .cloned()
+            .or_else(|| uri_to_path(item_uri).and_then(|p| fs::read_to_string(p).ok()))
+        else {
+            return json!([]);
+        };
+        let ws = self.collect_workspace_sources(item_uri, &item_src);
+        let mut out = Vec::new();
+        for (doc_uri, doc_src) in ws {
+            let Ok(ast) = parse(&doc_src) else {
+                continue;
+            };
+            for f in ast
+                .functions
+                .iter()
+                .chain(ast.impls.iter().flat_map(|i| i.methods.iter()))
+            {
+                let mut calls: Vec<(String, Span)> = Vec::new();
+                collect_calls_in_stmts(&f.body.statements, &mut calls);
+                let from_ranges: Vec<Value> = calls
+                    .into_iter()
+                    .filter(|(name, _)| name == item_name)
+                    .map(|(_, span)| span_to_lsp_range(span))
+                    .collect();
+                if !from_ranges.is_empty() {
+                    out.push(json!({
+                        "from": fn_decl_to_call_hierarchy_item(&doc_uri, &doc_src, f),
+                        "fromRanges": from_ranges
+                    }));
+                }
+            }
+        }
+        Value::Array(out)
+    }
+
     fn compute_references(&self, params: &Value) -> Value {
         let Some((uri, src, word)) = self.doc_and_word(params) else {
             return Value::Array(Vec::new());
@@ -1421,6 +1588,75 @@ impl LspServer {
                 "paddingLeft": false,
                 "paddingRight": false
             }));
+        }
+
+        // Parameter-name inlay hints (`kind: 2`) at call sites of user-defined functions
+        // (including cross-package workspace imports), skipping identical-identifier arguments.
+        let mut fn_params: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok((merged_ast, _)) = self.load_workspace_ast(uri, src) {
+            for f in &merged_ast.functions {
+                fn_params.insert(
+                    f.name.clone(),
+                    f.params.iter().map(|p| p.name.clone()).collect(),
+                );
+            }
+        }
+        for f in &ast.functions {
+            fn_params.insert(
+                f.name.clone(),
+                f.params.iter().map(|p| p.name.clone()).collect(),
+            );
+        }
+        let mut call_sites: Vec<(String, Vec<Expr>)> = Vec::new();
+        collect_call_sites_in_stmts(&ast.statements, &mut call_sites);
+        for f in &ast.functions {
+            collect_call_sites_in_stmts(&f.body.statements, &mut call_sites);
+        }
+        for imp in &ast.impls {
+            for m in &imp.methods {
+                collect_call_sites_in_stmts(&m.body.statements, &mut call_sites);
+            }
+        }
+        for app in &ast.apps {
+            for h in &app.handlers {
+                collect_call_sites_in_stmts(&h.body.statements, &mut call_sites);
+            }
+            collect_call_sites_in_view_items(&app.view_items, &mut call_sites);
+        }
+        for t in &ast.tests {
+            collect_call_sites_in_stmts(&t.body.statements, &mut call_sites);
+        }
+        for (callee, args) in call_sites {
+            let Some(param_names) = fn_params.get(&callee) else {
+                continue;
+            };
+            for (arg, pname) in args.iter().zip(param_names.iter()) {
+                if pname.starts_with('_') {
+                    continue;
+                }
+                if matches!(&arg.kind, ExprKind::Ident(id) if id == pname) {
+                    continue;
+                }
+                let arg_line = arg.span.line.saturating_sub(1);
+                if let Some(rs) = range_start {
+                    if arg_line < rs {
+                        continue;
+                    }
+                }
+                if let Some(re) = range_end {
+                    if arg_line > re {
+                        continue;
+                    }
+                }
+                let arg_col = arg.span.col.saturating_sub(1);
+                hints.push(json!({
+                    "position": { "line": arg_line, "character": arg_col },
+                    "label": format!("{pname}:"),
+                    "kind": 2,
+                    "paddingLeft": false,
+                    "paddingRight": true
+                }));
+            }
         }
         Value::Array(hints)
     }
@@ -2217,6 +2453,18 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "map_get_or" => Some("```nex\nfn map_get_or(m: Map<String, V>, key: String, default: V) -> V [pure]\n```\nObtiene `m[key]` o devuelve `default` si la clave no existe."),
         "accordion" => Some("```nex\naccordion(title: String, expanded: bool, toggle_action_id: String) { ... }\n```\nPanel desplegable accesible (`Role::Button` + `expanded`) en bloque `view`."),
         "toast" => Some("```nex\ntoast(kind: String, text: String, visible: bool, dismiss_action_id: String)\n```\nNotificación toast accesible (`Role::Alert`/`Role::Status`) descartable con `[x]` o tecla `Escape`."),
+        "wrapping_add" => Some("```nex\nfn wrapping_add(a: i64, b: i64) -> i64 [pure]\n```\nSuma `i64` modular en complemento a dos sin traps (paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal Tier-10)."),
+        "wrapping_sub" => Some("```nex\nfn wrapping_sub(a: i64, b: i64) -> i64 [pure]\n```\nResta `i64` modular en complemento a dos sin traps (paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal Tier-10)."),
+        "wrapping_mul" => Some("```nex\nfn wrapping_mul(a: i64, b: i64) -> i64 [pure]\n```\nMultiplicación `i64` modular en complemento a dos sin traps (paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal Tier-10)."),
+        "parse_bool" => Some("```nex\nfn parse_bool(s: String) -> Result<bool, String> [pure]\n```\nAnaliza `'true'`/`'false'` (ignorando espacios y mayúsculas), devolviendo `Ok(bool)` o `Err(...)`."),
+        "str_reverse" => Some("```nex\nfn str_reverse(s: String) -> String [pure]\n```\nInvierte la cadena UTF-8 respetando valores escalares Unicode (`char`)."),
+        "list_index_of" => Some("```nex\nfn list_index_of(xs: List<T>, item: T) -> Option<i64> [pure]\n```\nDevuelve `Some(índice)` de la primera ocurrencia de `item` en `xs` o `None`."),
+        "list_range" => Some("```nex\nfn list_range(start: i64, end: i64) -> List<i64> [pure]\n```\nConstruye la lista `[start, start+1, ..., end-1]` (vacía si `start >= end`)."),
+        "map_merge" => Some("```nex\nfn map_merge(base: Map<String, V>, overrides: Map<String, V>) -> Map<String, V> [pure]\n```\nCombina dos mapas inmutables; las claves de `overrides` prevalecen sobre `base`."),
+        "bytes_starts_with" => Some("```nex\nfn bytes_starts_with(data: Bytes, prefix: Bytes) -> bool [pure]\n```\nComprueba si el buffer binario `data` comienza con la secuencia exacta `prefix`."),
+        "bytes_ends_with" => Some("```nex\nfn bytes_ends_with(data: Bytes, suffix: Bytes) -> bool [pure]\n```\nComprueba si el buffer binario `data` termina con la secuencia exacta `suffix`."),
+        "breadcrumb" => Some("```nex\nbreadcrumb(items: List<String>, action_prefix: String)\n```\nRuta de navegación accesible (`Role::Navigation`) con ancestros clicables y soporte RTL en `view`."),
+        "pagination" => Some("```nex\npagination(page: i64, total_pages: i64, action_prefix: String)\n```\nBarra de paginación accesible (`Role::Navigation`) con botones Prev/Next y estados deshabilitados en AccessKit."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2888,7 +3136,593 @@ fn builtin_signature_info(
                 "dismiss_action_id: String",
             ],
         )),
+        "wrapping_add" => Some((
+            "fn wrapping_add(a: i64, b: i64) -> i64",
+            "Suma modular i64 sin overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "wrapping_sub" => Some((
+            "fn wrapping_sub(a: i64, b: i64) -> i64",
+            "Resta modular i64 sin overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "wrapping_mul" => Some((
+            "fn wrapping_mul(a: i64, b: i64) -> i64",
+            "Multiplicación modular i64 sin overflow/traps (4 backends).",
+            &["a: i64", "b: i64"],
+        )),
+        "parse_bool" => Some((
+            "fn parse_bool(s: String) -> Result<bool, String>",
+            "Parsea 'true'/'false' (case-insensitive) devolviendo Result<bool, String>.",
+            &["s: String"],
+        )),
+        "str_reverse" => Some((
+            "fn str_reverse(s: String) -> String",
+            "Invierte los caracteres Unicode de la cadena s.",
+            &["s: String"],
+        )),
+        "list_index_of" => Some((
+            "fn list_index_of(xs: List<T>, item: T) -> Option<i64>",
+            "Índice 0-based de la primera aparición de item en xs.",
+            &["xs: List<T>", "item: T"],
+        )),
+        "list_range" => Some((
+            "fn list_range(start: i64, end: i64) -> List<i64>",
+            "Genera la secuencia semiabierta [start, end) como List<i64>.",
+            &["start: i64", "end: i64"],
+        )),
+        "map_merge" => Some((
+            "fn map_merge(base: Map<String, V>, overrides: Map<String, V>) -> Map<String, V>",
+            "Fusiona dos mapas deterministas prevaleciendo overrides.",
+            &["base: Map<String, V>", "overrides: Map<String, V>"],
+        )),
+        "bytes_starts_with" => Some((
+            "fn bytes_starts_with(data: Bytes, prefix: Bytes) -> bool",
+            "Comprueba si data inicia con los bytes de prefix.",
+            &["data: Bytes", "prefix: Bytes"],
+        )),
+        "bytes_ends_with" => Some((
+            "fn bytes_ends_with(data: Bytes, suffix: Bytes) -> bool",
+            "Comprueba si data finaliza con los bytes de suffix.",
+            &["data: Bytes", "suffix: Bytes"],
+        )),
+        "breadcrumb" => Some((
+            "breadcrumb(items: List<String>, action_prefix: String)",
+            "Ruta de navegación accesible (Role::Navigation) con botones ancestros y soporte RTL.",
+            &["items: List<String>", "action_prefix: String"],
+        )),
+        "pagination" => Some((
+            "pagination(page: i64, total_pages: i64, action_prefix: String)",
+            "Control de paginación accesible (Role::Navigation) con Prev/Next.",
+            &["page: i64", "total_pages: i64", "action_prefix: String"],
+        )),
         _ => None,
+    }
+}
+
+fn fn_decl_to_call_hierarchy_item(uri: &str, src: &str, f: &FnDecl) -> Value {
+    let range = span_to_lsp_range(f.span);
+    let line_idx = f.span.line.saturating_sub(1);
+    let selection_range = src
+        .lines()
+        .nth(line_idx)
+        .and_then(|line| {
+            find_identifier_ranges(line, &f.name)
+                .into_iter()
+                .next()
+                .map(|(_, sc, ec)| {
+                    json!({
+                        "start": { "line": line_idx, "character": sc },
+                        "end": { "line": line_idx, "character": ec }
+                    })
+                })
+        })
+        .unwrap_or_else(|| range.clone());
+    let params_str = f
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, p.ty.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ret_str = f
+        .return_type
+        .as_ref()
+        .map(|t| format!(" -> {}", t.name))
+        .unwrap_or_default();
+    json!({
+        "name": f.name,
+        "kind": 12,
+        "detail": format!("fn({params_str}){ret_str}"),
+        "uri": uri,
+        "range": range,
+        "selectionRange": selection_range
+    })
+}
+
+fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Let { expr, .. }
+            | StmtKind::Assign { expr, .. }
+            | StmtKind::FieldAssign { expr, .. }
+            | StmtKind::Print(expr)
+            | StmtKind::Assert(expr)
+            | StmtKind::Expr(expr) => collect_calls_in_expr(expr, out),
+            StmtKind::IndexAssign { index, expr, .. } => {
+                collect_calls_in_expr(index, out);
+                collect_calls_in_expr(expr, out);
+            }
+            StmtKind::AssertEq { left, right } => {
+                collect_calls_in_expr(left, out);
+                collect_calls_in_expr(right, out);
+            }
+            StmtKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                collect_calls_in_expr(cond, out);
+                collect_calls_in_stmts(&then_block.statements, out);
+                if let Some(eb) = else_block {
+                    collect_calls_in_stmts(&eb.statements, out);
+                }
+            }
+            StmtKind::While { cond, body, .. } => {
+                collect_calls_in_expr(cond, out);
+                collect_calls_in_stmts(&body.statements, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                collect_calls_in_expr(iter, out);
+                collect_calls_in_stmts(&body.statements, out);
+            }
+            StmtKind::ForRange {
+                start, end, body, ..
+            } => {
+                collect_calls_in_expr(start, out);
+                collect_calls_in_expr(end, out);
+                collect_calls_in_stmts(&body.statements, out);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                collect_calls_in_expr(scrutinee, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        collect_calls_in_expr(g, out);
+                    }
+                    collect_calls_in_stmts(&arm.body.statements, out);
+                }
+            }
+            StmtKind::Scope(b) | StmtKind::Spawn(b) => {
+                collect_calls_in_stmts(&b.statements, out);
+            }
+            StmtKind::Return(Some(e)) => collect_calls_in_expr(e, out),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            out.push((callee.clone(), expr.span));
+            for a in args {
+                collect_calls_in_expr(a, out);
+            }
+        }
+        ExprKind::MethodCall {
+            receiver,
+            method,
+            args,
+        } => {
+            collect_calls_in_expr(receiver, out);
+            out.push((method.clone(), expr.span));
+            for a in args {
+                collect_calls_in_expr(a, out);
+            }
+        }
+        ExprKind::Unary { operand, .. }
+        | ExprKind::Some(operand)
+        | ExprKind::Ok(operand)
+        | ExprKind::Err(operand)
+        | ExprKind::Len(operand)
+        | ExprKind::ToString(operand)
+        | ExprKind::DbGet(operand)
+        | ExprKind::HttpStatus(operand)
+        | ExprKind::Try(operand)
+        | ExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | ExprKind::Closure { body: operand, .. } => collect_calls_in_expr(operand, out),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_calls_in_expr(left, out);
+            collect_calls_in_expr(right, out);
+        }
+        ExprKind::ListLit(xs) => {
+            for x in xs {
+                collect_calls_in_expr(x, out);
+            }
+        }
+        ExprKind::MapLit(pairs) => {
+            for (k, v) in pairs {
+                collect_calls_in_expr(k, out);
+                collect_calls_in_expr(v, out);
+            }
+        }
+        ExprKind::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                collect_calls_in_expr(v, out);
+            }
+        }
+        ExprKind::EnumVariant { payload, .. } => {
+            if let Some(p) = payload {
+                collect_calls_in_expr(p, out);
+            }
+        }
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_calls_in_expr(cond, out);
+            collect_calls_in_expr(then_expr, out);
+            collect_calls_in_expr(else_expr, out);
+        }
+        ExprKind::MatchExpr { scrutinee, arms } => {
+            collect_calls_in_expr(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_calls_in_expr(g, out);
+                }
+                collect_calls_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StringLit(_)
+        | ExprKind::Ident(_)
+        | ExprKind::NoneLit
+        | ExprKind::InoutArg(_) => {}
+    }
+}
+
+fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Let { expr, .. }
+            | StmtKind::Assign { expr, .. }
+            | StmtKind::FieldAssign { expr, .. }
+            | StmtKind::Print(expr)
+            | StmtKind::Assert(expr)
+            | StmtKind::Expr(expr) => collect_call_sites_in_expr(expr, out),
+            StmtKind::IndexAssign { index, expr, .. } => {
+                collect_call_sites_in_expr(index, out);
+                collect_call_sites_in_expr(expr, out);
+            }
+            StmtKind::AssertEq { left, right } => {
+                collect_call_sites_in_expr(left, out);
+                collect_call_sites_in_expr(right, out);
+            }
+            StmtKind::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                collect_call_sites_in_expr(cond, out);
+                collect_call_sites_in_stmts(&then_block.statements, out);
+                if let Some(eb) = else_block {
+                    collect_call_sites_in_stmts(&eb.statements, out);
+                }
+            }
+            StmtKind::While { cond, body, .. } => {
+                collect_call_sites_in_expr(cond, out);
+                collect_call_sites_in_stmts(&body.statements, out);
+            }
+            StmtKind::For { iter, body, .. } => {
+                collect_call_sites_in_expr(iter, out);
+                collect_call_sites_in_stmts(&body.statements, out);
+            }
+            StmtKind::ForRange {
+                start, end, body, ..
+            } => {
+                collect_call_sites_in_expr(start, out);
+                collect_call_sites_in_expr(end, out);
+                collect_call_sites_in_stmts(&body.statements, out);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                collect_call_sites_in_expr(scrutinee, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        collect_call_sites_in_expr(g, out);
+                    }
+                    collect_call_sites_in_stmts(&arm.body.statements, out);
+                }
+            }
+            StmtKind::Scope(b) | StmtKind::Spawn(b) => {
+                collect_call_sites_in_stmts(&b.statements, out);
+            }
+            StmtKind::Return(Some(e)) => collect_call_sites_in_expr(e, out),
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_call_sites_in_expr(expr: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            if !args.is_empty() {
+                out.push((callee.clone(), args.clone()));
+            }
+            for a in args {
+                collect_call_sites_in_expr(a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_call_sites_in_expr(receiver, out);
+            for a in args {
+                collect_call_sites_in_expr(a, out);
+            }
+        }
+        ExprKind::Unary { operand, .. }
+        | ExprKind::Some(operand)
+        | ExprKind::Ok(operand)
+        | ExprKind::Err(operand)
+        | ExprKind::Len(operand)
+        | ExprKind::ToString(operand)
+        | ExprKind::DbGet(operand)
+        | ExprKind::HttpStatus(operand)
+        | ExprKind::Try(operand)
+        | ExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | ExprKind::Closure { body: operand, .. } => collect_call_sites_in_expr(operand, out),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_call_sites_in_expr(left, out);
+            collect_call_sites_in_expr(right, out);
+        }
+        ExprKind::ListLit(xs) => {
+            for x in xs {
+                collect_call_sites_in_expr(x, out);
+            }
+        }
+        ExprKind::MapLit(pairs) => {
+            for (k, v) in pairs {
+                collect_call_sites_in_expr(k, out);
+                collect_call_sites_in_expr(v, out);
+            }
+        }
+        ExprKind::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                collect_call_sites_in_expr(v, out);
+            }
+        }
+        ExprKind::EnumVariant { payload, .. } => {
+            if let Some(p) = payload {
+                collect_call_sites_in_expr(p, out);
+            }
+        }
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_call_sites_in_expr(cond, out);
+            collect_call_sites_in_expr(then_expr, out);
+            collect_call_sites_in_expr(else_expr, out);
+        }
+        ExprKind::MatchExpr { scrutinee, arms } => {
+            collect_call_sites_in_expr(scrutinee, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_call_sites_in_expr(g, out);
+                }
+                collect_call_sites_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StringLit(_)
+        | ExprKind::Ident(_)
+        | ExprKind::NoneLit
+        | ExprKind::InoutArg(_) => {}
+    }
+}
+
+fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, Vec<Expr>)>) {
+    for item in items {
+        match &item.kind {
+            ViewItemKind::Heading(e)
+            | ViewItemKind::Text(e)
+            | ViewItemKind::Badge(e)
+            | ViewItemKind::CodeBlock(e) => collect_call_sites_in_expr(e, out),
+            ViewItemKind::Button { label, action_id } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(action_id, out);
+            }
+            ViewItemKind::Input {
+                label,
+                placeholder,
+                input_id,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(placeholder, out);
+                collect_call_sites_in_expr(input_id, out);
+            }
+            ViewItemKind::Row(sub) => collect_call_sites_in_view_items(sub, out),
+            ViewItemKind::Card { title, items } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_view_items(items, out);
+            }
+            ViewItemKind::If {
+                cond,
+                then_items,
+                else_items,
+            } => {
+                collect_call_sites_in_expr(cond, out);
+                collect_call_sites_in_view_items(then_items, out);
+                collect_call_sites_in_view_items(else_items, out);
+            }
+            ViewItemKind::For { iter, items, .. } => {
+                collect_call_sites_in_expr(iter, out);
+                collect_call_sites_in_view_items(items, out);
+            }
+            ViewItemKind::Progress { label, percent } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(percent, out);
+            }
+            ViewItemKind::CheckBox {
+                label,
+                checked,
+                action_id,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(checked, out);
+                collect_call_sites_in_expr(action_id, out);
+            }
+            ViewItemKind::Slider {
+                label,
+                value,
+                min,
+                max,
+                action_id,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(value, out);
+                collect_call_sites_in_expr(min, out);
+                collect_call_sites_in_expr(max, out);
+                collect_call_sites_in_expr(action_id, out);
+            }
+            ViewItemKind::Tabs {
+                labels,
+                active,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(labels, out);
+                collect_call_sites_in_expr(active, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::VirtualList {
+                label,
+                items,
+                viewport_height,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(items, out);
+                collect_call_sites_in_expr(viewport_height, out);
+            }
+            ViewItemKind::Select {
+                label,
+                options,
+                selected,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(options, out);
+                collect_call_sites_in_expr(selected, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::Banner { kind, text } => {
+                collect_call_sites_in_expr(kind, out);
+                collect_call_sites_in_expr(text, out);
+            }
+            ViewItemKind::Stat {
+                label,
+                value,
+                delta,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(value, out);
+                collect_call_sites_in_expr(delta, out);
+            }
+            ViewItemKind::Toggle {
+                label,
+                on,
+                action_id,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(on, out);
+                collect_call_sites_in_expr(action_id, out);
+            }
+            ViewItemKind::Table { headers, rows } => {
+                collect_call_sites_in_expr(headers, out);
+                collect_call_sites_in_expr(rows, out);
+            }
+            ViewItemKind::Chip {
+                label,
+                selected,
+                action_id,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(selected, out);
+                collect_call_sites_in_expr(action_id, out);
+            }
+            ViewItemKind::Modal {
+                title,
+                visible,
+                close_action_id,
+                items,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(visible, out);
+                collect_call_sites_in_expr(close_action_id, out);
+                collect_call_sites_in_view_items(items, out);
+            }
+            ViewItemKind::Accordion {
+                title,
+                expanded,
+                toggle_action_id,
+                items,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(expanded, out);
+                collect_call_sites_in_expr(toggle_action_id, out);
+                collect_call_sites_in_view_items(items, out);
+            }
+            ViewItemKind::Toast {
+                kind,
+                text,
+                visible,
+                dismiss_action_id,
+            } => {
+                collect_call_sites_in_expr(kind, out);
+                collect_call_sites_in_expr(text, out);
+                collect_call_sites_in_expr(visible, out);
+                collect_call_sites_in_expr(dismiss_action_id, out);
+            }
+            ViewItemKind::Breadcrumb {
+                items,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(items, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::Pagination {
+                page,
+                total_pages,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(page, out);
+                collect_call_sites_in_expr(total_pages, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::Divider => {}
+        }
     }
 }
 
@@ -4595,5 +5429,140 @@ test \"bounded_scale works\" {
             .as_str()
             .unwrap_or("")
             .contains("accordion("));
+    }
+
+    #[test]
+    fn lsp_call_hierarchy_and_param_inlay_hints() {
+        let uri = "file:///call_hierarchy_demo.nex";
+        let src = "\
+fn normalize(raw: i64) -> i64 {
+    return wrapping_add(raw, 1);
+}
+
+fn weight(scale: i64, bonus: i64) -> i64 {
+    return wrapping_mul(scale, 2) + bonus;
+}
+
+fn compute_score(input: i64, scale: i64) -> i64 {
+    let base = normalize(input + 5);
+    let weighted = weight(scale, base);
+    return weighted;
+}
+
+fn entry() -> i64 {
+    return compute_score(10, 3);
+}
+
+app NavDemo {
+    state page_num: i64 = 1;
+    view {
+        breadcrumb([\"Root\", \"Pkg\"], \"c_\");
+        pagination(page_num, 3, \"p_\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["callHierarchyProvider"],
+            json!(true)
+        );
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. prepareCallHierarchy on `compute_score` (line 8, col 5)
+        let prep = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/prepareCallHierarchy",
+            "params":{"textDocument":{"uri":uri},"position":{"line":8,"character":5}}
+        }));
+        let items = prep[0]["result"].as_array().expect("call hierarchy items");
+        assert_eq!(items.len(), 1);
+        let cs_item = items[0].clone();
+        assert_eq!(cs_item["name"], "compute_score");
+        assert_eq!(cs_item["kind"], 12);
+        assert_eq!(cs_item["uri"], uri);
+
+        // 2. outgoingCalls from `compute_score` -> `normalize` and `weight` (excludes builtin `wrapping_*`)
+        let out_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"callHierarchy/outgoingCalls",
+            "params":{"item":cs_item}
+        }));
+        let out_calls = out_resp[0]["result"].as_array().expect("outgoing calls");
+        let out_names: Vec<&str> = out_calls
+            .iter()
+            .filter_map(|c| c["to"]["name"].as_str())
+            .collect();
+        assert_eq!(out_names, vec!["normalize", "weight"]);
+
+        // 3. incomingCalls into `compute_score` -> called by `entry`
+        let in_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"callHierarchy/incomingCalls",
+            "params":{"item":cs_item}
+        }));
+        let in_calls = in_resp[0]["result"].as_array().expect("incoming calls");
+        assert_eq!(in_calls.len(), 1);
+        assert_eq!(in_calls[0]["from"]["name"], "entry");
+        assert_eq!(
+            in_calls[0]["fromRanges"].as_array().map(|a| a.len()),
+            Some(1)
+        );
+
+        // 4. inlayHint emits both type hints (`kind: 1`) AND parameter hints (`kind: 2`),
+        //    and skips identical-identifier arg `scale` in `weight(scale, base)`!
+        let hints_resp = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/inlayHint",
+            "params":{"textDocument":{"uri":uri},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}}}
+        }));
+        let hints = hints_resp[0]["result"].as_array().expect("inlay hints");
+        assert!(hints
+            .iter()
+            .any(|h| h["kind"] == 1 && h["label"] == ": i64"));
+        assert!(hints
+            .iter()
+            .any(|h| h["kind"] == 2 && h["label"] == "raw:" && h["position"]["line"] == 9));
+        assert!(hints
+            .iter()
+            .any(|h| h["kind"] == 2 && h["label"] == "bonus:" && h["position"]["line"] == 10));
+        assert!(
+            !hints
+                .iter()
+                .any(|h| h["kind"] == 2 && h["label"] == "scale:" && h["position"]["line"] == 10),
+            "identical identifier arg `scale` in `weight(scale, base)` must not emit redundant hint"
+        );
+        assert!(hints
+            .iter()
+            .any(|h| h["kind"] == 2 && h["label"] == "input:" && h["position"]["line"] == 15));
+        assert!(hints
+            .iter()
+            .any(|h| h["kind"] == 2 && h["label"] == "scale:" && h["position"]["line"] == 15));
+
+        // 5. Hover on Sprint 16 builtins (`wrapping_add`, `breadcrumb`, `pagination`)
+        let h_wrap = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":14}}
+        }));
+        assert!(h_wrap[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("wrapping_add"));
+        let h_bc = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":21,"character":10}}
+        }));
+        assert!(h_bc[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("breadcrumb("));
+        let h_pg = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":8,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":22,"character":10}}
+        }));
+        assert!(h_pg[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("pagination("));
     }
 }
