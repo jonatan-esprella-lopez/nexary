@@ -2453,6 +2453,7 @@ impl<'a> Runtime<'a> {
         Ok(ExecFlow::Next)
     }
 
+    #[inline(never)]
     fn eval_expr(
         &mut self,
         expr: &HirExpr,
@@ -2472,6 +2473,89 @@ impl<'a> Runtime<'a> {
                 TypeId::OptionEnum(_) => Ok(Value::OptionEnum(None)),
                 _ => Ok(Value::OptionI64(None)),
             },
+            HirExprKind::Some(_)
+            | HirExprKind::Ok(_)
+            | HirExprKind::Err(_)
+            | HirExprKind::Try(_) => self.eval_wrapper_expr(expr, env),
+            HirExprKind::ListLit(_)
+            | HirExprKind::MapLit(_)
+            | HirExprKind::Index { .. }
+            | HirExprKind::Len(_)
+            | HirExprKind::ToString(_)
+            | HirExprKind::DbPut { .. }
+            | HirExprKind::DbGet(_)
+            | HirExprKind::HttpStatus(_)
+            | HirExprKind::StructInit { .. }
+            | HirExprKind::FieldAccess { .. }
+            | HirExprKind::EnumVariant { .. } => self.eval_container_expr(expr, env),
+            HirExprKind::Builtin { op, args } => {
+                self.eval_builtin(*op, args, expr.ty, expr.span, env)
+            }
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let Value::Bool(b) = self.eval_expr(cond, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        cond.span,
+                        "condición de expresión 'if' requiere bool",
+                    ));
+                };
+                if b {
+                    self.eval_expr(then_expr, env)
+                } else {
+                    self.eval_expr(else_expr, env)
+                }
+            }
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                self.eval_match_expr(scrutinee, arms, expr.span, env)
+            }
+            HirExprKind::ListMap { .. }
+            | HirExprKind::ListFilter { .. }
+            | HirExprKind::ListAny { .. }
+            | HirExprKind::ListAll { .. }
+            | HirExprKind::ListFind { .. }
+            | HirExprKind::ListFold { .. } => self.eval_list_hof(expr, env),
+            HirExprKind::InoutVar(sid) => env.get(sid).cloned().ok_or_else(|| {
+                Diagnostic::error("NX400", expr.span, "variable 'inout' sin valor en runtime")
+            }),
+            HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
+                Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
+            }),
+            HirExprKind::Unary { op, operand } => {
+                let v = self.eval_expr(operand, env)?;
+                match (op, v) {
+                    (UnaryOp::Neg, Value::I64(n)) => n
+                        .checked_neg()
+                        .map(Value::I64)
+                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
+                    (UnaryOp::Neg, Value::F64(bits)) => {
+                        Ok(Value::F64((-f64::from_bits(bits)).to_bits()))
+                    }
+                    (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "error de tipo unario",
+                    )),
+                }
+            }
+            HirExprKind::Binary { op, left, right } => {
+                self.eval_binary(*op, left, right, expr.span, env)
+            }
+            HirExprKind::Call { callee, args } => self.eval_call(*callee, args, env),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_wrapper_expr(
+        &mut self,
+        expr: &HirExpr,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match &expr.kind {
             HirExprKind::Some(inner) => match self.eval_expr(inner, env)? {
                 Value::I64(v) => Ok(Value::OptionI64(Some(v))),
                 Value::F64(b) => Ok(Value::OptionF64(Some(b))),
@@ -2574,6 +2658,17 @@ impl<'a> Runtime<'a> {
                     "operador '?' requiere Option o Result",
                 )),
             },
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_container_expr(
+        &mut self,
+        expr: &HirExpr,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match &expr.kind {
             HirExprKind::ListLit(elems) => match expr.ty {
                 TypeId::ListString => {
                     let mut out = Vec::with_capacity(elems.len());
@@ -2934,216 +3029,177 @@ impl<'a> Runtime<'a> {
                     display: format!("{}::{vname}", en.name),
                 })
             }
-            HirExprKind::Builtin { op, args } => {
-                self.eval_builtin(*op, args, expr.ty, expr.span, env)
-            }
-            HirExprKind::IfExpr {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let Value::Bool(b) = self.eval_expr(cond, env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        cond.span,
-                        "condición de expresión 'if' requiere bool",
-                    ));
-                };
-                if b {
-                    self.eval_expr(then_expr, env)
-                } else {
-                    self.eval_expr(else_expr, env)
-                }
-            }
-            HirExprKind::MatchExpr { scrutinee, arms } => {
-                self.eval_match_expr(scrutinee, arms, expr.span, env)
-            }
-            HirExprKind::ListMap { .. }
-            | HirExprKind::ListFilter { .. }
-            | HirExprKind::ListAny { .. }
-            | HirExprKind::ListAll { .. }
-            | HirExprKind::ListFind { .. }
-            | HirExprKind::ListFold { .. } => self.eval_list_hof(expr, env),
-            HirExprKind::InoutVar(sid) => env.get(sid).cloned().ok_or_else(|| {
-                Diagnostic::error("NX400", expr.span, "variable 'inout' sin valor en runtime")
-            }),
-            HirExprKind::Var(sid) => env.get(sid).cloned().ok_or_else(|| {
-                Diagnostic::error("NX400", expr.span, "variable sin valor en runtime")
-            }),
-            HirExprKind::Unary { op, operand } => {
-                let v = self.eval_expr(operand, env)?;
-                match (op, v) {
-                    (UnaryOp::Neg, Value::I64(n)) => n
-                        .checked_neg()
-                        .map(Value::I64)
-                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
-                    (UnaryOp::Neg, Value::F64(bits)) => {
-                        Ok(Value::F64((-f64::from_bits(bits)).to_bits()))
-                    }
-                    (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    _ => Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        "error de tipo unario",
-                    )),
-                }
-            }
-            HirExprKind::Binary { op, left, right } => {
-                // Short-circuit && and ||
-                if matches!(op, BinaryOp::And | BinaryOp::Or) {
-                    let Value::Bool(a) = self.eval_expr(left, env)? else {
-                        return Err(Diagnostic::error("NX300", left.span, "se esperaba bool"));
-                    };
-                    if *op == BinaryOp::And && !a {
-                        return Ok(Value::Bool(false));
-                    }
-                    if *op == BinaryOp::Or && a {
-                        return Ok(Value::Bool(true));
-                    }
-                    let Value::Bool(b) = self.eval_expr(right, env)? else {
-                        return Err(Diagnostic::error("NX300", right.span, "se esperaba bool"));
-                    };
-                    return Ok(Value::Bool(b));
-                }
+            _ => unreachable!(),
+        }
+    }
 
-                let lv = self.eval_expr(left, env)?;
-                let rv = self.eval_expr(right, env)?;
-                match (op, lv, rv) {
-                    (BinaryOp::Add, Value::I64(a), Value::I64(b)) => a
-                        .checked_add(b)
-                        .map(Value::I64)
-                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
-                    (BinaryOp::Add, Value::String(a), Value::String(b)) => {
-                        Ok(Value::String(format!("{a}{b}")))
-                    }
-                    (BinaryOp::Sub, Value::I64(a), Value::I64(b)) => a
-                        .checked_sub(b)
-                        .map(Value::I64)
-                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
-                    (BinaryOp::Mul, Value::I64(a), Value::I64(b)) => a
-                        .checked_mul(b)
-                        .map(Value::I64)
-                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
-                    (BinaryOp::Div, Value::I64(a), Value::I64(b)) => {
-                        if b == 0 {
-                            return Err(Diagnostic::error("NX300", expr.span, "división por cero"));
-                        }
-                        a.checked_div(b)
-                            .map(Value::I64)
-                            .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64"))
-                    }
-                    (BinaryOp::Rem, Value::I64(a), Value::I64(b)) => {
-                        if b == 0 {
-                            return Err(Diagnostic::error("NX300", expr.span, "módulo por cero"));
-                        }
-                        a.checked_rem(b)
-                            .map(Value::I64)
-                            .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64"))
-                    }
-                    (BinaryOp::Lt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a < b)),
-                    (BinaryOp::Le, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a <= b)),
-                    (BinaryOp::Gt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a > b)),
-                    (BinaryOp::Ge, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a >= b)),
-                    // IEEE-754 binary64 operations (no fast-math)
-                    (BinaryOp::Add, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
-                        (f64::from_bits(a) + f64::from_bits(b)).to_bits(),
-                    )),
-                    (BinaryOp::Sub, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
-                        (f64::from_bits(a) - f64::from_bits(b)).to_bits(),
-                    )),
-                    (BinaryOp::Mul, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
-                        (f64::from_bits(a) * f64::from_bits(b)).to_bits(),
-                    )),
-                    (BinaryOp::Div, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
-                        (f64::from_bits(a) / f64::from_bits(b)).to_bits(),
-                    )),
-                    (BinaryOp::Lt, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) < f64::from_bits(b)))
-                    }
-                    (BinaryOp::Le, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) <= f64::from_bits(b)))
-                    }
-                    (BinaryOp::Gt, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) > f64::from_bits(b)))
-                    }
-                    (BinaryOp::Ge, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) >= f64::from_bits(b)))
-                    }
-                    (BinaryOp::Eq, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) == f64::from_bits(b)))
-                    }
-                    (BinaryOp::Ne, Value::F64(a), Value::F64(b)) => {
-                        Ok(Value::Bool(f64::from_bits(a) != f64::from_bits(b)))
-                    }
-                    (BinaryOp::Eq, a, b) => Ok(Value::Bool(a == b)),
-                    (BinaryOp::Ne, a, b) => Ok(Value::Bool(a != b)),
-                    _ => Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        "tipos incompatibles en operación binaria",
-                    )),
-                }
+    #[inline(never)]
+    fn eval_binary(
+        &mut self,
+        op: BinaryOp,
+        left: &HirExpr,
+        right: &HirExpr,
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            let Value::Bool(a) = self.eval_expr(left, env)? else {
+                return Err(Diagnostic::error("NX300", left.span, "se esperaba bool"));
+            };
+            if op == BinaryOp::And && !a {
+                return Ok(Value::Bool(false));
             }
-            HirExprKind::Call { callee, args } => {
-                let func: &HirFn = &self.hir.functions[callee.0 as usize];
-                let mut fn_env = HashMap::new();
-                let mut inout_writebacks: Vec<(SymbolId, SymbolId)> = Vec::new();
-                for ((param_id, _), arg_expr) in func.params.iter().zip(args.iter()) {
-                    if let HirExprKind::InoutVar(caller_sid) = arg_expr.kind {
-                        inout_writebacks.push((*param_id, caller_sid));
-                    }
-                    let val = self.eval_expr(arg_expr, env)?;
-                    fn_env.insert(*param_id, val);
+            if op == BinaryOp::Or && a {
+                return Ok(Value::Bool(true));
+            }
+            let Value::Bool(b) = self.eval_expr(right, env)? else {
+                return Err(Diagnostic::error("NX300", right.span, "se esperaba bool"));
+            };
+            return Ok(Value::Bool(b));
+        }
+
+        let lv = self.eval_expr(left, env)?;
+        let rv = self.eval_expr(right, env)?;
+        match (op, lv, rv) {
+            (BinaryOp::Add, Value::I64(a), Value::I64(b)) => a
+                .checked_add(b)
+                .map(Value::I64)
+                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
+            (BinaryOp::Add, Value::String(a), Value::String(b)) => {
+                Ok(Value::String(format!("{a}{b}")))
+            }
+            (BinaryOp::Sub, Value::I64(a), Value::I64(b)) => a
+                .checked_sub(b)
+                .map(Value::I64)
+                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
+            (BinaryOp::Mul, Value::I64(a), Value::I64(b)) => a
+                .checked_mul(b)
+                .map(Value::I64)
+                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
+            (BinaryOp::Div, Value::I64(a), Value::I64(b)) => {
+                if b == 0 {
+                    return Err(Diagnostic::error("NX300", span, "división por cero"));
                 }
-                for req in &func.requires {
-                    let Value::Bool(ok) = self.eval_expr(req, &mut fn_env)? else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            req.span,
-                            "contrato requires no booleano",
-                        ));
-                    };
-                    if !ok {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            req.span,
-                            format!("violación de precondición 'requires' en '{}'", func.name),
-                        ));
-                    }
+                a.checked_div(b)
+                    .map(Value::I64)
+                    .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64"))
+            }
+            (BinaryOp::Rem, Value::I64(a), Value::I64(b)) => {
+                if b == 0 {
+                    return Err(Diagnostic::error("NX300", span, "módulo por cero"));
                 }
-                let ret = match self.exec_stmts(&func.body, &mut fn_env)? {
-                    ExecFlow::Return(v) => coerce_try_return_value(v, func.return_type),
-                    _ => Value::Unit,
-                };
-                if !func.ensures.is_empty() {
-                    if let Some(rsid) = func.result_symbol {
-                        fn_env.insert(rsid, ret.clone());
-                    }
-                    for ens in &func.ensures {
-                        let Value::Bool(ok) = self.eval_expr(ens, &mut fn_env)? else {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                ens.span,
-                                "contrato ensures no booleano",
-                            ));
-                        };
-                        if !ok {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                ens.span,
-                                format!("violación de postcondición 'ensures' en '{}'", func.name),
-                            ));
-                        }
-                    }
-                }
-                for (param_id, caller_sid) in inout_writebacks {
-                    if let Some(updated) = fn_env.remove(&param_id) {
-                        env.insert(caller_sid, updated);
-                    }
-                }
-                Ok(ret)
+                a.checked_rem(b)
+                    .map(Value::I64)
+                    .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64"))
+            }
+            (BinaryOp::Lt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a < b)),
+            (BinaryOp::Le, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a <= b)),
+            (BinaryOp::Gt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a > b)),
+            (BinaryOp::Ge, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a >= b)),
+            (BinaryOp::Add, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                (f64::from_bits(a) + f64::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Sub, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                (f64::from_bits(a) - f64::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Mul, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                (f64::from_bits(a) * f64::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Div, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
+                (f64::from_bits(a) / f64::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Lt, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) < f64::from_bits(b)))
+            }
+            (BinaryOp::Le, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) <= f64::from_bits(b)))
+            }
+            (BinaryOp::Gt, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) > f64::from_bits(b)))
+            }
+            (BinaryOp::Ge, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) >= f64::from_bits(b)))
+            }
+            (BinaryOp::Eq, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) == f64::from_bits(b)))
+            }
+            (BinaryOp::Ne, Value::F64(a), Value::F64(b)) => {
+                Ok(Value::Bool(f64::from_bits(a) != f64::from_bits(b)))
+            }
+            (BinaryOp::Eq, a, b) => Ok(Value::Bool(a == b)),
+            (BinaryOp::Ne, a, b) => Ok(Value::Bool(a != b)),
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                "tipos incompatibles en operación binaria",
+            )),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_call(
+        &mut self,
+        callee: FnId,
+        args: &[HirExpr],
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        let func: &HirFn = &self.hir.functions[callee.0 as usize];
+        let mut fn_env = HashMap::new();
+        let mut inout_writebacks: Vec<(SymbolId, SymbolId)> = Vec::new();
+        for ((param_id, _), arg_expr) in func.params.iter().zip(args.iter()) {
+            if let HirExprKind::InoutVar(caller_sid) = arg_expr.kind {
+                inout_writebacks.push((*param_id, caller_sid));
+            }
+            let val = self.eval_expr(arg_expr, env)?;
+            fn_env.insert(*param_id, val);
+        }
+        for req in &func.requires {
+            let Value::Bool(ok) = self.eval_expr(req, &mut fn_env)? else {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    req.span,
+                    "contrato requires no booleano",
+                ));
+            };
+            if !ok {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    req.span,
+                    format!("violación de precondición 'requires' en '{}'", func.name),
+                ));
             }
         }
+        let ret = match self.exec_stmts(&func.body, &mut fn_env)? {
+            ExecFlow::Return(v) => coerce_try_return_value(v, func.return_type),
+            _ => Value::Unit,
+        };
+        if !func.ensures.is_empty() {
+            if let Some(rsid) = func.result_symbol {
+                fn_env.insert(rsid, ret.clone());
+            }
+            for ens in &func.ensures {
+                let Value::Bool(ok) = self.eval_expr(ens, &mut fn_env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ens.span,
+                        "contrato ensures no booleano",
+                    ));
+                };
+                if !ok {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ens.span,
+                        format!("violación de postcondición 'ensures' en '{}'", func.name),
+                    ));
+                }
+            }
+        }
+        for (param_id, caller_sid) in inout_writebacks {
+            if let Some(updated) = fn_env.remove(&param_id) {
+                env.insert(caller_sid, updated);
+            }
+        }
+        Ok(ret)
     }
 
     #[inline(never)]

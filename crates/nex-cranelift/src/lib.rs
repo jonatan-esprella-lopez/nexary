@@ -316,7 +316,7 @@ fn declare_and_define_numeric_module<M: Module>(
     }
 
     // 2. Define every numeric function in the module.
-    let mut ctx = module.make_context();
+    let mut ctx = Box::new(module.make_context());
     for f in numeric_fns {
         let (fid, ret_ty) = declared[&f.id];
         ctx.func.signature.params.clear();
@@ -336,7 +336,7 @@ fn declare_and_define_numeric_module<M: Module>(
             callees.insert(callee_hir_id, (fref, callee_ret));
         }
 
-        let mut fb_ctx = FunctionBuilderContext::new();
+        let mut fb_ctx = Box::new(FunctionBuilderContext::new());
         {
             let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
             let entry = builder.create_block();
@@ -1166,256 +1166,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
                 }
             }
-            HirExprKind::Builtin { op, args } => match op {
-                BuiltinOp::Abs => {
-                    let a = self.lower_expr(&args[0])?;
-                    if args[0].ty == TypeId::F64 {
-                        Ok(self.builder.ins().fabs(a))
-                    } else {
-                        let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
-                        let is_min = self.builder.ins().icmp(IntCC::Equal, a, min_v);
-                        self.branch_if_overflow(is_min);
-                        Ok(self.builder.ins().iabs(a))
-                    }
-                }
-                BuiltinOp::Sqrt => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().sqrt(a))
-                }
-                BuiltinOp::Floor => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().floor(a))
-                }
-                BuiltinOp::Ceil => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().ceil(a))
-                }
-                BuiltinOp::Trunc => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().trunc(a))
-                }
-                BuiltinOp::Round => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().nearest(a))
-                }
-                BuiltinOp::I64ToF64 => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().fcvt_from_sint(types::F64, a))
-                }
-                BuiltinOp::F64ToI64 => {
-                    let a = self.lower_expr(&args[0])?;
-                    let lo = self.builder.ins().f64const(-9_223_372_036_854_775_808.0);
-                    let hi = self.builder.ins().f64const(9_223_372_036_854_775_808.0);
-                    let ge_lo = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, a, lo);
-                    let lt_hi = self.builder.ins().fcmp(FloatCC::LessThan, a, hi);
-                    let in_range = self.builder.ins().band(ge_lo, lt_hi);
-                    let one = self.builder.ins().iconst(types::I8, 1);
-                    let bad = self.builder.ins().bxor(in_range, one);
-                    self.branch_if_overflow(bad);
-                    Ok(self.builder.ins().fcvt_to_sint_sat(types::I64, a))
-                }
-                BuiltinOp::Min => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    if args[0].ty == TypeId::F64 {
-                        Ok(self.builder.ins().fmin(a, b))
-                    } else {
-                        Ok(self.builder.ins().smin(a, b))
-                    }
-                }
-                BuiltinOp::Max => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    if args[0].ty == TypeId::F64 {
-                        Ok(self.builder.ins().fmax(a, b))
-                    } else {
-                        Ok(self.builder.ins().smax(a, b))
-                    }
-                }
-                BuiltinOp::Clamp => {
-                    let x = self.lower_expr(&args[0])?;
-                    let lo = self.lower_expr(&args[1])?;
-                    let hi = self.lower_expr(&args[2])?;
-                    if args[0].ty == TypeId::F64 {
-                        let ok = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi);
-                        let one = self.builder.ins().iconst(types::I8, 1);
-                        let bad = self.builder.ins().bxor(ok, one);
-                        self.branch_if_overflow(bad);
-                        let lt_lo = self.builder.ins().fcmp(FloatCC::LessThan, x, lo);
-                        let v1 = self.builder.ins().select(lt_lo, lo, x);
-                        let gt_hi = self.builder.ins().fcmp(FloatCC::GreaterThan, v1, hi);
-                        Ok(self.builder.ins().select(gt_hi, hi, v1))
-                    } else {
-                        let bad = self.builder.ins().icmp(IntCC::SignedGreaterThan, lo, hi);
-                        self.branch_if_overflow(bad);
-                        let v1 = self.builder.ins().smax(x, lo);
-                        Ok(self.builder.ins().smin(v1, hi))
-                    }
-                }
-                BuiltinOp::BitAnd => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    Ok(self.builder.ins().band(a, b))
-                }
-                BuiltinOp::BitOr => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    Ok(self.builder.ins().bor(a, b))
-                }
-                BuiltinOp::BitXor => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    Ok(self.builder.ins().bxor(a, b))
-                }
-                BuiltinOp::BitNot => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().bnot(a))
-                }
-                BuiltinOp::CountOnes => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().popcnt(a))
-                }
-                BuiltinOp::LeadingZeros => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().clz(a))
-                }
-                BuiltinOp::TrailingZeros => {
-                    let a = self.lower_expr(&args[0])?;
-                    Ok(self.builder.ins().ctz(a))
-                }
-                BuiltinOp::Shl
-                | BuiltinOp::Shr
-                | BuiltinOp::RotateLeft
-                | BuiltinOp::RotateRight => {
-                    let a = self.lower_expr(&args[0])?;
-                    let s = self.lower_expr(&args[1])?;
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    let sixty_three = self.builder.ins().iconst(types::I64, 63);
-                    let too_low = self.builder.ins().icmp(IntCC::SignedLessThan, s, zero);
-                    let too_high =
-                        self.builder
-                            .ins()
-                            .icmp(IntCC::SignedGreaterThan, s, sixty_three);
-                    let bad = self.builder.ins().bor(too_low, too_high);
-                    self.branch_if_overflow(bad);
-                    match op {
-                        BuiltinOp::Shl => Ok(self.builder.ins().ishl(a, s)),
-                        BuiltinOp::Shr => Ok(self.builder.ins().ushr(a, s)),
-                        BuiltinOp::RotateLeft => Ok(self.builder.ins().rotl(a, s)),
-                        _ => Ok(self.builder.ins().rotr(a, s)),
-                    }
-                }
-                BuiltinOp::SaturatingAdd => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    let (sum, ov) = self.builder.ins().sadd_overflow(a, b);
-                    let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
-                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
-                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
-                    let sat = self.builder.ins().select(a_neg, imin, imax);
-                    Ok(self.builder.ins().select(ov, sat, sum))
-                }
-                BuiltinOp::SaturatingSub => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    let (diff, ov) = self.builder.ins().ssub_overflow(a, b);
-                    let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
-                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
-                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
-                    let sat = self.builder.ins().select(a_neg, imin, imax);
-                    Ok(self.builder.ins().select(ov, sat, diff))
-                }
-                BuiltinOp::SaturatingMul => {
-                    let a = self.lower_expr(&args[0])?;
-                    let b = self.lower_expr(&args[1])?;
-                    let (prod, ov) = self.builder.ins().smul_overflow(a, b);
-                    let sign_xor = self.builder.ins().bxor(a, b);
-                    let neg = self
-                        .builder
-                        .ins()
-                        .icmp_imm(IntCC::SignedLessThan, sign_xor, 0);
-                    let imin = self.builder.ins().iconst(types::I64, i64::MIN);
-                    let imax = self.builder.ins().iconst(types::I64, i64::MAX);
-                    let sat = self.builder.ins().select(neg, imin, imax);
-                    Ok(self.builder.ins().select(ov, sat, prod))
-                }
-                BuiltinOp::PowI64 => {
-                    let base_v = self.lower_expr(&args[0])?;
-                    let exp_v = self.lower_expr(&args[1])?;
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    let neg_exp = self.builder.ins().icmp(IntCC::SignedLessThan, exp_v, zero);
-                    self.branch_if_overflow(neg_exp);
-
-                    let acc_var = self.declare_tmp_i64();
-                    let b_var = self.declare_tmp_i64();
-                    let e_var = self.declare_tmp_i64();
-                    let one = self.builder.ins().iconst(types::I64, 1);
-                    self.builder.def_var(acc_var, one);
-                    self.builder.def_var(b_var, base_v);
-                    self.builder.def_var(e_var, exp_v);
-
-                    let hdr_bb = self.builder.create_block();
-                    let body_bb = self.builder.create_block();
-                    let mul_acc_bb = self.builder.create_block();
-                    let shift_bb = self.builder.create_block();
-                    let sq_bb = self.builder.create_block();
-                    let exit_bb = self.builder.create_block();
-
-                    self.builder.ins().jump(hdr_bb, &[]);
-                    self.builder.switch_to_block(hdr_bb);
-                    let e_cur = self.builder.use_var(e_var);
-                    let e_pos = self
-                        .builder
-                        .ins()
-                        .icmp_imm(IntCC::SignedGreaterThan, e_cur, 0);
-                    self.builder.ins().brif(e_pos, body_bb, &[], exit_bb, &[]);
-
-                    self.builder.switch_to_block(body_bb);
-                    self.builder.seal_block(body_bb);
-                    let e_b = self.builder.use_var(e_var);
-                    let odd = self.builder.ins().band_imm(e_b, 1);
-                    let is_odd = self.builder.ins().icmp_imm(IntCC::NotEqual, odd, 0);
-                    self.builder
-                        .ins()
-                        .brif(is_odd, mul_acc_bb, &[], shift_bb, &[]);
-
-                    self.builder.switch_to_block(mul_acc_bb);
-                    self.builder.seal_block(mul_acc_bb);
-                    let cur_acc = self.builder.use_var(acc_var);
-                    let cur_b = self.builder.use_var(b_var);
-                    let (new_acc, ov1) = self.builder.ins().smul_overflow(cur_acc, cur_b);
-                    self.branch_if_overflow(ov1);
-                    self.builder.def_var(acc_var, new_acc);
-                    self.builder.ins().jump(shift_bb, &[]);
-
-                    self.builder.switch_to_block(shift_bb);
-                    self.builder.seal_block(shift_bb);
-                    let e_s = self.builder.use_var(e_var);
-                    let next_e = self.builder.ins().sshr_imm(e_s, 1);
-                    self.builder.def_var(e_var, next_e);
-                    let still_pos =
-                        self.builder
-                            .ins()
-                            .icmp_imm(IntCC::SignedGreaterThan, next_e, 0);
-                    self.builder.ins().brif(still_pos, sq_bb, &[], hdr_bb, &[]);
-
-                    self.builder.switch_to_block(sq_bb);
-                    self.builder.seal_block(sq_bb);
-                    let cur_b2 = self.builder.use_var(b_var);
-                    let (new_b, ov2) = self.builder.ins().smul_overflow(cur_b2, cur_b2);
-                    self.branch_if_overflow(ov2);
-                    self.builder.def_var(b_var, new_b);
-                    self.builder.ins().jump(hdr_bb, &[]);
-
-                    self.builder.seal_block(hdr_bb);
-                    self.builder.switch_to_block(exit_bb);
-                    self.builder.seal_block(exit_bb);
-                    Ok(self.builder.use_var(acc_var))
-                }
-                other => Err(CraneliftError::UnsupportedFeature(format!(
-                    "builtin {other:?} no soportado en backend Cranelift"
-                ))),
-            },
+            HirExprKind::Builtin { op, args } => self.lower_builtin(*op, args),
             HirExprKind::IfExpr {
                 cond,
                 then_expr,
@@ -1528,6 +1279,257 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "expresión {other:?} no soportada en backend Cranelift"
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    fn lower_builtin(&mut self, op: BuiltinOp, args: &[HirExpr]) -> Result<Value, CraneliftError> {
+        match op {
+            BuiltinOp::Abs => {
+                let a = self.lower_expr(&args[0])?;
+                if args[0].ty == TypeId::F64 {
+                    Ok(self.builder.ins().fabs(a))
+                } else {
+                    let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                    let is_min = self.builder.ins().icmp(IntCC::Equal, a, min_v);
+                    self.branch_if_overflow(is_min);
+                    Ok(self.builder.ins().iabs(a))
+                }
+            }
+            BuiltinOp::Sqrt => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().sqrt(a))
+            }
+            BuiltinOp::Floor => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().floor(a))
+            }
+            BuiltinOp::Ceil => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().ceil(a))
+            }
+            BuiltinOp::Trunc => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().trunc(a))
+            }
+            BuiltinOp::Round => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().nearest(a))
+            }
+            BuiltinOp::I64ToF64 => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().fcvt_from_sint(types::F64, a))
+            }
+            BuiltinOp::F64ToI64 => {
+                let a = self.lower_expr(&args[0])?;
+                let lo = self.builder.ins().f64const(-9_223_372_036_854_775_808.0);
+                let hi = self.builder.ins().f64const(9_223_372_036_854_775_808.0);
+                let ge_lo = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, a, lo);
+                let lt_hi = self.builder.ins().fcmp(FloatCC::LessThan, a, hi);
+                let in_range = self.builder.ins().band(ge_lo, lt_hi);
+                let one = self.builder.ins().iconst(types::I8, 1);
+                let bad = self.builder.ins().bxor(in_range, one);
+                self.branch_if_overflow(bad);
+                Ok(self.builder.ins().fcvt_to_sint_sat(types::I64, a))
+            }
+            BuiltinOp::Min => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                if args[0].ty == TypeId::F64 {
+                    Ok(self.builder.ins().fmin(a, b))
+                } else {
+                    Ok(self.builder.ins().smin(a, b))
+                }
+            }
+            BuiltinOp::Max => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                if args[0].ty == TypeId::F64 {
+                    Ok(self.builder.ins().fmax(a, b))
+                } else {
+                    Ok(self.builder.ins().smax(a, b))
+                }
+            }
+            BuiltinOp::Clamp => {
+                let x = self.lower_expr(&args[0])?;
+                let lo = self.lower_expr(&args[1])?;
+                let hi = self.lower_expr(&args[2])?;
+                if args[0].ty == TypeId::F64 {
+                    let ok = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi);
+                    let one = self.builder.ins().iconst(types::I8, 1);
+                    let bad = self.builder.ins().bxor(ok, one);
+                    self.branch_if_overflow(bad);
+                    let lt_lo = self.builder.ins().fcmp(FloatCC::LessThan, x, lo);
+                    let v1 = self.builder.ins().select(lt_lo, lo, x);
+                    let gt_hi = self.builder.ins().fcmp(FloatCC::GreaterThan, v1, hi);
+                    Ok(self.builder.ins().select(gt_hi, hi, v1))
+                } else {
+                    let bad = self.builder.ins().icmp(IntCC::SignedGreaterThan, lo, hi);
+                    self.branch_if_overflow(bad);
+                    let v1 = self.builder.ins().smax(x, lo);
+                    Ok(self.builder.ins().smin(v1, hi))
+                }
+            }
+            BuiltinOp::BitAnd => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().band(a, b))
+            }
+            BuiltinOp::BitOr => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().bor(a, b))
+            }
+            BuiltinOp::BitXor => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                Ok(self.builder.ins().bxor(a, b))
+            }
+            BuiltinOp::BitNot => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().bnot(a))
+            }
+            BuiltinOp::CountOnes => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().popcnt(a))
+            }
+            BuiltinOp::LeadingZeros => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().clz(a))
+            }
+            BuiltinOp::TrailingZeros => {
+                let a = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().ctz(a))
+            }
+            BuiltinOp::Shl | BuiltinOp::Shr | BuiltinOp::RotateLeft | BuiltinOp::RotateRight => {
+                let a = self.lower_expr(&args[0])?;
+                let s = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let sixty_three = self.builder.ins().iconst(types::I64, 63);
+                let too_low = self.builder.ins().icmp(IntCC::SignedLessThan, s, zero);
+                let too_high = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThan, s, sixty_three);
+                let bad = self.builder.ins().bor(too_low, too_high);
+                self.branch_if_overflow(bad);
+                match op {
+                    BuiltinOp::Shl => Ok(self.builder.ins().ishl(a, s)),
+                    BuiltinOp::Shr => Ok(self.builder.ins().ushr(a, s)),
+                    BuiltinOp::RotateLeft => Ok(self.builder.ins().rotl(a, s)),
+                    _ => Ok(self.builder.ins().rotr(a, s)),
+                }
+            }
+            BuiltinOp::SaturatingAdd => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let (sum, ov) = self.builder.ins().sadd_overflow(a, b);
+                let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
+                let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                let sat = self.builder.ins().select(a_neg, imin, imax);
+                Ok(self.builder.ins().select(ov, sat, sum))
+            }
+            BuiltinOp::SaturatingSub => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let (diff, ov) = self.builder.ins().ssub_overflow(a, b);
+                let a_neg = self.builder.ins().icmp_imm(IntCC::SignedLessThan, a, 0);
+                let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                let sat = self.builder.ins().select(a_neg, imin, imax);
+                Ok(self.builder.ins().select(ov, sat, diff))
+            }
+            BuiltinOp::SaturatingMul => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let (prod, ov) = self.builder.ins().smul_overflow(a, b);
+                let sign_xor = self.builder.ins().bxor(a, b);
+                let neg = self
+                    .builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedLessThan, sign_xor, 0);
+                let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                let imax = self.builder.ins().iconst(types::I64, i64::MAX);
+                let sat = self.builder.ins().select(neg, imin, imax);
+                Ok(self.builder.ins().select(ov, sat, prod))
+            }
+            BuiltinOp::PowI64 => {
+                let base_v = self.lower_expr(&args[0])?;
+                let exp_v = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let neg_exp = self.builder.ins().icmp(IntCC::SignedLessThan, exp_v, zero);
+                self.branch_if_overflow(neg_exp);
+
+                let acc_var = self.declare_tmp_i64();
+                let b_var = self.declare_tmp_i64();
+                let e_var = self.declare_tmp_i64();
+                let one = self.builder.ins().iconst(types::I64, 1);
+                self.builder.def_var(acc_var, one);
+                self.builder.def_var(b_var, base_v);
+                self.builder.def_var(e_var, exp_v);
+
+                let hdr_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let mul_acc_bb = self.builder.create_block();
+                let shift_bb = self.builder.create_block();
+                let sq_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(hdr_bb, &[]);
+                self.builder.switch_to_block(hdr_bb);
+                let e_cur = self.builder.use_var(e_var);
+                let e_pos = self
+                    .builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThan, e_cur, 0);
+                self.builder.ins().brif(e_pos, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                self.builder.seal_block(body_bb);
+                let e_b = self.builder.use_var(e_var);
+                let odd = self.builder.ins().band_imm(e_b, 1);
+                let is_odd = self.builder.ins().icmp_imm(IntCC::NotEqual, odd, 0);
+                self.builder
+                    .ins()
+                    .brif(is_odd, mul_acc_bb, &[], shift_bb, &[]);
+
+                self.builder.switch_to_block(mul_acc_bb);
+                self.builder.seal_block(mul_acc_bb);
+                let cur_acc = self.builder.use_var(acc_var);
+                let cur_b = self.builder.use_var(b_var);
+                let (new_acc, ov1) = self.builder.ins().smul_overflow(cur_acc, cur_b);
+                self.branch_if_overflow(ov1);
+                self.builder.def_var(acc_var, new_acc);
+                self.builder.ins().jump(shift_bb, &[]);
+
+                self.builder.switch_to_block(shift_bb);
+                self.builder.seal_block(shift_bb);
+                let e_s = self.builder.use_var(e_var);
+                let next_e = self.builder.ins().sshr_imm(e_s, 1);
+                self.builder.def_var(e_var, next_e);
+                let still_pos = self
+                    .builder
+                    .ins()
+                    .icmp_imm(IntCC::SignedGreaterThan, next_e, 0);
+                self.builder.ins().brif(still_pos, sq_bb, &[], hdr_bb, &[]);
+
+                self.builder.switch_to_block(sq_bb);
+                self.builder.seal_block(sq_bb);
+                let cur_b2 = self.builder.use_var(b_var);
+                let (new_b, ov2) = self.builder.ins().smul_overflow(cur_b2, cur_b2);
+                self.branch_if_overflow(ov2);
+                self.builder.def_var(b_var, new_b);
+                self.builder.ins().jump(hdr_bb, &[]);
+
+                self.builder.seal_block(hdr_bb);
+                self.builder.switch_to_block(exit_bb);
+                self.builder.seal_block(exit_bb);
+                Ok(self.builder.use_var(acc_var))
+            }
+            other => Err(CraneliftError::UnsupportedFeature(format!(
+                "builtin {other:?} no soportado en backend Cranelift"
             ))),
         }
     }

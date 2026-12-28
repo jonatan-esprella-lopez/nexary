@@ -1561,83 +1561,14 @@ impl Parser {
                 kind: ExprKind::NoneLit,
                 span: tok.span,
             },
-            TokenKind::SomeKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let inner = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::Some(Box::new(inner)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::OkKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let inner = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::Ok(Box::new(inner)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::ErrKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let inner = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::Err(Box::new(inner)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::LenKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let inner = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::Len(Box::new(inner)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::ToStringKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let inner = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::ToString(Box::new(inner)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::DbPutKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let key = self.parse_expr(0, depth + 1)?;
-                self.expect(TokenKind::Comma, "','")?;
-                let value = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::DbPut {
-                        key: Box::new(key),
-                        value: Box::new(value),
-                    },
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::DbGetKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let key = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::DbGet(Box::new(key)),
-                    span: tok.span.merge(close.span),
-                }
-            }
-            TokenKind::HttpStatusKw => {
-                self.expect(TokenKind::LParen, "'('")?;
-                let url = self.parse_expr(0, depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: ExprKind::HttpStatus(Box::new(url)),
-                    span: tok.span.merge(close.span),
-                }
-            }
+            TokenKind::SomeKw
+            | TokenKind::OkKw
+            | TokenKind::ErrKw
+            | TokenKind::LenKw
+            | TokenKind::ToStringKw
+            | TokenKind::DbPutKw
+            | TokenKind::DbGetKw
+            | TokenKind::HttpStatusKw => self.parse_builtin_kw_expr(tok.kind, tok.span, depth)?,
             TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
             TokenKind::If => self.parse_if_expr(tok.span, depth)?,
             TokenKind::Match => self.parse_match_expr(tok.span, depth)?,
@@ -1659,23 +1590,17 @@ impl Parser {
                     span: tok.span.merge(close.span),
                 }
             }
-            TokenKind::Minus => {
+            TokenKind::Minus | TokenKind::Bang => {
+                let op = if matches!(tok.kind, TokenKind::Minus) {
+                    UnaryOp::Neg
+                } else {
+                    UnaryOp::Not
+                };
                 let operand = self.parse_expr(60, depth + 1)?;
                 let span = tok.span.merge(operand.span);
                 Expr {
                     kind: ExprKind::Unary {
-                        op: UnaryOp::Neg,
-                        operand: Box::new(operand),
-                    },
-                    span,
-                }
-            }
-            TokenKind::Bang => {
-                let operand = self.parse_expr(60, depth + 1)?;
-                let span = tok.span.merge(operand.span);
-                Expr {
-                    kind: ExprKind::Unary {
-                        op: UnaryOp::Not,
+                        op,
                         operand: Box::new(operand),
                     },
                     span,
@@ -1725,6 +1650,45 @@ impl Parser {
         }
 
         Ok(lhs)
+    }
+
+    #[inline(never)]
+    fn parse_builtin_kw_expr(
+        &mut self,
+        kind: TokenKind,
+        start: Span,
+        depth: usize,
+    ) -> Result<Expr, Diagnostic> {
+        self.expect(TokenKind::LParen, "'('")?;
+        if matches!(kind, TokenKind::DbPutKw) {
+            let key = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::Comma, "','")?;
+            let value = self.parse_expr(0, depth + 1)?;
+            let close = self.expect(TokenKind::RParen, "')'")?;
+            return Ok(Expr {
+                kind: ExprKind::DbPut {
+                    key: Box::new(key),
+                    value: Box::new(value),
+                },
+                span: start.merge(close.span),
+            });
+        }
+        let inner = self.parse_expr(0, depth + 1)?;
+        let close = self.expect(TokenKind::RParen, "')'")?;
+        let expr_kind = match kind {
+            TokenKind::SomeKw => ExprKind::Some(Box::new(inner)),
+            TokenKind::OkKw => ExprKind::Ok(Box::new(inner)),
+            TokenKind::ErrKw => ExprKind::Err(Box::new(inner)),
+            TokenKind::LenKw => ExprKind::Len(Box::new(inner)),
+            TokenKind::ToStringKw => ExprKind::ToString(Box::new(inner)),
+            TokenKind::DbGetKw => ExprKind::DbGet(Box::new(inner)),
+            TokenKind::HttpStatusKw => ExprKind::HttpStatus(Box::new(inner)),
+            _ => unreachable!(),
+        };
+        Ok(Expr {
+            kind: expr_kind,
+            span: start.merge(close.span),
+        })
     }
 
     #[inline(never)]

@@ -6419,6 +6419,18 @@ impl<'a> SemaCtx<'a> {
                     ty,
                 ))
             }
+            _ => self.analyze_builtin_call_collections(callee, args, span),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_collections(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "contains" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
@@ -7068,6 +7080,18 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool,
                 ))
             }
+            _ => self.analyze_builtin_call_tier8_and_str(callee, args, span),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_tier8_and_str(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "str_strip_prefix" | "str_strip_suffix" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
@@ -7645,6 +7669,18 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
+            _ => self.analyze_builtin_call_hof_and_opt(callee, args, span),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_hof_and_opt(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "list_map" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
@@ -8130,6 +8166,18 @@ impl<'a> SemaCtx<'a> {
                     acc_ty,
                 ))
             }
+            _ => self.analyze_builtin_call_runtime_and_bits(callee, args, span),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_runtime_and_bits(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "input_value" => {
                 if !self.in_app_handler && !self.in_app_view {
                     return Err(Diagnostic::error(

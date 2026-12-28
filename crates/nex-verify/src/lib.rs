@@ -1139,6 +1139,320 @@ fn extract_result_linear_eq(
     }
 }
 
+#[inline(never)]
+fn eval_rel_builtin(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::BitNot if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let res_iv = Interval {
+                lo: (-a_iv.hi).checked_sub(1)?,
+                hi: (-a_iv.lo).checked_sub(1)?,
+            };
+            let res_lin = a_lin
+                .and_then(|al| al.scale(-1))
+                .and_then(|neg| neg.add(&LinearExpr::from_const(-1)));
+            let final_lin = match res_lin {
+                Some(le) => Some(le),
+                None => Some(LinearExpr::from_key(state.fresh_key(res_iv))),
+            };
+            res_iv.fits_i64().then_some((res_iv, final_lin))
+        }
+        BuiltinOp::CountOnes | BuiltinOp::LeadingZeros | BuiltinOp::TrailingZeros
+            if args.len() == 1 && args[0].ty == TypeId::I64 =>
+        {
+            let (a_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let res_iv = if a_iv.lo == a_iv.hi {
+                let c = i64::try_from(a_iv.lo).ok()?;
+                let exact = match op {
+                    BuiltinOp::CountOnes => i128::from(c.count_ones()),
+                    BuiltinOp::LeadingZeros => i128::from(c.leading_zeros()),
+                    BuiltinOp::TrailingZeros => i128::from(c.trailing_zeros()),
+                    _ => unreachable!(),
+                };
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            } else {
+                match op {
+                    BuiltinOp::CountOnes => {
+                        let lo = if a_iv.lo > 0 || a_iv.hi < 0 { 1 } else { 0 };
+                        let hi = if a_iv.lo >= 0 { 63 } else { 64 };
+                        Interval { lo, hi }
+                    }
+                    BuiltinOp::LeadingZeros => {
+                        if a_iv.hi < 0 {
+                            return Some((
+                                Interval { lo: 0, hi: 0 },
+                                Some(LinearExpr::from_const(0)),
+                            ));
+                        } else if a_iv.lo >= 0 {
+                            let lo_i64 = i64::try_from(a_iv.lo).ok()?;
+                            let hi_i64 = i64::try_from(a_iv.hi).ok()?;
+                            Interval {
+                                lo: i128::from(hi_i64.leading_zeros()),
+                                hi: i128::from(lo_i64.leading_zeros()),
+                            }
+                        } else {
+                            Interval { lo: 0, hi: 64 }
+                        }
+                    }
+                    BuiltinOp::TrailingZeros => {
+                        let hi = if a_iv.lo > 0 || a_iv.hi < 0 { 63 } else { 64 };
+                        Interval { lo: 0, hi }
+                    }
+                    _ => unreachable!(),
+                }
+            };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::RotateLeft | BuiltinOp::RotateRight
+            if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (s_iv, _) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if s_iv.lo < 0 || s_iv.hi > 63 {
+                return None;
+            }
+            if s_iv.lo == 0 && s_iv.hi == 0 {
+                return a_iv.fits_i64().then_some((a_iv, a_lin));
+            }
+            if a_iv.lo == a_iv.hi && s_iv.lo == s_iv.hi {
+                let av = i64::try_from(a_iv.lo).ok()?;
+                let sv = u32::try_from(s_iv.lo).ok()?;
+                let exact = if op == BuiltinOp::RotateLeft {
+                    i128::from((av as u64).rotate_left(sv) as i64)
+                } else {
+                    i128::from((av as u64).rotate_right(sv) as i64)
+                };
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            let full = Interval::full_i64();
+            let rk = state.fresh_key(full);
+            Some((full, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul
+            if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let (raw_lo, raw_hi) = match op {
+                BuiltinOp::SaturatingAdd => {
+                    (a_iv.lo.checked_add(b_iv.lo)?, a_iv.hi.checked_add(b_iv.hi)?)
+                }
+                BuiltinOp::SaturatingSub => {
+                    (a_iv.lo.checked_sub(b_iv.hi)?, a_iv.hi.checked_sub(b_iv.lo)?)
+                }
+                BuiltinOp::SaturatingMul => {
+                    let p1 = a_iv.lo.checked_mul(b_iv.lo)?;
+                    let p2 = a_iv.lo.checked_mul(b_iv.hi)?;
+                    let p3 = a_iv.hi.checked_mul(b_iv.lo)?;
+                    let p4 = a_iv.hi.checked_mul(b_iv.hi)?;
+                    (p1.min(p2).min(p3).min(p4), p1.max(p2).max(p3).max(p4))
+                }
+                _ => unreachable!(),
+            };
+            let res_iv = Interval {
+                lo: raw_lo.clamp(Interval::I64_MIN, Interval::I64_MAX),
+                hi: raw_hi.clamp(Interval::I64_MIN, Interval::I64_MAX),
+            };
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            let no_saturation = raw_lo >= Interval::I64_MIN && raw_hi <= Interval::I64_MAX;
+            let exact_lin = if no_saturation {
+                match op {
+                    BuiltinOp::SaturatingAdd => match (a_lin, b_lin) {
+                        (Some(al), Some(bl)) => al.add(&bl),
+                        _ => None,
+                    },
+                    BuiltinOp::SaturatingSub => match (a_lin, b_lin) {
+                        (Some(al), Some(bl)) => al.sub(&bl),
+                        _ => None,
+                    },
+                    BuiltinOp::SaturatingMul => {
+                        if a_iv.lo == a_iv.hi {
+                            b_lin.and_then(|bl| bl.scale(a_iv.lo))
+                        } else if b_iv.lo == b_iv.hi {
+                            a_lin.and_then(|al| al.scale(b_iv.lo))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let final_lin =
+                exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+            Some((res_iv, final_lin))
+        }
+        BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
+            let (b_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (e_iv, _) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if e_iv.lo < 0 || e_iv.hi > 62 {
+                return None;
+            }
+            let mut acc_lo = i128::MAX;
+            let mut acc_hi = i128::MIN;
+            for exp_k in e_iv.lo..=e_iv.hi {
+                let k = u32::try_from(exp_k).ok()?;
+                let (k_lo, k_hi) = if k == 0 {
+                    (1i128, 1i128)
+                } else {
+                    let p_lo = b_iv.lo.checked_pow(k)?;
+                    let p_hi = b_iv.hi.checked_pow(k)?;
+                    if k % 2 == 0 {
+                        let lo = if b_iv.lo <= 0 && b_iv.hi >= 0 {
+                            0
+                        } else {
+                            p_lo.min(p_hi)
+                        };
+                        (lo, p_lo.max(p_hi))
+                    } else {
+                        (p_lo.min(p_hi), p_lo.max(p_hi))
+                    }
+                };
+                let k_iv = Interval { lo: k_lo, hi: k_hi };
+                if !k_iv.fits_i64() {
+                    return None;
+                }
+                acc_lo = acc_lo.min(k_lo);
+                acc_hi = acc_hi.max(k_hi);
+            }
+            let res_iv = Interval {
+                lo: acc_lo,
+                hi: acc_hi,
+            };
+            let rk = state.fresh_key(res_iv);
+            res_iv
+                .fits_i64()
+                .then_some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::Abs if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            let (a_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            if a_iv.lo <= Interval::I64_MIN {
+                return None;
+            }
+            let abs_lo = if a_iv.lo <= 0 && a_iv.hi >= 0 {
+                0
+            } else {
+                a_iv.lo.abs().min(a_iv.hi.abs())
+            };
+            let abs_hi = a_iv.lo.abs().max(a_iv.hi.abs());
+            let res_iv = Interval {
+                lo: abs_lo,
+                hi: abs_hi,
+            };
+            let rk = state.fresh_key(res_iv);
+            res_iv
+                .fits_i64()
+                .then_some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::Min | BuiltinOp::Max if args.len() == 2 && args[0].ty == TypeId::I64 => {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let res_iv = if op == BuiltinOp::Min {
+                Interval {
+                    lo: a_iv.lo.min(b_iv.lo),
+                    hi: a_iv.hi.min(b_iv.hi),
+                }
+            } else {
+                Interval {
+                    lo: a_iv.lo.max(b_iv.lo),
+                    hi: a_iv.hi.max(b_iv.hi),
+                }
+            };
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = a_lin {
+                if op == BuiltinOp::Min {
+                    if let Some(d) = rlin.sub(&al) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                } else if let Some(d) = al.sub(&rlin) {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            if let Some(bl) = b_lin {
+                if op == BuiltinOp::Min {
+                    if let Some(d) = rlin.sub(&bl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                } else if let Some(d) = bl.sub(&rlin) {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::Clamp if args.len() == 3 && args[0].ty == TypeId::I64 => {
+            let (x_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (lo_iv, lo_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let (hi_iv, hi_lin) =
+                eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
+            let lo_le_hi = lo_iv.hi <= hi_iv.lo
+                || match (&lo_lin, &hi_lin) {
+                    (Some(ll), Some(hl)) => ll
+                        .sub(hl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0),
+                    _ => false,
+                };
+            if !lo_le_hi {
+                return None;
+            }
+            let res_iv = Interval {
+                lo: lo_iv.lo.max(x_iv.lo.min(hi_iv.lo)),
+                hi: hi_iv.hi.min(x_iv.hi.max(lo_iv.hi)),
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(ll) = lo_lin {
+                if let Some(d) = ll.sub(&rlin) {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            if let Some(hl) = hi_lin {
+                if let Some(d) = rlin.sub(&hl) {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        _ => None,
+    }
+}
+
 /// Evaluates an expression safely in `RelState`, verifying EVERY intermediate arithmetic op
 /// cannot overflow `i64` or divide by zero, returning `(tight_interval, optional_linear_expr)`.
 /// Supports modular interprocedural calls to already-proven functions via their `requires`/`ensures`
@@ -1270,320 +1584,9 @@ fn eval_rel_expr(
                 _ => return None,
             }
         }
-        HirExprKind::Builtin { op, args } => match op {
-            BuiltinOp::BitNot if args.len() == 1 && args[0].ty == TypeId::I64 => {
-                let (a_iv, a_lin) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                // Exact two's-complement identity: bit_not(x) == -x - 1 (overflow-free for all i64!)
-                let res_iv = Interval {
-                    lo: (-a_iv.hi).checked_sub(1)?,
-                    hi: (-a_iv.lo).checked_sub(1)?,
-                };
-                let res_lin = a_lin
-                    .and_then(|al| al.scale(-1))
-                    .and_then(|neg| neg.add(&LinearExpr::from_const(-1)));
-                let final_lin = match res_lin {
-                    Some(le) => Some(le),
-                    None => Some(LinearExpr::from_key(state.fresh_key(res_iv))),
-                };
-                return res_iv.fits_i64().then_some((res_iv, final_lin));
-            }
-            BuiltinOp::CountOnes | BuiltinOp::LeadingZeros | BuiltinOp::TrailingZeros
-                if args.len() == 1 && args[0].ty == TypeId::I64 =>
-            {
-                let (a_iv, _) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let res_iv = if a_iv.lo == a_iv.hi {
-                    let c = i64::try_from(a_iv.lo).ok()?;
-                    let exact = match op {
-                        BuiltinOp::CountOnes => i128::from(c.count_ones()),
-                        BuiltinOp::LeadingZeros => i128::from(c.leading_zeros()),
-                        BuiltinOp::TrailingZeros => i128::from(c.trailing_zeros()),
-                        _ => unreachable!(),
-                    };
-                    return Some((
-                        Interval {
-                            lo: exact,
-                            hi: exact,
-                        },
-                        Some(LinearExpr::from_const(exact)),
-                    ));
-                } else {
-                    match op {
-                        BuiltinOp::CountOnes => {
-                            let lo = if a_iv.lo > 0 || a_iv.hi < 0 { 1 } else { 0 };
-                            let hi = if a_iv.lo >= 0 { 63 } else { 64 };
-                            Interval { lo, hi }
-                        }
-                        BuiltinOp::LeadingZeros => {
-                            if a_iv.hi < 0 {
-                                // Negative two's-complement i64 always has MSB == 1.
-                                return Some((
-                                    Interval { lo: 0, hi: 0 },
-                                    Some(LinearExpr::from_const(0)),
-                                ));
-                            } else if a_iv.lo >= 0 {
-                                // Non-negative i64: leading_zeros is monotonically non-increasing.
-                                let lo_i64 = i64::try_from(a_iv.lo).ok()?;
-                                let hi_i64 = i64::try_from(a_iv.hi).ok()?;
-                                Interval {
-                                    lo: i128::from(hi_i64.leading_zeros()),
-                                    hi: i128::from(lo_i64.leading_zeros()),
-                                }
-                            } else {
-                                Interval { lo: 0, hi: 64 }
-                            }
-                        }
-                        BuiltinOp::TrailingZeros => {
-                            let hi = if a_iv.lo > 0 || a_iv.hi < 0 { 63 } else { 64 };
-                            Interval { lo: 0, hi }
-                        }
-                        _ => unreachable!(),
-                    }
-                };
-                let rk = state.fresh_key(res_iv);
-                return Some((res_iv, Some(LinearExpr::from_key(rk))));
-            }
-            BuiltinOp::RotateLeft | BuiltinOp::RotateRight
-                if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
-            {
-                let (a_iv, a_lin) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let (s_iv, _) =
-                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
-                // Soundness guard: rotate traps at runtime if shift < 0 || shift > 63!
-                if s_iv.lo < 0 || s_iv.hi > 63 {
-                    return None;
-                }
-                if s_iv.lo == 0 && s_iv.hi == 0 {
-                    return a_iv.fits_i64().then_some((a_iv, a_lin));
-                }
-                if a_iv.lo == a_iv.hi && s_iv.lo == s_iv.hi {
-                    let av = i64::try_from(a_iv.lo).ok()?;
-                    let sv = u32::try_from(s_iv.lo).ok()?;
-                    let exact = if *op == BuiltinOp::RotateLeft {
-                        i128::from((av as u64).rotate_left(sv) as i64)
-                    } else {
-                        i128::from((av as u64).rotate_right(sv) as i64)
-                    };
-                    return Some((
-                        Interval {
-                            lo: exact,
-                            hi: exact,
-                        },
-                        Some(LinearExpr::from_const(exact)),
-                    ));
-                }
-                let full = Interval::full_i64();
-                let rk = state.fresh_key(full);
-                return Some((full, Some(LinearExpr::from_key(rk))));
-            }
-            BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul
-                if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
-            {
-                let (a_iv, a_lin) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let (b_iv, b_lin) =
-                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
-                let (raw_lo, raw_hi) = match op {
-                    BuiltinOp::SaturatingAdd => {
-                        (a_iv.lo.checked_add(b_iv.lo)?, a_iv.hi.checked_add(b_iv.hi)?)
-                    }
-                    BuiltinOp::SaturatingSub => {
-                        (a_iv.lo.checked_sub(b_iv.hi)?, a_iv.hi.checked_sub(b_iv.lo)?)
-                    }
-                    BuiltinOp::SaturatingMul => {
-                        let p1 = a_iv.lo.checked_mul(b_iv.lo)?;
-                        let p2 = a_iv.lo.checked_mul(b_iv.hi)?;
-                        let p3 = a_iv.hi.checked_mul(b_iv.lo)?;
-                        let p4 = a_iv.hi.checked_mul(b_iv.hi)?;
-                        (p1.min(p2).min(p3).min(p4), p1.max(p2).max(p3).max(p4))
-                    }
-                    _ => unreachable!(),
-                };
-                let res_iv = Interval {
-                    lo: raw_lo.clamp(Interval::I64_MIN, Interval::I64_MAX),
-                    hi: raw_hi.clamp(Interval::I64_MIN, Interval::I64_MAX),
-                };
-                if res_iv.lo == res_iv.hi {
-                    return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
-                }
-                let no_saturation = raw_lo >= Interval::I64_MIN && raw_hi <= Interval::I64_MAX;
-                let exact_lin = if no_saturation {
-                    match op {
-                        BuiltinOp::SaturatingAdd => match (a_lin, b_lin) {
-                            (Some(al), Some(bl)) => al.add(&bl),
-                            _ => None,
-                        },
-                        BuiltinOp::SaturatingSub => match (a_lin, b_lin) {
-                            (Some(al), Some(bl)) => al.sub(&bl),
-                            _ => None,
-                        },
-                        BuiltinOp::SaturatingMul => {
-                            if a_iv.lo == a_iv.hi {
-                                b_lin.and_then(|bl| bl.scale(a_iv.lo))
-                            } else if b_iv.lo == b_iv.hi {
-                                a_lin.and_then(|al| al.scale(b_iv.lo))
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let final_lin =
-                    exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
-                return Some((res_iv, final_lin));
-            }
-            BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
-                let (b_iv, _) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let (e_iv, _) =
-                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
-                if e_iv.lo < 0 || e_iv.hi > 62 {
-                    return None;
-                }
-                let mut acc_lo = i128::MAX;
-                let mut acc_hi = i128::MIN;
-                for exp_k in e_iv.lo..=e_iv.hi {
-                    let k = u32::try_from(exp_k).ok()?;
-                    let (k_lo, k_hi) = if k == 0 {
-                        (1i128, 1i128)
-                    } else {
-                        let p_lo = b_iv.lo.checked_pow(k)?;
-                        let p_hi = b_iv.hi.checked_pow(k)?;
-                        if k % 2 == 0 {
-                            let lo = if b_iv.lo <= 0 && b_iv.hi >= 0 {
-                                0
-                            } else {
-                                p_lo.min(p_hi)
-                            };
-                            (lo, p_lo.max(p_hi))
-                        } else {
-                            (p_lo.min(p_hi), p_lo.max(p_hi))
-                        }
-                    };
-                    let k_iv = Interval { lo: k_lo, hi: k_hi };
-                    if !k_iv.fits_i64() {
-                        return None;
-                    }
-                    acc_lo = acc_lo.min(k_lo);
-                    acc_hi = acc_hi.max(k_hi);
-                }
-                let res_iv = Interval {
-                    lo: acc_lo,
-                    hi: acc_hi,
-                };
-                let rk = state.fresh_key(res_iv);
-                return res_iv
-                    .fits_i64()
-                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
-            }
-            BuiltinOp::Abs if args.len() == 1 && args[0].ty == TypeId::I64 => {
-                let (a_iv, _) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                if a_iv.lo <= Interval::I64_MIN {
-                    return None; // abs(i64::MIN) overflows!
-                }
-                let abs_lo = if a_iv.lo <= 0 && a_iv.hi >= 0 {
-                    0
-                } else {
-                    a_iv.lo.abs().min(a_iv.hi.abs())
-                };
-                let abs_hi = a_iv.lo.abs().max(a_iv.hi.abs());
-                let res_iv = Interval {
-                    lo: abs_lo,
-                    hi: abs_hi,
-                };
-                let rk = state.fresh_key(res_iv);
-                return res_iv
-                    .fits_i64()
-                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
-            }
-            BuiltinOp::Min | BuiltinOp::Max if args.len() == 2 && args[0].ty == TypeId::I64 => {
-                let (a_iv, a_lin) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let (b_iv, b_lin) =
-                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
-                let res_iv = if *op == BuiltinOp::Min {
-                    Interval {
-                        lo: a_iv.lo.min(b_iv.lo),
-                        hi: a_iv.hi.min(b_iv.hi),
-                    }
-                } else {
-                    Interval {
-                        lo: a_iv.lo.max(b_iv.lo),
-                        hi: a_iv.hi.max(b_iv.hi),
-                    }
-                };
-                let rk = state.fresh_key(res_iv);
-                let rlin = LinearExpr::from_key(rk);
-                if let Some(al) = a_lin {
-                    if *op == BuiltinOp::Min {
-                        if let Some(d) = rlin.sub(&al) {
-                            state.assume_linear_le_zero(&d);
-                        }
-                    } else if let Some(d) = al.sub(&rlin) {
-                        state.assume_linear_le_zero(&d);
-                    }
-                }
-                if let Some(bl) = b_lin {
-                    if *op == BuiltinOp::Min {
-                        if let Some(d) = rlin.sub(&bl) {
-                            state.assume_linear_le_zero(&d);
-                        }
-                    } else if let Some(d) = bl.sub(&rlin) {
-                        state.assume_linear_le_zero(&d);
-                    }
-                }
-                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
-                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
-            }
-            BuiltinOp::Clamp if args.len() == 3 && args[0].ty == TypeId::I64 => {
-                let (x_iv, _) =
-                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
-                let (lo_iv, lo_lin) =
-                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
-                let (hi_iv, hi_lin) =
-                    eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
-                // Soundness guard: clamp traps at runtime if lo > hi!
-                let lo_le_hi = lo_iv.hi <= hi_iv.lo
-                    || match (&lo_lin, &hi_lin) {
-                        (Some(ll), Some(hl)) => ll
-                            .sub(hl)
-                            .and_then(|d| d.bound_in(state))
-                            .is_some_and(|b| b.hi <= 0),
-                        _ => false,
-                    };
-                if !lo_le_hi {
-                    return None;
-                }
-                let res_iv = Interval {
-                    lo: lo_iv.lo.max(x_iv.lo.min(hi_iv.lo)),
-                    hi: hi_iv.hi.min(x_iv.hi.max(lo_iv.hi)),
-                };
-                if !res_iv.fits_i64() {
-                    return None;
-                }
-                let rk = state.fresh_key(res_iv);
-                let rlin = LinearExpr::from_key(rk);
-                if let Some(ll) = lo_lin {
-                    if let Some(d) = ll.sub(&rlin) {
-                        state.assume_linear_le_zero(&d);
-                    }
-                }
-                if let Some(hl) = hi_lin {
-                    if let Some(d) = rlin.sub(&hl) {
-                        state.assume_linear_le_zero(&d);
-                    }
-                }
-                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
-                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
-            }
-            _ => return None,
-        },
+        HirExprKind::Builtin { op, args } => {
+            return eval_rel_builtin(*op, args, state, fn_map, proved, all_loops_terminating);
+        }
         HirExprKind::IfExpr {
             cond,
             then_expr,
@@ -2758,130 +2761,30 @@ fn abs_exec_stmts_rel(
                 decreases,
                 body,
             } => {
-                if invariants.is_empty() {
-                    return None;
-                }
-                if decreases.is_none() {
-                    *all_loops_terminating = false;
-                }
-                // 1. Base case: prove every invariant is overflow-free and holds at loop entry
-                for inv in invariants {
-                    if !eval_rel_pred_safe(inv, &state, fn_map, proved)
-                        || !eval_rel_pred_holds(inv, &state)
-                    {
-                        return None;
+                let mut env = RelLoopEnv {
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                    returns: &mut returns,
+                };
+                match abs_exec_while_rel(
+                    cond,
+                    invariants,
+                    decreases.as_ref(),
+                    body,
+                    state,
+                    &mut env,
+                )? {
+                    Some(next) => state = next,
+                    None => {
+                        return Some(RelExecOutcome {
+                            fallthrough: None,
+                            breaks,
+                            continues,
+                            returns,
+                        });
                     }
                 }
-                // 2. Havoc all loop-modified variables with fresh immutable SSA keys
-                let mut modified = BTreeSet::new();
-                collect_assigned_vars(body, &mut modified);
-                let mut inv_state = state.clone();
-                for &m in &modified {
-                    let fk = inv_state.fresh_key(Interval::full_i64());
-                    inv_state.var_iv.insert(m, Interval::full_i64());
-                    inv_state.var_lin.insert(m, LinearExpr::from_key(fk));
-                }
-                for inv in invariants {
-                    inv_state = refine_rel_state(&inv_state, inv, true);
-                }
-                if !inv_state.is_feasible() {
-                    return Some(RelExecOutcome {
-                        fallthrough: None,
-                        breaks,
-                        continues,
-                        returns,
-                    });
-                }
-                if !eval_rel_pred_safe(cond, &inv_state, fn_map, proved) {
-                    return None;
-                }
-                // 3. Inductive step: assume `inv && cond`, check `decreases >= 0`, execute body,
-                //    prove `inv` preserved AND `decreases_after < decreases_before` on EVERY
-                //    back-edge (normal body fallthrough AND every `continue` path!).
-                //    Any `break` inside `body` immediately terminates the loop and contributes its
-                //    exact refined state to the loop exit join.
-                let mut break_exits: Vec<RelState> = Vec::new();
-                let mut body_in = refine_rel_state(&inv_state, cond, true);
-                if body_in.is_feasible() {
-                    let dec_before = if let Some(dec) = decreases {
-                        let (b_iv, b_lin) = eval_rel_expr(
-                            dec,
-                            &mut body_in,
-                            fn_map,
-                            proved,
-                            all_loops_terminating,
-                        )?;
-                        if b_iv.lo < 0 {
-                            return None; // Cannot universally prove variant >= 0 on iteration entry
-                        }
-                        Some((b_iv, b_lin))
-                    } else {
-                        None
-                    };
-                    let body_res =
-                        abs_exec_stmts_rel(body, body_in, fn_map, proved, all_loops_terminating)?;
-                    returns.extend(body_res.returns);
-                    break_exits.extend(body_res.breaks.into_iter().filter(RelState::is_feasible));
-                    let mut back_edges: Vec<RelState> = body_res
-                        .continues
-                        .into_iter()
-                        .filter(RelState::is_feasible)
-                        .collect();
-                    if let Some(after_body) = body_res.fallthrough {
-                        if after_body.is_feasible() {
-                            back_edges.push(after_body);
-                        }
-                    }
-                    for mut back_st in back_edges {
-                        for inv in invariants {
-                            if !eval_rel_pred_safe(inv, &back_st, fn_map, proved)
-                                || !eval_rel_pred_holds(inv, &back_st)
-                            {
-                                return None;
-                            }
-                        }
-                        if let (Some(dec), Some((b_iv, ref b_lin))) = (decreases, &dec_before) {
-                            let (a_iv, a_lin) = eval_rel_expr(
-                                dec,
-                                &mut back_st,
-                                fn_map,
-                                proved,
-                                all_loops_terminating,
-                            )?;
-                            let strictly_decreases =
-                                if let (Some(al), Some(bl)) = (a_lin, b_lin.as_ref()) {
-                                    al.sub(bl)
-                                        .and_then(|d| d.bound_in(&back_st))
-                                        .is_some_and(|iv| iv.hi < 0)
-                                } else {
-                                    false
-                                } || a_iv.hi < b_iv.lo;
-                            if !strictly_decreases {
-                                return None;
-                            }
-                        }
-                    }
-                }
-                // 4. Loop exit: join natural exit (`inv && !cond`) with all sound `break` exits
-                let mut all_exits: Vec<RelState> = Vec::new();
-                let normal_exit = refine_rel_state(&inv_state, cond, false);
-                if normal_exit.is_feasible() {
-                    all_exits.push(normal_exit);
-                }
-                all_exits.extend(break_exits);
-                if all_exits.is_empty() {
-                    return Some(RelExecOutcome {
-                        fallthrough: None,
-                        breaks,
-                        continues,
-                        returns,
-                    });
-                }
-                let mut joined_exit = all_exits.remove(0);
-                for ex in all_exits {
-                    joined_exit = joined_exit.join(&ex);
-                }
-                state = joined_exit;
             }
             HirStmtKind::ForRange {
                 var,
@@ -2890,72 +2793,25 @@ fn abs_exec_stmts_rel(
                 inclusive,
                 body,
             } => {
-                let (s_iv, _) =
-                    eval_rel_expr(start, &mut state, fn_map, proved, all_loops_terminating)?;
-                let (e_raw, _) =
-                    eval_rel_expr(end, &mut state, fn_map, proved, all_loops_terminating)?;
-                let e_iv = if *inclusive {
-                    Interval {
-                        lo: e_raw.lo.checked_add(1)?,
-                        hi: e_raw.hi.checked_add(1)?,
-                    }
-                } else {
-                    e_raw
+                let mut env = RelLoopEnv {
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                    returns: &mut returns,
                 };
-                // 0 iterations proven statically
-                if e_iv.hi <= s_iv.lo {
-                    continue;
-                }
-                // Case A: small static constant range -> exact symbolic unrolling (<= 64 iters)
-                // supporting sound `break` (exits loop) and `continue` (advances to next `k`).
-                if s_iv.lo == s_iv.hi
-                    && e_iv.lo == e_iv.hi
-                    && e_iv.lo > s_iv.lo
-                    && (e_iv.lo - s_iv.lo) <= 64
-                {
-                    let mut for_breaks: Vec<RelState> = Vec::new();
-                    let mut opt_cur: Option<RelState> = Some(state);
-                    for k in s_iv.lo..e_iv.lo {
-                        let Some(mut cur_state) = opt_cur else {
-                            break;
-                        };
-                        cur_state.var_iv.insert(*var, Interval { lo: k, hi: k });
-                        cur_state.var_lin.insert(*var, LinearExpr::from_const(k));
-                        let step_res = abs_exec_stmts_rel(
-                            body,
-                            cur_state,
-                            fn_map,
-                            proved,
-                            all_loops_terminating,
-                        )?;
-                        returns.extend(step_res.returns);
-                        for_breaks
-                            .extend(step_res.breaks.into_iter().filter(RelState::is_feasible));
-                        let mut next_states: Vec<RelState> = step_res
-                            .continues
-                            .into_iter()
-                            .filter(RelState::is_feasible)
-                            .collect();
-                        if let Some(f) = step_res.fallthrough {
-                            if f.is_feasible() {
-                                next_states.push(f);
-                            }
-                        }
-                        if next_states.is_empty() {
-                            opt_cur = None;
-                            break;
-                        }
-                        let mut joined_next = next_states.remove(0);
-                        for ns in next_states {
-                            joined_next = joined_next.join(&ns);
-                        }
-                        opt_cur = Some(joined_next);
-                    }
-                    let mut all_exits = for_breaks;
-                    if let Some(cur) = opt_cur {
-                        all_exits.push(cur);
-                    }
-                    if all_exits.is_empty() {
+                match abs_exec_for_range_rel(
+                    ForRangeSpec {
+                        var: *var,
+                        start,
+                        end,
+                        inclusive: *inclusive,
+                        body,
+                    },
+                    state,
+                    &mut env,
+                )? {
+                    Some(next) => state = next,
+                    None => {
                         return Some(RelExecOutcome {
                             fallthrough: None,
                             breaks,
@@ -2963,202 +2819,6 @@ fn abs_exec_stmts_rel(
                             returns,
                         });
                     }
-                    let mut joined_exit = all_exits.remove(0);
-                    for ex in all_exits {
-                        joined_exit = joined_exit.join(&ex);
-                    }
-                    joined_exit.var_iv.remove(var);
-                    joined_exit.var_lin.remove(var);
-                    state = joined_exit;
-                    continue;
-                }
-                // Case B: symbolic bounded range `start..end` -> sound bounded-accumulator induction
-                // with full `break` and `continue` support (counted `for` always terminates!).
-                let max_iters = e_iv.hi.checked_sub(s_iv.lo)?;
-                if max_iters < 0 {
-                    return None;
-                }
-                let iter_iv = Interval {
-                    lo: s_iv.lo,
-                    hi: e_iv.hi.checked_sub(1)?,
-                };
-                if !iter_iv.fits_i64() {
-                    return None;
-                }
-                let mut modified = BTreeSet::new();
-                collect_assigned_vars(body, &mut modified);
-                let outer_modified: Vec<SymbolId> = modified
-                    .iter()
-                    .copied()
-                    .filter(|s| state.var_iv.contains_key(s))
-                    .collect();
-
-                // Probe 1 iteration with fresh SSA keys initialized to entry intervals
-                let mut probe = state.clone();
-                let iter_key = probe.fresh_key(iter_iv);
-                probe.var_iv.insert(*var, iter_iv);
-                probe.var_lin.insert(*var, LinearExpr::from_key(iter_key));
-                let mut probe_keys: HashMap<SymbolId, SymKey> = HashMap::new();
-                for &m in &outer_modified {
-                    let init_iv = state.var_iv[&m];
-                    let mk = probe.fresh_key(init_iv);
-                    probe.var_iv.insert(m, init_iv);
-                    probe.var_lin.insert(m, LinearExpr::from_key(mk));
-                    probe_keys.insert(m, mk);
-                }
-                let probe_res =
-                    abs_exec_stmts_rel(body, probe, fn_map, proved, all_loops_terminating)?;
-                let mut probe_back_edges: Vec<RelState> = probe_res
-                    .continues
-                    .into_iter()
-                    .filter(RelState::is_feasible)
-                    .collect();
-                if let Some(f) = probe_res.fallthrough {
-                    if f.is_feasible() {
-                        probe_back_edges.push(f);
-                    }
-                }
-
-                // Compute extrapolated candidate bounds over `0..=max_iters` back-edges
-                let mut cand_ivs: HashMap<SymbolId, Interval> = HashMap::new();
-                let mut step_deltas: HashMap<SymbolId, Option<Interval>> = HashMap::new();
-                for &m in &outer_modified {
-                    let init_iv = state.var_iv[&m];
-                    if probe_back_edges.is_empty() {
-                        cand_ivs.insert(m, init_iv);
-                        step_deltas.insert(m, None);
-                        continue;
-                    }
-                    let mk = probe_keys[&m];
-                    let mut all_linear = true;
-                    let mut joined_delta: Option<Interval> = None;
-                    let mut joined_after = init_iv;
-                    for edge in &probe_back_edges {
-                        let edge_iv = *edge.var_iv.get(&m)?;
-                        joined_after = joined_after.join(edge_iv);
-                        if let Some(d_iv) = edge
-                            .var_lin
-                            .get(&m)
-                            .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
-                            .and_then(|d| d.bound_in(edge))
-                        {
-                            joined_delta = Some(match joined_delta {
-                                None => d_iv,
-                                Some(prev) => prev.join(d_iv),
-                            });
-                        } else {
-                            all_linear = false;
-                        }
-                    }
-                    if all_linear {
-                        if let Some(d_iv) = joined_delta {
-                            let lo_ext = if d_iv.lo < 0 {
-                                init_iv.lo.checked_add(d_iv.lo.checked_mul(max_iters)?)?
-                            } else {
-                                init_iv.lo
-                            };
-                            let hi_ext = if d_iv.hi > 0 {
-                                init_iv.hi.checked_add(d_iv.hi.checked_mul(max_iters)?)?
-                            } else {
-                                init_iv.hi
-                            };
-                            let cand = Interval {
-                                lo: lo_ext,
-                                hi: hi_ext,
-                            };
-                            if !cand.fits_i64() {
-                                return None;
-                            }
-                            cand_ivs.insert(m, cand);
-                            step_deltas.insert(m, Some(d_iv));
-                            continue;
-                        }
-                    }
-                    if !joined_after.fits_i64() {
-                        return None;
-                    }
-                    cand_ivs.insert(m, joined_after);
-                    step_deltas.insert(m, None);
-                }
-
-                // Inductive soundness verification: re-execute body under `cand_ivs` and verify
-                // BOTH overflow-freedom AND invariant/delta preservation across ALL back-edges
-                // (`continue` + `fallthrough`), plus soundly capture all `break` exits & `return`s!
-                let mut verify_st = state.clone();
-                let v_iter_key = verify_st.fresh_key(iter_iv);
-                verify_st.var_iv.insert(*var, iter_iv);
-                verify_st
-                    .var_lin
-                    .insert(*var, LinearExpr::from_key(v_iter_key));
-                let mut verify_keys: HashMap<SymbolId, SymKey> = HashMap::new();
-                for &m in &outer_modified {
-                    let civ = cand_ivs[&m];
-                    let mk = verify_st.fresh_key(civ);
-                    verify_st.var_iv.insert(m, civ);
-                    verify_st.var_lin.insert(m, LinearExpr::from_key(mk));
-                    verify_keys.insert(m, mk);
-                }
-                let v_res =
-                    abs_exec_stmts_rel(body, verify_st, fn_map, proved, all_loops_terminating)?;
-                returns.extend(v_res.returns);
-                if returns.len() > MAX_REL_PATHS {
-                    return None;
-                }
-                let mut v_back_edges: Vec<RelState> = v_res
-                    .continues
-                    .into_iter()
-                    .filter(RelState::is_feasible)
-                    .collect();
-                if let Some(f) = v_res.fallthrough {
-                    if f.is_feasible() {
-                        v_back_edges.push(f);
-                    }
-                }
-                if probe_back_edges.is_empty() && !v_back_edges.is_empty() {
-                    return None;
-                }
-                for edge in &v_back_edges {
-                    for &m in &outer_modified {
-                        let civ = cand_ivs[&m];
-                        let mk = verify_keys[&m];
-                        match step_deltas[&m] {
-                            Some(expected_d) => {
-                                let verified_d = edge
-                                    .var_lin
-                                    .get(&m)
-                                    .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
-                                    .and_then(|d| d.bound_in(edge))?;
-                                if verified_d.lo < expected_d.lo || verified_d.hi > expected_d.hi {
-                                    return None;
-                                }
-                            }
-                            None => {
-                                let v_iv = *edge.var_iv.get(&m)?;
-                                if v_iv.lo < civ.lo || v_iv.hi > civ.hi {
-                                    return None;
-                                }
-                            }
-                        }
-                    }
-                }
-                let v_breaks: Vec<RelState> = v_res
-                    .breaks
-                    .into_iter()
-                    .filter(RelState::is_feasible)
-                    .collect();
-                // Commit proven exit bounds joining normal completion (`cand_ivs`) with EVERY `break` exit
-                for &m in &outer_modified {
-                    let mut final_iv = cand_ivs[&m];
-                    for brk in &v_breaks {
-                        let b_iv = *brk.var_iv.get(&m)?;
-                        final_iv = final_iv.join(b_iv);
-                    }
-                    if !final_iv.fits_i64() {
-                        return None;
-                    }
-                    let fk = state.fresh_key(final_iv);
-                    state.var_iv.insert(m, final_iv);
-                    state.var_lin.insert(m, LinearExpr::from_key(fk));
                 }
             }
             _ => return None,
@@ -3170,6 +2830,426 @@ fn abs_exec_stmts_rel(
         continues,
         returns,
     })
+}
+
+struct RelLoopEnv<'a> {
+    fn_map: &'a HashMap<FnId, &'a HirFn>,
+    proved: &'a HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &'a mut bool,
+    returns: &'a mut Vec<ReturnPath>,
+}
+
+struct ForRangeSpec<'a> {
+    var: SymbolId,
+    start: &'a HirExpr,
+    end: &'a HirExpr,
+    inclusive: bool,
+    body: &'a [HirStmt],
+}
+
+#[inline(never)]
+fn abs_exec_while_rel(
+    cond: &HirExpr,
+    invariants: &[HirExpr],
+    decreases: Option<&HirExpr>,
+    body: &[HirStmt],
+    state: RelState,
+    env: &mut RelLoopEnv<'_>,
+) -> Option<Option<RelState>> {
+    if invariants.is_empty() {
+        return None;
+    }
+    if decreases.is_none() {
+        *env.all_loops_terminating = false;
+    }
+    for inv in invariants {
+        if !eval_rel_pred_safe(inv, &state, env.fn_map, env.proved)
+            || !eval_rel_pred_holds(inv, &state)
+        {
+            return None;
+        }
+    }
+    let mut modified = BTreeSet::new();
+    collect_assigned_vars(body, &mut modified);
+    let mut inv_state = state;
+    for &m in &modified {
+        let fk = inv_state.fresh_key(Interval::full_i64());
+        inv_state.var_iv.insert(m, Interval::full_i64());
+        inv_state.var_lin.insert(m, LinearExpr::from_key(fk));
+    }
+    for inv in invariants {
+        inv_state = refine_rel_state(&inv_state, inv, true);
+    }
+    if !inv_state.is_feasible() {
+        return Some(None);
+    }
+    if !eval_rel_pred_safe(cond, &inv_state, env.fn_map, env.proved) {
+        return None;
+    }
+    let mut break_exits: Vec<RelState> = Vec::new();
+    let mut body_in = refine_rel_state(&inv_state, cond, true);
+    if body_in.is_feasible() {
+        let dec_before = if let Some(dec) = decreases {
+            let (b_iv, b_lin) = eval_rel_expr(
+                dec,
+                &mut body_in,
+                env.fn_map,
+                env.proved,
+                env.all_loops_terminating,
+            )?;
+            if b_iv.lo < 0 {
+                return None;
+            }
+            Some((b_iv, b_lin))
+        } else {
+            None
+        };
+        let body_res = abs_exec_stmts_rel(
+            body,
+            body_in,
+            env.fn_map,
+            env.proved,
+            env.all_loops_terminating,
+        )?;
+        env.returns.extend(body_res.returns);
+        break_exits.extend(body_res.breaks.into_iter().filter(RelState::is_feasible));
+        let mut back_edges: Vec<RelState> = body_res
+            .continues
+            .into_iter()
+            .filter(RelState::is_feasible)
+            .collect();
+        if let Some(after_body) = body_res.fallthrough {
+            if after_body.is_feasible() {
+                back_edges.push(after_body);
+            }
+        }
+        for mut back_st in back_edges {
+            for inv in invariants {
+                if !eval_rel_pred_safe(inv, &back_st, env.fn_map, env.proved)
+                    || !eval_rel_pred_holds(inv, &back_st)
+                {
+                    return None;
+                }
+            }
+            if let (Some(dec), Some((b_iv, ref b_lin))) = (decreases, &dec_before) {
+                let (a_iv, a_lin) = eval_rel_expr(
+                    dec,
+                    &mut back_st,
+                    env.fn_map,
+                    env.proved,
+                    env.all_loops_terminating,
+                )?;
+                let strictly_decreases = if let (Some(al), Some(bl)) = (a_lin, b_lin.as_ref()) {
+                    al.sub(bl)
+                        .and_then(|d| d.bound_in(&back_st))
+                        .is_some_and(|iv| iv.hi < 0)
+                } else {
+                    false
+                } || a_iv.hi < b_iv.lo;
+                if !strictly_decreases {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut all_exits: Vec<RelState> = Vec::new();
+    let normal_exit = refine_rel_state(&inv_state, cond, false);
+    if normal_exit.is_feasible() {
+        all_exits.push(normal_exit);
+    }
+    all_exits.extend(break_exits);
+    if all_exits.is_empty() {
+        return Some(None);
+    }
+    let mut joined_exit = all_exits.remove(0);
+    for ex in all_exits {
+        joined_exit = joined_exit.join(&ex);
+    }
+    Some(Some(joined_exit))
+}
+
+#[inline(never)]
+fn abs_exec_for_range_rel(
+    spec: ForRangeSpec<'_>,
+    mut state: RelState,
+    env: &mut RelLoopEnv<'_>,
+) -> Option<Option<RelState>> {
+    let ForRangeSpec {
+        var,
+        start,
+        end,
+        inclusive,
+        body,
+    } = spec;
+    let (s_iv, _) = eval_rel_expr(
+        start,
+        &mut state,
+        env.fn_map,
+        env.proved,
+        env.all_loops_terminating,
+    )?;
+    let (e_raw, _) = eval_rel_expr(
+        end,
+        &mut state,
+        env.fn_map,
+        env.proved,
+        env.all_loops_terminating,
+    )?;
+    let e_iv = if inclusive {
+        Interval {
+            lo: e_raw.lo.checked_add(1)?,
+            hi: e_raw.hi.checked_add(1)?,
+        }
+    } else {
+        e_raw
+    };
+    if e_iv.hi <= s_iv.lo {
+        return Some(Some(state));
+    }
+    if s_iv.lo == s_iv.hi && e_iv.lo == e_iv.hi && e_iv.lo > s_iv.lo && (e_iv.lo - s_iv.lo) <= 64 {
+        let mut for_breaks: Vec<RelState> = Vec::new();
+        let mut opt_cur: Option<RelState> = Some(state);
+        for k in s_iv.lo..e_iv.lo {
+            let Some(mut cur_state) = opt_cur else {
+                break;
+            };
+            cur_state.var_iv.insert(var, Interval { lo: k, hi: k });
+            cur_state.var_lin.insert(var, LinearExpr::from_const(k));
+            let step_res = abs_exec_stmts_rel(
+                body,
+                cur_state,
+                env.fn_map,
+                env.proved,
+                env.all_loops_terminating,
+            )?;
+            env.returns.extend(step_res.returns);
+            for_breaks.extend(step_res.breaks.into_iter().filter(RelState::is_feasible));
+            let mut next_states: Vec<RelState> = step_res
+                .continues
+                .into_iter()
+                .filter(RelState::is_feasible)
+                .collect();
+            if let Some(f) = step_res.fallthrough {
+                if f.is_feasible() {
+                    next_states.push(f);
+                }
+            }
+            if next_states.is_empty() {
+                opt_cur = None;
+                break;
+            }
+            let mut joined_next = next_states.remove(0);
+            for ns in next_states {
+                joined_next = joined_next.join(&ns);
+            }
+            opt_cur = Some(joined_next);
+        }
+        let mut all_exits = for_breaks;
+        if let Some(cur) = opt_cur {
+            all_exits.push(cur);
+        }
+        if all_exits.is_empty() {
+            return Some(None);
+        }
+        let mut joined_exit = all_exits.remove(0);
+        for ex in all_exits {
+            joined_exit = joined_exit.join(&ex);
+        }
+        joined_exit.var_iv.remove(&var);
+        joined_exit.var_lin.remove(&var);
+        return Some(Some(joined_exit));
+    }
+    let max_iters = e_iv.hi.checked_sub(s_iv.lo)?;
+    if max_iters < 0 {
+        return None;
+    }
+    let iter_iv = Interval {
+        lo: s_iv.lo,
+        hi: e_iv.hi.checked_sub(1)?,
+    };
+    if !iter_iv.fits_i64() {
+        return None;
+    }
+    let mut modified = BTreeSet::new();
+    collect_assigned_vars(body, &mut modified);
+    let outer_modified: Vec<SymbolId> = modified
+        .iter()
+        .copied()
+        .filter(|s| state.var_iv.contains_key(s))
+        .collect();
+
+    let mut probe = state.clone();
+    let iter_key = probe.fresh_key(iter_iv);
+    probe.var_iv.insert(var, iter_iv);
+    probe.var_lin.insert(var, LinearExpr::from_key(iter_key));
+    let mut probe_keys: HashMap<SymbolId, SymKey> = HashMap::new();
+    for &m in &outer_modified {
+        let init_iv = state.var_iv[&m];
+        let mk = probe.fresh_key(init_iv);
+        probe.var_iv.insert(m, init_iv);
+        probe.var_lin.insert(m, LinearExpr::from_key(mk));
+        probe_keys.insert(m, mk);
+    }
+    let probe_res = abs_exec_stmts_rel(
+        body,
+        probe,
+        env.fn_map,
+        env.proved,
+        env.all_loops_terminating,
+    )?;
+    let mut probe_back_edges: Vec<RelState> = probe_res
+        .continues
+        .into_iter()
+        .filter(RelState::is_feasible)
+        .collect();
+    if let Some(f) = probe_res.fallthrough {
+        if f.is_feasible() {
+            probe_back_edges.push(f);
+        }
+    }
+
+    let mut cand_ivs: HashMap<SymbolId, Interval> = HashMap::new();
+    let mut step_deltas: HashMap<SymbolId, Option<Interval>> = HashMap::new();
+    for &m in &outer_modified {
+        let init_iv = state.var_iv[&m];
+        if probe_back_edges.is_empty() {
+            cand_ivs.insert(m, init_iv);
+            step_deltas.insert(m, None);
+            continue;
+        }
+        let mk = probe_keys[&m];
+        let mut all_linear = true;
+        let mut joined_delta: Option<Interval> = None;
+        let mut joined_after = init_iv;
+        for edge in &probe_back_edges {
+            let edge_iv = *edge.var_iv.get(&m)?;
+            joined_after = joined_after.join(edge_iv);
+            if let Some(d_iv) = edge
+                .var_lin
+                .get(&m)
+                .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                .and_then(|d| d.bound_in(edge))
+            {
+                joined_delta = Some(match joined_delta {
+                    None => d_iv,
+                    Some(prev) => prev.join(d_iv),
+                });
+            } else {
+                all_linear = false;
+            }
+        }
+        if all_linear {
+            if let Some(d_iv) = joined_delta {
+                let lo_ext = if d_iv.lo < 0 {
+                    init_iv.lo.checked_add(d_iv.lo.checked_mul(max_iters)?)?
+                } else {
+                    init_iv.lo
+                };
+                let hi_ext = if d_iv.hi > 0 {
+                    init_iv.hi.checked_add(d_iv.hi.checked_mul(max_iters)?)?
+                } else {
+                    init_iv.hi
+                };
+                let cand = Interval {
+                    lo: lo_ext,
+                    hi: hi_ext,
+                };
+                if !cand.fits_i64() {
+                    return None;
+                }
+                cand_ivs.insert(m, cand);
+                step_deltas.insert(m, Some(d_iv));
+                continue;
+            }
+        }
+        if !joined_after.fits_i64() {
+            return None;
+        }
+        cand_ivs.insert(m, joined_after);
+        step_deltas.insert(m, None);
+    }
+
+    let mut verify_st = state.clone();
+    let v_iter_key = verify_st.fresh_key(iter_iv);
+    verify_st.var_iv.insert(var, iter_iv);
+    verify_st
+        .var_lin
+        .insert(var, LinearExpr::from_key(v_iter_key));
+    let mut verify_keys: HashMap<SymbolId, SymKey> = HashMap::new();
+    for &m in &outer_modified {
+        let civ = cand_ivs[&m];
+        let mk = verify_st.fresh_key(civ);
+        verify_st.var_iv.insert(m, civ);
+        verify_st.var_lin.insert(m, LinearExpr::from_key(mk));
+        verify_keys.insert(m, mk);
+    }
+    let v_res = abs_exec_stmts_rel(
+        body,
+        verify_st,
+        env.fn_map,
+        env.proved,
+        env.all_loops_terminating,
+    )?;
+    env.returns.extend(v_res.returns);
+    if env.returns.len() > MAX_REL_PATHS {
+        return None;
+    }
+    let mut v_back_edges: Vec<RelState> = v_res
+        .continues
+        .into_iter()
+        .filter(RelState::is_feasible)
+        .collect();
+    if let Some(f) = v_res.fallthrough {
+        if f.is_feasible() {
+            v_back_edges.push(f);
+        }
+    }
+    if probe_back_edges.is_empty() && !v_back_edges.is_empty() {
+        return None;
+    }
+    for edge in &v_back_edges {
+        for &m in &outer_modified {
+            let civ = cand_ivs[&m];
+            let mk = verify_keys[&m];
+            match step_deltas[&m] {
+                Some(expected_d) => {
+                    let verified_d = edge
+                        .var_lin
+                        .get(&m)
+                        .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                        .and_then(|d| d.bound_in(edge))?;
+                    if verified_d.lo < expected_d.lo || verified_d.hi > expected_d.hi {
+                        return None;
+                    }
+                }
+                None => {
+                    let v_iv = *edge.var_iv.get(&m)?;
+                    if v_iv.lo < civ.lo || v_iv.hi > civ.hi {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    let v_breaks: Vec<RelState> = v_res
+        .breaks
+        .into_iter()
+        .filter(RelState::is_feasible)
+        .collect();
+    for &m in &outer_modified {
+        let mut final_iv = cand_ivs[&m];
+        for brk in &v_breaks {
+            let b_iv = *brk.var_iv.get(&m)?;
+            final_iv = final_iv.join(b_iv);
+        }
+        if !final_iv.fits_i64() {
+            return None;
+        }
+        let fk = state.fresh_key(final_iv);
+        state.var_iv.insert(m, final_iv);
+        state.var_lin.insert(m, LinearExpr::from_key(fk));
+    }
+    Some(Some(state))
 }
 
 #[derive(Debug, Clone)]
