@@ -70,6 +70,7 @@ pub enum Value {
     String(String),
     OptionI64(Option<i64>),
     OptionF64(Option<u64>),
+    OptionBool(Option<bool>),
     OptionString(Option<String>),
     OptionStruct(Option<Box<Value>>),
     OptionEnum(Option<Box<Value>>),
@@ -113,6 +114,8 @@ impl Value {
             Value::OptionI64(None) => "None".to_string(),
             Value::OptionF64(Some(bits)) => format!("Some({:?})", f64::from_bits(*bits)),
             Value::OptionF64(None) => "None".to_string(),
+            Value::OptionBool(Some(b)) => format!("Some({b})"),
+            Value::OptionBool(None) => "None".to_string(),
             Value::OptionString(Some(s)) => format!("Some({s:?})"),
             Value::OptionString(None) => "None".to_string(),
             Value::OptionStruct(Some(v)) => format!("Some({})", v.format_output()),
@@ -516,6 +519,7 @@ impl<'a> MoveState<'a> {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
                                 TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
+                                TypeId::OptionBool => TypeId::Bool,
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
@@ -609,6 +613,10 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::Append
                     | BuiltinOp::ListSlice
                     | BuiltinOp::ListConcat
+                    | BuiltinOp::ListTake
+                    | BuiltinOp::ListDrop
+                    | BuiltinOp::ListFirst
+                    | BuiltinOp::ListLast
                     | BuiltinOp::MapKeys
                     | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
@@ -618,6 +626,10 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::EndsWith
                     | BuiltinOp::CharsLen
                     | BuiltinOp::StrSlice
+                    | BuiltinOp::StrIndexOf
+                    | BuiltinOp::StrRepeat
+                    | BuiltinOp::StrPadLeft
+                    | BuiltinOp::StrPadRight
                     | BuiltinOp::ParseI64
                     | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
@@ -2066,6 +2078,11 @@ impl<'a> Runtime<'a> {
                             true
                         }
                         (Value::OptionF64(None), HirPattern::None) => true,
+                        (Value::OptionBool(Some(v)), HirPattern::Some(sid)) => {
+                            env.insert(*sid, Value::Bool(*v));
+                            true
+                        }
+                        (Value::OptionBool(None), HirPattern::None) => true,
                         (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
                             env.insert(*sid, Value::String(s.clone()));
                             true
@@ -2165,6 +2182,7 @@ impl<'a> Runtime<'a> {
             HirExprKind::NoneLit => match expr.ty {
                 TypeId::OptionString => Ok(Value::OptionString(None)),
                 TypeId::OptionF64 => Ok(Value::OptionF64(None)),
+                TypeId::OptionBool => Ok(Value::OptionBool(None)),
                 TypeId::OptionStruct(_) => Ok(Value::OptionStruct(None)),
                 TypeId::OptionEnum(_) => Ok(Value::OptionEnum(None)),
                 _ => Ok(Value::OptionI64(None)),
@@ -2172,13 +2190,14 @@ impl<'a> Runtime<'a> {
             HirExprKind::Some(inner) => match self.eval_expr(inner, env)? {
                 Value::I64(v) => Ok(Value::OptionI64(Some(v))),
                 Value::F64(b) => Ok(Value::OptionF64(Some(b))),
+                Value::Bool(b) => Ok(Value::OptionBool(Some(b))),
                 Value::String(s) => Ok(Value::OptionString(Some(s))),
                 v @ Value::Struct { .. } => Ok(Value::OptionStruct(Some(Box::new(v)))),
                 v @ Value::Enum { .. } => Ok(Value::OptionEnum(Some(Box::new(v)))),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "Some espera i64, f64, String, struct o enum",
+                    "Some espera i64, f64, bool, String, struct o enum",
                 )),
             },
             HirExprKind::Ok(inner) => match self.eval_expr(inner, env)? {
@@ -2206,6 +2225,7 @@ impl<'a> Runtime<'a> {
             HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
                 Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
                 Value::OptionF64(Some(b)) | Value::ResultF64(Ok(b)) => Ok(Value::F64(b)),
+                Value::OptionBool(Some(b)) => Ok(Value::Bool(b)),
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionStruct(Some(v))
                 | Value::OptionEnum(Some(v))
@@ -2216,6 +2236,10 @@ impl<'a> Runtime<'a> {
                 }
                 Value::OptionF64(None) => {
                     self.pending_return = Some(Value::OptionF64(None));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::OptionBool(None) => {
+                    self.pending_return = Some(Value::OptionBool(None));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 Value::OptionString(None) => {
@@ -3374,6 +3398,103 @@ impl<'a> Runtime<'a> {
                     _ => Err(Diagnostic::error("NX300", span, "list_concat inválido")),
                 }
             }
+            BuiltinOp::ListTake | BuiltinOp::ListDrop => {
+                let list = self.eval_expr(&args[0], env)?;
+                let Value::I64(n) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "list_take/drop n no i64"));
+                };
+                let take = op == BuiltinOp::ListTake;
+                let clamp_n = |len: usize| -> usize {
+                    if n <= 0 {
+                        0
+                    } else {
+                        usize::try_from(n).unwrap_or(len).min(len)
+                    }
+                };
+                match list {
+                    Value::ListI64(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListI64(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    Value::ListF64(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListF64(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    Value::ListString(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListString(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    Value::ListStruct(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListStruct(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    Value::ListEnum(xs) => {
+                        let k = clamp_n(xs.len());
+                        Ok(Value::ListEnum(if take {
+                            xs[..k].to_vec()
+                        } else {
+                            xs[k..].to_vec()
+                        }))
+                    }
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_take/list_drop requiere List",
+                    )),
+                }
+            }
+            BuiltinOp::ListFirst | BuiltinOp::ListLast => {
+                let list = self.eval_expr(&args[0], env)?;
+                let first = op == BuiltinOp::ListFirst;
+                match list {
+                    Value::ListI64(xs) => Ok(Value::OptionI64(if first {
+                        xs.first().copied()
+                    } else {
+                        xs.last().copied()
+                    })),
+                    Value::ListF64(xs) => Ok(Value::OptionF64(if first {
+                        xs.first().copied()
+                    } else {
+                        xs.last().copied()
+                    })),
+                    Value::ListString(xs) => Ok(Value::OptionString(if first {
+                        xs.first().cloned()
+                    } else {
+                        xs.last().cloned()
+                    })),
+                    Value::ListStruct(xs) => Ok(Value::OptionStruct(
+                        (if first { xs.first() } else { xs.last() })
+                            .cloned()
+                            .map(Box::new),
+                    )),
+                    Value::ListEnum(xs) => Ok(Value::OptionEnum(
+                        (if first { xs.first() } else { xs.last() })
+                            .cloned()
+                            .map(Box::new),
+                    )),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_first/list_last requiere List",
+                    )),
+                }
+            }
             BuiltinOp::MapKeys => match self.eval_expr(&args[0], env)? {
                 Value::MapStringI64(m) => Ok(Value::ListString(m.into_keys().collect())),
                 Value::MapStringF64(m) => Ok(Value::ListString(m.into_keys().collect())),
@@ -3538,10 +3659,99 @@ impl<'a> Runtime<'a> {
                 let sliced: String = s.chars().skip(st).take(en - st).collect();
                 Ok(Value::String(sliced))
             }
+            BuiltinOp::StrIndexOf => {
+                let Value::String(hay) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_index_of espera String",
+                    ));
+                };
+                let Value::String(needle) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_index_of espera aguja String",
+                    ));
+                };
+                let found = hay
+                    .find(&needle)
+                    .map(|byte_idx| hay[..byte_idx].chars().count() as i64);
+                Ok(Value::OptionI64(found))
+            }
+            BuiltinOp::StrRepeat => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_repeat espera String"));
+                };
+                let Value::I64(count) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_repeat espera i64"));
+                };
+                let Ok(c) = usize::try_from(count) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("str_repeat no admite conteo negativo: {count}"),
+                    ));
+                };
+                if s.len().checked_mul(c).is_none_or(|n| n > 16 * 1024 * 1024) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_repeat excede el límite seguro de 16 MiB",
+                    ));
+                }
+                Ok(Value::String(s.repeat(c)))
+            }
+            BuiltinOp::StrPadLeft | BuiltinOp::StrPadRight => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_pad espera String"));
+                };
+                let Value::I64(width) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_pad width no i64"));
+                };
+                let Value::String(fill) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_pad fill no String"));
+                };
+                let Ok(w) = usize::try_from(width) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("str_pad no admite width negativo: {width}"),
+                    ));
+                };
+                if w > 1_048_576 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_pad excede el ancho máximo seguro (1048576)",
+                    ));
+                }
+                let pad_char = fill.chars().next().unwrap_or(' ');
+                let cur_chars = s.chars().count();
+                if cur_chars >= w {
+                    Ok(Value::String(s))
+                } else {
+                    let missing = w - cur_chars;
+                    let mut out = String::with_capacity(s.len() + missing * pad_char.len_utf8());
+                    if op == BuiltinOp::StrPadLeft {
+                        for _ in 0..missing {
+                            out.push(pad_char);
+                        }
+                        out.push_str(&s);
+                    } else {
+                        out.push_str(&s);
+                        for _ in 0..missing {
+                            out.push(pad_char);
+                        }
+                    }
+                    Ok(Value::String(out))
+                }
+            }
             BuiltinOp::IsSome | BuiltinOp::IsNone => {
                 let is_some = match self.eval_expr(&args[0], env)? {
                     Value::OptionI64(o) => o.is_some(),
                     Value::OptionF64(o) => o.is_some(),
+                    Value::OptionBool(o) => o.is_some(),
                     Value::OptionString(o) => o.is_some(),
                     Value::OptionStruct(o) | Value::OptionEnum(o) => o.is_some(),
                     _ => {
@@ -3584,6 +3794,7 @@ impl<'a> Runtime<'a> {
                 match container {
                     Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
                     Value::OptionF64(Some(v)) | Value::ResultF64(Ok(v)) => Ok(Value::F64(v)),
+                    Value::OptionBool(Some(v)) => Ok(Value::Bool(v)),
                     Value::OptionString(Some(v)) | Value::ResultString(Ok(v)) => {
                         Ok(Value::String(v))
                     }
@@ -3592,6 +3803,7 @@ impl<'a> Runtime<'a> {
                     | Value::ResultStruct(Ok(v)) => Ok(*v),
                     Value::OptionI64(None)
                     | Value::OptionF64(None)
+                    | Value::OptionBool(None)
                     | Value::OptionString(None)
                     | Value::OptionStruct(None)
                     | Value::OptionEnum(None)

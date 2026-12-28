@@ -969,6 +969,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                     let fmt_spec = match pty {
                         TypeId::OptionI64
                         | TypeId::OptionF64
+                        | TypeId::OptionBool
                         | TypeId::OptionString
                         | TypeId::OptionStruct(_)
                         | TypeId::OptionEnum(_)
@@ -1454,6 +1455,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         }
         TypeId::OptionI64
         | TypeId::OptionF64
+        | TypeId::OptionBool
         | TypeId::OptionString
         | TypeId::OptionStruct(_)
         | TypeId::OptionEnum(_)
@@ -1625,6 +1627,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             let fmt_str = match expr.ty {
                 TypeId::OptionI64
                 | TypeId::OptionF64
+                | TypeId::OptionBool
                 | TypeId::OptionString
                 | TypeId::OptionStruct(_)
                 | TypeId::OptionEnum(_)
@@ -2136,6 +2139,28 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     "{{ let mut __out = ({a}).to_vec(); __out.extend_from_slice(({b}).as_slice()); __out }}"
                 )
             }
+            BuiltinOp::ListTake => {
+                let xs = emit_expr(&args[0], true, ctx);
+                let n = emit_expr(&args[1], false, ctx);
+                format!(
+                    "{{ let __src = {xs}; let __n: i64 = ({n}); let __k = if __n <= 0 {{ 0 }} else {{ usize::try_from(__n).unwrap_or(__src.len()).min(__src.len()) }}; __src[..__k].to_vec() }}"
+                )
+            }
+            BuiltinOp::ListDrop => {
+                let xs = emit_expr(&args[0], true, ctx);
+                let n = emit_expr(&args[1], false, ctx);
+                format!(
+                    "{{ let __src = {xs}; let __n: i64 = ({n}); let __k = if __n <= 0 {{ 0 }} else {{ usize::try_from(__n).unwrap_or(__src.len()).min(__src.len()) }}; __src[__k..].to_vec() }}"
+                )
+            }
+            BuiltinOp::ListFirst => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).first().cloned()")
+            }
+            BuiltinOp::ListLast => {
+                let xs = emit_expr(&args[0], true, ctx);
+                format!("({xs}).last().cloned()")
+            }
             BuiltinOp::MapKeys => {
                 let m = emit_expr(&args[0], true, ctx);
                 format!("({m}).keys().cloned().collect::<Vec<String>>()")
@@ -2201,6 +2226,36 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let en = emit_expr(&args[2], false, ctx);
                 format!(
                     "{{ let __s = {s}; let __st = usize::try_from({st}).expect(\"str_slice negative start\"); let __en = usize::try_from({en}).expect(\"str_slice negative end\"); let __n = __s.chars().count(); assert!(__st <= __en && __en <= __n, \"str_slice out of bounds\"); __s.chars().skip(__st).take(__en - __st).collect::<String>() }}"
+                )
+            }
+            BuiltinOp::StrIndexOf => {
+                let hay = emit_expr(&args[0], true, ctx);
+                let needle = emit_expr(&args[1], true, ctx);
+                format!(
+                    "{{ let __h = {hay}; let __n = {needle}; __h.find(__n.as_str()).map(|__b| __h[..__b].chars().count() as i64) }}"
+                )
+            }
+            BuiltinOp::StrRepeat => {
+                let s = emit_expr(&args[0], true, ctx);
+                let count = emit_expr(&args[1], false, ctx);
+                format!(
+                    "{{ let __s = {s}; let __c = usize::try_from({count}).expect(\"str_repeat negative count\"); assert!(__s.len().checked_mul(__c).is_some_and(|__n| __n <= 16 * 1024 * 1024), \"str_repeat limit exceeded\"); __s.repeat(__c) }}"
+                )
+            }
+            BuiltinOp::StrPadLeft => {
+                let s = emit_expr(&args[0], true, ctx);
+                let w = emit_expr(&args[1], false, ctx);
+                let fill = emit_expr(&args[2], true, ctx);
+                format!(
+                    "{{ let __s = {s}; let __w = usize::try_from({w}).expect(\"str_pad_left negative width\"); assert!(__w <= 1_048_576, \"str_pad_left width limit\"); let __ch = ({fill}).chars().next().unwrap_or(' '); let __cur = __s.chars().count(); if __cur >= __w {{ __s.to_string() }} else {{ let mut __out = String::new(); for _ in 0..(__w - __cur) {{ __out.push(__ch); }} __out.push_str(__s.as_str()); __out }} }}"
+                )
+            }
+            BuiltinOp::StrPadRight => {
+                let s = emit_expr(&args[0], true, ctx);
+                let w = emit_expr(&args[1], false, ctx);
+                let fill = emit_expr(&args[2], true, ctx);
+                format!(
+                    "{{ let __s = {s}; let __w = usize::try_from({w}).expect(\"str_pad_right negative width\"); assert!(__w <= 1_048_576, \"str_pad_right width limit\"); let __ch = ({fill}).chars().next().unwrap_or(' '); let __cur = __s.chars().count(); if __cur >= __w {{ __s.to_string() }} else {{ let mut __out = __s.to_string(); for _ in 0..(__w - __cur) {{ __out.push(__ch); }} __out }} }}"
                 )
             }
             BuiltinOp::IsSome => {
@@ -2562,6 +2617,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         HirExprKind::NoneLit => match expr.ty {
             TypeId::OptionString => "None::<String>".to_string(),
             TypeId::OptionF64 => "None::<f64>".to_string(),
+            TypeId::OptionBool => "None::<bool>".to_string(),
             TypeId::OptionStruct(sid) => format!("None::<NexStruct{}>", sid.0),
             TypeId::OptionEnum(eid) => format!("None::<NexEnum{}>", eid.0),
             _ => "None::<i64>".to_string(),

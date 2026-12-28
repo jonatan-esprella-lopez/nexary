@@ -1,0 +1,3 @@
+// Conformance negative 38: str_repeat requires i64 count, rejects String
+let bad = str_repeat("hi", "3");
+print(bad);

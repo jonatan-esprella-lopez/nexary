@@ -1,0 +1,63 @@
+// Conformance 38: Stdlib Tier-4 — Option<bool>, UTF-8 str_index_of / str_repeat /
+// str_pad_left / str_pad_right, and list_take / list_drop / list_first / list_last.
+
+fn parse_flag(raw: String) -> Option<bool> {
+    if raw == "on" {
+        return Some(true);
+    }
+    if raw == "off" {
+        return Some(false);
+    }
+    return None;
+}
+
+fn invert_flag(raw: String) -> Option<bool> {
+    let f = parse_flag(raw)?;
+    return Some(!f);
+}
+
+let f1: Option<bool> = parse_flag("on");
+let f2: Option<bool> = parse_flag("unknown");
+print(is_some(f1));
+print(unwrap_or(f1, false));
+print(is_none(f2));
+print(unwrap_or(f2, true));
+print(invert_flag("on"));
+print(invert_flag("invalid"));
+
+match f1 {
+    Some(v) => { print(v); }
+    None => { print(false); }
+}
+
+// UTF-8 safe str_index_of, str_repeat, str_pad_left, str_pad_right
+let msg = "café🚀nexary";
+let rocket_pos: Option<i64> = str_index_of(msg, "🚀");
+print(rocket_pos);
+print(str_index_of(msg, "missing"));
+let pos = unwrap_or(rocket_pos, 0);
+print(str_slice(msg, pos, pos + 1));
+
+print(str_repeat("ab", 3));
+print(str_repeat("x", 0));
+print(str_pad_left("42", 5, "0"));
+print(str_pad_right("ok", 5, "."));
+print(str_pad_left("café", 6, "*"));
+print(str_pad_left("already-long", 4, "0"));
+
+// Polymorphic list_take, list_drop, list_first, list_last
+let nums = [10, 20, 30, 40, 50];
+print(list_take(nums, 3));
+print(list_take(nums, -5));
+print(list_take(nums, 99));
+print(list_drop(nums, 2));
+print(list_drop(nums, 99));
+print(list_first(nums));
+print(list_last(nums));
+
+let empty: List<String> = [];
+print(list_first(empty));
+print(list_last(empty));
+let tags = ["alpha", "beta", "gamma"];
+print(unwrap_or(list_first(tags), "none"));
+print(unwrap_or(list_last(tags), "none"));

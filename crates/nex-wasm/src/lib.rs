@@ -146,6 +146,7 @@ fn wit_type_name(
         TypeId::Bytes => Ok("list<u8>".to_string()),
         TypeId::OptionI64 => Ok("option<s64>".to_string()),
         TypeId::OptionF64 => Ok("option<f64>".to_string()),
+        TypeId::OptionBool => Ok("option<bool>".to_string()),
         TypeId::OptionString => Ok("option<string>".to_string()),
         TypeId::OptionStruct(sid) => {
             let inner = struct_names.get(&sid).ok_or_else(|| {
