@@ -112,6 +112,8 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
         UiNodeKind::Badge { .. } => (26.0 * scale).max(24.0),
         UiNodeKind::Divider => 10.0 * scale,
         UiNodeKind::ProgressBar { .. } => 38.0 * scale,
+        UiNodeKind::CheckBox { .. } => (36.0 * scale).max(36.0),
+        UiNodeKind::Slider { .. } => 44.0 * scale,
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

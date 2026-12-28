@@ -217,6 +217,44 @@ impl UiNode {
             },
         }
     }
+
+    pub fn checkbox(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        checked: bool,
+        action_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::CheckBox {
+                label: label.into(),
+                checked,
+                action_id: action_id.into(),
+            },
+        }
+    }
+
+    pub fn slider(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        value: i64,
+        min: i64,
+        max: i64,
+        action_id: impl Into<String>,
+    ) -> Self {
+        let lo = min.min(max);
+        let hi = max.max(min);
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Slider {
+                label: label.into(),
+                value: value.clamp(lo, hi),
+                min: lo,
+                max: hi,
+                action_id: action_id.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -259,6 +297,18 @@ pub enum UiNodeKind {
     ProgressBar {
         label: String,
         percent: i64,
+    },
+    CheckBox {
+        label: String,
+        checked: bool,
+        action_id: String,
+    },
+    Slider {
+        label: String,
+        value: i64,
+        min: i64,
+        max: i64,
+        action_id: String,
     },
     /// Virtualized list: only rows inside `[visible_start..visible_end)` are materialized!
     VirtualList {
@@ -312,6 +362,8 @@ pub enum SemanticRole {
     Text,
     Button,
     TextInput,
+    CheckBox,
+    Slider,
     ProgressBar,
     Group,
     List,
@@ -871,6 +923,177 @@ fn layout_node(
                 enabled: true,
                 bounds: rect,
                 action_id: None,
+            });
+            h
+        }
+        UiNodeKind::CheckBox {
+            label,
+            checked,
+            action_id,
+        } => {
+            let h = (36.0 * scale).max(36.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let box_size = (20.0 * scale).min(h - 8.0);
+            let box_rect = Rect {
+                x: rect.x + 4.0,
+                y: rect.y + (h - box_size) * 0.5,
+                w: box_size,
+                h: box_size,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: box_rect,
+                color: if *checked {
+                    theme.primary
+                } else {
+                    theme.surface
+                },
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: box_rect,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.5 } else { 1.5 },
+            });
+            if *checked {
+                let mark_color = if theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: box_rect.x + box_size * 0.28,
+                    y: box_rect.y + box_size * 0.2,
+                    text: "X".to_string(),
+                    color: mark_color,
+                    scale: 0.9 * scale,
+                });
+            }
+            dl.commands.push(DrawCmd::DrawText {
+                x: box_rect.x + box_size + 10.0,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: label.clone(),
+                color: theme.text,
+                scale: 1.0 * scale,
+            });
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: Some(action_id.clone()),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::CheckBox,
+                name: label.clone(),
+                value: Some(if *checked { "true" } else { "false" }.to_string()),
+                focusable: true,
+                focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: Some(action_id.clone()),
+            });
+            h
+        }
+        UiNodeKind::Slider {
+            label,
+            value,
+            min,
+            max,
+            action_id,
+        } => {
+            let lo = (*min).min(*max);
+            let hi = (*max).max(*min);
+            let clamped = (*value).clamp(lo, hi);
+            let span = (hi - lo).max(1) as f32;
+            let ratio = ((clamped - lo) as f32 / span).clamp(0.0, 1.0);
+            let h = 44.0 * scale;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x,
+                y: rect.y + 2.0,
+                text: format!("{label}: {clamped} [{lo}..{hi}]"),
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            let track = Rect {
+                x: rect.x,
+                y: rect.y + 24.0 * scale,
+                w: rect.w,
+                h: (10.0 * scale).max(8.0),
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.border
+                },
+                thickness: if is_focused { 2.0 } else { 1.0 },
+            });
+            let fill_w = track.w * ratio;
+            if fill_w > 0.5 {
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: track.x,
+                        y: track.y,
+                        w: fill_w,
+                        h: track.h,
+                    },
+                    color: theme.primary,
+                });
+            }
+            let thumb_w = 14.0 * scale;
+            let thumb_x = (track.x + fill_w - thumb_w * 0.5)
+                .clamp(track.x, (track.x + track.w - thumb_w).max(track.x));
+            let thumb = Rect {
+                x: thumb_x,
+                y: track.y - 4.0,
+                w: thumb_w,
+                h: track.h + 8.0,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: thumb,
+                color: if is_focused {
+                    theme.focus_ring
+                } else {
+                    theme.text
+                },
+            });
+            dl.hit_regions.push(HitRegion {
+                key: node.key.clone(),
+                rect,
+                action_id: Some(action_id.clone()),
+                input_id: None,
+                focusable: true,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Slider,
+                name: label.clone(),
+                value: Some(clamped.to_string()),
+                focusable: true,
+                focused: is_focused,
+                enabled: true,
+                bounds: rect,
+                action_id: Some(action_id.clone()),
             });
             h
         }

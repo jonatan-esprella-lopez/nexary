@@ -4,7 +4,8 @@
 //! into `accesskit::TreeUpdate` for Windows UI Automation, macOS NSAccessibility, and Linux AT-SPI.
 
 use accesskit::{
-    Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Node, NodeId, Rect, Role, Toggled, TreeId, TreeInfo,
+    TreeUpdate,
 };
 use nex_ui_ir::{SemanticNode, SemanticRole, SemanticsTree};
 
@@ -57,11 +58,23 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Text => Role::Label,
         SemanticRole::Button => Role::Button,
         SemanticRole::TextInput => Role::TextInput,
+        SemanticRole::CheckBox => Role::CheckBox,
+        SemanticRole::Slider => Role::Slider,
         SemanticRole::ProgressBar => Role::ProgressIndicator,
         SemanticRole::Group => Role::Group,
         SemanticRole::List => Role::List,
         SemanticRole::ListItem => Role::ListItem,
     }
+}
+
+/// Returns `true` when an AccessKit node reports `Toggled::True`.
+pub fn is_toggled_true(node: &Node) -> bool {
+    node.toggled() == Some(Toggled::True)
+}
+
+/// Returns `true` when an AccessKit node reports `Toggled::False`.
+pub fn is_toggled_false(node: &Node) -> bool {
+    node.toggled() == Some(Toggled::False)
 }
 
 /// Stable deterministic `NodeId` from a widget's index (1-based; 1 is reserved for `ROOT_NODE_ID`).
@@ -102,6 +115,13 @@ fn convert_node(sem: &SemanticNode) -> Node {
     node.set_label(sem.name.clone());
     if let Some(ref val) = sem.value {
         node.set_value(val.clone());
+    }
+    if sem.role == SemanticRole::CheckBox {
+        node.set_toggled(if sem.value.as_deref() == Some("true") {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
     }
     node.set_bounds(Rect {
         x0: sem.bounds.x as f64,

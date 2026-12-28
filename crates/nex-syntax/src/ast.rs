@@ -165,6 +165,18 @@ pub enum ViewItemKind {
         label: Expr,
         percent: Expr,
     },
+    CheckBox {
+        label: Expr,
+        checked: Expr,
+        action_id: Expr,
+    },
+    Slider {
+        label: Expr,
+        value: Expr,
+        min: Box<Expr>,
+        max: Box<Expr>,
+        action_id: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

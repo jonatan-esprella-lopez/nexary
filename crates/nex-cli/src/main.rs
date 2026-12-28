@@ -2324,6 +2324,18 @@ fn rendered_to_ui_node(
         RenderedViewItem::Badge(label) => UiNode::badge(key, label),
         RenderedViewItem::Divider => UiNode::divider(key),
         RenderedViewItem::Progress { label, percent } => UiNode::progress(key, label, percent),
+        RenderedViewItem::CheckBox {
+            label,
+            checked,
+            action_id,
+        } => UiNode::checkbox(key, label, checked, action_id),
+        RenderedViewItem::Slider {
+            label,
+            value,
+            min,
+            max,
+            action_id,
+        } => UiNode::slider(key, label, value, min, max, action_id),
     }
 }
 

@@ -1159,6 +1159,54 @@ fn eval_view_items_into(
                     percent: pct.clamp(0, 100),
                 });
             }
+            HirViewItem::CheckBox {
+                label,
+                checked,
+                action_id,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::Bool(chk) = rt.eval_expr(checked, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        checked.span,
+                        "checkbox(...) requiere estado bool",
+                    ));
+                };
+                let act = rt.eval_expr(action_id, env)?.format_output();
+                out.push(RenderedViewItem::CheckBox {
+                    label: lbl,
+                    checked: chk,
+                    action_id: act,
+                });
+            }
+            HirViewItem::Slider {
+                label,
+                value,
+                min,
+                max,
+                action_id,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let (Value::I64(val), Value::I64(lo), Value::I64(hi)) = (
+                    rt.eval_expr(value, env)?,
+                    rt.eval_expr(min, env)?,
+                    rt.eval_expr(max, env)?,
+                ) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        value.span,
+                        "slider(...) requiere valor, min y max i64",
+                    ));
+                };
+                let act = rt.eval_expr(action_id, env)?.format_output();
+                out.push(RenderedViewItem::Slider {
+                    label: lbl,
+                    value: val,
+                    min: lo,
+                    max: hi,
+                    action_id: act,
+                });
+            }
         }
     }
     Ok(())
@@ -1208,6 +1256,18 @@ pub enum RenderedViewItem {
     Progress {
         label: String,
         percent: i64,
+    },
+    CheckBox {
+        label: String,
+        checked: bool,
+        action_id: String,
+    },
+    Slider {
+        label: String,
+        value: i64,
+        min: i64,
+        max: i64,
+        action_id: String,
     },
 }
 

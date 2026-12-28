@@ -1313,6 +1313,36 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::progress(format!(\"prog_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
                 ));
             }
+            HirViewItem::CheckBox {
+                label,
+                checked,
+                action_id,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let chk = emit_expr(checked, false, ctx);
+                let act = emit_display_string(action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::checkbox(format!(\"chk_{idx}_{{__nex_key_seq}}\"), {lbl}, {chk}, {act}));\n"
+                ));
+            }
+            HirViewItem::Slider {
+                label,
+                value,
+                min,
+                max,
+                action_id,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let val = emit_expr(value, false, ctx);
+                let lo = emit_expr(min, false, ctx);
+                let hi = emit_expr(max, false, ctx);
+                let act = emit_display_string(action_id, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::slider(format!(\"sld_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {lo}, {hi}, {act}));\n"
+                ));
+            }
         }
     }
 }

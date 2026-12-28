@@ -1,0 +1,149 @@
+// NEXARY Control Panel — 8th Real AOT CanvasApp
+// Combines `capability fs` SQLite KV persistence (`db_put`/`db_get`), typed `List<ServiceNode>`,
+// accessible `checkbox(...)` (`Role::CheckBox`) and `slider(...)` (`Role::Slider`),
+// plus `card`, `badge`, `progress`, and Design-by-Contract.
+
+capability fs;
+
+struct ServiceNode {
+    name: String,
+    load_pct: i64,
+    healthy: bool,
+}
+
+fn clamp_workers(v: i64) -> i64
+    ensures(result >= 1 && result <= 16)
+{
+    if v < 1 {
+        return 1;
+    }
+    if v > 16 {
+        return 16;
+    }
+    return v;
+}
+
+fn load_workers_saved() -> i64 effects(fs) {
+    let saved = db_get("panel_workers");
+    match saved {
+        Some(v) => {
+            return clamp_workers(v);
+        }
+        None => {
+            return 4;
+        }
+    }
+}
+
+fn load_auto_heal_saved() -> bool effects(fs) {
+    let saved = db_get("panel_auto_heal");
+    match saved {
+        Some(v) => {
+            return v != 0;
+        }
+        None => {
+            return true;
+        }
+    }
+}
+
+fn bool_to_flag(b: bool) -> i64 {
+    if b {
+        return 1;
+    }
+    return 0;
+}
+
+fn scale_node(node: ServiceNode, workers: i64) -> ServiceNode {
+    let target = 100 - workers * 5;
+    let clamped = clamp_pct(target);
+    return ServiceNode {
+        name: node.name,
+        load_pct: clamped,
+        healthy: clamped < 85,
+    };
+}
+
+fn clamp_pct(v: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    if v < 0 {
+        return 0;
+    }
+    if v > 100 {
+        return 100;
+    }
+    return v;
+}
+
+app ControlPanel {
+    state auto_heal: bool = load_auto_heal_saved();
+    state workers: i64 = load_workers_saved();
+    state nodes: List<ServiceNode> = [
+        ServiceNode {
+            name: "Edge-US-East",
+            load_pct: 64,
+            healthy: true,
+        },
+        ServiceNode {
+            name: "Core-EU-West",
+            load_pct: 48,
+            healthy: true,
+        },
+    ];
+
+    on "toggle_heal" {
+        auto_heal = !auto_heal;
+        db_put("panel_auto_heal", bool_to_flag(auto_heal));
+    }
+
+    on "step_workers" {
+        workers = clamp_workers(workers + 2);
+        db_put("panel_workers", workers);
+        nodes = list_map(nodes, |n| scale_node(n, workers));
+    }
+
+    on "reset" {
+        auto_heal = true;
+        workers = 4;
+        db_put("panel_auto_heal", 1);
+        db_put("panel_workers", 4);
+        nodes = list_map(nodes, |n| scale_node(n, 4));
+    }
+
+    view {
+        heading("NEXARY Control Panel");
+        if auto_heal {
+            badge("AUTO-HEAL ACTIVO");
+        } else {
+            badge("MODO MANUAL");
+        }
+        divider();
+        checkbox("Auto-Recuperacion", auto_heal, "toggle_heal");
+        slider("Workers Paralelos", workers, 1, 16, "step_workers");
+        divider();
+        for n in nodes {
+            card(n.name) {
+                if n.healthy {
+                    badge("SALUDABLE");
+                } else {
+                    badge("SATURADO");
+                }
+                progress("Carga", n.load_pct);
+            }
+        }
+        row {
+            button("Escalar +2", "step_workers");
+            button("Restablecer", "reset");
+        }
+    }
+}
+
+test "control_panel_worker_clamp_and_scaling" {
+    assert_eq(clamp_workers(0), 1);
+    assert_eq(clamp_workers(32), 16);
+    let n = ServiceNode { name: "N1", load_pct: 80, healthy: true };
+    let scaled = scale_node(n, 10);
+    assert_eq(scaled.load_pct, 50);
+    assert(scaled.healthy);
+}

@@ -274,6 +274,18 @@ pub enum HirViewItem {
         label: HirExpr,
         percent: HirExpr,
     },
+    CheckBox {
+        label: HirExpr,
+        checked: HirExpr,
+        action_id: HirExpr,
+    },
+    Slider {
+        label: HirExpr,
+        value: HirExpr,
+        min: Box<HirExpr>,
+        max: Box<HirExpr>,
+        action_id: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2542,6 +2554,66 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::Progress {
                         label: hl,
                         percent: hp,
+                    }
+                }
+                ViewItemKind::CheckBox {
+                    label,
+                    checked,
+                    action_id,
+                } => {
+                    let hl = self.analyze_pure_view_printable(label)?;
+                    let hc = self.analyze_pure_view_bool(checked)?;
+                    let ha = self.analyze_pure_view_printable(action_id)?;
+                    HirViewItem::CheckBox {
+                        label: hl,
+                        checked: hc,
+                        action_id: ha,
+                    }
+                }
+                ViewItemKind::Slider {
+                    label,
+                    value,
+                    min,
+                    max,
+                    action_id,
+                } => {
+                    let hl = self.analyze_pure_view_printable(label)?;
+                    let hv = self.analyze_expr(value)?;
+                    let hmin = self.analyze_expr(min)?;
+                    let hmax = self.analyze_expr(max)?;
+                    for (sub, span_sub, kind_lbl) in [
+                        (&hv, value.span, "valor"),
+                        (&hmin, min.span, "mínimo"),
+                        (&hmax, max.span, "máximo"),
+                    ] {
+                        if let Some(impure) = self.find_impure_effect(sub) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                span_sub,
+                                format!(
+                                    "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                    impure.as_str()
+                                ),
+                            ));
+                        }
+                        if sub.ty != TypeId::I64 {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span_sub,
+                                format!(
+                                    "el {kind_lbl} de slider(...) requiere i64 (recibido '{}')",
+                                    sub.ty.display_name()
+                                ),
+                            ));
+                        }
+                    }
+                    let ha = self.analyze_pure_view_printable(action_id)?;
+                    HirViewItem::Slider {
+                        label: hl,
+                        value: hv,
+                        min: Box::new(hmin),
+                        max: Box::new(hmax),
+                        action_id: Box::new(ha),
                     }
                 }
             };

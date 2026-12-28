@@ -610,6 +610,36 @@ impl Parser {
                 let percent = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::Progress { label, percent }
             }
+            "checkbox" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let checked = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::CheckBox {
+                    label,
+                    checked,
+                    action_id,
+                }
+            }
+            "slider" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let value = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let min = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let max = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_id = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Slider {
+                    label,
+                    value,
+                    min: Box::new(min),
+                    max: Box::new(max),
+                    action_id: Box::new(action_id),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

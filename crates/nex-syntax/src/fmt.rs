@@ -321,6 +321,40 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(percent, out);
             out.push_str(");\n");
         }
+        ViewItemKind::CheckBox {
+            label,
+            checked,
+            action_id,
+        } => {
+            out.push_str(&pad);
+            out.push_str("checkbox(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(checked, out);
+            out.push_str(", ");
+            format_expr(action_id, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Slider {
+            label,
+            value,
+            min,
+            max,
+            action_id,
+        } => {
+            out.push_str(&pad);
+            out.push_str("slider(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(value, out);
+            out.push_str(", ");
+            format_expr(min, out);
+            out.push_str(", ");
+            format_expr(max, out);
+            out.push_str(", ");
+            format_expr(action_id, out);
+            out.push_str(");\n");
+        }
     }
 }
 

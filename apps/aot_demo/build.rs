@@ -95,5 +95,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "incident_board.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../control_panel.nex",
+        Some("../control_panel_manifest.json"),
+        "control_panel.rs",
+    )?;
     Ok(())
 }

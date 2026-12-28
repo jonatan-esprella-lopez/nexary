@@ -111,6 +111,21 @@ pub mod incident_board {
     include!(concat!(env!("OUT_DIR"), "/incident_board.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod control_panel {
+    include!(concat!(env!("OUT_DIR"), "/control_panel.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -514,5 +529,105 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::TextInput)));
+    }
+
+    #[test]
+    fn aot_control_panel_checkbox_slider_accesskit_and_sqlite_persistence() {
+        use nex_core::storage::SqliteKvStore;
+        use nex_shield::{
+            AppManifest, ApplicationMeta, CapabilitiesConfig, CapabilityBroker, FilesystemCap,
+            FilesystemScope, PluginsConfig, ResourcesConfig,
+        };
+        use std::path::Path;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexary_aot_panel_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_root);
+        let manifest = AppManifest {
+            schema_version: 1,
+            application: ApplicationMeta {
+                id: "org.nexary.aot.control_panel".to_string(),
+                version: "0.1.0".to_string(),
+            },
+            targets: vec!["windows".to_string()],
+            capabilities: CapabilitiesConfig {
+                filesystem: Some(FilesystemCap {
+                    scope: FilesystemScope::AppData,
+                }),
+                ..Default::default()
+            },
+            plugins: PluginsConfig {
+                default_policy: "deny".to_string(),
+                allow: Vec::new(),
+            },
+            resources: ResourcesConfig {
+                cache_budget_bytes: 1_048_576,
+            },
+        };
+        let broker = CapabilityBroker::new(manifest).expect("broker");
+        let grant = broker
+            .grant_filesystem(temp_root.clone())
+            .expect("fs grant");
+
+        // Run #1: verify CheckBox & Slider roles + AccessKit Toggled state, mutate & persist to SQLite
+        {
+            let store =
+                SqliteKvStore::open_with_grant(&grant, Path::new("panel.db")).expect("open #1");
+            control_panel::set_sqlite_store(store);
+            let mut session =
+                HeadlessSession::new(control_panel::ControlPanelApp::default(), 720, 640);
+
+            assert!(session.semantics().nodes.iter().any(|n| {
+                n.role == nex_ui_ir::SemanticRole::CheckBox
+                    && n.name == "Auto-Recuperacion"
+                    && n.value.as_deref() == Some("true")
+            }));
+            assert!(session.semantics().nodes.iter().any(|n| {
+                n.role == nex_ui_ir::SemanticRole::Slider
+                    && n.name == "Workers Paralelos"
+                    && n.value.as_deref() == Some("4")
+            }));
+
+            let a11y_before = session.accesskit_tree();
+            assert!(a11y_before.nodes.iter().any(|(_, n)| {
+                n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::CheckBox)
+                    && nex_ui::a11y::is_toggled_true(n)
+            }));
+            assert!(a11y_before.nodes.iter().any(|(_, n)| {
+                n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Slider)
+            }));
+
+            // Toggle checkbox -> false, step slider twice (4 -> 6 -> 8)
+            session.app.on_action("toggle_heal");
+            session.app.on_action("step_workers");
+            session.app.on_action("step_workers");
+            session.render_frame();
+
+            assert!(semantic_labels(&session).iter().any(|l| l == "MODO MANUAL"));
+            let a11y_after = session.accesskit_tree();
+            assert!(a11y_after.nodes.iter().any(|(_, n)| {
+                n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::CheckBox)
+                    && nex_ui::a11y::is_toggled_false(n)
+            }));
+            assert!(session.semantics().nodes.iter().any(|n| {
+                n.role == nex_ui_ir::SemanticRole::Slider && n.value.as_deref() == Some("8")
+            }));
+            control_panel::clear_sqlite_store();
+        }
+
+        // Run #2: reopen SQLite on a fresh app instance -> auto_heal=false & workers=8 restored!
+        {
+            let store =
+                SqliteKvStore::open_with_grant(&grant, Path::new("panel.db")).expect("open #2");
+            control_panel::set_sqlite_store(store);
+            let session = HeadlessSession::new(control_panel::ControlPanelApp::default(), 720, 640);
+            assert!(semantic_labels(&session).iter().any(|l| l == "MODO MANUAL"));
+            assert!(session.semantics().nodes.iter().any(|n| {
+                n.role == nex_ui_ir::SemanticRole::Slider && n.value.as_deref() == Some("8")
+            }));
+            control_panel::clear_sqlite_store();
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

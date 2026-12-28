@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "application": {
+    "id": "org.example.nexary.control_panel",
+    "version": "0.1.0"
+  },
+  "targets": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "capabilities": {
+    "filesystem": {
+      "scope": "app_data"
+    },
+    "camera": false,
+    "microphone": false,
+    "location": false
+  },
+  "plugins": {
+    "default_policy": "deny",
+    "allow": []
+  },
+  "resources": {
+    "cache_budget_bytes": 8388608
+  }
+}
