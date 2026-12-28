@@ -1,0 +1,5 @@
+// Negative test 36: str_slice requires i64 indices
+fn bad_slice() -> String {
+    return str_slice("nexary", 0.0, 3);
+}
+print(bad_slice());

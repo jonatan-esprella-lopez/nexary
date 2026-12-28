@@ -1,0 +1,51 @@
+// Conformance test 35: Result<f64, String>, parse_f64, list_find, map_values,
+// and Unicode-safe UTF-8 chars_len / str_slice.
+
+struct Sensor {
+    id: String,
+    temp: f64,
+}
+
+fn parse_and_scale(raw: String) -> Result<f64, String> {
+    let base = parse_f64(raw)?;
+    return Ok(base * 2.0);
+}
+
+let ok_temp = parse_and_scale("21.25");
+let bad_temp = parse_and_scale("NaN");
+let bad_str = parse_f64("abc");
+print(is_ok(ok_temp));
+print(unwrap_or(ok_temp, -1.0));
+print(is_err(bad_temp));
+print(unwrap_or(bad_temp, 0.5));
+print(is_err(bad_str));
+
+let nums: List<i64> = [3, 7, 12, 18];
+print(unwrap_or(list_find(nums, |n| n > 10), -1));
+print(is_none(list_find(nums, |n| n > 50)));
+
+let sensors: List<Sensor> = [
+    Sensor { id: "S1", temp: 22.5 },
+    Sensor { id: "S2", temp: 88.0 },
+    Sensor { id: "S3", temp: 91.5 },
+];
+let hot = list_find(sensors, |s| s.temp > 80.0);
+match hot {
+    Some(s) => {
+        print(s.id);
+        print(s.temp);
+    }
+    None => {
+        print("none");
+    }
+}
+
+let weights: Map<String, f64> = map { "alpha": 1.5, "beta": 2.25, "gamma": 3.75 };
+print(map_values(weights));
+let labels: Map<String, String> = map { "a": "uno", "b": "dos" };
+print(map_values(labels));
+
+let utf8 = "Año: π≈3";
+print(chars_len(utf8));
+print(str_slice(utf8, 0, 3));
+print(str_slice(utf8, 5, 8));

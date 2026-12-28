@@ -74,6 +74,7 @@ pub enum Value {
     OptionStruct(Option<Box<Value>>),
     OptionEnum(Option<Box<Value>>),
     ResultI64(Result<i64, String>),
+    ResultF64(Result<u64, String>),
     ResultString(Result<String, String>),
     ResultStruct(Result<Box<Value>, String>),
     ListI64(Vec<i64>),
@@ -120,6 +121,8 @@ impl Value {
             Value::OptionEnum(None) => "None".to_string(),
             Value::ResultI64(Ok(v)) => format!("Ok({v})"),
             Value::ResultI64(Err(e)) => format!("Err({e:?})"),
+            Value::ResultF64(Ok(bits)) => format!("Ok({:?})", f64::from_bits(*bits)),
+            Value::ResultF64(Err(e)) => format!("Err({e:?})"),
             Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
             Value::ResultString(Err(e)) => format!("Err({e:?})"),
             Value::ResultStruct(Ok(v)) => format!("Ok({})", v.format_output()),
@@ -511,7 +514,7 @@ impl<'a> MoveState<'a> {
                         HirPattern::Some(sid) | HirPattern::Ok(sid) => {
                             let bind_ty = match scrutinee.ty {
                                 TypeId::OptionString | TypeId::ResultString => TypeId::String,
-                                TypeId::OptionF64 => TypeId::F64,
+                                TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
                                 TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
                                     TypeId::Struct(s)
                                 }
@@ -606,12 +609,16 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListSlice
                     | BuiltinOp::ListConcat
                     | BuiltinOp::MapKeys
+                    | BuiltinOp::MapValues
                     | BuiltinOp::MapRemove
                     | BuiltinOp::Sort
                     | BuiltinOp::Reverse
                     | BuiltinOp::StartsWith
                     | BuiltinOp::EndsWith
+                    | BuiltinOp::CharsLen
+                    | BuiltinOp::StrSlice
                     | BuiltinOp::ParseI64
+                    | BuiltinOp::ParseF64
                     | BuiltinOp::IsSome
                     | BuiltinOp::IsNone
                     | BuiltinOp::IsOk
@@ -668,6 +675,12 @@ impl<'a> MoveState<'a> {
                 body,
             }
             | HirExprKind::ListAll {
+                list,
+                param,
+                param_ty,
+                body,
+            }
+            | HirExprKind::ListFind {
                 list,
                 param,
                 param_ty,
@@ -1995,6 +2008,14 @@ impl<'a> Runtime<'a> {
                             env.insert(*sid, Value::String(e.clone()));
                             true
                         }
+                        (Value::ResultF64(Ok(v)), HirPattern::Ok(sid)) => {
+                            env.insert(*sid, Value::F64(*v));
+                            true
+                        }
+                        (Value::ResultF64(Err(e)), HirPattern::Err(sid)) => {
+                            env.insert(*sid, Value::String(e.clone()));
+                            true
+                        }
                         (Value::ResultString(Ok(s)), HirPattern::Ok(sid)) => {
                             env.insert(*sid, Value::String(s.clone()));
                             true
@@ -2083,12 +2104,13 @@ impl<'a> Runtime<'a> {
             },
             HirExprKind::Ok(inner) => match self.eval_expr(inner, env)? {
                 Value::I64(v) => Ok(Value::ResultI64(Ok(v))),
+                Value::F64(b) => Ok(Value::ResultF64(Ok(b))),
                 Value::String(s) => Ok(Value::ResultString(Ok(s))),
                 v @ Value::Struct { .. } => Ok(Value::ResultStruct(Ok(Box::new(v)))),
                 _ => Err(Diagnostic::error(
                     "NX300",
                     inner.span,
-                    "Ok espera i64, String o struct",
+                    "Ok espera i64, f64, String o struct",
                 )),
             },
             HirExprKind::Err(inner) => {
@@ -2096,6 +2118,7 @@ impl<'a> Runtime<'a> {
                     return Err(Diagnostic::error("NX300", inner.span, "Err espera String"));
                 };
                 match expr.ty {
+                    TypeId::ResultF64 => Ok(Value::ResultF64(Err(s))),
                     TypeId::ResultString => Ok(Value::ResultString(Err(s))),
                     TypeId::ResultStruct(_) => Ok(Value::ResultStruct(Err(s))),
                     _ => Ok(Value::ResultI64(Err(s))),
@@ -2103,7 +2126,7 @@ impl<'a> Runtime<'a> {
             }
             HirExprKind::Try(inner) => match self.eval_expr(inner, env)? {
                 Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
-                Value::OptionF64(Some(b)) => Ok(Value::F64(b)),
+                Value::OptionF64(Some(b)) | Value::ResultF64(Ok(b)) => Ok(Value::F64(b)),
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
                 Value::OptionStruct(Some(v))
                 | Value::OptionEnum(Some(v))
@@ -2130,6 +2153,10 @@ impl<'a> Runtime<'a> {
                 }
                 Value::ResultI64(Err(e)) => {
                     self.pending_return = Some(Value::ResultI64(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultF64(Err(e)) => {
+                    self.pending_return = Some(Value::ResultF64(Err(e)));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 Value::ResultString(Err(e)) => {
@@ -2461,6 +2488,7 @@ impl<'a> Runtime<'a> {
             | HirExprKind::ListFilter { .. }
             | HirExprKind::ListAny { .. }
             | HirExprKind::ListAll { .. }
+            | HirExprKind::ListFind { .. }
             | HirExprKind::ListFold { .. } => self.eval_list_hof(expr, env),
             HirExprKind::InoutVar(sid) => env.get(sid).cloned().ok_or_else(|| {
                 Diagnostic::error("NX400", expr.span, "variable 'inout' sin valor en runtime")
@@ -2915,6 +2943,56 @@ impl<'a> Runtime<'a> {
                 }
                 Ok(Value::Bool(true))
             }
+            HirExprKind::ListFind {
+                list, param, body, ..
+            } => {
+                let raw = self.eval_expr(list, env)?;
+                let elems: Vec<Value> = match raw {
+                    Value::ListI64(xs) => xs.into_iter().map(Value::I64).collect(),
+                    Value::ListF64(xs) => xs.into_iter().map(Value::F64).collect(),
+                    Value::ListString(xs) => xs.into_iter().map(Value::String).collect(),
+                    Value::ListStruct(xs) | Value::ListEnum(xs) => xs,
+                    _ => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            list.span,
+                            "list_find espera List",
+                        ));
+                    }
+                };
+                for elem in elems {
+                    self.tick(body.span)?;
+                    env.insert(*param, elem.clone());
+                    let Value::Bool(matched) = self.eval_expr(body, env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            body.span,
+                            "list_find esperaba bool",
+                        ));
+                    };
+                    if matched {
+                        return match elem {
+                            Value::I64(n) => Ok(Value::OptionI64(Some(n))),
+                            Value::F64(b) => Ok(Value::OptionF64(Some(b))),
+                            Value::String(s) => Ok(Value::OptionString(Some(s))),
+                            v @ Value::Struct { .. } => Ok(Value::OptionStruct(Some(Box::new(v)))),
+                            v @ Value::Enum { .. } => Ok(Value::OptionEnum(Some(Box::new(v)))),
+                            _ => Err(Diagnostic::error(
+                                "NX300",
+                                body.span,
+                                "list_find tipo no soportado",
+                            )),
+                        };
+                    }
+                }
+                match expr.ty {
+                    TypeId::OptionF64 => Ok(Value::OptionF64(None)),
+                    TypeId::OptionString => Ok(Value::OptionString(None)),
+                    TypeId::OptionStruct(_) => Ok(Value::OptionStruct(None)),
+                    TypeId::OptionEnum(_) => Ok(Value::OptionEnum(None)),
+                    _ => Ok(Value::OptionI64(None)),
+                }
+            }
             HirExprKind::ListFold {
                 list,
                 init,
@@ -3223,6 +3301,12 @@ impl<'a> Runtime<'a> {
                 Value::MapStringString(m) => Ok(Value::ListString(m.into_keys().collect())),
                 _ => Err(Diagnostic::error("NX300", span, "map_keys espera Map")),
             },
+            BuiltinOp::MapValues => match self.eval_expr(&args[0], env)? {
+                Value::MapStringI64(m) => Ok(Value::ListI64(m.into_values().collect())),
+                Value::MapStringF64(m) => Ok(Value::ListF64(m.into_values().collect())),
+                Value::MapStringString(m) => Ok(Value::ListString(m.into_values().collect())),
+                _ => Err(Diagnostic::error("NX300", span, "map_values espera Map")),
+            },
             BuiltinOp::MapRemove => {
                 let m = self.eval_expr(&args[0], env)?;
                 let Value::String(k) = self.eval_expr(&args[1], env)? else {
@@ -3326,6 +3410,55 @@ impl<'a> Runtime<'a> {
                     .map_err(|_| "entero i64 inválido".to_string());
                 Ok(Value::ResultI64(parsed))
             }
+            BuiltinOp::ParseF64 => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "parse_f64 espera String"));
+                };
+                let parsed = s
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(f64::to_bits)
+                    .ok_or_else(|| "flotante f64 inválido".to_string());
+                Ok(Value::ResultF64(parsed))
+            }
+            BuiltinOp::CharsLen => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "chars_len espera String"));
+                };
+                Ok(Value::I64(s.chars().count() as i64))
+            }
+            BuiltinOp::StrSlice => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_slice espera String"));
+                };
+                let Value::I64(start) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "start no i64"));
+                };
+                let Value::I64(end) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "end no i64"));
+                };
+                let total = s.chars().count();
+                let (Ok(st), Ok(en)) = (usize::try_from(start), usize::try_from(end)) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "índices negativos en str_slice",
+                    ));
+                };
+                if st > en || en > total {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "rango [{start}..{end}) fuera de límites en str_slice (chars={total})"
+                        ),
+                    ));
+                }
+                let sliced: String = s.chars().skip(st).take(en - st).collect();
+                Ok(Value::String(sliced))
+            }
             BuiltinOp::IsSome | BuiltinOp::IsNone => {
                 let is_some = match self.eval_expr(&args[0], env)? {
                     Value::OptionI64(o) => o.is_some(),
@@ -3349,6 +3482,7 @@ impl<'a> Runtime<'a> {
             BuiltinOp::IsOk | BuiltinOp::IsErr => {
                 let is_ok = match self.eval_expr(&args[0], env)? {
                     Value::ResultI64(r) => r.is_ok(),
+                    Value::ResultF64(r) => r.is_ok(),
                     Value::ResultString(r) => r.is_ok(),
                     Value::ResultStruct(r) => r.is_ok(),
                     _ => {
@@ -3370,7 +3504,7 @@ impl<'a> Runtime<'a> {
                 let default_val = self.eval_expr(&args[1], env)?;
                 match container {
                     Value::OptionI64(Some(v)) | Value::ResultI64(Ok(v)) => Ok(Value::I64(v)),
-                    Value::OptionF64(Some(v)) => Ok(Value::F64(v)),
+                    Value::OptionF64(Some(v)) | Value::ResultF64(Ok(v)) => Ok(Value::F64(v)),
                     Value::OptionString(Some(v)) | Value::ResultString(Ok(v)) => {
                         Ok(Value::String(v))
                     }
@@ -3383,6 +3517,7 @@ impl<'a> Runtime<'a> {
                     | Value::OptionStruct(None)
                     | Value::OptionEnum(None)
                     | Value::ResultI64(Err(_))
+                    | Value::ResultF64(Err(_))
                     | Value::ResultString(Err(_))
                     | Value::ResultStruct(Err(_)) => Ok(default_val),
                     _ => Err(Diagnostic::error(

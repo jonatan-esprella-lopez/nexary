@@ -196,7 +196,8 @@ impl OptCtx {
             HirExprKind::ListMap { list, body, .. }
             | HirExprKind::ListFilter { list, body, .. }
             | HirExprKind::ListAny { list, body, .. }
-            | HirExprKind::ListAll { list, body, .. } => {
+            | HirExprKind::ListAll { list, body, .. }
+            | HirExprKind::ListFind { list, body, .. } => {
                 self.opt_expr(list);
                 self.opt_expr(body);
             }
