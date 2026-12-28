@@ -41,7 +41,7 @@ use nex_syntax::{format_program, load_program_with_package_imports, parse, Diagn
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
-use nex_wasm::{emit_wasm_bytes, emit_wit_interface};
+use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wit_interface};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
@@ -1524,7 +1524,7 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
         }
 
         // Direct W3C WebAssembly 1.0 emit + sandboxed fuel-metered execution (zero rustc!)
-        let emitted = match emit_wasm_bytes(&mir) {
+        let emitted = match emit_wasm_bytes_for_fn(&mir, &func.name) {
             Ok(e) => e,
             Err(e) => {
                 emit_err("run", json_mode, vec![], e.to_string());

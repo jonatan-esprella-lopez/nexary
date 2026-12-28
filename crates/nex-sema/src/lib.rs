@@ -4,9 +4,9 @@
 //! de capacidades (`NX500`), tipos (`NX300`) y destinos (`NX600`).
 
 use nex_syntax::{
-    AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, Pattern,
-    Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp, ViewDecl, ViewItem,
-    ViewItemKind,
+    AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, MatchExprArm,
+    Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp, ViewDecl,
+    ViewItem, ViewItemKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -510,6 +510,13 @@ pub struct HirMatchArm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirMatchExprArm {
+    pub pattern: HirPattern,
+    pub body: HirExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirPattern {
     Some(SymbolId),
     None,
@@ -612,6 +619,9 @@ pub enum BuiltinOp {
     BitOr,
     BitXor,
     BitNot,
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
     Shl,
     Shr,
     PowI64,
@@ -718,6 +728,10 @@ pub enum HirExprKind {
         cond: Box<HirExpr>,
         then_expr: Box<HirExpr>,
         else_expr: Box<HirExpr>,
+    },
+    MatchExpr {
+        scrutinee: Box<HirExpr>,
+        arms: Vec<HirMatchExprArm>,
     },
 }
 
@@ -1373,6 +1387,12 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
             collect_hir_expr_vars(cond, out);
             collect_hir_expr_vars(then_expr, out);
             collect_hir_expr_vars(else_expr, out);
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            collect_hir_expr_vars(scrutinee, out);
+            for arm in arms {
+                collect_hir_expr_vars(&arm.body, out);
+            }
         }
         _ => {}
     }
@@ -3125,6 +3145,9 @@ impl<'a> SemaCtx<'a> {
                 .find_impure_effect(cond)
                 .or_else(|| self.find_impure_effect(then_expr))
                 .or_else(|| self.find_impure_effect(else_expr)),
+            HirExprKind::MatchExpr { scrutinee, arms } => self
+                .find_impure_effect(scrutinee)
+                .or_else(|| arms.iter().find_map(|a| self.find_impure_effect(&a.body))),
             HirExprKind::Builtin { op, args } => {
                 if matches!(
                     op,
@@ -5146,6 +5169,9 @@ impl<'a> SemaCtx<'a> {
                     ty,
                 )
             }
+            ExprKind::MatchExpr { scrutinee, arms } => {
+                self.analyze_match_expr(scrutinee, arms, expected, expr.span)?
+            }
             ExprKind::Try(inner) => {
                 let hi = self.analyze_expr(inner)?;
                 match (hi.ty, self.current_return_type) {
@@ -5381,6 +5407,326 @@ impl<'a> SemaCtx<'a> {
                 payload: hir_payload,
             },
             TypeId::Enum(eid),
+        ))
+    }
+
+    #[inline(never)]
+    fn analyze_match_expr(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchExprArm],
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        let hs = self.analyze_expr(scrutinee)?;
+        if !matches!(
+            hs.ty,
+            TypeId::OptionI64
+                | TypeId::OptionF64
+                | TypeId::OptionBool
+                | TypeId::OptionString
+                | TypeId::OptionStruct(_)
+                | TypeId::OptionEnum(_)
+                | TypeId::ResultI64
+                | TypeId::ResultF64
+                | TypeId::ResultString
+                | TypeId::ResultStruct(_)
+                | TypeId::Bool
+                | TypeId::Enum(_)
+        ) {
+            return Err(Diagnostic::error(
+                "NX300",
+                scrutinee.span,
+                format!(
+                    "match requiere Option, Result, bool o enum (recibido '{}')",
+                    hs.ty.display_name()
+                ),
+            ));
+        }
+        let mut seen_some = false;
+        let mut seen_none = false;
+        let mut seen_ok = false;
+        let mut seen_err = false;
+        let mut seen_true = false;
+        let mut seen_false = false;
+        let mut seen_enum_variants: BTreeSet<u32> = BTreeSet::new();
+        let mut seen_wild = false;
+        let mut hir_arms: Vec<HirMatchExprArm> = Vec::with_capacity(arms.len());
+        let mut arm_ty: Option<TypeId> = expected;
+
+        for arm in arms {
+            self.push_scope();
+            let hpat = match (&hs.ty, &arm.pattern) {
+                (
+                    TypeId::OptionI64
+                    | TypeId::OptionF64
+                    | TypeId::OptionBool
+                    | TypeId::OptionString
+                    | TypeId::OptionStruct(_)
+                    | TypeId::OptionEnum(_),
+                    Pattern::Some(b),
+                ) => {
+                    if seen_some {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'Some' en match",
+                        ));
+                    }
+                    seen_some = true;
+                    let inner_ty = match hs.ty {
+                        TypeId::OptionString => TypeId::String,
+                        TypeId::OptionF64 => TypeId::F64,
+                        TypeId::OptionBool => TypeId::Bool,
+                        TypeId::OptionStruct(sid) => TypeId::Struct(sid),
+                        TypeId::OptionEnum(eid) => TypeId::Enum(eid),
+                        _ => TypeId::I64,
+                    };
+                    let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
+                    HirPattern::Some(sid)
+                }
+                (
+                    TypeId::OptionI64
+                    | TypeId::OptionF64
+                    | TypeId::OptionBool
+                    | TypeId::OptionString
+                    | TypeId::OptionStruct(_)
+                    | TypeId::OptionEnum(_),
+                    Pattern::None,
+                ) => {
+                    if seen_none {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'None' en match",
+                        ));
+                    }
+                    seen_none = true;
+                    HirPattern::None
+                }
+                (
+                    TypeId::ResultI64
+                    | TypeId::ResultF64
+                    | TypeId::ResultString
+                    | TypeId::ResultStruct(_),
+                    Pattern::Ok(b),
+                ) => {
+                    if seen_ok {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'Ok' en match",
+                        ));
+                    }
+                    seen_ok = true;
+                    let ok_ty = match hs.ty {
+                        TypeId::ResultF64 => TypeId::F64,
+                        TypeId::ResultString => TypeId::String,
+                        TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                        _ => TypeId::I64,
+                    };
+                    let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
+                    HirPattern::Ok(sid)
+                }
+                (
+                    TypeId::ResultI64
+                    | TypeId::ResultF64
+                    | TypeId::ResultString
+                    | TypeId::ResultStruct(_),
+                    Pattern::Err(b),
+                ) => {
+                    if seen_err {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'Err' en match",
+                        ));
+                    }
+                    seen_err = true;
+                    let sid = self.define_symbol(b.clone(), TypeId::String, false, arm.span)?;
+                    HirPattern::Err(sid)
+                }
+                (TypeId::Bool, Pattern::Bool(true)) => {
+                    if seen_true {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'true' en match",
+                        ));
+                    }
+                    seen_true = true;
+                    HirPattern::Bool(true)
+                }
+                (TypeId::Bool, Pattern::Bool(false)) => {
+                    if seen_false {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            "rama duplicada 'false' en match",
+                        ));
+                    }
+                    seen_false = true;
+                    HirPattern::Bool(false)
+                }
+                (
+                    TypeId::Enum(eid),
+                    Pattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        bind,
+                    },
+                ) => {
+                    let en_name = self.enums[eid.0 as usize].name.clone();
+                    if en_name != *enum_name {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!(
+                                "patrón '{enum_name}::{variant}' no coincide con enum '{en_name}'"
+                            ),
+                        ));
+                    }
+                    let variant_info = self.enums[eid.0 as usize]
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == *variant)
+                        .map(|(i, v)| (i as u32, v.payload));
+                    let Some((vidx, expected_payload)) = variant_info else {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("variante desconocida '{variant}' en enum '{en_name}'"),
+                        ));
+                    };
+                    if !seen_enum_variants.insert(vidx) {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("rama duplicada '{enum_name}::{variant}' en match"),
+                        ));
+                    }
+                    let bound_sid = match (expected_payload, bind) {
+                        (Some(pty), Some(bname)) => {
+                            Some(self.define_symbol(bname.clone(), pty, false, arm.span)?)
+                        }
+                        (None, None) => None,
+                        (Some(_), None) => {
+                            self.pop_scope();
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                arm.span,
+                                format!(
+                                    "la variante '{enum_name}::{variant}' espera enlace de datos en match"
+                                ),
+                            ));
+                        }
+                        (None, Some(_)) => {
+                            self.pop_scope();
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                arm.span,
+                                format!(
+                                    "la variante unitaria '{enum_name}::{variant}' no acepta enlace de datos"
+                                ),
+                            ));
+                        }
+                    };
+                    HirPattern::EnumVariant {
+                        enum_id: *eid,
+                        variant_idx: vidx,
+                        bind: bound_sid,
+                    }
+                }
+                (_, Pattern::Wildcard) => {
+                    seen_wild = true;
+                    HirPattern::Wildcard
+                }
+                _ => {
+                    self.pop_scope();
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        arm.span,
+                        format!(
+                            "patrón incompatible con tipo '{}' en expresión match",
+                            hs.ty.display_name()
+                        ),
+                    ));
+                }
+            };
+            let hbody_res = self.analyze_expr_with_hint(&arm.body, arm_ty);
+            self.pop_scope();
+            let mut hbody = hbody_res?;
+            if let Some(prev_ty) = arm_ty {
+                if hbody.ty != prev_ty {
+                    coerce_contextual_expr(&mut hbody, prev_ty);
+                }
+                if hbody.ty != prev_ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        arm.body.span,
+                        format!(
+                            "ramas incompatibles en expresión match: esperado '{}', recibido '{}'",
+                            prev_ty.display_name(),
+                            hbody.ty.display_name()
+                        ),
+                    ));
+                }
+            } else {
+                arm_ty = Some(hbody.ty);
+            }
+            hir_arms.push(HirMatchExprArm {
+                pattern: hpat,
+                body: hbody,
+                span: arm.span,
+            });
+        }
+
+        let exhaustive = seen_wild
+            || match hs.ty {
+                TypeId::OptionI64
+                | TypeId::OptionF64
+                | TypeId::OptionBool
+                | TypeId::OptionString
+                | TypeId::OptionStruct(_)
+                | TypeId::OptionEnum(_) => seen_some && seen_none,
+                TypeId::ResultI64
+                | TypeId::ResultF64
+                | TypeId::ResultString
+                | TypeId::ResultStruct(_) => seen_ok && seen_err,
+                TypeId::Bool => seen_true && seen_false,
+                TypeId::Enum(eid) => {
+                    seen_enum_variants.len() == self.enums[eid.0 as usize].variants.len()
+                }
+                _ => false,
+            };
+        if !exhaustive || hir_arms.is_empty() {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "match no exhaustivo sobre '{}' (cubre todas las variantes o añade '_')",
+                    hs.ty.display_name()
+                ),
+            ));
+        }
+
+        let final_ty = arm_ty.unwrap_or(TypeId::Unit);
+        Ok((
+            HirExprKind::MatchExpr {
+                scrutinee: Box::new(hs),
+                arms: hir_arms,
+            },
+            final_ty,
         ))
     }
 
@@ -7532,12 +7878,12 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            "bit_not" => {
+            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "bit_not espera 1 argumento i64",
+                        format!("{callee} espera 1 argumento i64"),
                     ));
                 }
                 let a = self.analyze_expr(&args[0])?;
@@ -7545,16 +7891,16 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         args[0].span,
-                        format!("bit_not requiere i64 (recibido '{}')", a.ty.display_name()),
+                        format!("{callee} requiere i64 (recibido '{}')", a.ty.display_name()),
                     ));
                 }
-                Ok((
-                    HirExprKind::Builtin {
-                        op: BuiltinOp::BitNot,
-                        args: vec![a],
-                    },
-                    TypeId::I64,
-                ))
+                let op = match callee {
+                    "bit_not" => BuiltinOp::BitNot,
+                    "count_ones" => BuiltinOp::CountOnes,
+                    "leading_zeros" => BuiltinOp::LeadingZeros,
+                    _ => BuiltinOp::TrailingZeros,
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
             }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "pow_i64" => {
                 if args.len() != 2 {

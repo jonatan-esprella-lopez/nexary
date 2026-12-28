@@ -1,0 +1,7 @@
+// Conformance negative 41: non-exhaustive match expression must fail type-checking (NX300)
+fn bad_match(opt: Option<i64>) -> i64 {
+    return match opt {
+        Some(v) => v,
+    };
+}
+print(bad_match(Some(1)));

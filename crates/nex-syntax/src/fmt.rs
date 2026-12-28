@@ -976,6 +976,37 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 out.push_str(" }");
             }
         }
+        ExprKind::MatchExpr { scrutinee, arms } => {
+            out.push_str("match ");
+            format_expr(scrutinee, out);
+            out.push_str(" { ");
+            for (i, arm) in arms.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                match &arm.pattern {
+                    Pattern::Some(b) => out.push_str(&format!("Some({b})")),
+                    Pattern::None => out.push_str("None"),
+                    Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
+                    Pattern::Err(b) => out.push_str(&format!("Err({b})")),
+                    Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
+                    Pattern::EnumVariant {
+                        enum_name,
+                        variant,
+                        bind,
+                    } => {
+                        out.push_str(&format!("{enum_name}::{variant}"));
+                        if let Some(b) = bind {
+                            out.push_str(&format!("({b})"));
+                        }
+                    }
+                    Pattern::Wildcard => out.push('_'),
+                }
+                out.push_str(" => ");
+                format_expr(&arm.body, out);
+            }
+            out.push_str(" }");
+        }
     }
 }
 

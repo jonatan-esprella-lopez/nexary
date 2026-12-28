@@ -11,8 +11,8 @@
 
 use nex_mir::MirProgram;
 use nex_sema::{
-    BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, StructId, SymbolId,
-    TypeId,
+    BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind,
+    StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use std::collections::{HashMap, HashSet};
@@ -367,25 +367,220 @@ fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
 
 /// Compiles all functions in `mir` directly into a standalone W3C WebAssembly 1.0 binary module.
 pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
+    let funcs: Vec<&HirFn> = mir.hir.functions.iter().collect();
+    emit_wasm_bytes_subset(&funcs)
+}
+
+/// Compiles `target_fn` and only the helper functions transitively reachable from it into a
+/// standalone W3C WebAssembly 1.0 module (allowing mixed numeric + ADT/String source files).
+pub fn emit_wasm_bytes_for_fn(mir: &MirProgram, target_fn: &str) -> Result<EmittedWasm, WasmError> {
+    let Some(root) = mir.hir.functions.iter().find(|f| f.name == target_fn) else {
+        return Err(WasmError::Unsupported(format!(
+            "función '{target_fn}' no encontrada para emisión Wasm"
+        )));
+    };
+    let by_id: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
+    let mut reachable = HashSet::new();
+    let mut stack = vec![root.id];
+    while let Some(fid) = stack.pop() {
+        if !reachable.insert(fid) {
+            continue;
+        }
+        if let Some(func) = by_id.get(&fid) {
+            let mut callees = Vec::new();
+            for req in &func.requires {
+                collect_expr_callees(req, &mut callees);
+            }
+            for ens in &func.ensures {
+                collect_expr_callees(ens, &mut callees);
+            }
+            collect_stmts_callees(&func.body, &mut callees);
+            for callee in callees {
+                if !reachable.contains(&callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+    }
+    let funcs: Vec<&HirFn> = mir
+        .hir
+        .functions
+        .iter()
+        .filter(|f| reachable.contains(&f.id))
+        .collect();
+    emit_wasm_bytes_subset(&funcs)
+}
+
+fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            HirStmtKind::Let { expr, .. }
+            | HirStmtKind::Assign { expr, .. }
+            | HirStmtKind::FieldAssign { expr, .. }
+            | HirStmtKind::Print(expr)
+            | HirStmtKind::Assert(expr)
+            | HirStmtKind::Expr(expr) => collect_expr_callees(expr, out),
+            HirStmtKind::AssertEq { left, right } => {
+                collect_expr_callees(left, out);
+                collect_expr_callees(right, out);
+            }
+            HirStmtKind::IndexAssign { index, expr, .. } => {
+                collect_expr_callees(index, out);
+                collect_expr_callees(expr, out);
+            }
+            HirStmtKind::If {
+                cond,
+                then_stmts,
+                else_stmts,
+            } => {
+                collect_expr_callees(cond, out);
+                collect_stmts_callees(then_stmts, out);
+                collect_stmts_callees(else_stmts, out);
+            }
+            HirStmtKind::While {
+                cond,
+                invariants,
+                decreases,
+                body,
+            } => {
+                collect_expr_callees(cond, out);
+                for inv in invariants {
+                    collect_expr_callees(inv, out);
+                }
+                if let Some(dec) = decreases {
+                    collect_expr_callees(dec, out);
+                }
+                collect_stmts_callees(body, out);
+            }
+            HirStmtKind::For { iter, body, .. } => {
+                collect_expr_callees(iter, out);
+                collect_stmts_callees(body, out);
+            }
+            HirStmtKind::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_callees(start, out);
+                collect_expr_callees(end, out);
+                collect_stmts_callees(body, out);
+            }
+            HirStmtKind::Match { scrutinee, arms } => {
+                collect_expr_callees(scrutinee, out);
+                for arm in arms {
+                    collect_stmts_callees(&arm.body, out);
+                }
+            }
+            HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => collect_stmts_callees(body, out),
+            HirStmtKind::Return(Some(e)) => collect_expr_callees(e, out),
+            HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => {}
+        }
+    }
+}
+
+fn collect_expr_callees(expr: &HirExpr, out: &mut Vec<FnId>) {
+    match &expr.kind {
+        HirExprKind::Call { callee, args } => {
+            out.push(*callee);
+            for arg in args {
+                collect_expr_callees(arg, out);
+            }
+        }
+        HirExprKind::Builtin { args, .. } | HirExprKind::ListLit(args) => {
+            for arg in args {
+                collect_expr_callees(arg, out);
+            }
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => collect_expr_callees(operand, out),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_expr_callees(left, out);
+            collect_expr_callees(right, out);
+        }
+        HirExprKind::MapLit(entries) => {
+            for (k, v) in entries {
+                collect_expr_callees(k, out);
+                collect_expr_callees(v, out);
+            }
+        }
+        HirExprKind::StructInit { fields, .. } => {
+            for (_, e) in fields {
+                collect_expr_callees(e, out);
+            }
+        }
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => collect_expr_callees(p, out),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_callees(cond, out);
+            collect_expr_callees(then_expr, out);
+            collect_expr_callees(else_expr, out);
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            collect_expr_callees(scrutinee, out);
+            for arm in arms {
+                collect_expr_callees(&arm.body, out);
+            }
+        }
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. }
+        | HirExprKind::ListFind { list, body, .. } => {
+            collect_expr_callees(list, out);
+            collect_expr_callees(body, out);
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => {
+            collect_expr_callees(list, out);
+            collect_expr_callees(init, out);
+            collect_expr_callees(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
     let t0 = Instant::now();
-    if mir.hir.functions.is_empty() {
+    if funcs.is_empty() {
         return Err(WasmError::NoExportableFunctions);
     }
 
     let mut fn_indices: HashMap<FnId, u32> = HashMap::new();
-    let mut exported_functions = Vec::with_capacity(mir.hir.functions.len());
+    let mut exported_functions = Vec::with_capacity(funcs.len());
 
     let mut type_sec = Vec::new();
     let mut func_sec = Vec::new();
     let mut export_sec = Vec::new();
     let mut code_sec = Vec::new();
 
-    write_uleb128(&mut type_sec, mir.hir.functions.len() as u64);
-    write_uleb128(&mut func_sec, mir.hir.functions.len() as u64);
-    write_uleb128(&mut export_sec, mir.hir.functions.len() as u64);
-    write_uleb128(&mut code_sec, mir.hir.functions.len() as u64);
+    write_uleb128(&mut type_sec, funcs.len() as u64);
+    write_uleb128(&mut func_sec, funcs.len() as u64);
+    write_uleb128(&mut export_sec, funcs.len() as u64);
+    write_uleb128(&mut code_sec, funcs.len() as u64);
 
-    for (idx, func) in mir.hir.functions.iter().enumerate() {
+    for (idx, func) in funcs.iter().enumerate() {
         if func.param_inouts.iter().any(|&b| b) {
             return Err(WasmError::Unsupported(format!(
                 "parámetros 'inout' en '{}' aún no soportados en nex-wasm",
@@ -427,7 +622,7 @@ pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
         write_uleb128(&mut export_sec, u64::from(fidx));
     }
 
-    for func in &mir.hir.functions {
+    for func in funcs {
         let body = compile_fn_body(func, &fn_indices)?;
         write_uleb128(&mut code_sec, body.len() as u64);
         code_sec.extend_from_slice(&body);
@@ -999,6 +1194,18 @@ impl<'a> FnEmitter<'a> {
                     self.emit_i64_const(-1);
                     self.code.push(0x85); // i64.xor
                 }
+                (BuiltinOp::CountOnes, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x7B); // i64.popcnt
+                }
+                (BuiltinOp::LeadingZeros, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x79); // i64.clz
+                }
+                (BuiltinOp::TrailingZeros, TypeId::I64) => {
+                    self.emit_expr(&args[0])?;
+                    self.code.push(0x7A); // i64.ctz
+                }
                 (BuiltinOp::PowI64, TypeId::I64) => {
                     let b_loc = self.alloc_local(WASM_I64);
                     let e_loc = self.alloc_local(WASM_I64);
@@ -1110,6 +1317,33 @@ impl<'a> FnEmitter<'a> {
                 self.emit_expr(then_expr)?;
                 self.code.push(0x05); // else
                 self.emit_expr(else_expr)?;
+                self.code.push(0x0B); // end
+                self.control_depth -= 1;
+            }
+            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
+                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
+                    WasmError::Unsupported(
+                        "expresión 'match' de tipo Unit no soportada en nex-wasm".to_string(),
+                    )
+                })?;
+                let true_arm = arms
+                    .iter()
+                    .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard));
+                let false_arm = arms
+                    .iter()
+                    .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard));
+                let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
+                    return Err(WasmError::Unsupported(
+                        "match bool no exhaustivo en nex-wasm".to_string(),
+                    ));
+                };
+                self.emit_expr(scrutinee)?;
+                self.code.push(0x04); // if (result wt)
+                self.code.push(wt);
+                self.control_depth += 1;
+                self.emit_expr(&ta.body)?;
+                self.code.push(0x05); // else
+                self.emit_expr(&fa.body)?;
                 self.code.push(0x0B); // end
                 self.control_depth -= 1;
             }
@@ -1819,5 +2053,47 @@ fn classify_f64(x: f64) -> f64 {
         assert_eq!(clf.call(&mut store, -0.5).expect("-0.5"), 1.0);
         assert_eq!(clf.call(&mut store, -3.5).expect("-3.5"), 3.5);
         assert_eq!(clf.call(&mut store, 8.0).expect("8.0"), 10.0);
+    }
+
+    #[test]
+    fn wasm_executes_match_expr_and_hardware_bit_counts() {
+        let src = r#"
+fn bit_metrics(x: i64) -> i64 {
+    return count_ones(x) * 10000 + leading_zeros(x) * 100 + trailing_zeros(x);
+}
+
+fn bool_match_score(flag: bool, x: i64) -> i64 {
+    return match flag {
+        true => x * 3,
+        false => x + 7,
+    };
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let bm = instance
+            .get_typed_func::<i64, i64>(&store, "bit_metrics")
+            .expect("bit_metrics");
+        for &v in &[0i64, 1, -1, 8, 255, i64::MIN, i64::MAX, 0x0F0F_F0F0] {
+            let expected = (v.count_ones() as i64) * 10000
+                + (v.leading_zeros() as i64) * 100
+                + (v.trailing_zeros() as i64);
+            assert_eq!(bm.call(&mut store, v).expect("call"), expected);
+        }
+
+        let bmatch = instance
+            .get_typed_func::<(i32, i64), i64>(&store, "bool_match_score")
+            .expect("bool_match_score");
+        assert_eq!(bmatch.call(&mut store, (1, 10)).expect("true"), 30);
+        assert_eq!(bmatch.call(&mut store, (0, 10)).expect("false"), 17);
     }
 }

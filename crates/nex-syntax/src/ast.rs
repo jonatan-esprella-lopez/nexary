@@ -328,6 +328,13 @@ pub struct MatchArm {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchExprArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
     Some(String),
     None,
@@ -415,6 +422,10 @@ pub enum ExprKind {
         cond: Box<Expr>,
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
+    },
+    MatchExpr {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchExprArm>,
     },
 }
 

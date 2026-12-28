@@ -1,0 +1,52 @@
+// Conformance 43: Exhaustive `match` expressions (over Option, Result, bool, and ADT Enum)
+// + hardware bit-counting primitives (`count_ones`, `leading_zeros`, `trailing_zeros`)
+// verified across MIR, Rust AOT, Cranelift native JIT, and Wasm.
+
+enum Severity {
+    Low,
+    High(i64),
+}
+
+fn bit_metrics(x: i64) -> i64 {
+    return count_ones(x) * 10000 + leading_zeros(x) * 100 + trailing_zeros(x);
+}
+
+fn bool_branch(flag: bool, x: i64) -> i64 {
+    return match flag {
+        true => x * 3,
+        false => x + 7,
+    };
+}
+
+fn describe_severity(s: Severity) -> String {
+    return match s {
+        Severity::Low => "low",
+        Severity::High(code) => "high-" + to_string(code),
+    };
+}
+
+fn unwrap_bonus(opt: Option<i64>) -> i64 {
+    return match opt {
+        Some(v) => v + 10,
+        None => 0,
+    };
+}
+
+fn describe_parse(raw: String) -> String {
+    return match parse_i64(raw) {
+        Ok(n) => "num=" + to_string(n),
+        Err(e) => "err:" + e,
+    };
+}
+
+print(bit_metrics(0));
+print(bit_metrics(-1));
+print(bit_metrics(8));
+print(bool_branch(true, 10));
+print(bool_branch(false, 10));
+print(describe_severity(Severity::Low));
+print(describe_severity(Severity::High(503)));
+print(unwrap_bonus(Some(32)));
+print(unwrap_bonus(None));
+print(describe_parse("42"));
+print(describe_parse("nope"));

@@ -20,7 +20,8 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use nex_mir::MirProgram;
 use nex_sema::{
-    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirStmt, HirStmtKind, SymbolId, TypeId,
+    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, SymbolId,
+    TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
@@ -1192,6 +1193,18 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let a = self.lower_expr(&args[0])?;
                     Ok(self.builder.ins().bnot(a))
                 }
+                BuiltinOp::CountOnes => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().popcnt(a))
+                }
+                BuiltinOp::LeadingZeros => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().clz(a))
+                }
+                BuiltinOp::TrailingZeros => {
+                    let a = self.lower_expr(&args[0])?;
+                    Ok(self.builder.ins().ctz(a))
+                }
                 BuiltinOp::Shl | BuiltinOp::Shr => {
                     let a = self.lower_expr(&args[0])?;
                     let s = self.lower_expr(&args[1])?;
@@ -1312,6 +1325,46 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.switch_to_block(else_bb);
                 self.builder.seal_block(else_bb);
                 let ev = self.lower_expr(else_expr)?;
+                self.builder.def_var(res_var, ev);
+                self.builder.ins().jump(merge_bb, &[]);
+
+                self.builder.switch_to_block(merge_bb);
+                self.builder.seal_block(merge_bb);
+                Ok(self.builder.use_var(res_var))
+            }
+            HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
+                let cty = clif_type(expr.ty)?;
+                let res_var = Variable::from_u32(self.next_var);
+                self.next_var += 1;
+                self.builder.declare_var(res_var, cty);
+
+                let sc = self.lower_expr(scrutinee)?;
+                let true_arm = arms
+                    .iter()
+                    .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard));
+                let false_arm = arms
+                    .iter()
+                    .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard));
+                let (Some(ta), Some(fa)) = (true_arm, false_arm) else {
+                    return Err(CraneliftError::UnsupportedFeature(
+                        "match bool no exhaustivo en Cranelift".to_string(),
+                    ));
+                };
+
+                let then_bb = self.builder.create_block();
+                let else_bb = self.builder.create_block();
+                let merge_bb = self.builder.create_block();
+                self.builder.ins().brif(sc, then_bb, &[], else_bb, &[]);
+
+                self.builder.switch_to_block(then_bb);
+                self.builder.seal_block(then_bb);
+                let tv = self.lower_expr(&ta.body)?;
+                self.builder.def_var(res_var, tv);
+                self.builder.ins().jump(merge_bb, &[]);
+
+                self.builder.switch_to_block(else_bb);
+                self.builder.seal_block(else_bb);
+                let ev = self.lower_expr(&fa.body)?;
                 self.builder.def_var(res_var, ev);
                 self.builder.ins().jump(merge_bb, &[]);
 
@@ -1777,5 +1830,57 @@ print(clamp_i64_demo(150, 0, 100));
         assert_eq!(out_v, 3.5);
         assert_eq!(unsafe { f(8.0, &mut out_v) }, 0);
         assert_eq!(out_v, 10.0);
+    }
+
+    #[test]
+    fn cranelift_compiles_match_expr_and_hardware_bit_counts() {
+        let src = r#"
+fn bit_metrics(x: i64) -> i64 {
+    return count_ones(x) * 10000 + leading_zeros(x) * 100 + trailing_zeros(x);
+}
+
+fn bool_match_score(flag: bool, x: i64) -> i64 {
+    return match flag {
+        true => x * 3,
+        false => x + 7,
+    };
+}
+print(bit_metrics(0));
+print(bit_metrics(-1));
+print(bit_metrics(8));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+
+        let bm = compile_unary_i64_fn(&mir, "bit_metrics").expect("compile bit_metrics");
+        assert_eq!(bm.call(0).expect("0").to_string(), mir_out[0]);
+        assert_eq!(bm.call(-1).expect("-1").to_string(), mir_out[1]);
+        assert_eq!(bm.call(8).expect("8").to_string(), mir_out[2]);
+        for &v in &[0i64, 1, -1, 8, 255, i64::MIN, i64::MAX, 0x0F0F_F0F0] {
+            let expected = (v.count_ones() as i64) * 10000
+                + (v.leading_zeros() as i64) * 100
+                + (v.trailing_zeros() as i64);
+            assert_eq!(bm.call(v).expect("call"), expected, "mismatch for {v}");
+        }
+
+        let bmatch = compile_target_fn(
+            &mir,
+            "bool_match_score",
+            &[TypeId::Bool, TypeId::I64],
+            TypeId::I64,
+        )
+        .expect("compile bool_match_score");
+        let f: unsafe extern "C" fn(i8, i64, *mut i64) -> i64 =
+            unsafe { std::mem::transmute(bmatch.1) };
+        let mut out_v = 0i64;
+        assert_eq!(
+            decode_status(unsafe { f(1, 10, &mut out_v) }, out_v),
+            Ok(30)
+        );
+        assert_eq!(
+            decode_status(unsafe { f(0, 10, &mut out_v) }, out_v),
+            Ok(17)
+        );
     }
 }

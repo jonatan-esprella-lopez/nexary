@@ -232,6 +232,12 @@ impl OptCtx {
                     }
                 }
             }
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                self.opt_expr(scrutinee);
+                for arm in arms {
+                    self.opt_expr(&mut arm.body);
+                }
+            }
             HirExprKind::Some(inner)
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)

@@ -1487,6 +1487,7 @@ impl Parser {
             }
             TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
             TokenKind::If => self.parse_if_expr(tok.span, depth)?,
+            TokenKind::Match => self.parse_match_expr(tok.span, depth)?,
             TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
             TokenKind::Pipe => self.parse_closure(tok.span, depth)?,
             TokenKind::Inout => {
@@ -1598,6 +1599,43 @@ impl Parser {
                 else_expr: Box::new(else_expr),
             },
             span: start.merge(end_span),
+        })
+    }
+
+    #[inline(never)]
+    fn parse_match_expr(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        let scrutinee = self.parse_expr(0, depth + 1)?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let mut arms = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            let (pattern, pat_span) = self.parse_pattern()?;
+            self.expect(TokenKind::FatArrow, "'=>'")?;
+            let (body, end_sp) = if self.peek().kind == TokenKind::LBrace {
+                self.bump();
+                let e = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RBrace, "'}'")?;
+                (e, close.span)
+            } else {
+                let e = self.parse_expr(0, depth + 1)?;
+                let sp = e.span;
+                (e, sp)
+            };
+            arms.push(MatchExprArm {
+                pattern,
+                body,
+                span: pat_span.merge(end_sp),
+            });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Expr {
+            kind: ExprKind::MatchExpr {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span: start.merge(close.span),
         })
     }
 

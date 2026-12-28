@@ -786,6 +786,63 @@ impl<'a> MoveState<'a> {
                 self.moved = self.moved.union(&then_moved).copied().collect();
                 Ok(())
             }
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                self.check_expr(scrutinee, UseMode::MoveOrCopy)?;
+                let before_moved = self.moved.clone();
+                let mut merged_moved: HashSet<SymbolId> = HashSet::new();
+                for arm in arms {
+                    self.moved = before_moved.clone();
+                    match arm.pattern {
+                        HirPattern::Some(sid) | HirPattern::Ok(sid) => {
+                            let bind_ty = match scrutinee.ty {
+                                TypeId::OptionString | TypeId::ResultString => TypeId::String,
+                                TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
+                                TypeId::OptionBool => TypeId::Bool,
+                                TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => {
+                                    TypeId::Struct(s)
+                                }
+                                TypeId::OptionEnum(e) => TypeId::Enum(e),
+                                _ => TypeId::I64,
+                            };
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: bind_ty,
+                            });
+                        }
+                        HirPattern::Err(sid) => {
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: TypeId::String,
+                            });
+                        }
+                        HirPattern::EnumVariant {
+                            enum_id,
+                            variant_idx,
+                            bind: Some(sid),
+                        } => {
+                            let pty = self.hir.enums[enum_id.0 as usize].variants
+                                [variant_idx as usize]
+                                .payload
+                                .unwrap_or(TypeId::Unit);
+                            self.initialized.insert(sid);
+                            self.push_op(MirOp::Init {
+                                symbol: sid,
+                                ty: pty,
+                            });
+                        }
+                        HirPattern::None
+                        | HirPattern::Bool(_)
+                        | HirPattern::EnumVariant { bind: None, .. }
+                        | HirPattern::Wildcard => {}
+                    }
+                    self.check_expr(&arm.body, mode)?;
+                    merged_moved = merged_moved.union(&self.moved).copied().collect();
+                }
+                self.moved = merged_moved;
+                Ok(())
+            }
             HirExprKind::ListLit(elems) => {
                 for el in elems {
                     self.check_expr(el, UseMode::MoveOrCopy)?;
@@ -2200,94 +2257,7 @@ impl<'a> Runtime<'a> {
             HirStmtKind::Match { scrutinee, arms } => {
                 let val = self.eval_expr(scrutinee, env)?;
                 for arm in arms {
-                    let matched = match (&val, &arm.pattern) {
-                        (Value::OptionI64(Some(v)), HirPattern::Some(sid)) => {
-                            env.insert(*sid, Value::I64(*v));
-                            true
-                        }
-                        (Value::OptionI64(None), HirPattern::None) => true,
-                        (Value::OptionF64(Some(v)), HirPattern::Some(sid)) => {
-                            env.insert(*sid, Value::F64(*v));
-                            true
-                        }
-                        (Value::OptionF64(None), HirPattern::None) => true,
-                        (Value::OptionBool(Some(v)), HirPattern::Some(sid)) => {
-                            env.insert(*sid, Value::Bool(*v));
-                            true
-                        }
-                        (Value::OptionBool(None), HirPattern::None) => true,
-                        (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
-                            env.insert(*sid, Value::String(s.clone()));
-                            true
-                        }
-                        (Value::OptionString(None), HirPattern::None) => true,
-                        (Value::OptionStruct(Some(v)), HirPattern::Some(sid))
-                        | (Value::OptionEnum(Some(v)), HirPattern::Some(sid)) => {
-                            env.insert(*sid, (**v).clone());
-                            true
-                        }
-                        (Value::OptionStruct(None) | Value::OptionEnum(None), HirPattern::None) => {
-                            true
-                        }
-                        (Value::ResultI64(Ok(v)), HirPattern::Ok(sid)) => {
-                            env.insert(*sid, Value::I64(*v));
-                            true
-                        }
-                        (Value::ResultI64(Err(e)), HirPattern::Err(sid)) => {
-                            env.insert(*sid, Value::String(e.clone()));
-                            true
-                        }
-                        (Value::ResultF64(Ok(v)), HirPattern::Ok(sid)) => {
-                            env.insert(*sid, Value::F64(*v));
-                            true
-                        }
-                        (Value::ResultF64(Err(e)), HirPattern::Err(sid)) => {
-                            env.insert(*sid, Value::String(e.clone()));
-                            true
-                        }
-                        (Value::ResultString(Ok(s)), HirPattern::Ok(sid)) => {
-                            env.insert(*sid, Value::String(s.clone()));
-                            true
-                        }
-                        (Value::ResultString(Err(e)), HirPattern::Err(sid)) => {
-                            env.insert(*sid, Value::String(e.clone()));
-                            true
-                        }
-                        (Value::ResultStruct(Ok(v)), HirPattern::Ok(sid)) => {
-                            env.insert(*sid, (**v).clone());
-                            true
-                        }
-                        (Value::ResultStruct(Err(e)), HirPattern::Err(sid)) => {
-                            env.insert(*sid, Value::String(e.clone()));
-                            true
-                        }
-                        (Value::Bool(b), HirPattern::Bool(p)) => b == p,
-                        (
-                            Value::Enum {
-                                id: vid,
-                                variant_idx: vv,
-                                payload,
-                                ..
-                            },
-                            HirPattern::EnumVariant {
-                                enum_id: pid,
-                                variant_idx: pv,
-                                bind,
-                            },
-                        ) => {
-                            if vid == pid && vv == pv {
-                                if let (Some(sid), Some(pv_val)) = (bind, payload) {
-                                    env.insert(*sid, (**pv_val).clone());
-                                }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        (_, HirPattern::Wildcard) => true,
-                        _ => false,
-                    };
-                    if matched {
+                    if bind_match_pattern(&val, &arm.pattern, env) {
                         match self.exec_stmts(&arm.body, env)? {
                             ExecFlow::Next => {}
                             other => return Ok(other),
@@ -2790,6 +2760,9 @@ impl<'a> Runtime<'a> {
                     self.eval_expr(else_expr, env)
                 }
             }
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                self.eval_match_expr(scrutinee, arms, expr.span, env)
+            }
             HirExprKind::ListMap { .. }
             | HirExprKind::ListFilter { .. }
             | HirExprKind::ListAny { .. }
@@ -2976,6 +2949,27 @@ impl<'a> Runtime<'a> {
                 Ok(ret)
             }
         }
+    }
+
+    #[inline(never)]
+    fn eval_match_expr(
+        &mut self,
+        scrutinee: &HirExpr,
+        arms: &[nex_sema::HirMatchExprArm],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        let val = self.eval_expr(scrutinee, env)?;
+        for arm in arms {
+            if bind_match_pattern(&val, &arm.pattern, env) {
+                return self.eval_expr(&arm.body, env);
+            }
+        }
+        Err(Diagnostic::error(
+            "NX300",
+            span,
+            "expresión match sin rama coincidente en runtime",
+        ))
     }
 
     #[inline(never)]
@@ -4723,6 +4717,21 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(!a))
             }
+            BuiltinOp::CountOnes | BuiltinOp::LeadingZeros | BuiltinOp::TrailingZeros => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "conteo de bits requiere i64",
+                    ));
+                };
+                let count = match op {
+                    BuiltinOp::CountOnes => a.count_ones() as i64,
+                    BuiltinOp::LeadingZeros => a.leading_zeros() as i64,
+                    _ => a.trailing_zeros() as i64,
+                };
+                Ok(Value::I64(count))
+            }
             BuiltinOp::Shl | BuiltinOp::Shr => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
@@ -4873,6 +4882,98 @@ fn sha256_hex_bytes(data: &[u8]) -> String {
         digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     encode_hex(&digest)
+}
+
+fn bind_match_pattern(
+    val: &Value,
+    pattern: &HirPattern,
+    env: &mut HashMap<SymbolId, Value>,
+) -> bool {
+    match (val, pattern) {
+        (Value::OptionI64(Some(v)), HirPattern::Some(sid)) => {
+            env.insert(*sid, Value::I64(*v));
+            true
+        }
+        (Value::OptionI64(None), HirPattern::None) => true,
+        (Value::OptionF64(Some(v)), HirPattern::Some(sid)) => {
+            env.insert(*sid, Value::F64(*v));
+            true
+        }
+        (Value::OptionF64(None), HirPattern::None) => true,
+        (Value::OptionBool(Some(v)), HirPattern::Some(sid)) => {
+            env.insert(*sid, Value::Bool(*v));
+            true
+        }
+        (Value::OptionBool(None), HirPattern::None) => true,
+        (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
+            env.insert(*sid, Value::String(s.clone()));
+            true
+        }
+        (Value::OptionString(None), HirPattern::None) => true,
+        (Value::OptionStruct(Some(v)), HirPattern::Some(sid))
+        | (Value::OptionEnum(Some(v)), HirPattern::Some(sid)) => {
+            env.insert(*sid, (**v).clone());
+            true
+        }
+        (Value::OptionStruct(None) | Value::OptionEnum(None), HirPattern::None) => true,
+        (Value::ResultI64(Ok(v)), HirPattern::Ok(sid)) => {
+            env.insert(*sid, Value::I64(*v));
+            true
+        }
+        (Value::ResultI64(Err(e)), HirPattern::Err(sid)) => {
+            env.insert(*sid, Value::String(e.clone()));
+            true
+        }
+        (Value::ResultF64(Ok(v)), HirPattern::Ok(sid)) => {
+            env.insert(*sid, Value::F64(*v));
+            true
+        }
+        (Value::ResultF64(Err(e)), HirPattern::Err(sid)) => {
+            env.insert(*sid, Value::String(e.clone()));
+            true
+        }
+        (Value::ResultString(Ok(s)), HirPattern::Ok(sid)) => {
+            env.insert(*sid, Value::String(s.clone()));
+            true
+        }
+        (Value::ResultString(Err(e)), HirPattern::Err(sid)) => {
+            env.insert(*sid, Value::String(e.clone()));
+            true
+        }
+        (Value::ResultStruct(Ok(v)), HirPattern::Ok(sid)) => {
+            env.insert(*sid, (**v).clone());
+            true
+        }
+        (Value::ResultStruct(Err(e)), HirPattern::Err(sid)) => {
+            env.insert(*sid, Value::String(e.clone()));
+            true
+        }
+        (Value::Bool(b), HirPattern::Bool(p)) => b == p,
+        (
+            Value::Enum {
+                id: vid,
+                variant_idx: vv,
+                payload,
+                ..
+            },
+            HirPattern::EnumVariant {
+                enum_id: pid,
+                variant_idx: pv,
+                bind,
+            },
+        ) => {
+            if vid == pid && vv == pv {
+                if let (Some(sid), Some(pv_val)) = (bind, payload) {
+                    env.insert(*sid, (**pv_val).clone());
+                }
+                true
+            } else {
+                false
+            }
+        }
+        (_, HirPattern::Wildcard) => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

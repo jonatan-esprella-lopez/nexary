@@ -174,6 +174,9 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
             then_expr,
             else_expr,
         } => expr_uses_sha256(cond) || expr_uses_sha256(then_expr) || expr_uses_sha256(else_expr),
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            expr_uses_sha256(scrutinee) || arms.iter().any(|a| expr_uses_sha256(&a.body))
+        }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
         | HirExprKind::ListAny { list, body, .. }
@@ -309,6 +312,9 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
             else_expr,
         } => {
             expr_uses_channel(cond) || expr_uses_channel(then_expr) || expr_uses_channel(else_expr)
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            expr_uses_channel(scrutinee) || arms.iter().any(|a| expr_uses_channel(&a.body))
         }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
@@ -455,6 +461,10 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
             expr_uses_cancel_token(cond)
                 || expr_uses_cancel_token(then_expr)
                 || expr_uses_cancel_token(else_expr)
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            expr_uses_cancel_token(scrutinee)
+                || arms.iter().any(|a| expr_uses_cancel_token(&a.body))
         }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
@@ -652,6 +662,24 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
             collect_expr_vars(cond, defined, used);
             collect_expr_vars(then_expr, defined, used);
             collect_expr_vars(else_expr, defined, used);
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            collect_expr_vars(scrutinee, defined, used);
+            for arm in arms {
+                let mut sub_def = defined.clone();
+                match arm.pattern {
+                    HirPattern::Some(sid)
+                    | HirPattern::Ok(sid)
+                    | HirPattern::Err(sid)
+                    | HirPattern::EnumVariant {
+                        bind: Some(sid), ..
+                    } => {
+                        sub_def.insert(sid);
+                    }
+                    _ => {}
+                }
+                collect_expr_vars(&arm.body, &sub_def, used);
+            }
         }
         HirExprKind::ListMap {
             list, param, body, ..
@@ -2573,6 +2601,18 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let a = emit_expr(&args[0], false, ctx);
                 format!("(!({a}))")
             }
+            BuiltinOp::CountOnes => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("(({a}).count_ones() as i64)")
+            }
+            BuiltinOp::LeadingZeros => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("(({a}).leading_zeros() as i64)")
+            }
+            BuiltinOp::TrailingZeros => {
+                let a = emit_expr(&args[0], false, ctx);
+                format!("(({a}).trailing_zeros() as i64)")
+            }
             BuiltinOp::Shl => {
                 let a = emit_expr(&args[0], false, ctx);
                 let s = emit_expr(&args[1], false, ctx);
@@ -2895,6 +2935,31 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let t = emit_expr(then_expr, borrow_read, ctx);
             let e = emit_expr(else_expr, borrow_read, ctx);
             format!("(if {c} {{ {t} }} else {{ {e} }})")
+        }
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            let s = emit_expr(scrutinee, false, ctx);
+            let mut parts = Vec::with_capacity(arms.len());
+            for arm in arms {
+                let pat = match arm.pattern {
+                    HirPattern::Some(sid) => format!("Some(v{})", sid.0),
+                    HirPattern::None => "None".to_string(),
+                    HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
+                    HirPattern::Err(sid) => format!("Err(v{})", sid.0),
+                    HirPattern::Bool(b) => b.to_string(),
+                    HirPattern::EnumVariant {
+                        enum_id,
+                        variant_idx,
+                        bind,
+                    } => match bind {
+                        Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
+                        None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
+                    },
+                    HirPattern::Wildcard => "_".to_string(),
+                };
+                let b = emit_expr(&arm.body, false, ctx);
+                parts.push(format!("{pat} => {{ {b} }}"));
+            }
+            format!("(match {s} {{ {} }})", parts.join(", "))
         }
         HirExprKind::EnumVariant {
             enum_id,
