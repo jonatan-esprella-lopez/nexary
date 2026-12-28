@@ -77,6 +77,7 @@ impl LspServer {
                             "resolveProvider": false
                         },
                         "callHierarchyProvider": true,
+                        "linkedEditingRangeProvider": true,
                         "codeActionProvider": true,
                         "documentFormattingProvider": true,
                         "foldingRangeProvider": true,
@@ -183,6 +184,12 @@ impl LspServer {
             }
             "callHierarchy/outgoingCalls" => {
                 let res = self.compute_outgoing_calls(&params);
+                vec![json_response(id, res)]
+            }
+            "textDocument/linkedEditingRange" => {
+                let res = self
+                    .compute_linked_editing_ranges(&params)
+                    .unwrap_or(Value::Null);
                 vec![json_response(id, res)]
             }
             "textDocument/references" => {
@@ -1268,6 +1275,66 @@ impl LspServer {
             }
         }
         Value::Array(out)
+    }
+
+    fn compute_linked_editing_ranges(&self, params: &Value) -> Option<Value> {
+        let line = params.pointer("/position/line")?.as_u64()? as usize;
+        let (_uri, src, word) = self.doc_and_word(params)?;
+        if is_reserved_keyword(&word) || builtin_hover_doc(&word).is_some() {
+            return None;
+        }
+        let mut scope_bounds: Option<(usize, usize)> = None;
+        if let Ok(ast) = parse(&src) {
+            let is_top_level_decl = find_decl_span_in_program(&ast, &word).is_some();
+            if !is_top_level_decl {
+                let line1 = line + 1;
+                let mut candidate_spans: Vec<Span> = Vec::new();
+                for f in &ast.functions {
+                    candidate_spans.push(f.span);
+                }
+                for imp in &ast.impls {
+                    for m in &imp.methods {
+                        candidate_spans.push(m.span);
+                    }
+                }
+                for app in &ast.apps {
+                    for h in &app.handlers {
+                        candidate_spans.push(h.span);
+                    }
+                }
+                for t in &ast.tests {
+                    candidate_spans.push(t.span);
+                }
+                for sp in candidate_spans {
+                    let end_line = byte_offset_to_line(&src, sp.end);
+                    if line1 >= sp.line && line1 <= end_line {
+                        scope_bounds =
+                            Some((sp.line.saturating_sub(1), end_line.saturating_sub(1)));
+                        break;
+                    }
+                }
+            }
+        }
+        let ranges: Vec<Value> = find_identifier_ranges(&src, &word)
+            .into_iter()
+            .filter(|&(l, _, _)| match scope_bounds {
+                Some((lo, hi)) => l >= lo && l <= hi,
+                None => true,
+            })
+            .map(|(l, sc, ec)| {
+                json!({
+                    "start": { "line": l, "character": sc },
+                    "end": { "line": l, "character": ec }
+                })
+            })
+            .collect();
+        if ranges.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "ranges": ranges,
+            "wordPattern": "[A-Za-z_][A-Za-z0-9_]*"
+        }))
     }
 
     fn compute_references(&self, params: &Value) -> Value {
@@ -2465,6 +2532,21 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_ends_with" => Some("```nex\nfn bytes_ends_with(data: Bytes, suffix: Bytes) -> bool [pure]\n```\nComprueba si el buffer binario `data` termina con la secuencia exacta `suffix`."),
         "breadcrumb" => Some("```nex\nbreadcrumb(items: List<String>, action_prefix: String)\n```\nRuta de navegación accesible (`Role::Navigation`) con ancestros clicables y soporte RTL en `view`."),
         "pagination" => Some("```nex\npagination(page: i64, total_pages: i64, action_prefix: String)\n```\nBarra de paginación accesible (`Role::Navigation`) con botones Prev/Next y estados deshabilitados en AccessKit."),
+        "checked_add" => Some("```nex\nfn checked_add(a: i64, b: i64) -> Option<i64> [pure]\n```\nSuma `i64` segura que devuelve `Some(a + b)` o `None` en caso de overflow."),
+        "checked_sub" => Some("```nex\nfn checked_sub(a: i64, b: i64) -> Option<i64> [pure]\n```\nResta `i64` segura que devuelve `Some(a - b)` o `None` en caso de overflow."),
+        "checked_mul" => Some("```nex\nfn checked_mul(a: i64, b: i64) -> Option<i64> [pure]\n```\nMultiplicación `i64` segura que devuelve `Some(a * b)` o `None` en caso de overflow."),
+        "checked_div" => Some("```nex\nfn checked_div(a: i64, b: i64) -> Option<i64> [pure]\n```\nDivisión `i64` segura que devuelve `Some(a / b)` o `None` ante división por cero o `i64::MIN / -1`."),
+        "copysign_f64" => Some("```nex\nfn copysign_f64(mag: f64, sign: f64) -> f64 [pure]\n```\nCombina la magnitud de `mag` con el signo IEEE-754 de `sign` (paridad bit-exacta 4-vías MIR/Rust/Cranelift/Wasm)."),
+        "is_nan_f64" => Some("```nex\nfn is_nan_f64(x: f64) -> bool [pure]\n```\nDevuelve `true` si `x` es IEEE-754 `NaN` (paridad bit-exacta 4-vías MIR/Rust/Cranelift/Wasm)."),
+        "is_finite_f64" => Some("```nex\nfn is_finite_f64(x: f64) -> bool [pure]\n```\nDevuelve `true` si `x` no es `NaN` ni infinito `±Inf` (paridad bit-exacta 4-vías MIR/Rust/Cranelift/Wasm)."),
+        "str_is_empty" => Some("```nex\nfn str_is_empty(s: String) -> bool [pure]\n```\nDevuelve `true` si la cadena `s` tiene longitud cero."),
+        "str_trim_matches" => Some("```nex\nfn str_trim_matches(s: String, chars: String) -> String [pure]\n```\nElimina en ambos extremos todos los caracteres presentes en `chars`."),
+        "list_sort_desc" => Some("```nex\nfn list_sort_desc(xs: List<T>) -> List<T> [pure]\n```\nDevuelve copia ordenada descendentemente (`i64`, `f64` vía `total_cmp`, o `String`)."),
+        "list_zip_str" => Some("```nex\nfn list_zip_str(a: List<String>, b: List<String>, sep: String) -> List<String> [pure]\n```\nEmpareja elementos de `a` y `b` hasta la longitud mínima uniéndolos con `sep`."),
+        "map_is_empty" => Some("```nex\nfn map_is_empty(m: Map<String, V>) -> bool [pure]\n```\nDevuelve `true` si el mapa `m` no contiene entradas."),
+        "bytes_eq" => Some("```nex\nfn bytes_eq(a: Bytes, b: Bytes) -> bool [pure]\n```\nComprueba igualdad exacta byte-a-byte entre dos buffers `Bytes`."),
+        "stepper" => Some("```nex\nstepper(steps: List<String>, active_step: i64, action_prefix: String)\n```\nIndicador de flujo multipaso accesible (`Role::List` + botones `completed`/`current`/`upcoming`, soporte RTL) en `view`."),
+        "tree_view" => Some("```nex\ntree_view(label: String, nodes: List<String>, selected: i64, action_prefix: String)\n```\nVista de árbol jerárquica accesible (`Role::Tree` + `Role::TreeItem`, formato `'nivel|texto'`, navegación `ArrowUp`/`ArrowDown`) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -2756,11 +2838,13 @@ fn format_type_ref_lsp(tr: &nex_syntax::TypeRef) -> String {
 }
 
 /// Walks backward from `col` on a source line to find the innermost enclosing call `callee(...`
-/// and counts top-level commas separating arguments so far (ignoring string literals and nested calls).
+/// and counts top-level commas separating arguments so far (ignoring string literals,
+/// nested calls, `[...]` lists, and `{...}` blocks/maps).
 fn extract_call_context(line: &str, col: usize) -> Option<(String, u32)> {
     let bytes = line.as_bytes();
     let limit = col.min(bytes.len());
-    let mut stack: Vec<(usize, u32)> = Vec::new();
+    // Each stack entry tracks: (open_paren_offset, comma_count, bracket_depth, brace_depth)
+    let mut stack: Vec<(usize, u32, usize, usize)> = Vec::new();
     let mut i = 0usize;
     while i < limit {
         if bytes[i] == b'/' && i + 1 < limit && bytes[i + 1] == b'/' {
@@ -2782,20 +2866,42 @@ fn extract_call_context(line: &str, col: usize) -> Option<(String, u32)> {
             continue;
         }
         match bytes[i] {
-            b'(' => stack.push((i, 0)),
+            b'(' => stack.push((i, 0, 0, 0)),
             b')' => {
                 let _ = stack.pop();
             }
+            b'[' => {
+                if let Some(top) = stack.last_mut() {
+                    top.2 += 1;
+                }
+            }
+            b']' => {
+                if let Some(top) = stack.last_mut() {
+                    top.2 = top.2.saturating_sub(1);
+                }
+            }
+            b'{' => {
+                if let Some(top) = stack.last_mut() {
+                    top.3 += 1;
+                }
+            }
+            b'}' => {
+                if let Some(top) = stack.last_mut() {
+                    top.3 = top.3.saturating_sub(1);
+                }
+            }
             b',' => {
                 if let Some(top) = stack.last_mut() {
-                    top.1 += 1;
+                    if top.2 == 0 && top.3 == 0 {
+                        top.1 += 1;
+                    }
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    let (open_paren, active_param) = stack.pop()?;
+    let (open_paren, active_param, _, _) = stack.pop()?;
     let mut end = open_paren;
     while end > 0 && bytes[end - 1].is_ascii_whitespace() {
         end -= 1;
@@ -3202,8 +3308,97 @@ fn builtin_signature_info(
             "Control de paginación accesible (Role::Navigation) con Prev/Next.",
             &["page: i64", "total_pages: i64", "action_prefix: String"],
         )),
+        "checked_add" => Some((
+            "fn checked_add(a: i64, b: i64) -> Option<i64>",
+            "Suma segura i64 devolviendo Option<i64> (None en overflow).",
+            &["a: i64", "b: i64"],
+        )),
+        "checked_sub" => Some((
+            "fn checked_sub(a: i64, b: i64) -> Option<i64>",
+            "Resta segura i64 devolviendo Option<i64> (None en overflow).",
+            &["a: i64", "b: i64"],
+        )),
+        "checked_mul" => Some((
+            "fn checked_mul(a: i64, b: i64) -> Option<i64>",
+            "Multiplicación segura i64 devolviendo Option<i64> (None en overflow).",
+            &["a: i64", "b: i64"],
+        )),
+        "checked_div" => Some((
+            "fn checked_div(a: i64, b: i64) -> Option<i64>",
+            "División segura i64 devolviendo Option<i64> (None en /0 o MIN/-1).",
+            &["a: i64", "b: i64"],
+        )),
+        "copysign_f64" => Some((
+            "fn copysign_f64(mag: f64, sign: f64) -> f64",
+            "Magnitud de mag con el signo IEEE-754 de sign (4 backends).",
+            &["mag: f64", "sign: f64"],
+        )),
+        "is_nan_f64" => Some((
+            "fn is_nan_f64(x: f64) -> bool",
+            "Comprueba si x es IEEE-754 NaN (4 backends).",
+            &["x: f64"],
+        )),
+        "is_finite_f64" => Some((
+            "fn is_finite_f64(x: f64) -> bool",
+            "Comprueba si x es finito (ni NaN ni ±Inf, 4 backends).",
+            &["x: f64"],
+        )),
+        "str_is_empty" => Some((
+            "fn str_is_empty(s: String) -> bool",
+            "Devuelve true si la cadena s está vacía.",
+            &["s: String"],
+        )),
+        "str_trim_matches" => Some((
+            "fn str_trim_matches(s: String, chars: String) -> String",
+            "Elimina caracteres de chars en ambos extremos de s.",
+            &["s: String", "chars: String"],
+        )),
+        "list_sort_desc" => Some((
+            "fn list_sort_desc(xs: List<T>) -> List<T>",
+            "Ordena una copia de xs de mayor a menor.",
+            &["xs: List<T>"],
+        )),
+        "list_zip_str" => Some((
+            "fn list_zip_str(a: List<String>, b: List<String>, sep: String) -> List<String>",
+            "Empareja dos listas de cadenas uniendo pares con sep.",
+            &["a: List<String>", "b: List<String>", "sep: String"],
+        )),
+        "map_is_empty" => Some((
+            "fn map_is_empty(m: Map<String, V>) -> bool",
+            "Devuelve true si el mapa m está vacío.",
+            &["m: Map<String, V>"],
+        )),
+        "bytes_eq" => Some((
+            "fn bytes_eq(a: Bytes, b: Bytes) -> bool",
+            "Comprueba igualdad exacta byte-a-byte entre buffers Bytes.",
+            &["a: Bytes", "b: Bytes"],
+        )),
+        "stepper" => Some((
+            "stepper(steps: List<String>, active_step: i64, action_prefix: String)",
+            "Indicador de pasos accesible (Role::List + step buttons) en view.",
+            &[
+                "steps: List<String>",
+                "active_step: i64",
+                "action_prefix: String",
+            ],
+        )),
+        "tree_view" => Some((
+            "tree_view(label: String, nodes: List<String>, selected: i64, action_prefix: String)",
+            "Árbol jerárquico accesible (Role::Tree/TreeItem) con navegación ArrowUp/Down.",
+            &[
+                "label: String",
+                "nodes: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
     }
+}
+
+fn byte_offset_to_line(src: &str, offset: usize) -> usize {
+    let clamped = offset.min(src.len());
+    src[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
 }
 
 fn fn_decl_to_call_hierarchy_item(uri: &str, src: &str, f: &FnDecl) -> Value {
@@ -5622,5 +5817,113 @@ app NavDemo {
             .as_str()
             .unwrap_or("")
             .contains("pagination("));
+    }
+
+    #[test]
+    fn lsp_linked_editing_and_nested_bracket_signature_help() {
+        let uri = "file:///linked_edit_demo.nex";
+        let src = "\
+fn first(x: i64) -> i64 {
+    let mut acc = x;
+    if let Some(v) = checked_div(acc, 2) {
+        acc = v;
+    }
+    return acc;
+}
+
+fn second(y: i64) -> f64 {
+    let acc = copysign_f64(i64_to_f64(y), -1.0);
+    return acc;
+}
+
+app TreeDemo {
+    state sel: i64 = 0;
+    view {
+        stepper([\"Lint\", \"Build\", \"Verify\"], sel, \"step_\");
+        tree_view(\"Jobs\", [\"0|root\", \"1|a\", \"1|b\"], sel, \"node_\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let init = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["linkedEditingRangeProvider"],
+            json!(true)
+        );
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. linkedEditingRange on local `acc` inside `first` (line 1, col 13) links ONLY the 4 occurrences in `first` (lines 1, 2, 3, 5) — NOT `acc` in `second`!
+        let linked = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/linkedEditingRange",
+            "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":13}}
+        }));
+        let ranges = linked[0]["result"]["ranges"]
+            .as_array()
+            .expect("linked ranges");
+        let lines: Vec<u64> = ranges
+            .iter()
+            .filter_map(|r| r["start"]["line"].as_u64())
+            .collect();
+        assert_eq!(lines, vec![1, 2, 3, 5]);
+
+        // 2. signatureHelp inside `tree_view("Jobs", ["0|root", "1|a", "1|b"], sel, "node_")`
+        //    at `sel` (col 52) MUST report activeParameter == 2 (ignoring commas inside `[...]`)!
+        let line17 = src.lines().nth(17).expect("line 17");
+        let sel_col = line17.find("sel").expect("sel col");
+        let sig_sel = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":17,"character":sel_col}}
+        }));
+        assert_eq!(sig_sel[0]["result"]["activeParameter"], json!(2));
+        assert!(sig_sel[0]["result"]["signatures"][0]["label"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("tree_view("));
+
+        // At `"node_"` (param 3) -> activeParameter == 3!
+        let node_col = line17.find("\"node_\"").expect("node_ col");
+        let sig_pref = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":17,"character":node_col}}
+        }));
+        assert_eq!(sig_pref[0]["result"]["activeParameter"], json!(3));
+
+        // 3. Hover on Sprint 17 builtins (`checked_div`, `copysign_f64`, `stepper`, `tree_view`)
+        let h_cd = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":2,"character":24}}
+        }));
+        assert!(h_cd[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("checked_div"));
+        let h_cs = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":9,"character":18}}
+        }));
+        assert!(h_cs[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("copysign_f64"));
+        let h_st = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":16,"character":10}}
+        }));
+        assert!(h_st[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("stepper("));
+        let h_tv = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":8,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":17,"character":10}}
+        }));
+        assert!(h_tv[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("tree_view("));
     }
 }
