@@ -1103,6 +1103,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
         ));
     }
     out.push_str("    inputs: HashMap<String, String>,\n");
+    out.push_str("    scroll_offset: f32,\n");
     out.push_str("}\n\n");
 
     out.push_str(&format!("impl Default for {struct_name} {{\n"));
@@ -1113,6 +1114,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
         out.push_str(&format!("            v{}: {init_e},\n", st.symbol.0));
     }
     out.push_str("            inputs: HashMap::new(),\n");
+    out.push_str("            scroll_offset: 0.0,\n");
     out.push_str("        }\n");
     out.push_str("    }\n");
     out.push_str("}\n\n");
@@ -1158,7 +1160,30 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
     out.push_str("        }\n");
     out.push_str("    }\n\n");
 
-    out.push_str("    fn on_scroll(&mut self, _delta_y: f32) {}\n");
+    out.push_str(
+        "    fn on_scroll(&mut self, delta_y: f32) {\n\
+         \x20       self.scroll_offset = (self.scroll_offset + delta_y).max(0.0);\n\
+         \x20   }\n",
+    );
+    if app.high_contrast.is_some() || app.rtl.is_some() {
+        let hc_expr = app
+            .high_contrast
+            .as_ref()
+            .map(|e| emit_expr(e, false, &ctx))
+            .unwrap_or_else(|| "false".to_string());
+        let rtl_expr = app
+            .rtl
+            .as_ref()
+            .map(|e| emit_expr(e, false, &ctx))
+            .unwrap_or_else(|| "false".to_string());
+        out.push_str(&format!(
+            "\n    fn theme(&self) -> nex_ui_ir::Theme {{\n\
+             \x20       let mut t = if {hc_expr} {{ nex_ui_ir::Theme::high_contrast() }} else {{ nex_ui_ir::Theme::default() }};\n\
+             \x20       if {rtl_expr} {{ t.direction = nex_ui_ir::TextDirection::Rtl; }}\n\
+             \x20       t\n\
+             \x20   }}\n"
+        ));
+    }
     out.push_str("}\n");
 
     Ok(out)
@@ -1401,6 +1426,19 @@ fn emit_app_view_items(
                 out.push_str(&format!(
                     "{pad}__nex_key_seq += 1;\n\
                      {pad}{target_vec}.push(UiNode::tabs(format!(\"tabs_{idx}_{{__nex_key_seq}}\"), {lbls}, ({act_idx}).max(0) as usize, {prefix}));\n"
+                ));
+            }
+            HirViewItem::VirtualList {
+                label,
+                items,
+                viewport_height,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let xs = emit_expr(items, true, ctx);
+                let vh = emit_expr(viewport_height, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::virtual_list(format!(\"vlist_{idx}_{{__nex_key_seq}}\"), {lbl}, &({xs}), self.scroll_offset, ({vh}).clamp(64, 2000) as f32));\n"
                 ));
             }
         }

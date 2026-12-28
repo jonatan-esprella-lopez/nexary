@@ -173,6 +173,16 @@ pub fn format_program(prog: &Program) -> String {
     }
     for app in &prog.apps {
         out.push_str(&format!("app {} {{\n", app.name));
+        if let Some(hc) = &app.high_contrast {
+            out.push_str("    theme high_contrast(");
+            format_expr(hc, &mut out);
+            out.push_str(");\n");
+        }
+        if let Some(rtl) = &app.rtl {
+            out.push_str("    theme rtl(");
+            format_expr(rtl, &mut out);
+            out.push_str(");\n");
+        }
         for s in &app.states {
             out.push_str(&format!("    state {}: ", s.name));
             format_type_ref(&s.ty, &mut out);
@@ -367,6 +377,20 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(active, out);
             out.push_str(", ");
             format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::VirtualList {
+            label,
+            items,
+            viewport_height,
+        } => {
+            out.push_str(&pad);
+            out.push_str("virtual_list(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(items, out);
+            out.push_str(", ");
+            format_expr(viewport_height, out);
             out.push_str(");\n");
         }
     }

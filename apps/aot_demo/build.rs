@@ -109,5 +109,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "fleet_monitor.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../log_explorer.nex",
+        None,
+        "log_explorer.rs",
+    )?;
     Ok(())
 }

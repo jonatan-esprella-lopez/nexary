@@ -1309,6 +1309,32 @@ fn eval_view_items_into(
                     action_prefix: prefix,
                 });
             }
+            HirViewItem::VirtualList {
+                label,
+                items,
+                viewport_height,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::ListString(xs) = rt.eval_expr(items, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        items.span,
+                        "virtual_list(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(vh) = rt.eval_expr(viewport_height, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        viewport_height.span,
+                        "virtual_list(...) requiere altura i64",
+                    ));
+                };
+                out.push(RenderedViewItem::VirtualList {
+                    label: lbl,
+                    items: xs,
+                    viewport_height: vh.clamp(64, 2000),
+                });
+            }
         }
     }
     Ok(())
@@ -1375,6 +1401,11 @@ pub enum RenderedViewItem {
         labels: Vec<String>,
         active: usize,
         action_prefix: String,
+    },
+    VirtualList {
+        label: String,
+        items: Vec<String>,
+        viewport_height: i64,
     },
 }
 
@@ -1448,6 +1479,41 @@ impl AppRuntime {
 
     pub fn app_name(&self) -> &str {
         &self.mir.hir.apps[self.app_index].name
+    }
+
+    /// Evaluates optional reactive `theme high_contrast(...)` and `theme rtl(...)` expressions.
+    pub fn eval_theme(&self) -> (bool, bool) {
+        let app = &self.mir.hir.apps[self.app_index];
+        if app.high_contrast.is_none() && app.rtl.is_none() {
+            return (false, false);
+        }
+        let mut store = MemoryKvStore::default();
+        let net = OfflineNetClient;
+        let mut inputs = self.inputs.clone();
+        let mut rt = Runtime {
+            hir: &self.mir.hir,
+            output: Vec::new(),
+            steps: 0,
+            max_steps: 10_000,
+            store: &mut store,
+            net: &net,
+            inputs: &mut inputs,
+            channels: Vec::new(),
+            cancel_tokens: Vec::new(),
+            pending_return: None,
+        };
+        let mut env = self.env.clone();
+        let hc = app
+            .high_contrast
+            .as_ref()
+            .and_then(|e| rt.eval_expr(e, &mut env).ok())
+            .is_some_and(|v| matches!(v, Value::Bool(true)));
+        let rtl = app
+            .rtl
+            .as_ref()
+            .and_then(|e| rt.eval_expr(e, &mut env).ok())
+            .is_some_and(|v| matches!(v, Value::Bool(true)));
+        (hc, rtl)
     }
 
     pub fn set_input(&mut self, input_id: &str, value: String) {

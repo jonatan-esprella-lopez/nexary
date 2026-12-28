@@ -1,0 +1,78 @@
+// NEXARY Log Explorer — 10th Real AOT CanvasApp
+// Showcases declarative `virtual_list(...)` over 500 log rows (materializing only the visible window),
+// reactive `theme high_contrast(...)` and `theme rtl(...)` WCAG 2.2 / BiDi switching,
+// counted `for i in 0..count` range initialization, `tabs`, `checkbox`, and `list_filter`.
+
+fn build_logs(count: i64) -> List<String> {
+    let mut out: List<String> = [];
+    for i in 0..count {
+        if i % 10 == 0 {
+            out = append(out, "[ERROR] Fallo TLS en nodo #" + to_string(i));
+        } else {
+            out = append(out, "[INFO] Solicitud atendida #" + to_string(i));
+        }
+    }
+    return out;
+}
+
+fn filter_logs(entries: List<String>, tab: i64) -> List<String> {
+    if tab == 1 {
+        return list_filter(entries, |line| starts_with(line, "[ERROR]"));
+    }
+    return entries;
+}
+
+app LogExplorer {
+    theme high_contrast(hc_mode);
+    theme rtl(rtl_mode);
+
+    state active_tab: i64 = 0;
+    state hc_mode: bool = false;
+    state rtl_mode: bool = false;
+    state logs: List<String> = build_logs(500);
+
+    on "tab_0" {
+        active_tab = 0;
+    }
+
+    on "tab_1" {
+        active_tab = 1;
+    }
+
+    on "tab_2" {
+        active_tab = 2;
+    }
+
+    on "toggle_hc" {
+        hc_mode = !hc_mode;
+    }
+
+    on "toggle_rtl" {
+        rtl_mode = !rtl_mode;
+    }
+
+    view {
+        heading("NEXARY Log Explorer (" + to_string(len(logs)) + ")");
+        tabs(["Todos", "Errores", "Accesibilidad"], active_tab, "tab_");
+        divider();
+        if active_tab == 2 {
+            checkbox("Alto Contraste (WCAG AAA)", hc_mode, "toggle_hc");
+            checkbox("Direccion RTL (BiDi)", rtl_mode, "toggle_rtl");
+            if hc_mode {
+                badge("TEMA: ALTO CONTRASTE");
+            } else {
+                badge("TEMA: ESTANDAR");
+            }
+        } else {
+            virtual_list("Eventos del Sistema", filter_logs(logs, active_tab), 224);
+        }
+    }
+}
+
+test "log_explorer_generates_and_filters_500_rows" {
+    let all = build_logs(500);
+    assert_eq(len(all), 500);
+    let errs = filter_logs(all, 1);
+    assert_eq(len(errs), 50);
+    assert(starts_with(errs[0], "[ERROR]"));
+}

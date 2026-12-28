@@ -141,6 +141,21 @@ pub mod fleet_monitor {
     include!(concat!(env!("OUT_DIR"), "/fleet_monitor.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod log_explorer {
+    include!(concat!(env!("OUT_DIR"), "/log_explorer.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -717,5 +732,57 @@ mod tests {
         assert!(semantic_labels(&session)
             .iter()
             .any(|l| l == "FLOTA DENTRO DE SLO"));
+    }
+
+    #[test]
+    fn aot_log_explorer_virtual_list_scroll_and_reactive_theme() {
+        let mut session = HeadlessSession::new(log_explorer::LogExplorerApp::default(), 720, 540);
+
+        // 500 logs generated in AOT, yet VirtualList ONLY materializes the visible window!
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "NEXARY Log Explorer (500)"));
+        assert!(
+            session.last_scene.materialized_nodes < 30,
+            "virtual_list must materialize only visible slice, got {}",
+            session.last_scene.materialized_nodes
+        );
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l.contains("[ERROR] Fallo TLS en nodo #0")));
+        assert!(!semantic_labels(&session).iter().any(|l| l.contains("#200")));
+
+        // Scroll down 640px (20 rows * 32px): row #0 leaves viewport, row #20+ enters!
+        session.scroll(640.0);
+        assert!(semantic_labels(&session).iter().any(|l| l.contains("#20")));
+        assert!(!semantic_labels(&session)
+            .iter()
+            .any(|l| l.contains("[ERROR] Fallo TLS en nodo #0")));
+
+        // Verify AccessKit Role::List + Role::ListItem
+        let a11y = session.accesskit_tree();
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::List)));
+        assert!(a11y
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ListItem)));
+
+        // Switch to Accesibilidad tab (tab 2) and toggle live high_contrast + rtl themes!
+        assert!(!session.app.theme().high_contrast);
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Ltr);
+
+        session.app.on_action("tab_2");
+        session.app.on_action("toggle_hc");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+
+        assert!(session.app.theme().high_contrast);
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(semantic_labels(&session)
+            .iter()
+            .any(|l| l == "TEMA: ALTO CONTRASTE"));
     }
 }

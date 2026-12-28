@@ -276,6 +276,47 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds a virtualized scrollable list node, materializing ONLY rows inside the visible window.
+    pub fn virtual_list(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        items: &[String],
+        scroll_offset: f32,
+        viewport_height: f32,
+    ) -> Self {
+        let k = key.into();
+        let row_height = 32.0f32;
+        let vh = viewport_height.clamp(64.0, 2000.0);
+        let max_scroll = ((items.len() as f32) * row_height - vh).max(0.0);
+        let clamped_scroll = scroll_offset.clamp(0.0, max_scroll);
+        let (start, end) = virtual_window(items.len(), row_height, clamped_scroll, vh, 2);
+        let visible_rows = items[start..end]
+            .iter()
+            .enumerate()
+            .map(|(offset, text)| {
+                let idx = start + offset;
+                VirtualRow {
+                    key: format!("{k}_row_{idx}"),
+                    primary_text: text.clone(),
+                    secondary_text: format!("#{}", idx + 1),
+                    action_id: None,
+                }
+            })
+            .collect();
+        Self {
+            key: k,
+            kind: UiNodeKind::VirtualList {
+                label: label.into(),
+                total_items: items.len(),
+                row_height,
+                scroll_offset: clamped_scroll,
+                viewport_height: vh,
+                visible_start: start,
+                visible_rows,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

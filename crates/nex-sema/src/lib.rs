@@ -294,6 +294,11 @@ pub enum HirViewItem {
         active: HirExpr,
         action_prefix: HirExpr,
     },
+    VirtualList {
+        label: HirExpr,
+        items: HirExpr,
+        viewport_height: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +356,8 @@ pub struct HirAppHandler {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirApp {
     pub name: String,
+    pub high_contrast: Option<HirExpr>,
+    pub rtl: Option<HirExpr>,
     pub states: Vec<HirAppState>,
     pub handlers: Vec<HirAppHandler>,
     pub view_items: Vec<HirViewItem>,
@@ -2464,8 +2471,30 @@ impl<'a> SemaCtx<'a> {
         self.in_app_handler = false;
 
         self.in_app_view = true;
+        let hc_res = match &a.high_contrast {
+            Some(e) => self.analyze_pure_view_bool(e).map(Some),
+            None => Ok(None),
+        };
+        let rtl_res = match &a.rtl {
+            Some(e) => self.analyze_pure_view_bool(e).map(Some),
+            None => Ok(None),
+        };
         let view_res = self.analyze_view_items(&a.view_items);
         self.in_app_view = false;
+        let high_contrast = match hc_res {
+            Ok(v) => v,
+            Err(d) => {
+                self.pop_scope();
+                return Err(d);
+            }
+        };
+        let rtl = match rtl_res {
+            Ok(v) => v,
+            Err(d) => {
+                self.pop_scope();
+                return Err(d);
+            }
+        };
         let view_items = match view_res {
             Ok(v) => v,
             Err(d) => {
@@ -2477,6 +2506,8 @@ impl<'a> SemaCtx<'a> {
 
         Ok(HirApp {
             name: a.name.clone(),
+            high_contrast,
+            rtl,
             states,
             handlers,
             view_items,
@@ -2729,6 +2760,60 @@ impl<'a> SemaCtx<'a> {
                         labels: hlabels,
                         active: hactive,
                         action_prefix: hprefix,
+                    }
+                }
+                ViewItemKind::VirtualList {
+                    label,
+                    items,
+                    viewport_height,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hitems = self.analyze_expr_with_hint(items, Some(TypeId::ListString))?;
+                    if let Some(impure) = self.find_impure_effect(&hitems) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            items.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hitems.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            items.span,
+                            format!(
+                                "virtual_list(...) requiere List<String> (recibido '{}')",
+                                hitems.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hvh = self.analyze_expr(viewport_height)?;
+                    if let Some(impure) = self.find_impure_effect(&hvh) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            viewport_height.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hvh.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            viewport_height.span,
+                            format!(
+                                "la altura de virtual_list(...) requiere i64 (recibido '{}')",
+                                hvh.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::VirtualList {
+                        label: hlabel,
+                        items: hitems,
+                        viewport_height: hvh,
                     }
                 }
             };

@@ -2289,6 +2289,7 @@ fn rendered_to_ui_node(
     idx: usize,
     item: RenderedViewItem,
     inputs: &HashMap<String, String>,
+    scroll_offset: f32,
 ) -> UiNode {
     let key = format!("{prefix}_{idx}");
     match item {
@@ -2312,7 +2313,7 @@ fn rendered_to_ui_node(
             let children = items
                 .into_iter()
                 .enumerate()
-                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs))
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs, scroll_offset))
                 .collect();
             UiNode::row(key, children)
         }
@@ -2320,7 +2321,7 @@ fn rendered_to_ui_node(
             let children = items
                 .into_iter()
                 .enumerate()
-                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs))
+                .map(|(j, sub)| rendered_to_ui_node(&key, j, sub, inputs, scroll_offset))
                 .collect();
             UiNode::card(key, title, children)
         }
@@ -2344,6 +2345,11 @@ fn rendered_to_ui_node(
             active,
             action_prefix,
         } => UiNode::tabs(key, labels, active, action_prefix),
+        RenderedViewItem::VirtualList {
+            label,
+            items,
+            viewport_height,
+        } => UiNode::virtual_list(key, label, &items, scroll_offset, viewport_height as f32),
     }
 }
 
@@ -2478,7 +2484,7 @@ fn cmd_ui_ir(args: &[String], json_mode: bool) -> u8 {
         let children: Vec<UiNode> = rendered
             .into_iter()
             .enumerate()
-            .map(|(idx, item)| rendered_to_ui_node(&view.name, idx, item, &empty_inputs))
+            .map(|(idx, item)| rendered_to_ui_node(&view.name, idx, item, &empty_inputs, 0.0))
             .collect();
         let tree = UiNode {
             key: view.name.clone(),
@@ -2637,12 +2643,30 @@ struct NexPreviewApp {
     base_children: Vec<UiNode>,
     inputs: HashMap<String, String>,
     action_log: Vec<String>,
+    scroll_offset: f32,
     watch: Option<WatchState>,
 }
 
 impl CanvasApp for NexPreviewApp {
     fn title(&self) -> &str {
         &self.title
+    }
+
+    fn theme(&self) -> Theme {
+        if let Some(rt) = &self.runtime {
+            let (hc, rtl) = rt.eval_theme();
+            let mut t = if hc {
+                Theme::high_contrast()
+            } else {
+                Theme::default()
+            };
+            if rtl {
+                t.direction = nex_ui_ir::TextDirection::Rtl;
+            }
+            t
+        } else {
+            Theme::default()
+        }
     }
 
     fn wants_watch_poll(&self) -> bool {
@@ -2688,7 +2712,13 @@ impl CanvasApp for NexPreviewApp {
                                 .into_iter()
                                 .enumerate()
                                 .map(|(idx, item)| {
-                                    rendered_to_ui_node(&first_view.name, idx, item, &empty_inputs)
+                                    rendered_to_ui_node(
+                                        &first_view.name,
+                                        idx,
+                                        item,
+                                        &empty_inputs,
+                                        self.scroll_offset,
+                                    )
                                 })
                                 .collect();
                             w.reload_count += 1;
@@ -2716,7 +2746,13 @@ impl CanvasApp for NexPreviewApp {
             if let Ok(items) = rt.render_view() {
                 let app_name = rt.app_name();
                 for (idx, item) in items.into_iter().enumerate() {
-                    children.push(rendered_to_ui_node(app_name, idx, item, &self.inputs));
+                    children.push(rendered_to_ui_node(
+                        app_name,
+                        idx,
+                        item,
+                        &self.inputs,
+                        self.scroll_offset,
+                    ));
                 }
             }
         } else {
@@ -2806,7 +2842,9 @@ impl CanvasApp for NexPreviewApp {
         }
     }
 
-    fn on_scroll(&mut self, _delta_y: f32) {}
+    fn on_scroll(&mut self, delta_y: f32) {
+        self.scroll_offset = (self.scroll_offset + delta_y).max(0.0);
+    }
 }
 
 fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
@@ -2880,6 +2918,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 base_children: Vec::new(),
                 inputs: HashMap::new(),
                 action_log: Vec::new(),
+                scroll_offset: 0.0,
                 watch: watch_state,
             },
         )
@@ -2895,7 +2934,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
         let base_children: Vec<UiNode> = rendered
             .into_iter()
             .enumerate()
-            .map(|(idx, item)| rendered_to_ui_node(&first_view.name, idx, item, &empty_inputs))
+            .map(|(idx, item)| rendered_to_ui_node(&first_view.name, idx, item, &empty_inputs, 0.0))
             .collect();
         (
             first_view.name.clone(),
@@ -2905,6 +2944,7 @@ fn cmd_preview(args: &[String], json_mode: bool) -> u8 {
                 base_children,
                 inputs: HashMap::new(),
                 action_log: Vec::new(),
+                scroll_offset: 0.0,
                 watch: watch_state,
             },
         )

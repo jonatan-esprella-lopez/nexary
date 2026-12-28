@@ -441,12 +441,44 @@ impl Parser {
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de app")?;
         self.expect(TokenKind::LBrace, "'{'")?;
+        let mut high_contrast: Option<Expr> = None;
+        let mut rtl: Option<Expr> = None;
         let mut states = Vec::new();
         let mut handlers = Vec::new();
         let mut view_items = Vec::new();
 
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            match self.peek().kind {
+            match &self.peek().kind {
+                TokenKind::Ident(kw_name) if kw_name == "theme" => {
+                    let t_kw = self.bump();
+                    let (mode, mode_sp) =
+                        self.expect_ident("modo de tema ('high_contrast' o 'rtl')")?;
+                    let expr = if self.peek().kind == TokenKind::LParen {
+                        self.bump();
+                        let e = self.parse_expr(0, depth + 1)?;
+                        self.expect(TokenKind::RParen, "')'")?;
+                        e
+                    } else {
+                        Expr {
+                            kind: ExprKind::BoolLit(true),
+                            span: mode_sp,
+                        }
+                    };
+                    self.expect(TokenKind::Semi, "';'")?;
+                    match mode.as_str() {
+                        "high_contrast" => high_contrast = Some(expr),
+                        "rtl" => rtl = Some(expr),
+                        other => {
+                            return Err(Diagnostic::error(
+                                "NX200",
+                                t_kw.span.merge(mode_sp),
+                                format!(
+                                    "modo de tema desconocido '{other}' (usa 'high_contrast' o 'rtl')"
+                                ),
+                            ));
+                        }
+                    }
+                }
                 TokenKind::StateKw => {
                     let st_kw = self.bump();
                     let (sname, _) = self.expect_ident("nombre de estado")?;
@@ -493,7 +525,7 @@ impl Parser {
                     return Err(Diagnostic::error(
                         "NX200",
                         t.span,
-                        "en bloque 'app' se esperaba 'state', 'on' o 'view'",
+                        "en bloque 'app' se esperaba 'theme', 'state', 'on' o 'view'",
                     ));
                 }
             }
@@ -501,6 +533,8 @@ impl Parser {
         let close = self.expect(TokenKind::RBrace, "'}'")?;
         Ok(AppDecl {
             name,
+            high_contrast,
+            rtl,
             states,
             handlers,
             view_items,
@@ -650,6 +684,18 @@ impl Parser {
                     labels,
                     active,
                     action_prefix,
+                }
+            }
+            "virtual_list" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let items = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let viewport_height = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::VirtualList {
+                    label,
+                    items,
+                    viewport_height,
                 }
             }
             "button" => {

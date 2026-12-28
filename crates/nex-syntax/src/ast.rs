@@ -112,6 +112,8 @@ pub struct AppHandlerDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppDecl {
     pub name: String,
+    pub high_contrast: Option<Expr>,
+    pub rtl: Option<Expr>,
     pub states: Vec<AppStateDecl>,
     pub handlers: Vec<AppHandlerDecl>,
     pub view_items: Vec<ViewItem>,
@@ -181,6 +183,11 @@ pub enum ViewItemKind {
         labels: Expr,
         active: Expr,
         action_prefix: Expr,
+    },
+    VirtualList {
+        label: Expr,
+        items: Expr,
+        viewport_height: Expr,
     },
 }
 
