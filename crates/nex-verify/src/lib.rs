@@ -12,8 +12,8 @@ use nex_mir::{
     ContractEvalOutcome, MirProgram, Value,
 };
 use nex_sema::{
-    analyze, analyze_with_policy, BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirPattern,
-    HirStmt, HirStmtKind, SymbolId, TypeId,
+    analyze, analyze_with_policy, BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirMatchArm,
+    HirMatchExprArm, HirPattern, HirStmt, HirStmtKind, SymbolId, TypeId,
 };
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
@@ -1309,6 +1309,86 @@ fn eval_rel_builtin(
                 exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
             Some((res_iv, final_lin))
         }
+        BuiltinOp::WrappingAdd | BuiltinOp::WrappingSub | BuiltinOp::WrappingMul
+            if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() || !b_iv.fits_i64() {
+                return None;
+            }
+            let (raw_lo, raw_hi) = match op {
+                BuiltinOp::WrappingAdd => {
+                    (a_iv.lo.checked_add(b_iv.lo)?, a_iv.hi.checked_add(b_iv.hi)?)
+                }
+                BuiltinOp::WrappingSub => {
+                    (a_iv.lo.checked_sub(b_iv.hi)?, a_iv.hi.checked_sub(b_iv.lo)?)
+                }
+                BuiltinOp::WrappingMul => {
+                    let p1 = a_iv.lo.checked_mul(b_iv.lo)?;
+                    let p2 = a_iv.lo.checked_mul(b_iv.hi)?;
+                    let p3 = a_iv.hi.checked_mul(b_iv.lo)?;
+                    let p4 = a_iv.hi.checked_mul(b_iv.hi)?;
+                    (p1.min(p2).min(p3).min(p4), p1.max(p2).max(p3).max(p4))
+                }
+                _ => unreachable!(),
+            };
+            let no_wrap = raw_lo >= Interval::I64_MIN && raw_hi <= Interval::I64_MAX;
+            if no_wrap {
+                let res_iv = Interval {
+                    lo: raw_lo,
+                    hi: raw_hi,
+                };
+                if res_iv.lo == res_iv.hi {
+                    return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+                }
+                let exact_lin = match op {
+                    BuiltinOp::WrappingAdd => match (a_lin, b_lin) {
+                        (Some(al), Some(bl)) => al.add(&bl),
+                        _ => None,
+                    },
+                    BuiltinOp::WrappingSub => match (a_lin, b_lin) {
+                        (Some(al), Some(bl)) => al.sub(&bl),
+                        _ => None,
+                    },
+                    BuiltinOp::WrappingMul => {
+                        if a_iv.lo == a_iv.hi {
+                            b_lin.and_then(|bl| bl.scale(a_iv.lo))
+                        } else if b_iv.lo == b_iv.hi {
+                            a_lin.and_then(|al| al.scale(b_iv.lo))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let final_lin =
+                    exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                return Some((res_iv, final_lin));
+            }
+            if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+                let av = i64::try_from(a_iv.lo).ok()?;
+                let bv = i64::try_from(b_iv.lo).ok()?;
+                let exact = i128::from(match op {
+                    BuiltinOp::WrappingAdd => av.wrapping_add(bv),
+                    BuiltinOp::WrappingSub => av.wrapping_sub(bv),
+                    BuiltinOp::WrappingMul => av.wrapping_mul(bv),
+                    _ => unreachable!(),
+                });
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            let full = Interval::full_i64();
+            let rk = state.fresh_key(full);
+            Some((full, Some(LinearExpr::from_key(rk))))
+        }
         BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
             let (b_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
             let (e_iv, _) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
@@ -1652,131 +1732,17 @@ fn eval_rel_expr(
                 (false, false) => return None,
             }
         }
-        HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::Bool => {
-            if arms.iter().any(|a| a.guard.is_some()) {
-                return None;
-            }
-            if !eval_rel_pred_safe(scrutinee, state, fn_map, proved) {
-                return None;
-            }
-            let true_arm = arms
-                .iter()
-                .find(|a| pattern_matches_bool(&a.pattern, true))?;
-            let false_arm = arms
-                .iter()
-                .find(|a| pattern_matches_bool(&a.pattern, false))?;
-            let mut then_st = refine_rel_state(state, scrutinee, true);
-            let mut else_st = refine_rel_state(state, scrutinee, false);
-            match (then_st.is_feasible(), else_st.is_feasible()) {
-                (true, false) => {
-                    let (iv, lin) = eval_rel_expr(
-                        &true_arm.body,
-                        &mut then_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    return iv.fits_i64().then_some((iv, lin));
-                }
-                (false, true) => {
-                    let (iv, lin) = eval_rel_expr(
-                        &false_arm.body,
-                        &mut else_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    return iv.fits_i64().then_some((iv, lin));
-                }
-                (true, true) => {
-                    let (t_iv, t_lin) = eval_rel_expr(
-                        &true_arm.body,
-                        &mut then_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    let (e_iv, e_lin) = eval_rel_expr(
-                        &false_arm.body,
-                        &mut else_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    let join_iv = Interval {
-                        lo: t_iv.lo.min(e_iv.lo),
-                        hi: t_iv.hi.max(e_iv.hi),
-                    };
-                    if !join_iv.fits_i64() {
-                        return None;
-                    }
-                    let join_lin = if t_lin.is_some() && t_lin == e_lin {
-                        t_lin
-                    } else {
-                        Some(LinearExpr::from_key(state.fresh_key(join_iv)))
-                    };
-                    return Some((join_iv, join_lin));
-                }
-                (false, false) => return None,
-            }
-        }
-        HirExprKind::MatchExpr { scrutinee, arms } if scrutinee.ty == TypeId::I64 => {
-            if arms.iter().any(|a| a.guard.is_some()) {
-                return None;
-            }
-            let (sc_iv, _) =
-                eval_rel_expr(scrutinee, state, fn_map, proved, all_loops_terminating)?;
-            if !sc_iv.fits_i64() {
-                return None;
-            }
-            let mut rem_st = state.clone();
-            let mut joined: Option<(Interval, Option<LinearExpr>)> = None;
-            let mut hit_wild = false;
-            for arm in arms {
-                if !rem_st.is_feasible() {
-                    break;
-                }
-                let (matched_states, next_rem, is_wild) =
-                    split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
-                rem_st = next_rem;
-                for mut arm_st in matched_states {
-                    let (a_iv, a_lin) = eval_rel_expr(
-                        &arm.body,
-                        &mut arm_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    joined = Some(match joined {
-                        None => (a_iv, a_lin),
-                        Some((j_iv, j_lin)) => {
-                            let next_iv = j_iv.join(a_iv);
-                            let next_lin = if j_lin.is_some() && j_lin == a_lin {
-                                j_lin
-                            } else {
-                                None
-                            };
-                            (next_iv, next_lin)
-                        }
-                    });
-                }
-                if is_wild {
-                    hit_wild = true;
-                    break;
-                }
-            }
-            if !hit_wild && rem_st.is_feasible() {
-                return None;
-            }
-            let (j_iv, j_lin) = joined?;
-            if !j_iv.fits_i64() {
-                return None;
-            }
-            let final_lin = match j_lin {
-                Some(l) => Some(l),
-                None => Some(LinearExpr::from_key(state.fresh_key(j_iv))),
-            };
-            return Some((j_iv, final_lin));
+        HirExprKind::MatchExpr { scrutinee, arms }
+            if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+        {
+            return eval_rel_match_expr(
+                scrutinee,
+                arms,
+                state,
+                fn_map,
+                proved,
+                all_loops_terminating,
+            );
         }
         HirExprKind::Call { callee, args } => {
             let callee_summary = proved.get(callee)?;
@@ -1912,12 +1878,15 @@ fn eval_rel_pred_safe(
             operand,
         } => eval_rel_pred_safe(operand, state, fn_map, proved),
         HirExprKind::Binary {
-            op: BinaryOp::And | BinaryOp::Or,
+            op: op @ (BinaryOp::And | BinaryOp::Or),
             left,
             right,
         } => {
-            eval_rel_pred_safe(left, state, fn_map, proved)
-                && eval_rel_pred_safe(right, state, fn_map, proved)
+            if !eval_rel_pred_safe(left, state, fn_map, proved) {
+                return false;
+            }
+            let r_st = refine_rel_state(state, left, *op == BinaryOp::And);
+            !r_st.is_feasible() || eval_rel_pred_safe(right, &r_st, fn_map, proved)
         }
         HirExprKind::Binary {
             op:
@@ -2070,6 +2039,12 @@ fn eval_rel_cmp_holds(op: BinaryOp, left: &HirExpr, right: &HirExpr, state: &Rel
 fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelState {
     let mut out = state.clone();
     match &cond.kind {
+        HirExprKind::BoolLit(b) => {
+            if *b != assume_true {
+                out.assume_linear_le_zero(&LinearExpr::from_const(1));
+            }
+            return out;
+        }
         HirExprKind::Unary {
             op: UnaryOp::Not,
             operand,
@@ -2320,6 +2295,402 @@ fn split_i64_pattern(
     }
 }
 
+fn split_match_arm_i64(
+    rem: &RelState,
+    scrutinee: &HirExpr,
+    pat: &HirPattern,
+    guard: Option<&HirExpr>,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+) -> Option<(Vec<RelState>, RelState, bool)> {
+    let (matched, mut next_rem, is_wild) = split_i64_pattern(rem, scrutinee, pat)?;
+    let Some(g) = guard else {
+        return Some((matched, next_rem, is_wild));
+    };
+    let mut passed = Vec::new();
+    for arm_st in matched {
+        if !eval_rel_pred_safe(g, &arm_st, fn_map, proved) {
+            return None;
+        }
+        let pass_st = refine_rel_state(&arm_st, g, true);
+        if pass_st.is_feasible() {
+            passed.push(pass_st);
+        }
+        let fail_st = refine_rel_state(&arm_st, g, false);
+        if fail_st.is_feasible() {
+            if next_rem.is_feasible() {
+                next_rem = next_rem.join(&fail_st);
+            } else {
+                next_rem = fail_st;
+            }
+        }
+    }
+    Some((passed, next_rem, false))
+}
+
+fn split_match_arm_bool(
+    rem_true: &mut Option<RelState>,
+    rem_false: &mut Option<RelState>,
+    pat: &HirPattern,
+    guard: Option<&HirExpr>,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+) -> Option<Vec<RelState>> {
+    let m_true = pattern_matches_bool(pat, true);
+    let m_false = pattern_matches_bool(pat, false);
+    let mut passed = Vec::new();
+    for (matches_branch, slot) in [(m_true, rem_true), (m_false, rem_false)] {
+        if !matches_branch {
+            continue;
+        }
+        let Some(st) = slot.take() else {
+            continue;
+        };
+        match guard {
+            None => passed.push(st),
+            Some(g) => {
+                if !eval_rel_pred_safe(g, &st, fn_map, proved) {
+                    return None;
+                }
+                let pass_st = refine_rel_state(&st, g, true);
+                if pass_st.is_feasible() {
+                    passed.push(pass_st);
+                }
+                let fail_st = refine_rel_state(&st, g, false);
+                if fail_st.is_feasible() {
+                    *slot = Some(fail_st);
+                }
+            }
+        }
+    }
+    Some(passed)
+}
+
+#[inline(never)]
+fn eval_rel_match_expr(
+    scrutinee: &HirExpr,
+    arms: &[HirMatchExprArm],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    let mut joined: Option<(Interval, Option<LinearExpr>)> = None;
+    if scrutinee.ty == TypeId::Bool {
+        if !eval_rel_pred_safe(scrutinee, state, fn_map, proved) {
+            return None;
+        }
+        let t0 = refine_rel_state(state, scrutinee, true);
+        let f0 = refine_rel_state(state, scrutinee, false);
+        let mut rem_true = t0.is_feasible().then_some(t0);
+        let mut rem_false = f0.is_feasible().then_some(f0);
+        for arm in arms {
+            if rem_true.is_none() && rem_false.is_none() {
+                break;
+            }
+            let matched = split_match_arm_bool(
+                &mut rem_true,
+                &mut rem_false,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            for mut arm_st in matched {
+                let (a_iv, a_lin) = eval_rel_expr(
+                    &arm.body,
+                    &mut arm_st,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                )?;
+                joined = Some(match joined {
+                    None => (a_iv, a_lin),
+                    Some((j_iv, j_lin)) => {
+                        let next_iv = j_iv.join(a_iv);
+                        let next_lin = if j_lin.is_some() && j_lin == a_lin {
+                            j_lin
+                        } else {
+                            None
+                        };
+                        (next_iv, next_lin)
+                    }
+                });
+            }
+        }
+        if rem_true.is_some() || rem_false.is_some() {
+            return None;
+        }
+    } else if scrutinee.ty == TypeId::I64 {
+        let (sc_iv, _) = eval_rel_expr(scrutinee, state, fn_map, proved, all_loops_terminating)?;
+        if !sc_iv.fits_i64() {
+            return None;
+        }
+        let mut rem_st = state.clone();
+        let mut hit_wild = false;
+        for arm in arms {
+            if !rem_st.is_feasible() {
+                break;
+            }
+            let (matched_states, next_rem, is_wild) = split_match_arm_i64(
+                &rem_st,
+                scrutinee,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            rem_st = next_rem;
+            for mut arm_st in matched_states {
+                let (a_iv, a_lin) = eval_rel_expr(
+                    &arm.body,
+                    &mut arm_st,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                )?;
+                joined = Some(match joined {
+                    None => (a_iv, a_lin),
+                    Some((j_iv, j_lin)) => {
+                        let next_iv = j_iv.join(a_iv);
+                        let next_lin = if j_lin.is_some() && j_lin == a_lin {
+                            j_lin
+                        } else {
+                            None
+                        };
+                        (next_iv, next_lin)
+                    }
+                });
+            }
+            if is_wild {
+                hit_wild = true;
+                break;
+            }
+        }
+        if !hit_wild && rem_st.is_feasible() {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    let (j_iv, j_lin) = joined?;
+    if !j_iv.fits_i64() {
+        return None;
+    }
+    let final_lin = match j_lin {
+        Some(l) => Some(l),
+        None => Some(LinearExpr::from_key(state.fresh_key(j_iv))),
+    };
+    Some((j_iv, final_lin))
+}
+
+#[inline(never)]
+fn abs_return_match_expr_rel(
+    scrutinee: &HirExpr,
+    arms: &[HirMatchExprArm],
+    mut state: RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+    returns: &mut Vec<ReturnPath>,
+) -> Option<()> {
+    if scrutinee.ty == TypeId::Bool {
+        if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
+            return None;
+        }
+        let t0 = refine_rel_state(&state, scrutinee, true);
+        let f0 = refine_rel_state(&state, scrutinee, false);
+        let mut rem_true = t0.is_feasible().then_some(t0);
+        let mut rem_false = f0.is_feasible().then_some(f0);
+        for arm in arms {
+            if rem_true.is_none() && rem_false.is_none() {
+                break;
+            }
+            let matched = split_match_arm_bool(
+                &mut rem_true,
+                &mut rem_false,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            for arm_st in matched {
+                abs_return_expr_rel(
+                    &arm.body,
+                    arm_st,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                    returns,
+                )?;
+            }
+        }
+        if rem_true.is_some() || rem_false.is_some() {
+            return None;
+        }
+        return (returns.len() <= MAX_REL_PATHS).then_some(());
+    }
+    if scrutinee.ty == TypeId::I64 {
+        let (sc_iv, _) =
+            eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
+        if !sc_iv.fits_i64() {
+            return None;
+        }
+        let mut rem_st = state;
+        let mut hit_wild = false;
+        for arm in arms {
+            if !rem_st.is_feasible() {
+                break;
+            }
+            let (matched_states, next_rem, is_wild) = split_match_arm_i64(
+                &rem_st,
+                scrutinee,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            rem_st = next_rem;
+            for arm_st in matched_states {
+                abs_return_expr_rel(
+                    &arm.body,
+                    arm_st,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                    returns,
+                )?;
+            }
+            if is_wild {
+                hit_wild = true;
+                break;
+            }
+        }
+        if !hit_wild && rem_st.is_feasible() {
+            return None;
+        }
+        return (returns.len() <= MAX_REL_PATHS).then_some(());
+    }
+    None
+}
+
+#[inline(never)]
+fn abs_exec_match_rel(
+    scrutinee: &HirExpr,
+    arms: &[HirMatchArm],
+    mut state: RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<RelExecOutcome> {
+    let mut falls: Vec<RelState> = Vec::new();
+    let mut breaks: Vec<RelState> = Vec::new();
+    let mut continues: Vec<RelState> = Vec::new();
+    let mut returns: Vec<ReturnPath> = Vec::new();
+    if scrutinee.ty == TypeId::Bool {
+        if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
+            return None;
+        }
+        let t0 = refine_rel_state(&state, scrutinee, true);
+        let f0 = refine_rel_state(&state, scrutinee, false);
+        let mut rem_true = t0.is_feasible().then_some(t0);
+        let mut rem_false = f0.is_feasible().then_some(f0);
+        for arm in arms {
+            if rem_true.is_none() && rem_false.is_none() {
+                break;
+            }
+            let matched = split_match_arm_bool(
+                &mut rem_true,
+                &mut rem_false,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            for arm_st in matched {
+                let res =
+                    abs_exec_stmts_rel(&arm.body, arm_st, fn_map, proved, all_loops_terminating)?;
+                breaks.extend(res.breaks);
+                continues.extend(res.continues);
+                returns.extend(res.returns);
+                if let Some(f) = res.fallthrough {
+                    falls.push(f);
+                }
+            }
+        }
+        if rem_true.is_some() || rem_false.is_some() {
+            return None;
+        }
+    } else if scrutinee.ty == TypeId::I64 {
+        let (sc_iv, _) =
+            eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
+        if !sc_iv.fits_i64() {
+            return None;
+        }
+        let mut rem_st = state;
+        let mut hit_wild = false;
+        for arm in arms {
+            if !rem_st.is_feasible() {
+                break;
+            }
+            let (matched_states, next_rem, is_wild) = split_match_arm_i64(
+                &rem_st,
+                scrutinee,
+                &arm.pattern,
+                arm.guard.as_deref(),
+                fn_map,
+                proved,
+            )?;
+            rem_st = next_rem;
+            for arm_st in matched_states {
+                let res =
+                    abs_exec_stmts_rel(&arm.body, arm_st, fn_map, proved, all_loops_terminating)?;
+                breaks.extend(res.breaks);
+                continues.extend(res.continues);
+                returns.extend(res.returns);
+                if let Some(f) = res.fallthrough {
+                    falls.push(f);
+                }
+            }
+            if is_wild {
+                hit_wild = true;
+                break;
+            }
+        }
+        if !hit_wild && rem_st.is_feasible() {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    if returns.len() > MAX_REL_PATHS {
+        let mut merged = returns.remove(0);
+        for (st, iv, lin) in returns.drain(..) {
+            merged.0 = merged.0.join(&st);
+            merged.1 = merged.1.join(iv);
+            if merged.2 != lin {
+                merged.2 = None;
+            }
+        }
+        returns.push(merged);
+    }
+    let fallthrough = if falls.is_empty() {
+        None
+    } else {
+        let mut joined = falls.remove(0);
+        for f in falls {
+            joined = joined.join(&f);
+        }
+        Some(joined)
+    };
+    Some(RelExecOutcome {
+        fallthrough,
+        breaks,
+        continues,
+        returns,
+    })
+}
+
 fn refine_i64_eq(state: &RelState, scrutinee: &HirExpr, k: i64, is_eq: bool) -> RelState {
     let mut out = state.clone();
     let k128 = i128::from(k);
@@ -2441,83 +2812,16 @@ fn abs_return_expr_rel(
         return Some(());
     }
     if let HirExprKind::MatchExpr { scrutinee, arms } = &expr.kind {
-        if arms.iter().any(|a| a.guard.is_some()) {
-            return None;
-        }
-        if scrutinee.ty == TypeId::Bool {
-            if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
-                return None;
-            }
-            let true_arm = arms
-                .iter()
-                .find(|a| pattern_matches_bool(&a.pattern, true))?;
-            let false_arm = arms
-                .iter()
-                .find(|a| pattern_matches_bool(&a.pattern, false))?;
-            let then_st = refine_rel_state(&state, scrutinee, true);
-            let else_st = refine_rel_state(&state, scrutinee, false);
-            if then_st.is_feasible() {
-                abs_return_expr_rel(
-                    &true_arm.body,
-                    then_st,
-                    fn_map,
-                    proved,
-                    all_loops_terminating,
-                    returns,
-                )?;
-            }
-            if else_st.is_feasible() {
-                abs_return_expr_rel(
-                    &false_arm.body,
-                    else_st,
-                    fn_map,
-                    proved,
-                    all_loops_terminating,
-                    returns,
-                )?;
-            }
-            if returns.len() > MAX_REL_PATHS {
-                return None;
-            }
-            return Some(());
-        }
-        if scrutinee.ty == TypeId::I64 {
-            let (sc_iv, _) =
-                eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
-            if !sc_iv.fits_i64() {
-                return None;
-            }
-            let mut rem_st = state;
-            let mut hit_wild = false;
-            for arm in arms {
-                if !rem_st.is_feasible() {
-                    break;
-                }
-                let (matched_states, next_rem, is_wild) =
-                    split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
-                rem_st = next_rem;
-                for arm_st in matched_states {
-                    abs_return_expr_rel(
-                        &arm.body,
-                        arm_st,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                        returns,
-                    )?;
-                }
-                if is_wild {
-                    hit_wild = true;
-                    break;
-                }
-            }
-            if !hit_wild && rem_st.is_feasible() {
-                return None;
-            }
-            if returns.len() > MAX_REL_PATHS {
-                return None;
-            }
-            return Some(());
+        if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) {
+            return abs_return_match_expr_rel(
+                scrutinee,
+                arms,
+                state,
+                fn_map,
+                proved,
+                all_loops_terminating,
+                returns,
+            );
         }
     }
     let (iv, lin) = eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
@@ -2677,95 +2981,39 @@ fn abs_exec_stmts_rel(
             HirStmtKind::Match { scrutinee, arms }
                 if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
             {
-                if arms.iter().any(|a| a.guard.is_some()) {
-                    return None;
-                }
-                let mut falls: Vec<RelState> = Vec::new();
-                if scrutinee.ty == TypeId::Bool {
-                    if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
-                        return None;
-                    }
-                    let true_arm = arms
-                        .iter()
-                        .find(|a| pattern_matches_bool(&a.pattern, true))?;
-                    let false_arm = arms
-                        .iter()
-                        .find(|a| pattern_matches_bool(&a.pattern, false))?;
-                    for (arm_body, is_t) in [(&true_arm.body, true), (&false_arm.body, false)] {
-                        let arm_st = refine_rel_state(&state, scrutinee, is_t);
-                        if arm_st.is_feasible() {
-                            let res = abs_exec_stmts_rel(
-                                arm_body,
-                                arm_st,
-                                fn_map,
-                                proved,
-                                all_loops_terminating,
-                            )?;
-                            breaks.extend(res.breaks);
-                            continues.extend(res.continues);
-                            returns.extend(res.returns);
-                            if let Some(f) = res.fallthrough {
-                                falls.push(f);
-                            }
+                let res = abs_exec_match_rel(
+                    scrutinee,
+                    arms,
+                    state,
+                    fn_map,
+                    proved,
+                    all_loops_terminating,
+                )?;
+                breaks.extend(res.breaks);
+                continues.extend(res.continues);
+                returns.extend(res.returns);
+                if returns.len() > MAX_REL_PATHS {
+                    let mut merged = returns.remove(0);
+                    for (st, iv, lin) in returns.drain(..) {
+                        merged.0 = merged.0.join(&st);
+                        merged.1 = merged.1.join(iv);
+                        if merged.2 != lin {
+                            merged.2 = None;
                         }
                     }
-                } else {
-                    let (sc_iv, _) = eval_rel_expr(
-                        scrutinee,
-                        &mut state,
-                        fn_map,
-                        proved,
-                        all_loops_terminating,
-                    )?;
-                    if !sc_iv.fits_i64() {
-                        return None;
-                    }
-                    let mut rem_st = state.clone();
-                    let mut hit_wild = false;
-                    for arm in arms {
-                        if !rem_st.is_feasible() {
-                            break;
-                        }
-                        let (matched_states, next_rem, is_wild) =
-                            split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
-                        rem_st = next_rem;
-                        for arm_st in matched_states {
-                            let res = abs_exec_stmts_rel(
-                                &arm.body,
-                                arm_st,
-                                fn_map,
-                                proved,
-                                all_loops_terminating,
-                            )?;
-                            breaks.extend(res.breaks);
-                            continues.extend(res.continues);
-                            returns.extend(res.returns);
-                            if let Some(f) = res.fallthrough {
-                                falls.push(f);
-                            }
-                        }
-                        if is_wild {
-                            hit_wild = true;
-                            break;
-                        }
-                    }
-                    if !hit_wild && rem_st.is_feasible() {
-                        return None;
+                    returns.push(merged);
+                }
+                match res.fallthrough {
+                    Some(next) => state = next,
+                    None => {
+                        return Some(RelExecOutcome {
+                            fallthrough: None,
+                            breaks,
+                            continues,
+                            returns,
+                        });
                     }
                 }
-                if falls.is_empty() {
-                    return Some(RelExecOutcome {
-                        fallthrough: None,
-                        breaks,
-                        continues,
-                        returns,
-                    });
-                }
-                let mut joined = falls.remove(0);
-                for f in falls {
-                    joined = joined.join(&f);
-                }
-                state = joined;
             }
             HirStmtKind::While {
                 cond,
@@ -3682,18 +3930,36 @@ fn sat_budget_and_for_break(n: i64, code: i64, delta: i64) -> i64
     let capped = clamp(sat, 0, 200);
     return capped + weight;
 }
+
+fn guarded_match_and_wrapping_mix(x: i64, seed: i64, flag: i64) -> i64
+    requires(x >= -20 && x <= 100 && seed >= 0 && seed <= 1000 && flag >= 0 && flag <= 1)
+    ensures(result >= 0 && result <= 500)
+{
+    let ratio = match x {
+        0..=100 if x > 0 && 100 / x >= 2 => 100 / x,
+        0..=100 if x > 0 => 100 / x,
+        _ => 0,
+    };
+    let bonus = match flag > 0 {
+        true if x > 0 => 100 / x,
+        _ => 0,
+    };
+    let mixed = wrapping_add(wrapping_mul(seed, 31), 17);
+    let safe_mix = clamp(mixed, 0, 200);
+    return ratio + bonus + safe_mix;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 11
+    if rep.functions_checked != 12
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 11
-        || rep.termination_proven_functions != 11
+        || rep.universally_proven_functions != 12
+        || rep.termination_proven_functions != 12
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 11 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 12 funciones de referencia"
                 .to_string(),
         );
     }
@@ -3735,7 +4001,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 11);
+        assert_eq!(rep.contracts_universally_proven, 12);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -4606,6 +4872,122 @@ fn bad_range_div(x: i64) -> i64
         assert!(
             !ov_bad && !univ_r_bad,
             "range match leaving 0 in wildcard before division MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn match_guards_and_wrapping_math_prover() {
+        let src = r#"
+fn guarded_div_i64(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        0..=100 if x > 0 => 100 / x,
+        _ => 0,
+    };
+}
+
+fn lazy_guard_under_range(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        1..=100 if 100 / x >= 10 => 100 / x,
+        1..=100 => 100 / x,
+        _ => 0,
+    };
+}
+
+fn guarded_bool_stmt_match(x: i64, enable: i64) -> i64
+    requires(x >= -10 && x <= 100 && enable >= 0 && enable <= 1)
+    ensures(result >= 0 && result <= 100)
+{
+    let mut out = 0;
+    match enable > 0 {
+        true if x > 0 => {
+            out = 100 / x;
+        }
+        true => {
+            out = 0;
+        }
+        false => {
+            out = 0;
+        }
+    }
+    return out;
+}
+
+fn wrapping_unbounded_and_exact(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 50 && b >= 0 && b <= 50)
+    ensures(result >= 0 && result <= 2600)
+{
+    let sum = wrapping_add(a, b);
+    let diff = wrapping_sub(sum, b);
+    let prod = wrapping_mul(diff, 50);
+    return prod + sum;
+}
+
+fn wrapping_full_i64_never_traps(a: i64, b: i64) -> i64
+    ensures(result >= 0 && result <= 100)
+{
+    let h = wrapping_add(wrapping_mul(a, 1315423911), wrapping_sub(b, 7));
+    return clamp(h, 0, 100);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 5 Tier-10 contracts must verify");
+        assert_eq!(rep.functions_checked, 5);
+        assert_eq!(rep.universally_proven_functions, 5);
+        assert_eq!(rep.termination_proven_functions, 5);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness 1: guard itself can divide by zero when `x == 0` MUST NOT prove!
+        let bad_guard = r#"
+fn bad_guard_div(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0 && result <= 1)
+{
+    return match x {
+        0..=100 if 100 / x >= 1 => 1,
+        _ => 0,
+    };
+}
+"#;
+        let bad_guard_mir =
+            lower_and_check(&analyze(&parse(bad_guard).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&bad_guard_mir.hir.functions[0]);
+        assert!(
+            !ov1 && !univ1,
+            "match guard that can divide by zero at x == 0 MUST NOT prove"
+        );
+
+        // Soundness 2: `x == 0` fails guard `x > 0` and falls into `_ => 100 / x` MUST NOT prove!
+        let bad_fallthrough = r#"
+fn bad_guard_fallthrough(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        0..=100 if x > 0 => 1,
+        _ => 100 / x,
+    };
+}
+"#;
+        let bad_ft_mir =
+            lower_and_check(&analyze(&parse(bad_fallthrough).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&bad_ft_mir.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "failing match guard falling through with x == 0 into 100 / x MUST NOT prove"
         );
     }
 }

@@ -1,0 +1,58 @@
+// Conformance 54: Formal Prover Tier-10 (sound match arm guards & wrapping_add/sub/mul).
+
+fn guarded_safe_ratio(x: i64) -> i64
+    requires(x >= -10 && x <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        0..=100 if x > 0 && 100 / x >= 10 => 100 / x,
+        0..=100 if x > 0 => 100 / x,
+        _ => 0,
+    };
+}
+
+fn guarded_bool_dispatch(x: i64, active: i64) -> i64
+    requires(x >= -5 && x <= 100 && active >= 0 && active <= 1)
+    ensures(result >= 0 && result <= 100)
+{
+    let mut out = 0;
+    match active > 0 {
+        true if x > 0 => {
+            out = 100 / x;
+        }
+        true => {
+            out = 0;
+        }
+        false => {
+            out = 0;
+        }
+    }
+    return out;
+}
+
+fn wrapping_checksum_bounded(a: i64, b: i64) -> i64
+    ensures(result >= 0 && result <= 1000)
+{
+    let mixed = wrapping_add(wrapping_mul(a, 1315423911), wrapping_sub(b, 17));
+    return clamp(mixed, 0, 1000);
+}
+
+print(guarded_safe_ratio(-3));
+print(guarded_safe_ratio(0));
+print(guarded_safe_ratio(5));
+print(guarded_safe_ratio(25));
+print(guarded_bool_dispatch(4, 1));
+print(guarded_bool_dispatch(0, 1));
+print(wrapping_checksum_bounded(7, 17));
+
+test "prover tier10 match guards and wrapping arithmetic" {
+    assert(guarded_safe_ratio(-3) == 0);
+    assert(guarded_safe_ratio(0) == 0);
+    assert(guarded_safe_ratio(5) == 20);
+    assert(guarded_safe_ratio(25) == 4);
+    assert(guarded_bool_dispatch(4, 1) == 25);
+    assert(guarded_bool_dispatch(0, 1) == 0);
+    assert(guarded_bool_dispatch(4, 0) == 0);
+    assert(wrapping_checksum_bounded(0, 17) == 0);
+    assert(wrapping_checksum_bounded(1, 17) == 1000);
+}
