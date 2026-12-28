@@ -1378,6 +1378,65 @@ fn eval_rel_expr(
                 let rk = state.fresh_key(full);
                 return Some((full, Some(LinearExpr::from_key(rk))));
             }
+            BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul
+                if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+            {
+                let (a_iv, a_lin) =
+                    eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+                let (b_iv, b_lin) =
+                    eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+                let (raw_lo, raw_hi) = match op {
+                    BuiltinOp::SaturatingAdd => {
+                        (a_iv.lo.checked_add(b_iv.lo)?, a_iv.hi.checked_add(b_iv.hi)?)
+                    }
+                    BuiltinOp::SaturatingSub => {
+                        (a_iv.lo.checked_sub(b_iv.hi)?, a_iv.hi.checked_sub(b_iv.lo)?)
+                    }
+                    BuiltinOp::SaturatingMul => {
+                        let p1 = a_iv.lo.checked_mul(b_iv.lo)?;
+                        let p2 = a_iv.lo.checked_mul(b_iv.hi)?;
+                        let p3 = a_iv.hi.checked_mul(b_iv.lo)?;
+                        let p4 = a_iv.hi.checked_mul(b_iv.hi)?;
+                        (p1.min(p2).min(p3).min(p4), p1.max(p2).max(p3).max(p4))
+                    }
+                    _ => unreachable!(),
+                };
+                let res_iv = Interval {
+                    lo: raw_lo.clamp(Interval::I64_MIN, Interval::I64_MAX),
+                    hi: raw_hi.clamp(Interval::I64_MIN, Interval::I64_MAX),
+                };
+                if res_iv.lo == res_iv.hi {
+                    return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+                }
+                let no_saturation = raw_lo >= Interval::I64_MIN && raw_hi <= Interval::I64_MAX;
+                let exact_lin = if no_saturation {
+                    match op {
+                        BuiltinOp::SaturatingAdd => match (a_lin, b_lin) {
+                            (Some(al), Some(bl)) => al.add(&bl),
+                            _ => None,
+                        },
+                        BuiltinOp::SaturatingSub => match (a_lin, b_lin) {
+                            (Some(al), Some(bl)) => al.sub(&bl),
+                            _ => None,
+                        },
+                        BuiltinOp::SaturatingMul => {
+                            if a_iv.lo == a_iv.hi {
+                                b_lin.and_then(|bl| bl.scale(a_iv.lo))
+                            } else if b_iv.lo == b_iv.hi {
+                                a_lin.and_then(|al| al.scale(b_iv.lo))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let final_lin =
+                    exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                return Some((res_iv, final_lin));
+            }
             BuiltinOp::PowI64 if args.len() == 2 && args[0].ty == TypeId::I64 => {
                 let (b_iv, _) =
                     eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
@@ -1596,10 +1655,10 @@ fn eval_rel_expr(
             }
             let true_arm = arms
                 .iter()
-                .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard))?;
+                .find(|a| pattern_matches_bool(&a.pattern, true))?;
             let false_arm = arms
                 .iter()
-                .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard))?;
+                .find(|a| pattern_matches_bool(&a.pattern, false))?;
             let mut then_st = refine_rel_state(state, scrutinee, true);
             let mut else_st = refine_rel_state(state, scrutinee, false);
             match (then_st.is_feasible(), else_st.is_feasible()) {
@@ -1668,56 +1727,33 @@ fn eval_rel_expr(
                 if !rem_st.is_feasible() {
                     break;
                 }
-                match &arm.pattern {
-                    HirPattern::Int(k) => {
-                        let mut arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
-                        rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
-                        if arm_st.is_feasible() {
-                            let (a_iv, a_lin) = eval_rel_expr(
-                                &arm.body,
-                                &mut arm_st,
-                                fn_map,
-                                proved,
-                                all_loops_terminating,
-                            )?;
-                            joined = Some(match joined {
-                                None => (a_iv, a_lin),
-                                Some((j_iv, j_lin)) => {
-                                    let next_iv = j_iv.join(a_iv);
-                                    let next_lin = if j_lin.is_some() && j_lin == a_lin {
-                                        j_lin
-                                    } else {
-                                        None
-                                    };
-                                    (next_iv, next_lin)
-                                }
-                            });
+                let (matched_states, next_rem, is_wild) =
+                    split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
+                rem_st = next_rem;
+                for mut arm_st in matched_states {
+                    let (a_iv, a_lin) = eval_rel_expr(
+                        &arm.body,
+                        &mut arm_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                    )?;
+                    joined = Some(match joined {
+                        None => (a_iv, a_lin),
+                        Some((j_iv, j_lin)) => {
+                            let next_iv = j_iv.join(a_iv);
+                            let next_lin = if j_lin.is_some() && j_lin == a_lin {
+                                j_lin
+                            } else {
+                                None
+                            };
+                            (next_iv, next_lin)
                         }
-                    }
-                    HirPattern::Wildcard => {
-                        let (a_iv, a_lin) = eval_rel_expr(
-                            &arm.body,
-                            &mut rem_st,
-                            fn_map,
-                            proved,
-                            all_loops_terminating,
-                        )?;
-                        joined = Some(match joined {
-                            None => (a_iv, a_lin),
-                            Some((j_iv, j_lin)) => {
-                                let next_iv = j_iv.join(a_iv);
-                                let next_lin = if j_lin.is_some() && j_lin == a_lin {
-                                    j_lin
-                                } else {
-                                    None
-                                };
-                                (next_iv, next_lin)
-                            }
-                        });
-                        hit_wild = true;
-                        break;
-                    }
-                    _ => return None,
+                    });
+                }
+                if is_wild {
+                    hit_wild = true;
+                    break;
                 }
             }
             if !hit_wild && rem_st.is_feasible() {
@@ -1917,24 +1953,6 @@ fn collect_assigned_vars(stmts: &[HirStmt], out: &mut BTreeSet<SymbolId>) {
     }
 }
 
-fn stmts_have_break_or_continue(stmts: &[HirStmt]) -> bool {
-    stmts.iter().any(|stmt| match &stmt.kind {
-        HirStmtKind::Break | HirStmtKind::Continue => true,
-        HirStmtKind::If {
-            then_stmts,
-            else_stmts,
-            ..
-        } => stmts_have_break_or_continue(then_stmts) || stmts_have_break_or_continue(else_stmts),
-        HirStmtKind::While { body, .. } | HirStmtKind::ForRange { body, .. } => {
-            stmts_have_break_or_continue(body)
-        }
-        HirStmtKind::Match { arms, .. } => {
-            arms.iter().any(|a| stmts_have_break_or_continue(&a.body))
-        }
-        _ => false,
-    })
-}
-
 fn stmts_have_unannotated_while(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
         HirStmtKind::While {
@@ -2120,6 +2138,179 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
     out
 }
 
+fn pattern_matches_bool(pat: &HirPattern, val: bool) -> bool {
+    match pat {
+        HirPattern::Wildcard => true,
+        HirPattern::Bool(b) => *b == val,
+        HirPattern::Or(alts) => alts.iter().any(|p| pattern_matches_bool(p, val)),
+        _ => false,
+    }
+}
+
+fn refine_i64_range(
+    state: &RelState,
+    scrutinee: &HirExpr,
+    lo: i64,
+    hi: i64,
+    in_range: bool,
+) -> RelState {
+    let mut out = state.clone();
+    let lo128 = i128::from(lo);
+    let hi128 = i128::from(hi);
+    if let Some(sl) = eval_linear_expr(scrutinee, &out) {
+        if in_range {
+            if let Some(d1) = LinearExpr::from_const(lo128).sub(&sl) {
+                out.assume_linear_le_zero(&d1);
+            }
+            if let Some(d2) = sl.sub(&LinearExpr::from_const(hi128)) {
+                out.assume_linear_le_zero(&d2);
+            }
+        } else if let Some(iv) = sl.bound_in(&out) {
+            if iv.lo >= lo128 && iv.hi <= hi128 {
+                out.assume_linear_le_zero(&LinearExpr::from_const(1));
+            } else if iv.lo >= lo128 && iv.lo <= hi128 {
+                if let Some(d) = LinearExpr::from_const(hi128 + 1).sub(&sl) {
+                    out.assume_linear_le_zero(&d);
+                }
+            } else if iv.hi >= lo128 && iv.hi <= hi128 {
+                if let Some(d) = sl.sub(&LinearExpr::from_const(lo128 - 1)) {
+                    out.assume_linear_le_zero(&d);
+                }
+            }
+        }
+    }
+    if let HirExprKind::Var(sid) = scrutinee.kind {
+        if let Some(&cur) = out.var_iv.get(&sid) {
+            if in_range {
+                let inter = cur.intersect(Interval {
+                    lo: lo128,
+                    hi: hi128,
+                });
+                out.var_iv.insert(sid, inter);
+                if lo == hi && !inter.is_empty() {
+                    out.var_lin.insert(sid, LinearExpr::from_const(lo128));
+                }
+            } else if cur.lo >= lo128 && cur.hi <= hi128 {
+                out.var_iv.insert(sid, Interval { lo: 1, hi: 0 });
+            } else if cur.lo >= lo128 && cur.lo <= hi128 {
+                out.var_iv.insert(
+                    sid,
+                    Interval {
+                        lo: hi128 + 1,
+                        hi: cur.hi,
+                    },
+                );
+            } else if cur.hi >= lo128 && cur.hi <= hi128 {
+                out.var_iv.insert(
+                    sid,
+                    Interval {
+                        lo: cur.lo,
+                        hi: lo128 - 1,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+fn exclude_i64_pattern(
+    state: &RelState,
+    scrutinee: &HirExpr,
+    pat: &HirPattern,
+) -> Option<RelState> {
+    match pat {
+        HirPattern::Int(k) => Some(refine_i64_eq(state, scrutinee, *k, false)),
+        HirPattern::IntRange(lo, hi) => Some(refine_i64_range(state, scrutinee, *lo, *hi, false)),
+        HirPattern::Wildcard => {
+            let mut empty = state.clone();
+            empty.assume_linear_le_zero(&LinearExpr::from_const(1));
+            Some(empty)
+        }
+        HirPattern::Or(alts) => {
+            let mut cur = state.clone();
+            for _ in 0..alts.len() {
+                let before = cur.clone();
+                for sub in alts {
+                    if !cur.is_feasible() {
+                        break;
+                    }
+                    cur = exclude_i64_pattern(&cur, scrutinee, sub)?;
+                }
+                if cur.var_iv == before.var_iv && cur.sym_intervals == before.sym_intervals {
+                    break;
+                }
+            }
+            Some(cur)
+        }
+        _ => None,
+    }
+}
+
+fn split_i64_pattern(
+    rem: &RelState,
+    scrutinee: &HirExpr,
+    pat: &HirPattern,
+) -> Option<(Vec<RelState>, RelState, bool)> {
+    match pat {
+        HirPattern::Int(k) => {
+            let arm_st = refine_i64_eq(rem, scrutinee, *k, true);
+            let next_rem = refine_i64_eq(rem, scrutinee, *k, false);
+            let matched = if arm_st.is_feasible() {
+                vec![arm_st]
+            } else {
+                Vec::new()
+            };
+            Some((matched, next_rem, false))
+        }
+        HirPattern::IntRange(lo, hi) => {
+            let arm_st = refine_i64_range(rem, scrutinee, *lo, *hi, true);
+            let next_rem = refine_i64_range(rem, scrutinee, *lo, *hi, false);
+            let matched = if arm_st.is_feasible() {
+                vec![arm_st]
+            } else {
+                Vec::new()
+            };
+            Some((matched, next_rem, false))
+        }
+        HirPattern::Wildcard => {
+            let mut empty = rem.clone();
+            empty.assume_linear_le_zero(&LinearExpr::from_const(1));
+            let matched = if rem.is_feasible() {
+                vec![rem.clone()]
+            } else {
+                Vec::new()
+            };
+            Some((matched, empty, true))
+        }
+        HirPattern::Or(alts) => {
+            let mut matched = Vec::new();
+            let mut cur_rem = rem.clone();
+            let mut any_wild = false;
+            for sub in alts {
+                if !cur_rem.is_feasible() {
+                    break;
+                }
+                let (sub_m, sub_next, sub_wild) = split_i64_pattern(&cur_rem, scrutinee, sub)?;
+                matched.extend(sub_m);
+                cur_rem = sub_next;
+                if matched.len() > MAX_REL_PATHS {
+                    return None;
+                }
+                if sub_wild {
+                    any_wild = true;
+                    break;
+                }
+            }
+            if !any_wild && cur_rem.is_feasible() {
+                cur_rem = exclude_i64_pattern(&cur_rem, scrutinee, pat)?;
+            }
+            Some((matched, cur_rem, any_wild))
+        }
+        _ => None,
+    }
+}
+
 fn refine_i64_eq(state: &RelState, scrutinee: &HirExpr, k: i64, is_eq: bool) -> RelState {
     let mut out = state.clone();
     let k128 = i128::from(k);
@@ -2247,10 +2438,10 @@ fn abs_return_expr_rel(
             }
             let true_arm = arms
                 .iter()
-                .find(|a| matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard))?;
+                .find(|a| pattern_matches_bool(&a.pattern, true))?;
             let false_arm = arms
                 .iter()
-                .find(|a| matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard))?;
+                .find(|a| pattern_matches_bool(&a.pattern, false))?;
             let then_st = refine_rel_state(&state, scrutinee, true);
             let else_st = refine_rel_state(&state, scrutinee, false);
             if then_st.is_feasible() {
@@ -2290,34 +2481,22 @@ fn abs_return_expr_rel(
                 if !rem_st.is_feasible() {
                     break;
                 }
-                match &arm.pattern {
-                    HirPattern::Int(k) => {
-                        let arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
-                        rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
-                        if arm_st.is_feasible() {
-                            abs_return_expr_rel(
-                                &arm.body,
-                                arm_st,
-                                fn_map,
-                                proved,
-                                all_loops_terminating,
-                                returns,
-                            )?;
-                        }
-                    }
-                    HirPattern::Wildcard => {
-                        abs_return_expr_rel(
-                            &arm.body,
-                            rem_st.clone(),
-                            fn_map,
-                            proved,
-                            all_loops_terminating,
-                            returns,
-                        )?;
-                        hit_wild = true;
-                        break;
-                    }
-                    _ => return None,
+                let (matched_states, next_rem, is_wild) =
+                    split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
+                rem_st = next_rem;
+                for arm_st in matched_states {
+                    abs_return_expr_rel(
+                        &arm.body,
+                        arm_st,
+                        fn_map,
+                        proved,
+                        all_loops_terminating,
+                        returns,
+                    )?;
+                }
+                if is_wild {
+                    hit_wild = true;
+                    break;
                 }
             }
             if !hit_wild && rem_st.is_feasible() {
@@ -2491,12 +2670,12 @@ fn abs_exec_stmts_rel(
                     if !eval_rel_pred_safe(scrutinee, &state, fn_map, proved) {
                         return None;
                     }
-                    let true_arm = arms.iter().find(|a| {
-                        matches!(a.pattern, HirPattern::Bool(true) | HirPattern::Wildcard)
-                    })?;
-                    let false_arm = arms.iter().find(|a| {
-                        matches!(a.pattern, HirPattern::Bool(false) | HirPattern::Wildcard)
-                    })?;
+                    let true_arm = arms
+                        .iter()
+                        .find(|a| pattern_matches_bool(&a.pattern, true))?;
+                    let false_arm = arms
+                        .iter()
+                        .find(|a| pattern_matches_bool(&a.pattern, false))?;
                     for (arm_body, is_t) in [(&true_arm.body, true), (&false_arm.body, false)] {
                         let arm_st = refine_rel_state(&state, scrutinee, is_t);
                         if arm_st.is_feasible() {
@@ -2532,44 +2711,27 @@ fn abs_exec_stmts_rel(
                         if !rem_st.is_feasible() {
                             break;
                         }
-                        match &arm.pattern {
-                            HirPattern::Int(k) => {
-                                let arm_st = refine_i64_eq(&rem_st, scrutinee, *k, true);
-                                rem_st = refine_i64_eq(&rem_st, scrutinee, *k, false);
-                                if arm_st.is_feasible() {
-                                    let res = abs_exec_stmts_rel(
-                                        &arm.body,
-                                        arm_st,
-                                        fn_map,
-                                        proved,
-                                        all_loops_terminating,
-                                    )?;
-                                    breaks.extend(res.breaks);
-                                    continues.extend(res.continues);
-                                    returns.extend(res.returns);
-                                    if let Some(f) = res.fallthrough {
-                                        falls.push(f);
-                                    }
-                                }
+                        let (matched_states, next_rem, is_wild) =
+                            split_i64_pattern(&rem_st, scrutinee, &arm.pattern)?;
+                        rem_st = next_rem;
+                        for arm_st in matched_states {
+                            let res = abs_exec_stmts_rel(
+                                &arm.body,
+                                arm_st,
+                                fn_map,
+                                proved,
+                                all_loops_terminating,
+                            )?;
+                            breaks.extend(res.breaks);
+                            continues.extend(res.continues);
+                            returns.extend(res.returns);
+                            if let Some(f) = res.fallthrough {
+                                falls.push(f);
                             }
-                            HirPattern::Wildcard => {
-                                let res = abs_exec_stmts_rel(
-                                    &arm.body,
-                                    rem_st.clone(),
-                                    fn_map,
-                                    proved,
-                                    all_loops_terminating,
-                                )?;
-                                breaks.extend(res.breaks);
-                                continues.extend(res.continues);
-                                returns.extend(res.returns);
-                                if let Some(f) = res.fallthrough {
-                                    falls.push(f);
-                                }
-                                hit_wild = true;
-                                break;
-                            }
-                            _ => return None,
+                        }
+                        if is_wild {
+                            hit_wild = true;
+                            break;
                         }
                     }
                     if !hit_wild && rem_st.is_feasible() {
@@ -2728,9 +2890,6 @@ fn abs_exec_stmts_rel(
                 inclusive,
                 body,
             } => {
-                if stmts_have_break_or_continue(body) {
-                    return None;
-                }
                 let (s_iv, _) =
                     eval_rel_expr(start, &mut state, fn_map, proved, all_loops_terminating)?;
                 let (e_raw, _) =
@@ -2748,13 +2907,18 @@ fn abs_exec_stmts_rel(
                     continue;
                 }
                 // Case A: small static constant range -> exact symbolic unrolling (<= 64 iters)
+                // supporting sound `break` (exits loop) and `continue` (advances to next `k`).
                 if s_iv.lo == s_iv.hi
                     && e_iv.lo == e_iv.hi
                     && e_iv.lo > s_iv.lo
                     && (e_iv.lo - s_iv.lo) <= 64
                 {
-                    let mut cur_state = state;
+                    let mut for_breaks: Vec<RelState> = Vec::new();
+                    let mut opt_cur: Option<RelState> = Some(state);
                     for k in s_iv.lo..e_iv.lo {
+                        let Some(mut cur_state) = opt_cur else {
+                            break;
+                        };
                         cur_state.var_iv.insert(*var, Interval { lo: k, hi: k });
                         cur_state.var_lin.insert(*var, LinearExpr::from_const(k));
                         let step_res = abs_exec_stmts_rel(
@@ -2765,23 +2929,51 @@ fn abs_exec_stmts_rel(
                             all_loops_terminating,
                         )?;
                         returns.extend(step_res.returns);
-                        let Some(next) = step_res.fallthrough else {
-                            return Some(RelExecOutcome {
-                                fallthrough: None,
-                                breaks,
-                                continues,
-                                returns,
-                            });
-                        };
-                        cur_state = next;
+                        for_breaks
+                            .extend(step_res.breaks.into_iter().filter(RelState::is_feasible));
+                        let mut next_states: Vec<RelState> = step_res
+                            .continues
+                            .into_iter()
+                            .filter(RelState::is_feasible)
+                            .collect();
+                        if let Some(f) = step_res.fallthrough {
+                            if f.is_feasible() {
+                                next_states.push(f);
+                            }
+                        }
+                        if next_states.is_empty() {
+                            opt_cur = None;
+                            break;
+                        }
+                        let mut joined_next = next_states.remove(0);
+                        for ns in next_states {
+                            joined_next = joined_next.join(&ns);
+                        }
+                        opt_cur = Some(joined_next);
                     }
-                    cur_state.var_iv.remove(var);
-                    cur_state.var_lin.remove(var);
-                    state = cur_state;
+                    let mut all_exits = for_breaks;
+                    if let Some(cur) = opt_cur {
+                        all_exits.push(cur);
+                    }
+                    if all_exits.is_empty() {
+                        return Some(RelExecOutcome {
+                            fallthrough: None,
+                            breaks,
+                            continues,
+                            returns,
+                        });
+                    }
+                    let mut joined_exit = all_exits.remove(0);
+                    for ex in all_exits {
+                        joined_exit = joined_exit.join(&ex);
+                    }
+                    joined_exit.var_iv.remove(var);
+                    joined_exit.var_lin.remove(var);
+                    state = joined_exit;
                     continue;
                 }
                 // Case B: symbolic bounded range `start..end` -> sound bounded-accumulator induction
-                // (counted `for i in start..end` terminates automatically in finite `i64` steps!)
+                // with full `break` and `continue` support (counted `for` always terminates!).
                 let max_iters = e_iv.hi.checked_sub(s_iv.lo)?;
                 if max_iters < 0 {
                     return None;
@@ -2816,58 +3008,82 @@ fn abs_exec_stmts_rel(
                 }
                 let probe_res =
                     abs_exec_stmts_rel(body, probe, fn_map, proved, all_loops_terminating)?;
-                if !probe_res.returns.is_empty()
-                    || !probe_res.breaks.is_empty()
-                    || !probe_res.continues.is_empty()
-                {
-                    return None;
+                let mut probe_back_edges: Vec<RelState> = probe_res
+                    .continues
+                    .into_iter()
+                    .filter(RelState::is_feasible)
+                    .collect();
+                if let Some(f) = probe_res.fallthrough {
+                    if f.is_feasible() {
+                        probe_back_edges.push(f);
+                    }
                 }
-                let after_probe = probe_res.fallthrough?;
 
-                // Compute extrapolated candidate bounds over `0..=max_iters` iterations
+                // Compute extrapolated candidate bounds over `0..=max_iters` back-edges
                 let mut cand_ivs: HashMap<SymbolId, Interval> = HashMap::new();
                 let mut step_deltas: HashMap<SymbolId, Option<Interval>> = HashMap::new();
                 for &m in &outer_modified {
                     let init_iv = state.var_iv[&m];
-                    let after_iv = *after_probe.var_iv.get(&m)?;
-                    let mk = probe_keys[&m];
-                    let delta = after_probe
-                        .var_lin
-                        .get(&m)
-                        .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
-                        .and_then(|d| d.bound_in(&after_probe));
-                    if let Some(d_iv) = delta {
-                        let lo_ext = if d_iv.lo < 0 {
-                            init_iv.lo.checked_add(d_iv.lo.checked_mul(max_iters)?)?
-                        } else {
-                            init_iv.lo
-                        };
-                        let hi_ext = if d_iv.hi > 0 {
-                            init_iv.hi.checked_add(d_iv.hi.checked_mul(max_iters)?)?
-                        } else {
-                            init_iv.hi
-                        };
-                        let cand = Interval {
-                            lo: lo_ext,
-                            hi: hi_ext,
-                        };
-                        if !cand.fits_i64() {
-                            return None;
-                        }
-                        cand_ivs.insert(m, cand);
-                        step_deltas.insert(m, Some(d_iv));
-                    } else {
-                        let cand = init_iv.join(after_iv);
-                        if !cand.fits_i64() {
-                            return None;
-                        }
-                        cand_ivs.insert(m, cand);
+                    if probe_back_edges.is_empty() {
+                        cand_ivs.insert(m, init_iv);
                         step_deltas.insert(m, None);
+                        continue;
                     }
+                    let mk = probe_keys[&m];
+                    let mut all_linear = true;
+                    let mut joined_delta: Option<Interval> = None;
+                    let mut joined_after = init_iv;
+                    for edge in &probe_back_edges {
+                        let edge_iv = *edge.var_iv.get(&m)?;
+                        joined_after = joined_after.join(edge_iv);
+                        if let Some(d_iv) = edge
+                            .var_lin
+                            .get(&m)
+                            .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                            .and_then(|d| d.bound_in(edge))
+                        {
+                            joined_delta = Some(match joined_delta {
+                                None => d_iv,
+                                Some(prev) => prev.join(d_iv),
+                            });
+                        } else {
+                            all_linear = false;
+                        }
+                    }
+                    if all_linear {
+                        if let Some(d_iv) = joined_delta {
+                            let lo_ext = if d_iv.lo < 0 {
+                                init_iv.lo.checked_add(d_iv.lo.checked_mul(max_iters)?)?
+                            } else {
+                                init_iv.lo
+                            };
+                            let hi_ext = if d_iv.hi > 0 {
+                                init_iv.hi.checked_add(d_iv.hi.checked_mul(max_iters)?)?
+                            } else {
+                                init_iv.hi
+                            };
+                            let cand = Interval {
+                                lo: lo_ext,
+                                hi: hi_ext,
+                            };
+                            if !cand.fits_i64() {
+                                return None;
+                            }
+                            cand_ivs.insert(m, cand);
+                            step_deltas.insert(m, Some(d_iv));
+                            continue;
+                        }
+                    }
+                    if !joined_after.fits_i64() {
+                        return None;
+                    }
+                    cand_ivs.insert(m, joined_after);
+                    step_deltas.insert(m, None);
                 }
 
                 // Inductive soundness verification: re-execute body under `cand_ivs` and verify
-                // BOTH overflow-freedom AND invariant/delta preservation!
+                // BOTH overflow-freedom AND invariant/delta preservation across ALL back-edges
+                // (`continue` + `fallthrough`), plus soundly capture all `break` exits & `return`s!
                 let mut verify_st = state.clone();
                 let v_iter_key = verify_st.fresh_key(iter_iv);
                 verify_st.var_iv.insert(*var, iter_iv);
@@ -2884,39 +3100,62 @@ fn abs_exec_stmts_rel(
                 }
                 let v_res =
                     abs_exec_stmts_rel(body, verify_st, fn_map, proved, all_loops_terminating)?;
-                if !v_res.returns.is_empty()
-                    || !v_res.breaks.is_empty()
-                    || !v_res.continues.is_empty()
-                {
+                returns.extend(v_res.returns);
+                if returns.len() > MAX_REL_PATHS {
                     return None;
                 }
-                let after_verify = v_res.fallthrough?;
-                for &m in &outer_modified {
-                    let civ = cand_ivs[&m];
-                    let mk = verify_keys[&m];
-                    match step_deltas[&m] {
-                        Some(expected_d) => {
-                            let verified_d = after_verify
-                                .var_lin
-                                .get(&m)
-                                .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
-                                .and_then(|d| d.bound_in(&after_verify))?;
-                            if verified_d.lo < expected_d.lo || verified_d.hi > expected_d.hi {
-                                return None;
+                let mut v_back_edges: Vec<RelState> = v_res
+                    .continues
+                    .into_iter()
+                    .filter(RelState::is_feasible)
+                    .collect();
+                if let Some(f) = v_res.fallthrough {
+                    if f.is_feasible() {
+                        v_back_edges.push(f);
+                    }
+                }
+                if probe_back_edges.is_empty() && !v_back_edges.is_empty() {
+                    return None;
+                }
+                for edge in &v_back_edges {
+                    for &m in &outer_modified {
+                        let civ = cand_ivs[&m];
+                        let mk = verify_keys[&m];
+                        match step_deltas[&m] {
+                            Some(expected_d) => {
+                                let verified_d = edge
+                                    .var_lin
+                                    .get(&m)
+                                    .and_then(|al| al.sub(&LinearExpr::from_key(mk)))
+                                    .and_then(|d| d.bound_in(edge))?;
+                                if verified_d.lo < expected_d.lo || verified_d.hi > expected_d.hi {
+                                    return None;
+                                }
                             }
-                        }
-                        None => {
-                            let v_iv = *after_verify.var_iv.get(&m)?;
-                            if v_iv.lo < civ.lo || v_iv.hi > civ.hi {
-                                return None;
+                            None => {
+                                let v_iv = *edge.var_iv.get(&m)?;
+                                if v_iv.lo < civ.lo || v_iv.hi > civ.hi {
+                                    return None;
+                                }
                             }
                         }
                     }
                 }
-
-                // Commit proven exit bounds for every modified outer variable
+                let v_breaks: Vec<RelState> = v_res
+                    .breaks
+                    .into_iter()
+                    .filter(RelState::is_feasible)
+                    .collect();
+                // Commit proven exit bounds joining normal completion (`cand_ivs`) with EVERY `break` exit
                 for &m in &outer_modified {
-                    let final_iv = cand_ivs[&m];
+                    let mut final_iv = cand_ivs[&m];
+                    for brk in &v_breaks {
+                        let b_iv = *brk.var_iv.get(&m)?;
+                        final_iv = final_iv.join(b_iv);
+                    }
+                    if !final_iv.fits_i64() {
+                        return None;
+                    }
                     let fk = state.fresh_key(final_iv);
                     state.var_iv.insert(m, final_iv);
                     state.var_lin.insert(m, LinearExpr::from_key(fk));
@@ -3327,18 +3566,42 @@ fn sum_odd_continue_and_match_i64(n: i64, div_code: i64) -> i64
     };
     return acc + bonus;
 }
+
+fn sat_budget_and_for_break(n: i64, code: i64, delta: i64) -> i64
+    requires(n >= 0 && n <= 100 && code >= -10 && code <= 100)
+    ensures(result >= 0 && result <= 500)
+{
+    let weight = match code {
+        -10..=0 => 0,
+        1..=10 | 20..=30 => 100 / code,
+        _ => 100 / code,
+    };
+    let mut acc = 0;
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue;
+        }
+        if acc >= 40 {
+            break;
+        }
+        acc += 1;
+    }
+    let sat = saturating_add(acc, delta);
+    let capped = clamp(sat, 0, 200);
+    return capped + weight;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 10
+    if rep.functions_checked != 11
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 10
-        || rep.termination_proven_functions != 10
+        || rep.universally_proven_functions != 11
+        || rep.termination_proven_functions != 11
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 10 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 11 funciones de referencia"
                 .to_string(),
         );
     }
@@ -3380,7 +3643,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 10);
+        assert_eq!(rep.contracts_universally_proven, 11);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -4129,6 +4392,128 @@ fn risky_rotate(x: i64, shift: i64) -> i64
         assert!(
             !ov2 && !univ2,
             "rotate_left without shift in [0, 63] can trap and MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn match_ranges_saturating_and_for_break_continue_prover() {
+        let src = r#"
+fn safe_range_or_div(x: i64) -> i64
+    requires(x >= -50 && x <= 200)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        -50..=-1 | 0 => 0,
+        1..=10 | 20..=30 => 100 / x,
+        _ => 100 / x,
+    };
+}
+
+fn sat_math_never_overflows(a: i64, b: i64) -> i64
+    requires(a >= 0 && b >= 0)
+    ensures(result >= 0)
+{
+    let s = saturating_add(a, b);
+    let m = saturating_mul(s, 2);
+    return saturating_sub(m, 0);
+}
+
+fn for_skip_and_break(n: i64) -> i64
+    requires(n >= 0 && n <= 120)
+    ensures(result >= 0 && result <= 120)
+{
+    let mut acc = 0;
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue;
+        }
+        if acc >= 50 {
+            break;
+        }
+        acc += 1;
+    }
+    return acc;
+}
+
+fn small_const_for_break_continue(limit: i64) -> i64
+    requires(limit >= 0 && limit <= 20)
+    ensures(result >= 0 && result <= 20)
+{
+    let mut acc = 0;
+    for i in 0..10 {
+        if i % 2 == 0 {
+            continue;
+        }
+        if acc >= limit {
+            break;
+        }
+        acc += 1;
+    }
+    return acc;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 Tier-9 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness 1: `for` break mutating `acc` beyond postcondition MUST NOT prove!
+        let bad_break = r#"
+fn bad_for_break(n: i64) -> i64
+    requires(n >= 0 && n <= 10)
+    ensures(result >= 0 && result <= 10)
+{
+    let mut acc = 0;
+    for i in 0..n {
+        if i == 5 {
+            acc = 500;
+            break;
+        }
+        acc += 1;
+    }
+    return acc;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_break).expect("p")).expect("s")).expect("m");
+        let (_, univ_bad, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !univ_bad,
+            "for loop with out-of-bounds break mutation MUST NOT universally prove"
+        );
+        let err = verify_contracts_bounded(&bad_mir)
+            .expect_err("bounded checker must catch bad_for_break counterexample");
+        assert!(err.contains("CONTRAEJEMPLO"));
+
+        // Soundness 2: `match` range that fails to exclude `0` before `100 / x` MUST NOT prove!
+        let bad_range = r#"
+fn bad_range_div(x: i64) -> i64
+    requires(x >= -5 && x <= 5)
+    ensures(result >= -100 && result <= 100)
+{
+    return match x {
+        -5..=-1 => 0,
+        _ => 100 / x,
+    };
+}
+"#;
+        let bad_range_mir =
+            lower_and_check(&analyze(&parse(bad_range).expect("p")).expect("s")).expect("m");
+        let (ov_bad, univ_r_bad, _) =
+            prove_fn_intervals_universally(&bad_range_mir.hir.functions[0]);
+        assert!(
+            !ov_bad && !univ_r_bad,
+            "range match leaving 0 in wildcard before division MUST NOT prove"
         );
     }
 }

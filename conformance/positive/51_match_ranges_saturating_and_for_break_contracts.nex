@@ -1,0 +1,60 @@
+// Conformance 51: Formal Prover Tier-9 (match range/or division guards, saturating arithmetic,
+// and sound break/continue inside counted for-range loops).
+
+fn classify_and_divide(x: i64) -> i64
+    requires(x >= -50 && x <= 200)
+    ensures(result >= 0 && result <= 100)
+{
+    return match x {
+        -50..=-1 | 0 => 0,
+        1..=10 | 20..=30 => 100 / x,
+        _ => 100 / x,
+    };
+}
+
+fn sat_budget_score(base: i64, bonus: i64, penalty: i64) -> i64
+    requires(base >= 0 && bonus >= 0 && penalty >= 0)
+    ensures(result >= 0)
+{
+    let total = saturating_add(base, bonus);
+    let scaled = saturating_mul(total, 2);
+    let reduced = saturating_sub(scaled, penalty);
+    return clamp(reduced, 0, 1000000);
+}
+
+fn odd_capped_for(n: i64) -> i64
+    requires(n >= 0 && n <= 100)
+    ensures(result >= 0 && result <= 100)
+{
+    let mut acc = 0;
+    for i in 0..n {
+        if i % 2 == 0 {
+            continue;
+        }
+        if acc >= 25 {
+            break;
+        }
+        acc += 1;
+    }
+    return acc;
+}
+
+print(classify_and_divide(-5));
+print(classify_and_divide(0));
+print(classify_and_divide(4));
+print(classify_and_divide(25));
+print(classify_and_divide(50));
+print(sat_budget_score(100, 50, 20));
+print(odd_capped_for(10));
+print(odd_capped_for(80));
+
+test "prover tier9 match ranges saturating and for break continue" {
+    assert(classify_and_divide(-5) == 0);
+    assert(classify_and_divide(0) == 0);
+    assert(classify_and_divide(4) == 25);
+    assert(classify_and_divide(25) == 4);
+    assert(classify_and_divide(50) == 2);
+    assert(sat_budget_score(100, 50, 20) == 280);
+    assert(odd_capped_for(10) == 5);
+    assert(odd_capped_for(80) == 25);
+}
