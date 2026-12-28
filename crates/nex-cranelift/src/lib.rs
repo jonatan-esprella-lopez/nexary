@@ -1153,6 +1153,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         Ok(self.builder.ins().smax(a, b))
                     }
                 }
+                BuiltinOp::Clamp => {
+                    let x = self.lower_expr(&args[0])?;
+                    let lo = self.lower_expr(&args[1])?;
+                    let hi = self.lower_expr(&args[2])?;
+                    if args[0].ty == TypeId::F64 {
+                        let ok = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, lo, hi);
+                        let one = self.builder.ins().iconst(types::I8, 1);
+                        let bad = self.builder.ins().bxor(ok, one);
+                        self.branch_if_overflow(bad);
+                        let lt_lo = self.builder.ins().fcmp(FloatCC::LessThan, x, lo);
+                        let v1 = self.builder.ins().select(lt_lo, lo, x);
+                        let gt_hi = self.builder.ins().fcmp(FloatCC::GreaterThan, v1, hi);
+                        Ok(self.builder.ins().select(gt_hi, hi, v1))
+                    } else {
+                        let bad = self.builder.ins().icmp(IntCC::SignedGreaterThan, lo, hi);
+                        self.branch_if_overflow(bad);
+                        let v1 = self.builder.ins().smax(x, lo);
+                        Ok(self.builder.ins().smin(v1, hi))
+                    }
+                }
                 BuiltinOp::BitAnd => {
                     let a = self.lower_expr(&args[0])?;
                     let b = self.lower_expr(&args[1])?;
@@ -1267,6 +1287,38 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     "builtin {other:?} no soportado en backend Cranelift"
                 ))),
             },
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cty = clif_type(expr.ty)?;
+                let res_var = Variable::from_u32(self.next_var);
+                self.next_var += 1;
+                self.builder.declare_var(res_var, cty);
+
+                let c = self.lower_expr(cond)?;
+                let then_bb = self.builder.create_block();
+                let else_bb = self.builder.create_block();
+                let merge_bb = self.builder.create_block();
+                self.builder.ins().brif(c, then_bb, &[], else_bb, &[]);
+
+                self.builder.switch_to_block(then_bb);
+                self.builder.seal_block(then_bb);
+                let tv = self.lower_expr(then_expr)?;
+                self.builder.def_var(res_var, tv);
+                self.builder.ins().jump(merge_bb, &[]);
+
+                self.builder.switch_to_block(else_bb);
+                self.builder.seal_block(else_bb);
+                let ev = self.lower_expr(else_expr)?;
+                self.builder.def_var(res_var, ev);
+                self.builder.ins().jump(merge_bb, &[]);
+
+                self.builder.switch_to_block(merge_bb);
+                self.builder.seal_block(merge_bb);
+                Ok(self.builder.use_var(res_var))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "expresión {other:?} no soportada en backend Cranelift"
             ))),
@@ -1672,5 +1724,58 @@ print(pow_checked(2, 10));
         assert_eq!(pow_fn.call(-2, 63).expect("(-2)^63"), i64::MIN);
         assert_eq!(pow_fn.call(2, 63), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(pow_fn.call(3, -1), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_compiles_if_expr_short_circuit_and_clamp() {
+        let src = r#"
+fn safe_div_or(a: i64, b: i64) -> i64 {
+    return if b != 0 { a / b } else { -1 };
+}
+
+fn clamp_i64_demo(x: i64, lo: i64, hi: i64) -> i64 {
+    return clamp(x, lo, hi);
+}
+
+fn classify_f64(x: f64) -> f64 {
+    return clamp(if x < 0.0 { -x } else { x * 2.0 }, 1.0, 10.0);
+}
+print(safe_div_or(42, 0));
+print(safe_div_or(42, 6));
+print(clamp_i64_demo(150, 0, 100));
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let mir_out = evaluate(&mir).expect("mir eval");
+
+        let div_fn = compile_binary_i64_fn(&mir, "safe_div_or").expect("compile safe_div_or");
+        assert_eq!(div_fn.call(42, 0).expect("div0").to_string(), mir_out[0]);
+        assert_eq!(div_fn.call(42, 0).expect("div0"), -1);
+        assert_eq!(div_fn.call(42, 6).expect("div6").to_string(), mir_out[1]);
+        assert_eq!(div_fn.call(42, 6).expect("div6"), 7);
+
+        let clamp_fn =
+            compile_ternary_i64_fn(&mir, "clamp_i64_demo").expect("compile clamp_i64_demo");
+        assert_eq!(
+            clamp_fn.call(150, 0, 100).expect("clamp").to_string(),
+            mir_out[2]
+        );
+        assert_eq!(clamp_fn.call(-5, 0, 100).expect("lo"), 0);
+        assert_eq!(clamp_fn.call(50, 0, 100).expect("mid"), 50);
+        assert_eq!(
+            clamp_fn.call(50, 100, 0),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+
+        let cf = compile_target_fn(&mir, "classify_f64", &[TypeId::F64], TypeId::F64)
+            .expect("compile classify_f64");
+        let f: unsafe extern "C" fn(f64, *mut f64) -> i64 = unsafe { std::mem::transmute(cf.1) };
+        let mut out_v = 0.0f64;
+        assert_eq!(unsafe { f(-0.5, &mut out_v) }, 0);
+        assert_eq!(out_v, 1.0);
+        assert_eq!(unsafe { f(-3.5, &mut out_v) }, 0);
+        assert_eq!(out_v, 3.5);
+        assert_eq!(unsafe { f(8.0, &mut out_v) }, 0);
+        assert_eq!(out_v, 10.0);
     }
 }

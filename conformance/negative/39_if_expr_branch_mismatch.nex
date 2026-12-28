@@ -1,0 +1,3 @@
+// Conformance negative 39: if-expression branches must have identical types
+let bad = if true { 42 } else { "texto" };
+print(bad);

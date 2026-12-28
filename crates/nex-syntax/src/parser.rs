@@ -1462,6 +1462,7 @@ impl Parser {
                 }
             }
             TokenKind::MapKw => self.parse_map_lit(tok.span, depth)?,
+            TokenKind::If => self.parse_if_expr(tok.span, depth)?,
             TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
             TokenKind::Pipe => self.parse_closure(tok.span, depth)?,
             TokenKind::Inout => {
@@ -1546,6 +1547,34 @@ impl Parser {
         }
 
         Ok(lhs)
+    }
+
+    #[inline(never)]
+    fn parse_if_expr(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        let cond = self.parse_expr(0, depth + 1)?;
+        self.expect(TokenKind::LBrace, "'{'")?;
+        let then_expr = self.parse_expr(0, depth + 1)?;
+        self.expect(TokenKind::RBrace, "'}'")?;
+        self.expect(TokenKind::Else, "'else' en expresión condicional 'if'")?;
+        let (else_expr, end_span) = if self.peek().kind == TokenKind::If {
+            let else_if_sp = self.bump().span;
+            let nested = self.parse_if_expr(else_if_sp, depth + 1)?;
+            let sp = nested.span;
+            (nested, sp)
+        } else {
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let e = self.parse_expr(0, depth + 1)?;
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            (e, close.span)
+        };
+        Ok(Expr {
+            kind: ExprKind::IfExpr {
+                cond: Box::new(cond),
+                then_expr: Box::new(then_expr),
+                else_expr: Box::new(else_expr),
+            },
+            span: start.merge(end_span),
+        })
     }
 
     #[inline(never)]

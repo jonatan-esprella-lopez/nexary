@@ -169,6 +169,11 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_sha256(p),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_uses_sha256(cond) || expr_uses_sha256(then_expr) || expr_uses_sha256(else_expr),
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
         | HirExprKind::ListAny { list, body, .. }
@@ -298,6 +303,13 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_channel(p),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_uses_channel(cond) || expr_uses_channel(then_expr) || expr_uses_channel(else_expr)
+        }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
         | HirExprKind::ListAny { list, body, .. }
@@ -435,6 +447,15 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => expr_uses_cancel_token(p),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_uses_cancel_token(cond)
+                || expr_uses_cancel_token(then_expr)
+                || expr_uses_cancel_token(else_expr)
+        }
         HirExprKind::ListMap { list, body, .. }
         | HirExprKind::ListFilter { list, body, .. }
         | HirExprKind::ListAny { list, body, .. }
@@ -623,6 +644,15 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => collect_expr_vars(p, defined, used),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_vars(cond, defined, used);
+            collect_expr_vars(then_expr, defined, used);
+            collect_expr_vars(else_expr, defined, used);
+        }
         HirExprKind::ListMap {
             list, param, body, ..
         }
@@ -2090,6 +2120,12 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                 let b = emit_expr(&args[1], false, ctx);
                 format!("({a}).max({b})")
             }
+            BuiltinOp::Clamp => {
+                let x = emit_expr(&args[0], false, ctx);
+                let lo = emit_expr(&args[1], false, ctx);
+                let hi = emit_expr(&args[2], false, ctx);
+                format!("({x}).clamp({lo}, {hi})")
+            }
             BuiltinOp::Contains => {
                 let t = emit_expr(&args[0], true, ctx);
                 let n = emit_expr(&args[1], true, ctx);
@@ -2780,6 +2816,16 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Try(inner) => format!("({})?", emit_expr(inner, false, ctx)),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            let c = emit_expr(cond, false, ctx);
+            let t = emit_expr(then_expr, borrow_read, ctx);
+            let e = emit_expr(else_expr, borrow_read, ctx);
+            format!("(if {c} {{ {t} }} else {{ {e} }})")
+        }
         HirExprKind::EnumVariant {
             enum_id,
             variant_idx,

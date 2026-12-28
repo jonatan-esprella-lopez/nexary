@@ -930,6 +930,24 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 out.push(')');
             }
         }
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            out.push_str("if ");
+            format_expr(cond, out);
+            out.push_str(" { ");
+            format_expr(then_expr, out);
+            out.push_str(" } else ");
+            if matches!(else_expr.kind, ExprKind::IfExpr { .. }) {
+                format_expr(else_expr, out);
+            } else {
+                out.push_str("{ ");
+                format_expr(else_expr, out);
+                out.push_str(" }");
+            }
+        }
     }
 }
 

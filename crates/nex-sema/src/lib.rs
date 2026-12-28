@@ -528,6 +528,7 @@ pub enum BuiltinOp {
     F64ToI64Checked,
     Min,
     Max,
+    Clamp,
     Contains,
     Trim,
     ToUpper,
@@ -693,6 +694,11 @@ pub enum HirExprKind {
         enum_id: EnumId,
         variant_idx: u32,
         payload: Option<Box<HirExpr>>,
+    },
+    IfExpr {
+        cond: Box<HirExpr>,
+        then_expr: Box<HirExpr>,
+        else_expr: Box<HirExpr>,
     },
 }
 
@@ -1335,6 +1341,15 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
         HirExprKind::EnumVariant {
             payload: Some(p), ..
         } => collect_hir_expr_vars(p, out),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_hir_expr_vars(cond, out);
+            collect_hir_expr_vars(then_expr, out);
+            collect_hir_expr_vars(else_expr, out);
+        }
         _ => {}
     }
 }
@@ -3039,6 +3054,14 @@ impl<'a> SemaCtx<'a> {
             HirExprKind::EnumVariant { payload, .. } => {
                 payload.as_deref().and_then(|p| self.find_impure_effect(p))
             }
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => self
+                .find_impure_effect(cond)
+                .or_else(|| self.find_impure_effect(then_expr))
+                .or_else(|| self.find_impure_effect(else_expr)),
             HirExprKind::Builtin { op, args } => {
                 if matches!(
                     op,
@@ -4959,6 +4982,50 @@ impl<'a> SemaCtx<'a> {
                     sig.return_type,
                 )
             }
+            ExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let hcond = self.analyze_expr(cond)?;
+                if hcond.ty != TypeId::Bool {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        cond.span,
+                        format!(
+                            "condición de expresión 'if' requiere bool (recibido '{}')",
+                            hcond.ty.display_name()
+                        ),
+                    ));
+                }
+                let mut hthen = self.analyze_expr_with_hint(then_expr, expected)?;
+                let mut helse =
+                    self.analyze_expr_with_hint(else_expr, expected.or(Some(hthen.ty)))?;
+                if hthen.ty != helse.ty {
+                    coerce_contextual_expr(&mut hthen, helse.ty);
+                    coerce_contextual_expr(&mut helse, hthen.ty);
+                }
+                if hthen.ty != helse.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "ramas incompatibles en expresión 'if': '{}' vs '{}'",
+                            hthen.ty.display_name(),
+                            helse.ty.display_name()
+                        ),
+                    ));
+                }
+                let ty = hthen.ty;
+                (
+                    HirExprKind::IfExpr {
+                        cond: Box::new(hcond),
+                        then_expr: Box::new(hthen),
+                        else_expr: Box::new(helse),
+                    },
+                    ty,
+                )
+            }
             ExprKind::Try(inner) => {
                 let hi = self.analyze_expr(inner)?;
                 match (hi.ty, self.current_return_type) {
@@ -5346,6 +5413,33 @@ impl<'a> SemaCtx<'a> {
                     HirExprKind::Builtin {
                         op,
                         args: vec![a, b],
+                    },
+                    ty,
+                ))
+            }
+            "clamp" => {
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "clamp espera 3 argumentos (valor, min, max)",
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                let lo = self.analyze_expr(&args[1])?;
+                let hi = self.analyze_expr(&args[2])?;
+                if x.ty != lo.ty || x.ty != hi.ty || !matches!(x.ty, TypeId::I64 | TypeId::F64) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "clamp requiere tres operandos homogéneos i64 o f64",
+                    ));
+                }
+                let ty = x.ty;
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::Clamp,
+                        args: vec![x, lo, hi],
                     },
                     ty,
                 ))

@@ -401,6 +401,11 @@ pub enum ExprKind {
         variant: String,
         payload: Option<Box<Expr>>,
     },
+    IfExpr {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

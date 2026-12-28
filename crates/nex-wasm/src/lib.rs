@@ -908,6 +908,75 @@ impl<'a> FnEmitter<'a> {
                         .push(if *op == BuiltinOp::Min { 0x53 } else { 0x55 }); // lt_s / gt_s
                     self.code.push(0x1B); // select
                 }
+                (BuiltinOp::Clamp, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let lo_loc = self.alloc_local(WASM_I64);
+                    let hi_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(lo_loc);
+                    self.emit_expr(&args[2])?;
+                    self.emit_local_set(hi_loc);
+                    // Guard lo > hi -> unreachable
+                    self.emit_local_get(lo_loc);
+                    self.emit_local_get(hi_loc);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // v1 = if x < lo { lo } else { x }
+                    self.emit_local_get(lo_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(lo_loc);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x1B); // select
+                    self.emit_local_set(x_loc);
+                    // out = if v1 > hi { hi } else { v1 }
+                    self.emit_local_get(hi_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(hi_loc);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x1B); // select
+                }
+                (BuiltinOp::Clamp, TypeId::F64) => {
+                    let x_loc = self.alloc_local(WASM_F64);
+                    let lo_loc = self.alloc_local(WASM_F64);
+                    let hi_loc = self.alloc_local(WASM_F64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(lo_loc);
+                    self.emit_expr(&args[2])?;
+                    self.emit_local_set(hi_loc);
+                    // Guard !(lo <= hi) (traps on lo > hi OR NaN bounds)
+                    self.emit_local_get(lo_loc);
+                    self.emit_local_get(hi_loc);
+                    self.code.push(0x65); // f64.le
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // v1 = if x < lo { lo } else { x }
+                    self.emit_local_get(lo_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(lo_loc);
+                    self.code.push(0x63); // f64.lt
+                    self.code.push(0x1B); // select
+                    self.emit_local_set(x_loc);
+                    // out = if v1 > hi { hi } else { v1 }
+                    self.emit_local_get(hi_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(hi_loc);
+                    self.code.push(0x64); // f64.gt
+                    self.code.push(0x1B); // select
+                }
                 (BuiltinOp::BitAnd, TypeId::I64) => {
                     self.emit_expr(&args[0])?;
                     self.emit_expr(&args[1])?;
@@ -1022,6 +1091,26 @@ impl<'a> FnEmitter<'a> {
                     )));
                 }
             },
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
+                    WasmError::Unsupported(
+                        "expresión 'if' de tipo Unit no soportada en nex-wasm".to_string(),
+                    )
+                })?;
+                self.emit_expr(cond)?;
+                self.code.push(0x04); // if (result wt)
+                self.code.push(wt);
+                self.control_depth += 1;
+                self.emit_expr(then_expr)?;
+                self.code.push(0x05); // else
+                self.emit_expr(else_expr)?;
+                self.code.push(0x0B); // end
+                self.control_depth -= 1;
+            }
             other => {
                 return Err(WasmError::Unsupported(format!(
                     "expresión aún no soportada en nex-wasm: {other:?}"
@@ -1680,5 +1769,53 @@ fn pow_checked(base: i64, exp: i64) -> i64 {
         );
         assert!(pow_fn.call(&mut store, (2, 63)).is_err());
         assert!(pow_fn.call(&mut store, (3, -1)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_if_expr_short_circuit_and_clamp() {
+        let src = r#"
+fn safe_div_or(a: i64, b: i64) -> i64 {
+    return if b != 0 { a / b } else { -1 };
+}
+
+fn clamp_i64_demo(x: i64, lo: i64, hi: i64) -> i64 {
+    return clamp(x, lo, hi);
+}
+
+fn classify_f64(x: f64) -> f64 {
+    return clamp(if x < 0.0 { -x } else { x * 2.0 }, 1.0, 10.0);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm module");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let safe_div = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "safe_div_or")
+            .expect("safe_div_or");
+        assert_eq!(safe_div.call(&mut store, (42, 0)).expect("div0"), -1);
+        assert_eq!(safe_div.call(&mut store, (42, 6)).expect("div6"), 7);
+
+        let clamp_i = instance
+            .get_typed_func::<(i64, i64, i64), i64>(&store, "clamp_i64_demo")
+            .expect("clamp_i64_demo");
+        assert_eq!(clamp_i.call(&mut store, (150, 0, 100)).expect("hi"), 100);
+        assert_eq!(clamp_i.call(&mut store, (-5, 0, 100)).expect("lo"), 0);
+        assert_eq!(clamp_i.call(&mut store, (50, 0, 100)).expect("mid"), 50);
+        assert!(clamp_i.call(&mut store, (50, 100, 0)).is_err());
+
+        let clf = instance
+            .get_typed_func::<f64, f64>(&store, "classify_f64")
+            .expect("classify_f64");
+        assert_eq!(clf.call(&mut store, -0.5).expect("-0.5"), 1.0);
+        assert_eq!(clf.call(&mut store, -3.5).expect("-3.5"), 3.5);
+        assert_eq!(clf.call(&mut store, 8.0).expect("8.0"), 10.0);
     }
 }

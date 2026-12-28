@@ -213,6 +213,25 @@ impl OptCtx {
             } => {
                 self.opt_expr(p);
             }
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.opt_expr(cond);
+                self.opt_expr(then_expr);
+                self.opt_expr(else_expr);
+                if let HirExprKind::BoolLit(b) = cond.kind {
+                    if self.consume_fuel() {
+                        let chosen = if b {
+                            then_expr.as_ref().clone()
+                        } else {
+                            else_expr.as_ref().clone()
+                        };
+                        *expr = chosen;
+                    }
+                }
+            }
             HirExprKind::Some(inner)
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)

@@ -1,0 +1,25 @@
+// Conformance 40: Conditional `if cond { a } else { b }` expressions (with `else if` chaining
+// and lazy branch evaluation) + checked `clamp(x, lo, hi)` across all 4 backends.
+
+fn safe_div_or(a: i64, b: i64) -> i64 {
+    return if b != 0 { a / b } else { -1 };
+}
+
+fn tier_score(x: i64) -> i64 {
+    let base = clamp(x, 0, 100);
+    return if base >= 90 { 3 } else if base >= 60 { 2 } else { 1 };
+}
+
+fn scaled_clamp(x: f64) -> f64 {
+    return clamp(if x < 0.0 { -x } else { x * 2.0 }, 1.0, 10.0);
+}
+
+print(safe_div_or(42, 0));
+print(safe_div_or(42, 6));
+print(tier_score(120));
+print(tier_score(75));
+print(tier_score(-20));
+print(scaled_clamp(-0.5));
+print(scaled_clamp(-3.5));
+print(scaled_clamp(8.0));
+print(if true { "activo" } else { "inactivo" });

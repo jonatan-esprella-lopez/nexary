@@ -765,6 +765,20 @@ impl<'a> MoveState<'a> {
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)
             | HirExprKind::Try(inner) => self.check_expr(inner, UseMode::MoveOrCopy),
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                self.check_expr(cond, UseMode::MoveOrCopy)?;
+                let before_moved = self.moved.clone();
+                self.check_expr(then_expr, mode)?;
+                let then_moved = self.moved.clone();
+                self.moved = before_moved;
+                self.check_expr(else_expr, mode)?;
+                self.moved = self.moved.union(&then_moved).copied().collect();
+                Ok(())
+            }
             HirExprKind::ListLit(elems) => {
                 for el in elems {
                     self.check_expr(el, UseMode::MoveOrCopy)?;
@@ -2631,6 +2645,24 @@ impl<'a> Runtime<'a> {
             HirExprKind::Builtin { op, args } => {
                 self.eval_builtin(*op, args, expr.ty, expr.span, env)
             }
+            HirExprKind::IfExpr {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let Value::Bool(b) = self.eval_expr(cond, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        cond.span,
+                        "condición de expresión 'if' requiere bool",
+                    ));
+                };
+                if b {
+                    self.eval_expr(then_expr, env)
+                } else {
+                    self.eval_expr(else_expr, env)
+                }
+            }
             HirExprKind::ListMap { .. }
             | HirExprKind::ListFilter { .. }
             | HirExprKind::ListAny { .. }
@@ -3270,6 +3302,44 @@ impl<'a> Runtime<'a> {
                         f64::from_bits(x).max(f64::from_bits(y)).to_bits(),
                     )),
                     _ => Err(Diagnostic::error("NX300", span, "max inválido")),
+                }
+            }
+            BuiltinOp::Clamp => {
+                let xv = self.eval_expr(&args[0], env)?;
+                let lov = self.eval_expr(&args[1], env)?;
+                let hiv = self.eval_expr(&args[2], env)?;
+                match (xv, lov, hiv) {
+                    (Value::I64(x), Value::I64(lo), Value::I64(hi)) => {
+                        if lo > hi {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                format!("clamp requiere min <= max (recibido {lo} > {hi})"),
+                            ));
+                        }
+                        Ok(Value::I64(x.clamp(lo, hi)))
+                    }
+                    (Value::F64(xb), Value::F64(lob), Value::F64(hib)) => {
+                        let x = f64::from_bits(xb);
+                        let lo = f64::from_bits(lob);
+                        let hi = f64::from_bits(hib);
+                        if lo.is_nan() || hi.is_nan() || lo > hi {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                "clamp f64 requiere min <= max sin NaN en límites",
+                            ));
+                        }
+                        let out = if x < lo {
+                            lo
+                        } else if x > hi {
+                            hi
+                        } else {
+                            x
+                        };
+                        Ok(Value::F64(out.to_bits()))
+                    }
+                    _ => Err(Diagnostic::error("NX300", span, "clamp inválido")),
                 }
             }
             BuiltinOp::Contains => {
