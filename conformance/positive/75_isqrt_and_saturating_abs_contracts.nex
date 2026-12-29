@@ -1,0 +1,45 @@
+// Conformance 75: Formal Prover Tier-17 (`isqrt`, `saturating_abs`, `saturating_neg`
+// universal relational bounds + soundness + 3-target reproducible).
+
+fn bounded_isqrt(x: i64) -> i64
+    requires(x >= 16 && x <= 10_000)
+    ensures(result >= 4 && result <= 100 && result <= x)
+{
+    let r = isqrt(x);
+    assert(r * 4 <= x);
+    return r;
+}
+
+fn safe_magnitude_root(x: i64) -> i64
+    requires(x >= -10_000 && x <= 10_000)
+    ensures(result >= 0 && result <= 100)
+{
+    let mag = saturating_abs(x);
+    assert(mag >= 0 && mag >= x && mag >= -x);
+    return isqrt(mag);
+}
+
+fn sat_neg_cancel(x: i64) -> i64
+    requires(x >= -1_000_000 && x <= 1_000_000)
+    ensures(result == x)
+{
+    let n = saturating_neg(x);
+    assert_eq(n + x, 0);
+    return saturating_neg(n);
+}
+
+print(bounded_isqrt(16));
+print(bounded_isqrt(10_000));
+print(safe_magnitude_root(-900));
+print(safe_magnitude_root(0));
+print(sat_neg_cancel(-12345));
+
+test "prover tier17 isqrt saturating_abs and saturating_neg contracts" {
+    assert_eq(bounded_isqrt(16), 4);
+    assert_eq(bounded_isqrt(99), 9);
+    assert_eq(bounded_isqrt(10_000), 100);
+    assert_eq(safe_magnitude_root(-900), 30);
+    assert_eq(safe_magnitude_root(49), 7);
+    assert_eq(sat_neg_cancel(42), 42);
+    assert_eq(sat_neg_cancel(-42), -42);
+}
