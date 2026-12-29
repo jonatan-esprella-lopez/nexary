@@ -2700,6 +2700,10 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::SinF64
         | BuiltinOp::CosF64
         | BuiltinOp::LnF64
+        | BuiltinOp::ExpF64
+        | BuiltinOp::Log10F64
+        | BuiltinOp::Atan2F64
+        | BuiltinOp::HypotF64
         | BuiltinOp::I64ToF64
         | BuiltinOp::F64ToI64
         | BuiltinOp::F64ToI64Checked
@@ -3109,6 +3113,24 @@ fn emit_builtin_part1(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String 
             let a = emit_expr(&args[0], false, ctx);
             format!("(({a}).ln())")
         }
+        BuiltinOp::ExpF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).exp())")
+        }
+        BuiltinOp::Log10F64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).log10())")
+        }
+        BuiltinOp::Atan2F64 => {
+            let y = emit_expr(&args[0], false, ctx);
+            let x = emit_expr(&args[1], false, ctx);
+            format!("(({y}).atan2({x}))")
+        }
+        BuiltinOp::HypotF64 => {
+            let x = emit_expr(&args[0], false, ctx);
+            let y = emit_expr(&args[1], false, ctx);
+            format!("(({x}).hypot({y}))")
+        }
         BuiltinOp::I64ToHex => {
             let n = emit_expr(&args[0], false, ctx);
             format!("format!(\"{{:x}}\", ({n}) as u64)")
@@ -3418,6 +3440,51 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let needle = emit_expr(&args[1], true, ctx);
             format!(
                 "{{ let __h = {hay}; let __n = {needle}; if __n.is_empty() {{ Some(0i64) }} else {{ __h.windows(__n.len()).position(|__w| __w == __n.as_slice()).map(|__i| __i as i64) }} }}"
+            )
+        }
+        BuiltinOp::BytesFromHex => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __raw = {s}; let __s = __raw.trim(); assert!(__s.len() % 2 == 0, \"bytes_from_hex odd length\"); let __bs = __s.as_bytes(); let mut __out = Vec::with_capacity(__bs.len() / 2); let mut __i = 0usize; while __i < __bs.len() {{ let __pair = std::str::from_utf8(&__bs[__i..__i + 2]).expect(\"bytes_from_hex ascii\"); __out.push(u8::from_str_radix(__pair, 16).expect(\"bytes_from_hex hex\")); __i += 2; }} __out }}"
+            )
+        }
+        BuiltinOp::StrSplitOnce | BuiltinOp::StrRsplitOnce => {
+            let s = emit_expr(&args[0], true, ctx);
+            let sep = emit_expr(&args[1], true, ctx);
+            let sid = match ret_ty {
+                TypeId::OptionStruct(id) => id.0,
+                _ => 0,
+            };
+            let method = if op == BuiltinOp::StrSplitOnce {
+                "split_once"
+            } else {
+                "rsplit_once"
+            };
+            format!(
+                "{{ let __s = {s}; let __sep = {sep}; __s.{method}(__sep.as_str()).map(|(__a, __b)| NexStruct{sid} {{ f__0: __a.to_string(), f__1: __b.to_string() }}) }}"
+            )
+        }
+        BuiltinOp::ListChunk => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let sz = emit_expr(&args[1], false, ctx);
+            let sep = emit_expr(&args[2], true, ctx);
+            format!(
+                "{{ let __xs = {xs}; let __sz: i64 = ({sz}); let __sep = {sep}; assert!(__sz >= 1, \"list_chunk size >= 1\"); __xs.chunks(__sz as usize).map(|__c| __c.join(__sep.as_str())).collect::<Vec<String>>() }}"
+            )
+        }
+        BuiltinOp::ListWindowSum => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let win = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __xs = {xs}; let __w: i64 = ({win}); assert!(__w >= 1, \"list_window_sum window >= 1\"); let __wu = __w as usize; if __wu > __xs.len() {{ Vec::<i64>::new() }} else {{ __xs.windows(__wu).map(|__sl| {{ let mut __acc: i64 = 0; for &__v in __sl {{ __acc = __acc.checked_add(__v).expect(\"list_window_sum overflow\"); }} __acc }}).collect::<Vec<i64>>() }} }}"
+            )
+        }
+        BuiltinOp::MapFilterValues => {
+            let m = emit_expr(&args[0], true, ctx);
+            let lo = emit_expr(&args[1], false, ctx);
+            let hi = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __m = {m}; let __lo: i64 = ({lo}); let __hi: i64 = ({hi}); __m.iter().filter(|(_, &__v)| __v >= __lo && __v <= __hi).map(|(__k, &__v)| (__k.clone(), __v)).collect::<std::collections::BTreeMap<String, i64>>() }}"
             )
         }
         BuiltinOp::BytesPush => {

@@ -1,0 +1,3 @@
+// Negative conformance 54: bytes_from_hex requires String, not i64 (NX300).
+let bad = bytes_from_hex(0xDEAD);
+print(len(bad));

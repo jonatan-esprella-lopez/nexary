@@ -720,6 +720,12 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesEq
                     | BuiltinOp::BytesRepeat
                     | BuiltinOp::BytesFind
+                    | BuiltinOp::BytesFromHex
+                    | BuiltinOp::StrSplitOnce
+                    | BuiltinOp::StrRsplitOnce
+                    | BuiltinOp::ListChunk
+                    | BuiltinOp::ListWindowSum
+                    | BuiltinOp::MapFilterValues
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -3918,6 +3924,12 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesEq
             | BuiltinOp::BytesRepeat
             | BuiltinOp::BytesFind
+            | BuiltinOp::BytesFromHex
+            | BuiltinOp::StrSplitOnce
+            | BuiltinOp::StrRsplitOnce
+            | BuiltinOp::ListChunk
+            | BuiltinOp::ListWindowSum
+            | BuiltinOp::MapFilterValues
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -3979,7 +3991,9 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::Round
             | BuiltinOp::SinF64
             | BuiltinOp::CosF64
-            | BuiltinOp::LnF64 => {
+            | BuiltinOp::LnF64
+            | BuiltinOp::ExpF64
+            | BuiltinOp::Log10F64 => {
                 let Value::F64(b) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -3996,12 +4010,17 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::SinF64 => x.sin(),
                     BuiltinOp::CosF64 => x.cos(),
                     BuiltinOp::LnF64 => x.ln(),
+                    BuiltinOp::ExpF64 => x.exp(),
+                    BuiltinOp::Log10F64 => x.log10(),
                     BuiltinOp::Round => x.round_ties_even(),
                     _ => unreachable!(),
                 };
                 Ok(Value::F64(out.to_bits()))
             }
-            BuiltinOp::CopysignF64 | BuiltinOp::PowF64 => {
+            BuiltinOp::CopysignF64
+            | BuiltinOp::PowF64
+            | BuiltinOp::Atan2F64
+            | BuiltinOp::HypotF64 => {
                 let Value::F64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -4016,10 +4035,13 @@ impl<'a> Runtime<'a> {
                         "operación matemática f64 binaria inválida",
                     ));
                 };
-                let out = if op == BuiltinOp::CopysignF64 {
-                    f64::from_bits(a).copysign(f64::from_bits(b))
-                } else {
-                    f64::from_bits(a).powf(f64::from_bits(b))
+                let fa = f64::from_bits(a);
+                let fb = f64::from_bits(b);
+                let out = match op {
+                    BuiltinOp::CopysignF64 => fa.copysign(fb),
+                    BuiltinOp::PowF64 => fa.powf(fb),
+                    BuiltinOp::Atan2F64 => fa.atan2(fb),
+                    _ => fa.hypot(fb),
                 };
                 Ok(Value::F64(out.to_bits()))
             }
@@ -5779,6 +5801,172 @@ impl<'a> Runtime<'a> {
                         .map(|idx| idx as i64)
                 };
                 Ok(Value::OptionI64(found))
+            }
+            BuiltinOp::BytesFromHex => {
+                let Value::String(raw) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_from_hex espera String",
+                    ));
+                };
+                let s = raw.trim();
+                if s.len() % 2 != 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_from_hex requiere cadena hexadecimal de longitud par",
+                    ));
+                }
+                let mut out = Vec::with_capacity(s.len() / 2);
+                let bs = s.as_bytes();
+                let mut i = 0usize;
+                while i < bs.len() {
+                    let pair = std::str::from_utf8(&bs[i..i + 2]).map_err(|_| {
+                        Diagnostic::error("NX300", span, "bytes_from_hex: dígito no ASCII")
+                    })?;
+                    let byte = u8::from_str_radix(pair, 16).map_err(|_| {
+                        Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("bytes_from_hex: par hexadecimal inválido '{pair}'"),
+                        )
+                    })?;
+                    out.push(byte);
+                    i += 2;
+                }
+                Ok(Value::Bytes(out))
+            }
+            BuiltinOp::StrSplitOnce | BuiltinOp::StrRsplitOnce => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_split_once/str_rsplit_once espera String",
+                    ));
+                };
+                let Value::String(sep) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_split_once/str_rsplit_once espera separador String",
+                    ));
+                };
+                let TypeId::OptionStruct(struct_id) = ret_ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipo de retorno tupla inválido para str_split_once",
+                    ));
+                };
+                let split = if op == BuiltinOp::StrSplitOnce {
+                    s.split_once(sep.as_str())
+                } else {
+                    s.rsplit_once(sep.as_str())
+                };
+                match split {
+                    Some((a, b)) => {
+                        let mut fields = BTreeMap::new();
+                        fields.insert("_0".to_string(), Value::String(a.to_string()));
+                        fields.insert("_1".to_string(), Value::String(b.to_string()));
+                        Ok(Value::OptionStruct(Some(Box::new(Value::Struct {
+                            id: struct_id,
+                            fields,
+                        }))))
+                    }
+                    None => Ok(Value::OptionStruct(None)),
+                }
+            }
+            BuiltinOp::ListChunk => {
+                let Value::ListString(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_chunk espera List<String>",
+                    ));
+                };
+                let Value::I64(size) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "list_chunk espera i64"));
+                };
+                let Value::String(sep) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "list_chunk espera String"));
+                };
+                if size <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("list_chunk requiere size >= 1 (recibido {size})"),
+                    ));
+                }
+                let sz = size as usize;
+                let out: Vec<String> = xs.chunks(sz).map(|c| c.join(&sep)).collect();
+                Ok(Value::ListString(out))
+            }
+            BuiltinOp::ListWindowSum => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_window_sum espera List<i64>",
+                    ));
+                };
+                let Value::I64(win) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_window_sum espera i64",
+                    ));
+                };
+                if win <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("list_window_sum requiere window >= 1 (recibido {win})"),
+                    ));
+                }
+                let w = win as usize;
+                if w > xs.len() {
+                    return Ok(Value::ListI64(Vec::new()));
+                }
+                let mut out = Vec::with_capacity(xs.len() - w + 1);
+                for slice in xs.windows(w) {
+                    let mut sum: i64 = 0;
+                    for &v in slice {
+                        sum = sum.checked_add(v).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, "overflow i64 en list_window_sum")
+                        })?;
+                    }
+                    out.push(sum);
+                }
+                Ok(Value::ListI64(out))
+            }
+            BuiltinOp::MapFilterValues => {
+                let Value::MapStringI64(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_values espera Map<String, i64>",
+                    ));
+                };
+                let Value::I64(lo) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_values espera min i64",
+                    ));
+                };
+                let Value::I64(hi) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_values espera max i64",
+                    ));
+                };
+                let filtered: BTreeMap<String, i64> = m
+                    .into_iter()
+                    .filter(|(_, v)| *v >= lo && *v <= hi)
+                    .collect();
+                Ok(Value::MapStringI64(filtered))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {
