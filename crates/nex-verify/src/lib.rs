@@ -1747,14 +1747,67 @@ fn eval_rel_expr(
                 }
                 BinaryOp::Div => {
                     let res = l.checked_div(r)?;
-                    let rk = state.fresh_key(res);
-                    lin = Some(LinearExpr::from_key(rk));
+                    if r.lo == 1 && r.hi == 1 {
+                        lin = l_lin;
+                    } else if r.lo == -1 && r.hi == -1 {
+                        lin = l_lin.and_then(|ll| ll.scale(-1));
+                    } else {
+                        let rk = state.fresh_key(res);
+                        let rlin = LinearExpr::from_key(rk);
+                        if l.lo >= 0 && r.lo >= 1 {
+                            if let Some(ll) = l_lin {
+                                // For non-negative dividend and positive divisor: 0 <= a / b <= a
+                                if let Some(d_le_a) = rlin.sub(&ll) {
+                                    state.assume_linear_le_zero(&d_le_a);
+                                }
+                                // Exact Euclidean axioms for constant positive divisor c >= 1:
+                                //   c * (a / c) <= a   AND   a - c * (a / c) <= c - 1
+                                if r.lo == r.hi {
+                                    let c = r.lo;
+                                    if let Some(cq) = rlin.scale(c) {
+                                        if let Some(d1) = cq.sub(&ll) {
+                                            state.assume_linear_le_zero(&d1);
+                                        }
+                                        if let Some(d2) = ll
+                                            .sub(&cq)
+                                            .and_then(|e| e.sub(&LinearExpr::from_const(c - 1)))
+                                        {
+                                            state.assume_linear_le_zero(&d2);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        lin = Some(rlin);
+                    }
                     res
                 }
                 BinaryOp::Rem => {
                     let res = l.checked_rem(r)?;
-                    let rk = state.fresh_key(res);
-                    lin = Some(LinearExpr::from_key(rk));
+                    if res.lo == res.hi {
+                        lin = Some(LinearExpr::from_const(res.lo));
+                    } else {
+                        let rk = state.fresh_key(res);
+                        let rlin = LinearExpr::from_key(rk);
+                        if l.lo >= 0 && r.lo >= 1 {
+                            if let Some(ll) = l_lin {
+                                // For a >= 0, b >= 1: 0 <= a % b <= a
+                                if let Some(d_le_a) = rlin.sub(&ll) {
+                                    state.assume_linear_le_zero(&d_le_a);
+                                }
+                            }
+                            if let Some(rl) = r_lin {
+                                // For a >= 0, b >= 1: a % b <= b - 1  (i.e. (a % b) - b + 1 <= 0)
+                                if let Some(d_lt_b) = rlin
+                                    .sub(&rl)
+                                    .and_then(|e| e.add(&LinearExpr::from_const(1)))
+                                {
+                                    state.assume_linear_le_zero(&d_lt_b);
+                                }
+                            }
+                        }
+                        lin = Some(rlin);
+                    }
                     res
                 }
                 _ => return None,
@@ -4073,18 +4126,33 @@ fn relational_min_max_abs_and_if_let(a: i64, b: i64, x: i64) -> i64
         return gap;
     }
 }
+
+const CHUNK_SIZE: i64 = 8;
+const MAX_PAYLOAD: i64 = 1_000_000;
+
+fn const_and_div_rem_identities(n: i64, buckets: i64) -> i64
+    requires(n >= 0 && n <= MAX_PAYLOAD && buckets >= 1 && buckets <= 64)
+    ensures(result >= 0 && result < CHUNK_SIZE + buckets)
+{
+    let q = n / CHUNK_SIZE;
+    let rem_exact = n - q * CHUNK_SIZE;
+    assert(rem_exact >= 0 && rem_exact < CHUNK_SIZE);
+    let slot = n % buckets;
+    assert(slot >= 0 && slot < buckets && slot <= n);
+    return rem_exact + slot;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 13
+    if rep.functions_checked != 14
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 13
-        || rep.termination_proven_functions != 13
+        || rep.universally_proven_functions != 14
+        || rep.termination_proven_functions != 14
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 13 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 14 funciones de referencia"
                 .to_string(),
         );
     }
@@ -4126,7 +4194,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 13);
+        assert_eq!(rep.contracts_universally_proven, 14);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -5194,6 +5262,80 @@ fn bad_abs_eq(x: i64) -> i64
         assert!(
             !univ_bad,
             "assert_eq(abs(x), x) when x can be negative MUST NOT prove universally"
+        );
+    }
+
+    #[test]
+    fn const_and_euclidean_div_rem_prover() {
+        let src = r#"
+const ALIGN: i64 = 16;
+const LIMIT: i64 = 1_000_000;
+
+fn align_down_remainder(n: i64) -> i64
+    requires(n >= 0 && n <= LIMIT)
+    ensures(result >= 0 && result < ALIGN)
+{
+    let blocks = n / ALIGN;
+    let aligned = blocks * ALIGN;
+    assert(aligned <= n);
+    return n - aligned;
+}
+
+fn double_half_le_input(n: i64) -> i64
+    requires(n >= 0 && n <= LIMIT)
+    ensures(result >= 0 && result <= 1)
+{
+    let half = n / 2;
+    assert(half + half <= n);
+    return n - (half + half);
+}
+
+fn symbolic_mod_strictly_below_divisor(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= LIMIT && b >= 1 && b <= LIMIT)
+    ensures(result >= 0 && result < b && result <= a)
+{
+    return a % b;
+}
+
+fn div_by_one_and_neg_one(x: i64) -> i64
+    requires(x >= -1000 && x <= 1000)
+    ensures(result == 0)
+{
+    let same = x / 1;
+    let opp = x / -1;
+    return same + opp;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 Tier-12 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: for negative `n`, `n / 2 <= n` is FALSE (-5 / 2 = -2 > -5) -> MUST NOT prove!
+        let bad_neg_div = r#"
+fn bad_neg_div_bound(n: i64) -> i64
+    requires(n >= -100 && n <= 100)
+    ensures(result <= n)
+{
+    return n / 2;
+}
+"#;
+        let bad_mir =
+            lower_and_check(&analyze(&parse(bad_neg_div).expect("p")).expect("s")).expect("m");
+        let (_, univ_bad, _) = prove_fn_intervals_universally(&bad_mir.hir.functions[0]);
+        assert!(
+            !univ_bad,
+            "n / 2 <= n when n can be negative MUST NOT prove universally"
         );
     }
 }

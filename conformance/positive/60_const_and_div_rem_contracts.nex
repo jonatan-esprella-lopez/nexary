@@ -1,0 +1,43 @@
+// Conformance 60: Formal Prover Tier-12 (module `const` in contracts + Euclidean div/rem axioms).
+
+const BLOCK_BYTES: i64 = 16;
+const MAX_FRAME: i64 = 1_000_000;
+
+fn aligned_remainder(n: i64) -> i64
+    requires(n >= 0 && n <= MAX_FRAME)
+    ensures(result >= 0 && result < BLOCK_BYTES)
+{
+    let blocks = n / BLOCK_BYTES;
+    let aligned = blocks * BLOCK_BYTES;
+    assert(aligned <= n);
+    return n - aligned;
+}
+
+fn symbolic_bucket_slot(id: i64, buckets: i64) -> i64
+    requires(id >= 0 && id <= MAX_FRAME && buckets >= 1 && buckets <= 1024)
+    ensures(result >= 0 && result < buckets && result <= id)
+{
+    return id % buckets;
+}
+
+fn parity_gap(n: i64) -> i64
+    requires(n >= 0 && n <= MAX_FRAME)
+    ensures(result >= 0 && result <= 1)
+{
+    let half = n / 2;
+    assert(half + half <= n);
+    return n - (half + half);
+}
+
+print(aligned_remainder(37));
+print(symbolic_bucket_slot(100, 7));
+print(parity_gap(41));
+
+test "prover tier12 consts and euclidean div/rem identities" {
+    assert_eq(aligned_remainder(37), 5);
+    assert_eq(aligned_remainder(32), 0);
+    assert_eq(symbolic_bucket_slot(100, 7), 2);
+    assert_eq(symbolic_bucket_slot(3, 10), 3);
+    assert_eq(parity_gap(41), 1);
+    assert_eq(parity_gap(42), 0);
+}
