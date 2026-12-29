@@ -2732,6 +2732,8 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::Log10F64
         | BuiltinOp::Atan2F64
         | BuiltinOp::HypotF64
+        | BuiltinOp::F64Min
+        | BuiltinOp::F64Max
         | BuiltinOp::I64ToF64
         | BuiltinOp::F64ToI64
         | BuiltinOp::F64ToI64Checked
@@ -3159,6 +3161,16 @@ fn emit_builtin_part1(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String 
             let y = emit_expr(&args[1], false, ctx);
             format!("(({x}).hypot({y}))")
         }
+        BuiltinOp::F64Min => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).min({b}))")
+        }
+        BuiltinOp::F64Max => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).max({b}))")
+        }
         BuiltinOp::I64ToHex => {
             let n = emit_expr(&args[0], false, ctx);
             format!("format!(\"{{:x}}\", ({n}) as u64)")
@@ -3514,6 +3526,61 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             format!(
                 "{{ let __m = {m}; let __lo: i64 = ({lo}); let __hi: i64 = ({hi}); __m.iter().filter(|(_, &__v)| __v >= __lo && __v <= __hi).map(|(__k, &__v)| (__k.clone(), __v)).collect::<std::collections::BTreeMap<String, i64>>() }}"
             )
+        }
+        BuiltinOp::F64Clamp => {
+            let x = emit_expr(&args[0], false, ctx);
+            let lo = emit_expr(&args[1], false, ctx);
+            let hi = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __x: f64 = ({x}); let __lo: f64 = ({lo}); let __hi: f64 = ({hi}); assert!(!__lo.is_nan() && !__hi.is_nan() && __lo <= __hi, \"f64_clamp invalid bounds\"); __x.clamp(__lo, __hi) }}"
+            )
+        }
+        BuiltinOp::LerpF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            let t = emit_expr(&args[2], false, ctx);
+            format!("{{ let __a: f64 = ({a}); let __b: f64 = ({b}); let __t: f64 = ({t}); __a + (__b - __a) * __t }}")
+        }
+        BuiltinOp::StrLinesCount => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("(({s}).lines().count() as i64)")
+        }
+        BuiltinOp::StrCapitalize => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; let mut __cs = __s.chars(); match __cs.next() {{ None => String::new(), Some(__f) => {{ let mut __out = __f.to_uppercase().to_string(); __out.push_str(&__cs.as_str().to_lowercase()); __out }} }} }}"
+            )
+        }
+        BuiltinOp::ListEnumerate => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let sid = match ret_ty {
+                TypeId::ListStruct(id) => id.0,
+                _ => 0,
+            };
+            format!(
+                "{{ let __xs = {xs}; __xs.iter().enumerate().map(|(__i, __s)| NexStruct{sid} {{ f__0: __i as i64, f__1: __s.clone() }}).collect::<Vec<NexStruct{sid}>>() }}"
+            )
+        }
+        BuiltinOp::ListPartitionCount => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let thr = emit_expr(&args[1], false, ctx);
+            let sid = match ret_ty {
+                TypeId::Struct(id) => id.0,
+                _ => 0,
+            };
+            format!(
+                "{{ let __xs = {xs}; let __thr: i64 = ({thr}); let mut __lo: i64 = 0; let mut __hi: i64 = 0; for &__v in __xs.iter() {{ if __v < __thr {{ __lo += 1; }} else {{ __hi += 1; }} }} NexStruct{sid} {{ f__0: __lo, f__1: __hi }} }}"
+            )
+        }
+        BuiltinOp::MapInvertStr => {
+            let m = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __m = {m}; let mut __inv = std::collections::BTreeMap::<String, String>::new(); for (__k, __v) in __m.iter() {{ __inv.insert(__v.clone(), __k.clone()); }} __inv }}"
+            )
+        }
+        BuiltinOp::BytesReverse => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let mut __v = ({b}).clone(); __v.reverse(); __v }}")
         }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);

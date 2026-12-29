@@ -1,0 +1,4 @@
+// Negative conformance 56: map_invert_str requires Map<String, String>, not Map<String, i64> (NX300).
+let m: Map<String, i64> = map { "a": 1 };
+let inv = map_invert_str(m);
+print(len(inv));

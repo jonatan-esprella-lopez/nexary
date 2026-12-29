@@ -1,0 +1,52 @@
+// Conformance 65: Stdlib Tier-13 (`f64_min`, `f64_max`, `f64_clamp`, `lerp_f64`,
+// `str_lines_count`, `str_capitalize`, `list_enumerate`, `list_partition_count`,
+// `map_invert_str`, `bytes_reverse`).
+
+print(f64_min(3.5, -1.25));
+print(f64_max(3.5, -1.25));
+print(f64_clamp(12.5, 0.0, 10.0));
+print(lerp_f64(10.0, 20.0, 0.25));
+
+print(str_lines_count("a\nb\nc"));
+print(str_lines_count(""));
+print(str_capitalize("nEXARY"));
+
+let indexed: List<(i64, String)> = list_enumerate(["alpha", "beta", "gamma"]);
+print(len(indexed));
+print(indexed[2].0);
+print(indexed[2].1);
+
+let (fast, slow) = list_partition_count([10, 45, 50, 120, 8], 50);
+print(fast);
+print(slow);
+
+let roles: Map<String, String> = map { "n1": "primary", "n2": "replica" };
+let inv = map_invert_str(roles);
+print(map_get_or(inv, "primary", "none"));
+print(map_get_or(inv, "replica", "none"));
+
+let rev = bytes_reverse(bytes_from_hex("01020304"));
+print(bytes_to_hex(rev));
+
+test "stdlib tier13 f64 clamp lerp enumerate partition invert and bytes_reverse" {
+    assert_eq(f64_min(2.0, 5.0), 2.0);
+    assert_eq(f64_max(2.0, 5.0), 5.0);
+    assert_eq(f64_clamp(-5.0, 0.0, 1.0), 0.0);
+    assert_eq(f64_clamp(0.4, 0.0, 1.0), 0.4);
+    assert_eq(lerp_f64(0.0, 100.0, 0.5), 50.0);
+    assert_eq(str_lines_count("one\ntwo\n"), 2);
+    assert_eq(str_capitalize("hELLO"), "Hello");
+    assert_eq(str_capitalize(""), "");
+    let en = list_enumerate(["x", "y"]);
+    assert_eq(en[0].0, 0);
+    assert_eq(en[0].1, "x");
+    assert_eq(en[1].0, 1);
+    assert_eq(en[1].1, "y");
+    let (below, ge) = list_partition_count([1, 2, 3, 4, 5], 3);
+    assert_eq(below, 2);
+    assert_eq(ge, 3);
+    let m: Map<String, String> = map { "k1": "v1", "k2": "v2" };
+    let im = map_invert_str(m);
+    assert_eq(map_get_or(im, "v2", ""), "k2");
+    assert_eq(bytes_to_hex(bytes_reverse(bytes_from_hex("deadbeef"))), "efbeadde");
+}

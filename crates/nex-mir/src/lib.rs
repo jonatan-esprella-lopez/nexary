@@ -721,11 +721,17 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesRepeat
                     | BuiltinOp::BytesFind
                     | BuiltinOp::BytesFromHex
+                    | BuiltinOp::BytesReverse
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
+                    | BuiltinOp::StrLinesCount
+                    | BuiltinOp::StrCapitalize
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
+                    | BuiltinOp::ListEnumerate
+                    | BuiltinOp::ListPartitionCount
                     | BuiltinOp::MapFilterValues
+                    | BuiltinOp::MapInvertStr
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -3985,11 +3991,19 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesRepeat
             | BuiltinOp::BytesFind
             | BuiltinOp::BytesFromHex
+            | BuiltinOp::BytesReverse
             | BuiltinOp::StrSplitOnce
             | BuiltinOp::StrRsplitOnce
+            | BuiltinOp::StrLinesCount
+            | BuiltinOp::StrCapitalize
             | BuiltinOp::ListChunk
             | BuiltinOp::ListWindowSum
+            | BuiltinOp::ListEnumerate
+            | BuiltinOp::ListPartitionCount
             | BuiltinOp::MapFilterValues
+            | BuiltinOp::MapInvertStr
+            | BuiltinOp::F64Clamp
+            | BuiltinOp::LerpF64
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -4080,7 +4094,9 @@ impl<'a> Runtime<'a> {
             BuiltinOp::CopysignF64
             | BuiltinOp::PowF64
             | BuiltinOp::Atan2F64
-            | BuiltinOp::HypotF64 => {
+            | BuiltinOp::HypotF64
+            | BuiltinOp::F64Min
+            | BuiltinOp::F64Max => {
                 let Value::F64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -4101,7 +4117,9 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::CopysignF64 => fa.copysign(fb),
                     BuiltinOp::PowF64 => fa.powf(fb),
                     BuiltinOp::Atan2F64 => fa.atan2(fb),
-                    _ => fa.hypot(fb),
+                    BuiltinOp::HypotF64 => fa.hypot(fb),
+                    BuiltinOp::F64Min => fa.min(fb),
+                    _ => fa.max(fb),
                 };
                 Ok(Value::F64(out.to_bits()))
             }
@@ -6027,6 +6045,148 @@ impl<'a> Runtime<'a> {
                     .filter(|(_, v)| *v >= lo && *v <= hi)
                     .collect();
                 Ok(Value::MapStringI64(filtered))
+            }
+            BuiltinOp::F64Clamp | BuiltinOp::LerpF64 => {
+                let Value::F64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
+                };
+                let Value::F64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
+                };
+                let Value::F64(c) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
+                };
+                let (fa, fb, fc) = (f64::from_bits(a), f64::from_bits(b), f64::from_bits(c));
+                let out = if op == BuiltinOp::F64Clamp {
+                    if fb.is_nan() || fc.is_nan() || fb > fc {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "f64_clamp requiere lo <= hi (sin NaN)",
+                        ));
+                    }
+                    fa.clamp(fb, fc)
+                } else {
+                    fa + (fb - fa) * fc
+                };
+                Ok(Value::F64(out.to_bits()))
+            }
+            BuiltinOp::StrLinesCount => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_lines_count espera String",
+                    ));
+                };
+                Ok(Value::I64(s.lines().count() as i64))
+            }
+            BuiltinOp::StrCapitalize => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_capitalize espera String",
+                    ));
+                };
+                let mut chars = s.chars();
+                let res = match chars.next() {
+                    None => String::new(),
+                    Some(first) => {
+                        let mut out = first.to_uppercase().to_string();
+                        out.push_str(&chars.as_str().to_lowercase());
+                        out
+                    }
+                };
+                Ok(Value::String(res))
+            }
+            BuiltinOp::ListEnumerate => {
+                let Value::ListString(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_enumerate espera List<String>",
+                    ));
+                };
+                let TypeId::ListStruct(sid) = ret_ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipo de retorno inválido para list_enumerate",
+                    ));
+                };
+                let out: Vec<Value> = xs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let mut fields = BTreeMap::new();
+                        fields.insert("_0".to_string(), Value::I64(i as i64));
+                        fields.insert("_1".to_string(), Value::String(s));
+                        Value::Struct { id: sid, fields }
+                    })
+                    .collect();
+                Ok(Value::ListStruct(out))
+            }
+            BuiltinOp::ListPartitionCount => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_partition_count espera List<i64>",
+                    ));
+                };
+                let Value::I64(thr) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_partition_count espera umbral i64",
+                    ));
+                };
+                let TypeId::Struct(sid) = ret_ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipo de retorno inválido para list_partition_count",
+                    ));
+                };
+                let mut below: i64 = 0;
+                let mut ge: i64 = 0;
+                for v in xs {
+                    if v < thr {
+                        below += 1;
+                    } else {
+                        ge += 1;
+                    }
+                }
+                let mut fields = BTreeMap::new();
+                fields.insert("_0".to_string(), Value::I64(below));
+                fields.insert("_1".to_string(), Value::I64(ge));
+                Ok(Value::Struct { id: sid, fields })
+            }
+            BuiltinOp::MapInvertStr => {
+                let Value::MapStringString(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_invert_str espera Map<String, String>",
+                    ));
+                };
+                let mut inv = BTreeMap::new();
+                for (k, v) in m {
+                    inv.insert(v, k);
+                }
+                Ok(Value::MapStringString(inv))
+            }
+            BuiltinOp::BytesReverse => {
+                let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_reverse espera Bytes",
+                    ));
+                };
+                bs.reverse();
+                Ok(Value::Bytes(bs))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {
