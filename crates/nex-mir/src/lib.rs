@@ -4093,7 +4093,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::RemEuclid
             | BuiltinOp::IsPowerOfTwo
             | BuiltinOp::Ilog2
-            | BuiltinOp::NextPowerOfTwo => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::NextPowerOfTwo
+            | BuiltinOp::AbsDiff
+            | BuiltinOp::SwapBytes
+            | BuiltinOp::ReverseBits => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -6845,6 +6848,31 @@ impl<'a> Runtime<'a> {
                     1i64 << (64 - ((x - 1) as u64).leading_zeros())
                 };
                 Ok(Value::I64(res))
+            }
+            BuiltinOp::AbsDiff => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "abs_diff espera i64"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "abs_diff espera i64"));
+                };
+                let hi = a.max(b);
+                let lo = a.min(b);
+                hi.checked_sub(lo).map(Value::I64).ok_or_else(|| {
+                    Diagnostic::error("NX300", span, "desbordamiento i64 en abs_diff")
+                })
+            }
+            BuiltinOp::SwapBytes => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "swap_bytes espera i64"));
+                };
+                Ok(Value::I64(x.swap_bytes()))
+            }
+            BuiltinOp::ReverseBits => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "reverse_bits espera i64"));
+                };
+                Ok(Value::I64(x.reverse_bits()))
             }
             _ => unreachable!(),
         }

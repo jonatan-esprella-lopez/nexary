@@ -3274,6 +3274,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }
             | StmtKind::For { body, .. }
+            | StmtKind::ForTuple { body, .. }
             | StmtKind::ForRange { body, .. }
             | StmtKind::Scope(body)
             | StmtKind::Spawn(body) => {
@@ -4347,7 +4348,7 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
                 collect_calls_in_expr(expr, out);
                 collect_calls_in_stmts(&body.statements, out);
             }
-            StmtKind::For { iter, body, .. } => {
+            StmtKind::For { iter, body, .. } | StmtKind::ForTuple { iter, body, .. } => {
                 collect_calls_in_expr(iter, out);
                 collect_calls_in_stmts(&body.statements, out);
             }
@@ -4518,7 +4519,7 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
                 collect_call_sites_in_expr(expr, out);
                 collect_call_sites_in_stmts(&body.statements, out);
             }
-            StmtKind::For { iter, body, .. } => {
+            StmtKind::For { iter, body, .. } | StmtKind::ForTuple { iter, body, .. } => {
                 collect_call_sites_in_expr(iter, out);
                 collect_call_sites_in_stmts(&body.statements, out);
             }

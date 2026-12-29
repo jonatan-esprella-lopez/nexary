@@ -1662,6 +1662,45 @@ impl Parser {
             }
             TokenKind::For => {
                 let start_sp = self.bump().span;
+                if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let mut vars = Vec::new();
+                    if self.peek().kind != TokenKind::RParen {
+                        loop {
+                            let (v, _) = self.expect_ident(
+                                "identificador o '_' en desestructuración de 'for'",
+                            )?;
+                            vars.push(v);
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                                if self.peek().kind == TokenKind::RParen {
+                                    break;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    if !(2..=4).contains(&vars.len()) {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            start_sp.merge(close.span),
+                            format!(
+                                "desestructuración en 'for' requiere entre 2 y 4 elementos (recibidos {})",
+                                vars.len()
+                            ),
+                        ));
+                    }
+                    self.expect(TokenKind::In, "'in'")?;
+                    let iter = self.parse_expr_no_struct_lit(depth + 1)?;
+                    let body = self.parse_block(depth + 1)?;
+                    let span = start_sp.merge(body.span);
+                    return Ok(Stmt {
+                        kind: StmtKind::ForTuple { vars, iter, body },
+                        span,
+                    });
+                }
                 let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
                 self.expect(TokenKind::In, "'in'")?;
                 let first = self.parse_expr_no_struct_lit(depth + 1)?;

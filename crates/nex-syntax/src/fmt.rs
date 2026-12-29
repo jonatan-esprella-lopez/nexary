@@ -978,6 +978,19 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        StmtKind::ForTuple { vars, iter, body } => {
+            out.push_str(&pad);
+            out.push_str("for (");
+            out.push_str(&vars.join(", "));
+            out.push_str(") in ");
+            format_expr(iter, out);
+            out.push_str(" {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
         StmtKind::ForRange {
             var,
             start,

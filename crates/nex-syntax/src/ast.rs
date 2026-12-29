@@ -420,6 +420,11 @@ pub enum StmtKind {
         iter: Expr,
         body: Block,
     },
+    ForTuple {
+        vars: Vec<String>,
+        iter: Expr,
+        body: Block,
+    },
     ForRange {
         var: String,
         start: Box<Expr>,

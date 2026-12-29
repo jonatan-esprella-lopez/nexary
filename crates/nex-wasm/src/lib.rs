@@ -1675,6 +1675,51 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x86); // i64.shl
                     self.code.push(0x0B); // end
                 }
+                (BuiltinOp::AbsDiff, TypeId::I64) => {
+                    let a = self.alloc_local(WASM_I64);
+                    let b = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b);
+                    // if a >= b { checked_sub(a, b) } else { checked_sub(b, a) }
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x59); // i64.ge_s
+                    self.code.push(0x04); // if (result i64)
+                    self.code.push(WASM_I64);
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.emit_checked_i64_sub();
+                    self.code.push(0x05); // else
+                    self.emit_local_get(b);
+                    self.emit_local_get(a);
+                    self.emit_checked_i64_sub();
+                    self.code.push(0x0B); // end
+                }
+                (BuiltinOp::SwapBytes, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
+                    self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(32);
+                    self.code.push(0x8A); // i64.rotr
+                }
+                (BuiltinOp::ReverseBits, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_bit_swap_stage(x, 0x5555_5555_5555_5555_u64 as i64, 1);
+                    self.emit_bit_swap_stage(x, 0x3333_3333_3333_3333_u64 as i64, 2);
+                    self.emit_bit_swap_stage(x, 0x0F0F_0F0F_0F0F_0F0F_u64 as i64, 4);
+                    self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
+                    self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(32);
+                    self.code.push(0x8A); // i64.rotr
+                }
                 (BuiltinOp::Midpoint, TypeId::I64) => {
                     let a = self.alloc_local(WASM_I64);
                     let b = self.alloc_local(WASM_I64);
@@ -1969,6 +2014,21 @@ impl<'a> FnEmitter<'a> {
         self.emit_i64_const(0);
         self.code.push(0x53); // a < 0
         self.code.push(0x1B); // select
+    }
+
+    fn emit_bit_swap_stage(&mut self, loc: u32, mask: i64, shift: i64) {
+        self.emit_local_get(loc);
+        self.emit_i64_const(mask);
+        self.code.push(0x83); // i64.and
+        self.emit_i64_const(shift);
+        self.code.push(0x86); // i64.shl
+        self.emit_local_get(loc);
+        self.emit_i64_const(shift);
+        self.code.push(0x88); // i64.shr_u
+        self.emit_i64_const(mask);
+        self.code.push(0x83); // i64.and
+        self.code.push(0x84); // i64.or
+        self.emit_local_set(loc);
     }
 
     fn emit_checked_i64_add(&mut self) {
@@ -3142,5 +3202,63 @@ fn test_next_p2(x: i64) -> i64 {
             1i64 << 62
         );
         assert!(fn2.call(&mut store, (1i64 << 62) + 1).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_abs_diff_swap_bytes_and_reverse_bits() {
+        let src = r#"
+fn dist(a: i64, b: i64) -> i64 {
+    return abs_diff(a, b);
+}
+
+fn bswap_val(x: i64) -> i64 {
+    return swap_bytes(x);
+}
+
+fn bitrev_val(x: i64) -> i64 {
+    return reverse_bits(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fd = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "dist")
+            .expect("dist");
+        assert_eq!(fd.call(&mut store, (10, 3)).expect("d1"), 7);
+        assert_eq!(fd.call(&mut store, (3, 10)).expect("d2"), 7);
+        assert_eq!(fd.call(&mut store, (-5, 5)).expect("d3"), 10);
+        assert_eq!(fd.call(&mut store, (i64::MIN, i64::MIN)).expect("d4"), 0);
+        assert_eq!(fd.call(&mut store, (-1, i64::MIN)).expect("d5"), i64::MAX);
+        assert!(fd.call(&mut store, (0, i64::MIN)).is_err());
+        assert!(fd.call(&mut store, (i64::MAX, -1)).is_err());
+
+        let fs = instance
+            .get_typed_func::<i64, i64>(&store, "bswap_val")
+            .expect("bswap");
+        assert_eq!(
+            fs.call(&mut store, 0x0102_0304_0506_0708).expect("s1"),
+            0x0807_0605_0403_0201
+        );
+        assert_eq!(fs.call(&mut store, 0).expect("s0"), 0);
+
+        let fr = instance
+            .get_typed_func::<i64, i64>(&store, "bitrev_val")
+            .expect("bitrev");
+        assert_eq!(fr.call(&mut store, 1).expect("r1"), i64::MIN);
+        assert_eq!(fr.call(&mut store, i64::MIN).expect("rmin"), 1);
+        assert_eq!(
+            fr.call(&mut store, 0x0123_4567_89AB_CDEF_u64 as i64)
+                .expect("rhex"),
+            (0x0123_4567_89AB_CDEF_u64 as i64).reverse_bits()
+        );
     }
 }

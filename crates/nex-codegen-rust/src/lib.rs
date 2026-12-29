@@ -3841,6 +3841,21 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let __x: i64 = ({x}); assert!(__x <= (1i64 << 62), \"next_power_of_two overflow\"); if __x <= 1 {{ 1i64 }} else {{ 1i64 << (64u32 - ((__x - 1) as u64).leading_zeros()) }} }}"
             )
         }
+        BuiltinOp::AbsDiff => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); __a.max(__b).checked_sub(__a.min(__b)).expect(\"abs_diff overflow\") }}"
+            )
+        }
+        BuiltinOp::SwapBytes => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).swap_bytes())")
+        }
+        BuiltinOp::ReverseBits => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).reverse_bits())")
+        }
         _ => unreachable!(),
     }
 }

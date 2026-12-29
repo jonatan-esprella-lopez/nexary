@@ -1526,6 +1526,23 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let p2 = self.builder.ins().ishl(one, shift);
                 Ok(self.builder.ins().select(le_one, one, p2))
             }
+            BuiltinOp::AbsDiff => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let hi = self.builder.ins().smax(a, b);
+                let lo = self.builder.ins().smin(a, b);
+                let (res, ov) = self.builder.ins().ssub_overflow(hi, lo);
+                self.branch_if_overflow(ov);
+                Ok(res)
+            }
+            BuiltinOp::SwapBytes => {
+                let x = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().bswap(x))
+            }
+            BuiltinOp::ReverseBits => {
+                let x = self.lower_expr(&args[0])?;
+                Ok(self.builder.ins().bitrev(x))
+            }
             BuiltinOp::Midpoint => {
                 let a = self.lower_expr(&args[0])?;
                 let b = self.lower_expr(&args[1])?;
@@ -2551,6 +2568,45 @@ fn test_next_p2(x: i64) -> i64 {
         assert_eq!(
             fn2.call((1i64 << 62) + 1),
             Err(CraneliftError::RuntimeOverflow)
+        );
+    }
+
+    #[test]
+    fn cranelift_compiles_abs_diff_swap_bytes_and_reverse_bits() {
+        let src = r#"
+fn dist(a: i64, b: i64) -> i64 {
+    return abs_diff(a, b);
+}
+
+fn bswap_roundtrip(x: i64) -> i64 {
+    return swap_bytes(x);
+}
+
+fn bitrev_val(x: i64) -> i64 {
+    return reverse_bits(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fd = compile_binary_i64_fn(&mir, "dist").expect("dist");
+        assert_eq!(fd.call(10, 3), Ok(7));
+        assert_eq!(fd.call(3, 10), Ok(7));
+        assert_eq!(fd.call(-5, 5), Ok(10));
+        assert_eq!(fd.call(i64::MIN, i64::MIN), Ok(0));
+        assert_eq!(fd.call(-1, i64::MIN), Ok(i64::MAX));
+        assert_eq!(fd.call(0, i64::MIN), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fd.call(i64::MAX, -1), Err(CraneliftError::RuntimeOverflow));
+
+        let fs = compile_unary_i64_fn(&mir, "bswap_roundtrip").expect("bswap");
+        assert_eq!(fs.call(0x0102_0304_0506_0708), Ok(0x0807_0605_0403_0201));
+        assert_eq!(fs.call(0), Ok(0));
+
+        let fr = compile_unary_i64_fn(&mir, "bitrev_val").expect("bitrev");
+        assert_eq!(fr.call(1), Ok(i64::MIN));
+        assert_eq!(fr.call(i64::MIN), Ok(1));
+        assert_eq!(
+            fr.call(0x0123_4567_89AB_CDEF_u64 as i64),
+            Ok((0x0123_4567_89AB_CDEF_u64 as i64).reverse_bits())
         );
     }
 }

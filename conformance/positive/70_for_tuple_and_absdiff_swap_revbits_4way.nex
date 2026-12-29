@@ -1,0 +1,58 @@
+// Conformance 70: `for (a, b) in ...` tuple destructuring over `List<(A, B)>`
+// (`list_enumerate`, `map_entries`, literal tuple lists, wildcard `_`), plus 4-way
+// `abs_diff`, `swap_bytes`, and `reverse_bits`.
+
+let items = list_enumerate(["alpha", "beta", "gamma"]);
+let mut total_idx = 0;
+let mut joined = "";
+for (idx, name) in items {
+    total_idx += idx;
+    if idx > 0 {
+        joined = joined + ",";
+    }
+    joined = joined + to_string(idx) + ":" + name;
+}
+print(total_idx);
+print(joined);
+
+let cfg = map_from_pairs([("region", "us"), ("tier", "pro")]);
+let mut kv_summary = "";
+for (k, v) in map_entries(cfg) {
+    kv_summary = kv_summary + k + "=" + v + ";";
+}
+print(kv_summary);
+
+let mut second_sum = 0;
+for (_, score) in [("a", 10), ("b", 25), ("c", 5)] {
+    second_sum += score;
+}
+print(second_sum);
+
+print(abs_diff(10, 3));
+print(abs_diff(3, 10));
+print(abs_diff(-5, 5));
+print(swap_bytes(0x0102_0304_0506_0708));
+print(swap_bytes(swap_bytes(0x1122_3344_5566_7788)));
+print(reverse_bits(reverse_bits(0x1234_5678)));
+
+test "for tuple destructuring and abs_diff swap_bytes reverse_bits" {
+    let mut sum = 0;
+    for (i, _) in list_enumerate(["x", "y", "z", "w"]) {
+        sum += i;
+    }
+    assert_eq(sum, 6);
+
+    let mut pairs_out = "";
+    for (k, v) in map_entries(map_from_pairs([("b", "2"), ("a", "1")])) {
+        pairs_out = pairs_out + k + v;
+    }
+    assert_eq(pairs_out, "a1b2");
+
+    assert_eq(abs_diff(100, 42), 58);
+    assert_eq(abs_diff(42, 100), 58);
+    assert_eq(abs_diff(-7, 8), 15);
+    assert_eq(swap_bytes(0x0102_0304_0506_0708), 0x0807_0605_0403_0201);
+    assert_eq(swap_bytes(swap_bytes(987654321)), 987654321);
+    assert_eq(reverse_bits(reverse_bits(0x0F0F_1234)), 0x0F0F_1234);
+    assert_eq(reverse_bits(0), 0);
+}

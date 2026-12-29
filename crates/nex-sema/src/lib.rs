@@ -820,6 +820,9 @@ pub enum BuiltinOp {
     IsPowerOfTwo,
     Ilog2,
     NextPowerOfTwo,
+    AbsDiff,
+    SwapBytes,
+    ReverseBits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4998,6 +5001,107 @@ impl<'a> SemaCtx<'a> {
                 HirStmtKind::For {
                     var: var_sid,
                     var_ty,
+                    iter: hir_iter,
+                    body: body_stmts,
+                }
+            }
+            StmtKind::ForTuple { vars, iter, body } => {
+                let hir_iter = self.analyze_expr(iter)?;
+                let TypeId::ListStruct(sid) = hir_iter.ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        iter.span,
+                        format!(
+                            "'for (a, b) in ...' requiere List de tuplas (recibido '{}')",
+                            hir_iter.ty.display_name()
+                        ),
+                    ));
+                };
+                let (st_name, field_tys): (String, Vec<TypeId>) = {
+                    let st = &self.structs[sid.0 as usize];
+                    (
+                        st.name.clone(),
+                        st.fields.iter().map(|(_, ty)| *ty).collect(),
+                    )
+                };
+                if !st_name.starts_with("__Tuple") {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        iter.span,
+                        format!(
+                            "'for (a, b) in ...' requiere List de tuplas (recibido 'List<{st_name}>')"
+                        ),
+                    ));
+                }
+                if vars.len() != field_tys.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "aridad de desestructuración en 'for' ({}) no coincide con tupla de {} elementos",
+                            vars.len(),
+                            field_tys.len()
+                        ),
+                    ));
+                }
+                let mut seen_vars = HashSet::new();
+                for v in vars {
+                    if v != "_" && !seen_vars.insert(v.clone()) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            format!("identificador duplicado '{v}' en desestructuración de 'for'"),
+                        ));
+                    }
+                }
+                self.push_scope();
+                let tmp_name = format!("__for_tup_{}", stmt.span.start);
+                let tmp_sid =
+                    self.define_symbol(tmp_name, TypeId::Struct(sid), false, stmt.span)?;
+                let mut body_stmts = Vec::with_capacity(vars.len() + body.statements.len());
+                for (idx, (vname, fty)) in vars.iter().zip(field_tys).enumerate() {
+                    if vname == "_" {
+                        continue;
+                    }
+                    let elem_sid = self.define_symbol(vname.clone(), fty, false, stmt.span)?;
+                    body_stmts.push(HirStmt {
+                        kind: HirStmtKind::Let {
+                            symbol: elem_sid,
+                            ty: fty,
+                            mutable: false,
+                            expr: HirExpr {
+                                kind: HirExprKind::FieldAccess {
+                                    target: Box::new(HirExpr {
+                                        kind: HirExprKind::Var(tmp_sid),
+                                        ty: TypeId::Struct(sid),
+                                        span: stmt.span,
+                                    }),
+                                    struct_id: sid,
+                                    field: format!("_{idx}"),
+                                },
+                                ty: fty,
+                                span: stmt.span,
+                            },
+                        },
+                        span: stmt.span,
+                    });
+                }
+                self.loop_depth += 1;
+                let mut err = None;
+                for s in &body.statements {
+                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
+                        err = Some(d);
+                        break;
+                    }
+                }
+                self.loop_depth -= 1;
+                self.pop_scope();
+                if let Some(d) = err {
+                    return Err(d);
+                }
+                HirStmtKind::For {
+                    var: tmp_sid,
+                    var_ty: TypeId::Struct(sid),
                     iter: hir_iter,
                     body: body_stmts,
                 }
@@ -11718,7 +11822,7 @@ impl<'a> SemaCtx<'a> {
                 ))
             }
             "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "signum" | "ilog2"
-            | "next_power_of_two" => {
+            | "next_power_of_two" | "swap_bytes" | "reverse_bits" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -11741,7 +11845,9 @@ impl<'a> SemaCtx<'a> {
                     "trailing_zeros" => BuiltinOp::TrailingZeros,
                     "signum" => BuiltinOp::Signum,
                     "ilog2" => BuiltinOp::Ilog2,
-                    _ => BuiltinOp::NextPowerOfTwo,
+                    "next_power_of_two" => BuiltinOp::NextPowerOfTwo,
+                    "swap_bytes" => BuiltinOp::SwapBytes,
+                    _ => BuiltinOp::ReverseBits,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
             }
@@ -11775,7 +11881,7 @@ impl<'a> SemaCtx<'a> {
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "wrapping_add"
             | "wrapping_sub" | "wrapping_mul" | "pow_i64" | "midpoint" | "div_euclid"
-            | "rem_euclid" => {
+            | "rem_euclid" | "abs_diff" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -11809,7 +11915,8 @@ impl<'a> SemaCtx<'a> {
                     "pow_i64" => BuiltinOp::PowI64,
                     "midpoint" => BuiltinOp::Midpoint,
                     "div_euclid" => BuiltinOp::DivEuclid,
-                    _ => BuiltinOp::RemEuclid,
+                    "rem_euclid" => BuiltinOp::RemEuclid,
+                    _ => BuiltinOp::AbsDiff,
                 };
                 Ok((
                     HirExprKind::Builtin {

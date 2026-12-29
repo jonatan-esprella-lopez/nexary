@@ -1,0 +1,6 @@
+// Negative 59: Tuple destructuring arity mismatch in `for (a, b, c) in ...` must fail with NX300.
+
+let pairs = list_enumerate(["a", "b"]);
+for (i, name, extra) in pairs {
+    print(i);
+}
