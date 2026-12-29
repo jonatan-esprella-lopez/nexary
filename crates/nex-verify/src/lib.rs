@@ -1654,6 +1654,128 @@ fn eval_rel_builtin(
         BuiltinOp::Isqrt | BuiltinOp::SaturatingAbs | BuiltinOp::SaturatingNeg => {
             eval_rel_builtin_tier17(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::LeadingOnes | BuiltinOp::TrailingOnes | BuiltinOp::NextMultipleOf => {
+            eval_rel_builtin_tier18(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier18(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::LeadingOnes | BuiltinOp::TrailingOnes
+            if args.len() == 1 && args[0].ty == TypeId::I64 =>
+        {
+            let (a_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() {
+                return None;
+            }
+            if a_iv.lo == a_iv.hi {
+                let v = a_iv.lo as i64;
+                let exact = if op == BuiltinOp::LeadingOnes {
+                    v.leading_ones() as i64
+                } else {
+                    v.trailing_ones() as i64
+                };
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            let res_iv = if op == BuiltinOp::LeadingOnes {
+                if a_iv.lo >= 0 {
+                    return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+                } else if a_iv.hi < 0 {
+                    Interval { lo: 1, hi: 64 }
+                } else {
+                    Interval { lo: 0, hi: 64 }
+                }
+            } else if a_iv.lo >= 0 {
+                Interval { lo: 0, hi: 63 }
+            } else {
+                Interval { lo: 0, hi: 64 }
+            };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::NextMultipleOf
+            if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (m_iv, m_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() || !m_iv.fits_i64() {
+                return None;
+            }
+            // Soundness: requires a >= 0 && m >= 1
+            if a_iv.lo < 0 || m_iv.lo < 1 {
+                return None;
+            }
+            if m_iv.lo == m_iv.hi {
+                let c = m_iv.lo;
+                let lo_q = (a_iv.lo + c - 1) / c;
+                let hi_q = (a_iv.hi + c - 1) / c;
+                let res_iv = Interval {
+                    lo: lo_q * c,
+                    hi: hi_q * c,
+                };
+                if !res_iv.fits_i64() {
+                    return None;
+                }
+                if lo_q == hi_q {
+                    return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+                }
+                // Represent exact multiple as `c * qk` so `result % c == 0` is universally provable!
+                let qk = state.fresh_key(Interval { lo: lo_q, hi: hi_q });
+                let rlin = LinearExpr::from_key(qk).scale(c)?;
+                if let Some(al) = a_lin {
+                    if let Some(d1) = al.sub(&rlin) {
+                        state.assume_linear_le_zero(&d1);
+                    }
+                    if let Some(d2) = rlin
+                        .sub(&al)
+                        .and_then(|e| e.sub(&LinearExpr::from_const(c - 1)))
+                    {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+                return Some((res_iv, Some(rlin)));
+            }
+            let res_iv = Interval {
+                lo: a_iv.lo,
+                hi: a_iv.hi + (m_iv.hi - 1),
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = a_lin {
+                if let Some(d1) = al.sub(&rlin) {
+                    state.assume_linear_le_zero(&d1);
+                }
+                if let Some(ml) = m_lin {
+                    if let Some(d2) = rlin
+                        .sub(&al)
+                        .and_then(|e| e.sub(&ml))
+                        .and_then(|e| e.add(&LinearExpr::from_const(1)))
+                    {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
         _ => None,
     }
 }
@@ -2537,6 +2659,14 @@ fn eval_rel_builtin_tier13(
                     .then_some((iv, Some(LinearExpr::from_const(exact))));
             }
             if op == BuiltinOp::RemEuclid {
+                if b_iv.lo == b_iv.hi && b_iv.lo >= 1 {
+                    let c = b_iv.lo;
+                    if let Some(ref al) = a_lin {
+                        if al.constant % c == 0 && al.coeffs.values().all(|&k| k % c == 0) {
+                            return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+                        }
+                    }
+                }
                 if b_iv.lo >= 1 {
                     let hi = if a_iv.lo >= 0 {
                         (b_iv.hi - 1).min(a_iv.hi)
@@ -2790,6 +2920,14 @@ fn eval_rel_expr(
                 }
                 BinaryOp::Rem => {
                     let res = l.checked_rem(r)?;
+                    if r.lo == r.hi && r.lo >= 1 {
+                        let c = r.lo;
+                        if let Some(ref ll) = l_lin {
+                            if ll.constant % c == 0 && ll.coeffs.values().all(|&k| k % c == 0) {
+                                return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+                            }
+                        }
+                    }
                     if res.lo == res.hi {
                         lin = Some(LinearExpr::from_const(res.lo));
                     } else {
@@ -5299,18 +5437,31 @@ fn isqrt_and_saturating_abs_neg(x: i64) -> i64
     assert(r >= 0 && r <= mag);
     return r;
 }
+
+fn next_multiple_and_leading_trailing_ones(a: i64) -> i64
+    requires(a >= 0 && a <= 10_000)
+    ensures(result >= a && result <= a + 7 && result % 8 == 0)
+{
+    let lo = leading_ones(a);
+    assert_eq(lo, 0);
+    let to = trailing_ones(a);
+    assert(to >= 0 && to <= 63);
+    let aligned = next_multiple_of(a, 8);
+    assert_eq(rem_euclid(aligned, 8), 0);
+    return aligned;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 19
+    if rep.functions_checked != 20
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 19
-        || rep.termination_proven_functions != 19
+        || rep.universally_proven_functions != 20
+        || rep.termination_proven_functions != 20
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 19 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 20 funciones de referencia"
                 .to_string(),
         );
     }
@@ -5352,7 +5503,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 19);
+        assert_eq!(rep.contracts_universally_proven, 20);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -6850,5 +7001,82 @@ fn bad_neg_isqrt(x: i64) -> i64
         let bad = lower_and_check(&analyze(&parse(bad_sqrt).expect("p")).expect("s")).expect("m");
         let (ov, univ, _) = prove_fn_intervals_universally(&bad.hir.functions[0]);
         assert!(!ov && !univ, "isqrt(-1) traps NX300 and MUST NOT prove");
+    }
+
+    #[test]
+    fn leading_trailing_ones_and_next_multiple_of_prover() {
+        let src = r#"
+fn align_page_64(n: i64) -> i64
+    requires(n >= 0 && n <= 1_000_000)
+    ensures(result >= n && result <= n + 63 && result % 64 == 0)
+{
+    let aligned = next_multiple_of(n, 64);
+    assert_eq(rem_euclid(aligned, 64), 0);
+    return aligned;
+}
+
+fn align_dynamic(n: i64, stride: i64) -> i64
+    requires(n >= 0 && n <= 10_000 && stride >= 1 && stride <= 256)
+    ensures(result >= n && result <= n + stride - 1)
+{
+    return next_multiple_of(n, stride);
+}
+
+fn bit_ones_bounds(pos: i64, neg: i64) -> i64
+    requires(pos >= 0 && pos <= 100_000 && neg <= -1 && neg >= -100_000)
+    ensures(result >= 1 && result <= 127)
+{
+    assert_eq(leading_ones(pos), 0);
+    let lp = leading_ones(neg);
+    let tp = trailing_ones(pos);
+    return lp + tp;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-18 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness 1: negative input traps NX300 -> MUST NOT prove!
+        let bad_neg = r#"
+fn bad_nm_neg(a: i64) -> i64
+    requires(a >= -1 && a <= 100)
+    ensures(result >= 0)
+{
+    return next_multiple_of(a, 8);
+}
+"#;
+        let b1 = lower_and_check(&analyze(&parse(bad_neg).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+        assert!(
+            !ov1 && !univ1,
+            "next_multiple_of(-1, 8) traps and MUST NOT prove"
+        );
+
+        // Soundness 2: overflow near i64::MAX -> MUST NOT prove!
+        let bad_ov = r#"
+fn bad_nm_ov(a: i64) -> i64
+    requires(a >= 0)
+    ensures(result >= a)
+{
+    return next_multiple_of(a, 8);
+}
+"#;
+        let b2 = lower_and_check(&analyze(&parse(bad_ov).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "next_multiple_of(i64::MAX, 8) traps overflow and MUST NOT prove"
+        );
     }
 }
