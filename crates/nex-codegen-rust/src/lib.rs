@@ -3580,6 +3580,58 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[0], true, ctx);
             format!("{{ let mut __v = ({b}).clone(); __v.reverse(); __v }}")
         }
+        BuiltinOp::F64Signum => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: f64 = ({x}); if __x.is_nan() {{ f64::NAN }} else if __x > 0.0 {{ 1.0f64 }} else if __x < 0.0 {{ -1.0f64 }} else {{ 0.0f64 }} }}")
+        }
+        BuiltinOp::F64RemEuclid => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).rem_euclid({b}))")
+        }
+        BuiltinOp::StrTruncate => {
+            let s = emit_expr(&args[0], true, ctx);
+            let n = emit_expr(&args[1], false, ctx);
+            format!("{{ let __n = usize::try_from({n}).expect(\"str_truncate negative len\"); ({s}).chars().take(__n).collect::<String>() }}")
+        }
+        BuiltinOp::StrEnsurePrefix => {
+            let s = emit_expr(&args[0], true, ctx);
+            let p = emit_expr(&args[1], true, ctx);
+            format!("{{ let __s = {s}; let __p = {p}; if __s.starts_with(__p.as_str()) {{ __s.to_string() }} else {{ format!(\"{{__p}}{{__s}}\") }} }}")
+        }
+        BuiltinOp::StrEnsureSuffix => {
+            let s = emit_expr(&args[0], true, ctx);
+            let p = emit_expr(&args[1], true, ctx);
+            format!("{{ let __s = {s}; let __p = {p}; if __s.ends_with(__p.as_str()) {{ __s.to_string() }} else {{ format!(\"{{__s}}{{__p}}\") }} }}")
+        }
+        BuiltinOp::ListFlattenStr => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let sep = emit_expr(&args[1], true, ctx);
+            format!("{{ let __xs = {xs}; let __sep = {sep}; if __sep.is_empty() {{ __xs.clone() }} else {{ __xs.iter().flat_map(|__item| __item.split(__sep.as_str()).map(ToString::to_string)).collect::<Vec<String>>() }} }}")
+        }
+        BuiltinOp::ListInterleave => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; let __m = __a.len().max(__b.len()); let mut __out = Vec::with_capacity(__a.len() + __b.len()); for __i in 0..__m {{ if let Some(__x) = __a.get(__i) {{ __out.push(__x.clone()); }} if let Some(__y) = __b.get(__i) {{ __out.push(__y.clone()); }} }} __out }}")
+        }
+        BuiltinOp::MapEntries => {
+            let m = emit_expr(&args[0], true, ctx);
+            let sid = match ret_ty {
+                TypeId::ListStruct(id) => id.0,
+                _ => 0,
+            };
+            format!("{{ let __m = {m}; __m.iter().map(|(__k, __v)| NexStruct{sid} {{ f__0: __k.clone(), f__1: __v.clone() }}).collect::<Vec<NexStruct{sid}>>() }}")
+        }
+        BuiltinOp::MapFromPairs => {
+            let pairs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __ps = {pairs}; let mut __out = std::collections::BTreeMap::<String, String>::new(); for __p in __ps.iter() {{ __out.insert(__p.f__0.clone(), __p.f__1.clone()); }} __out }}")
+        }
+        BuiltinOp::BytesPadLeft => {
+            let b = emit_expr(&args[0], true, ctx);
+            let tlen = emit_expr(&args[1], false, ctx);
+            let fill = emit_expr(&args[2], false, ctx);
+            format!("{{ let __src = {b}; let __tlen = usize::try_from({tlen}).expect(\"bytes_pad_left negative len\"); assert!(__tlen <= 1_048_576, \"bytes_pad_left limit\"); let __byte = u8::try_from({fill}).expect(\"bytes_pad_left fill 0..=255\"); if __src.len() >= __tlen {{ __src.clone() }} else {{ let mut __out = vec![__byte; __tlen - __src.len()]; __out.extend_from_slice(__src.as_slice()); __out }} }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

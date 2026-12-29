@@ -740,16 +740,24 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesFind
                     | BuiltinOp::BytesFromHex
                     | BuiltinOp::BytesReverse
+                    | BuiltinOp::BytesPadLeft
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
                     | BuiltinOp::StrCapitalize
+                    | BuiltinOp::StrTruncate
+                    | BuiltinOp::StrEnsurePrefix
+                    | BuiltinOp::StrEnsureSuffix
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
                     | BuiltinOp::ListPartitionCount
+                    | BuiltinOp::ListFlattenStr
+                    | BuiltinOp::ListInterleave
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
+                    | BuiltinOp::MapEntries
+                    | BuiltinOp::MapFromPairs
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -3993,18 +4001,28 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesFind
             | BuiltinOp::BytesFromHex
             | BuiltinOp::BytesReverse
+            | BuiltinOp::BytesPadLeft
             | BuiltinOp::StrSplitOnce
             | BuiltinOp::StrRsplitOnce
             | BuiltinOp::StrLinesCount
             | BuiltinOp::StrCapitalize
+            | BuiltinOp::StrTruncate
+            | BuiltinOp::StrEnsurePrefix
+            | BuiltinOp::StrEnsureSuffix
             | BuiltinOp::ListChunk
             | BuiltinOp::ListWindowSum
             | BuiltinOp::ListEnumerate
             | BuiltinOp::ListPartitionCount
+            | BuiltinOp::ListFlattenStr
+            | BuiltinOp::ListInterleave
             | BuiltinOp::MapFilterValues
             | BuiltinOp::MapInvertStr
+            | BuiltinOp::MapEntries
+            | BuiltinOp::MapFromPairs
             | BuiltinOp::F64Clamp
             | BuiltinOp::LerpF64
+            | BuiltinOp::F64Signum
+            | BuiltinOp::F64RemEuclid
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -6191,6 +6209,263 @@ impl<'a> Runtime<'a> {
                 };
                 bs.reverse();
                 Ok(Value::Bytes(bs))
+            }
+            BuiltinOp::F64Signum => {
+                let Value::F64(b) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_signum espera f64"));
+                };
+                let x = f64::from_bits(b);
+                let out = if x.is_nan() {
+                    f64::NAN
+                } else if x > 0.0 {
+                    1.0
+                } else if x < 0.0 {
+                    -1.0
+                } else {
+                    0.0
+                };
+                Ok(Value::F64(out.to_bits()))
+            }
+            BuiltinOp::F64RemEuclid => {
+                let Value::F64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_rem_euclid espera f64",
+                    ));
+                };
+                let Value::F64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_rem_euclid espera f64",
+                    ));
+                };
+                let out = f64::from_bits(a).rem_euclid(f64::from_bits(b));
+                Ok(Value::F64(out.to_bits()))
+            }
+            BuiltinOp::StrTruncate => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_truncate espera String",
+                    ));
+                };
+                let Value::I64(max_c) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "str_truncate espera i64"));
+                };
+                let Ok(n) = usize::try_from(max_c) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("str_truncate no admite longitud negativa: {max_c}"),
+                    ));
+                };
+                Ok(Value::String(s.chars().take(n).collect()))
+            }
+            BuiltinOp::StrEnsurePrefix => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_ensure_prefix espera String",
+                    ));
+                };
+                let Value::String(pref) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_ensure_prefix espera String",
+                    ));
+                };
+                let out = if s.starts_with(&pref) {
+                    s
+                } else {
+                    format!("{pref}{s}")
+                };
+                Ok(Value::String(out))
+            }
+            BuiltinOp::StrEnsureSuffix => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_ensure_suffix espera String",
+                    ));
+                };
+                let Value::String(suf) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_ensure_suffix espera String",
+                    ));
+                };
+                let out = if s.ends_with(&suf) {
+                    s
+                } else {
+                    format!("{s}{suf}")
+                };
+                Ok(Value::String(out))
+            }
+            BuiltinOp::ListFlattenStr => {
+                let Value::ListString(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_flatten_str espera List<String>",
+                    ));
+                };
+                let Value::String(sep) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_flatten_str espera separador String",
+                    ));
+                };
+                if sep.is_empty() {
+                    return Ok(Value::ListString(xs));
+                }
+                let mut out = Vec::new();
+                for item in xs {
+                    for part in item.split(&sep) {
+                        out.push(part.to_string());
+                    }
+                }
+                Ok(Value::ListString(out))
+            }
+            BuiltinOp::ListInterleave => {
+                let Value::ListString(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_interleave espera List<String>",
+                    ));
+                };
+                let Value::ListString(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_interleave espera List<String>",
+                    ));
+                };
+                let max_len = a.len().max(b.len());
+                let mut out = Vec::with_capacity(a.len() + b.len());
+                for i in 0..max_len {
+                    if let Some(x) = a.get(i) {
+                        out.push(x.clone());
+                    }
+                    if let Some(y) = b.get(i) {
+                        out.push(y.clone());
+                    }
+                }
+                Ok(Value::ListString(out))
+            }
+            BuiltinOp::MapEntries => {
+                let Value::MapStringString(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_entries espera Map<String, String>",
+                    ));
+                };
+                let TypeId::ListStruct(sid) = ret_ty else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipo de retorno inválido para map_entries",
+                    ));
+                };
+                let out: Vec<Value> = m
+                    .into_iter()
+                    .map(|(k, v)| {
+                        let mut fields = BTreeMap::new();
+                        fields.insert("_0".to_string(), Value::String(k));
+                        fields.insert("_1".to_string(), Value::String(v));
+                        Value::Struct { id: sid, fields }
+                    })
+                    .collect();
+                Ok(Value::ListStruct(out))
+            }
+            BuiltinOp::MapFromPairs => {
+                let Value::ListStruct(pairs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_from_pairs espera List<(String, String)>",
+                    ));
+                };
+                let mut out = BTreeMap::new();
+                for item in pairs {
+                    let Value::Struct { fields, .. } = item else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "map_from_pairs requiere tuplas (String, String)",
+                        ));
+                    };
+                    let (Some(Value::String(k)), Some(Value::String(v))) =
+                        (fields.get("_0"), fields.get("_1"))
+                    else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "map_from_pairs requiere tuplas (String, String)",
+                        ));
+                    };
+                    out.insert(k.clone(), v.clone());
+                }
+                Ok(Value::MapStringString(out))
+            }
+            BuiltinOp::BytesPadLeft => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_pad_left espera Bytes",
+                    ));
+                };
+                let Value::I64(target_len) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_pad_left espera target_len i64",
+                    ));
+                };
+                let Value::I64(fill) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_pad_left espera fill i64",
+                    ));
+                };
+                let Ok(tlen) = usize::try_from(target_len) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("bytes_pad_left no admite target_len negativo: {target_len}"),
+                    ));
+                };
+                if tlen > 1_048_576 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_pad_left excede límite seguro de 1 MiB",
+                    ));
+                }
+                let Ok(byte) = u8::try_from(fill) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("bytes_pad_left requiere byte en 0..=255 (recibido {fill})"),
+                    ));
+                };
+                if bs.len() >= tlen {
+                    return Ok(Value::Bytes(bs));
+                }
+                let mut out = vec![byte; tlen - bs.len()];
+                out.extend_from_slice(&bs);
+                Ok(Value::Bytes(out))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {

@@ -1,0 +1,53 @@
+// Conformance 68: Stdlib Tier-14 (`f64_signum`, `f64_rem_euclid`, `str_truncate`,
+// `str_ensure_prefix`, `str_ensure_suffix`, `list_flatten_str`, `list_interleave`,
+// `map_entries`, `map_from_pairs`, `bytes_pad_left`).
+
+print(f64_signum(-3.5));
+print(f64_signum(0.0));
+print(f64_signum(4.2));
+print(f64_rem_euclid(-1.5, 4.0));
+
+print(str_truncate("NEXARY_2026", 6));
+print(str_ensure_prefix("api/v1", "/"));
+print(str_ensure_prefix("/api/v1", "/"));
+print(str_ensure_suffix("report", ".json"));
+print(str_ensure_suffix("report.json", ".json"));
+
+let flat = list_flatten_str(["a,b", "c", "d,e"], ",");
+print(join(flat, "|"));
+
+let mixed = list_interleave(["k1", "k2"], ["v1", "v2", "v3"]);
+print(join(mixed, "-"));
+
+let pairs: List<(String, String)> = [("b", "two"), ("a", "one"), ("c", "three")];
+let m = map_from_pairs(pairs);
+let entries = map_entries(m);
+print(len(entries));
+print(entries[0].0 + "=" + entries[0].1);
+print(entries[2].0 + "=" + entries[2].1);
+
+let padded = bytes_pad_left(bytes_from_hex("cafe"), 4, 0);
+print(bytes_to_hex(padded));
+
+test "stdlib tier14 pairs truncate interleave pad and f64" {
+    assert_eq(f64_signum(-9.0), -1.0);
+    assert_eq(f64_signum(0.0), 0.0);
+    assert_eq(f64_signum(9.0), 1.0);
+    assert_eq(f64_rem_euclid(-1.0, 4.0), 3.0);
+    assert_eq(str_truncate("áéíóú", 3), "áéí");
+    assert_eq(str_ensure_prefix("v2", "v"), "v2");
+    assert_eq(str_ensure_prefix("2", "v"), "v2");
+    assert_eq(str_ensure_suffix("log", ".txt"), "log.txt");
+    assert_eq(str_ensure_suffix("log.txt", ".txt"), "log.txt");
+    assert_eq(join(list_flatten_str(["x:y", "z"], ":"), "/"), "x/y/z");
+    assert_eq(join(list_interleave(["1", "3"], ["2"]), ","), "1,2,3");
+    let mp = map_from_pairs([("z", "last"), ("a", "first")]);
+    let es = map_entries(mp);
+    assert_eq(len(es), 2);
+    assert_eq(es[0].0, "a");
+    assert_eq(es[0].1, "first");
+    assert_eq(es[1].0, "z");
+    assert_eq(es[1].1, "last");
+    assert_eq(bytes_to_hex(bytes_pad_left(bytes_from_hex("ab"), 3, 255)), "ffffab");
+    assert_eq(bytes_to_hex(bytes_pad_left(bytes_from_hex("abcd"), 2, 0)), "abcd");
+}

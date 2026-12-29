@@ -1,0 +1,5 @@
+// Negative 58: map_from_pairs requires List<(String, String)>, rejecting List<(i64, String)>.
+
+let bad = list_enumerate(["a", "b"]);
+let m = map_from_pairs(bad);
+print(len(m));
