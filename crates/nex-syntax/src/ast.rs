@@ -333,6 +333,11 @@ pub enum StmtKind {
         ty: Option<TypeRef>,
         expr: Expr,
     },
+    LetTuple {
+        bindings: Vec<(bool, String)>,
+        ty: Option<TypeRef>,
+        expr: Expr,
+    },
     Assign {
         name: String,
         expr: Expr,
@@ -464,6 +469,7 @@ pub enum ExprKind {
     Ok(Box<Expr>),
     Err(Box<Expr>),
     ListLit(Vec<Expr>),
+    TupleLit(Vec<Expr>),
     MapLit(Vec<(Expr, Expr)>),
     Index {
         target: Box<Expr>,

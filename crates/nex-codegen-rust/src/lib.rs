@@ -3573,6 +3573,25 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[1], false, ctx);
             format!("(({a}).checked_div({b}))")
         }
+        BuiltinOp::Signum => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).signum())")
+        }
+        BuiltinOp::Midpoint => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("{{ let __a: i64 = ({a}); let __b: i64 = ({b}); (__a & __b).wrapping_add((__a ^ __b) >> 1) }}")
+        }
+        BuiltinOp::DivEuclid => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_div_euclid({b}).expect(\"div_euclid trap\"))")
+        }
+        BuiltinOp::RemEuclid => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_rem_euclid({b}).expect(\"rem_euclid trap\"))")
+        }
         BuiltinOp::PowI64 => {
             let base = emit_expr(&args[0], false, ctx);
             let exp = emit_expr(&args[1], false, ctx);

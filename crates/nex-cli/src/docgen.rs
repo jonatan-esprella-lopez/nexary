@@ -122,6 +122,10 @@ fn format_type_params(tps: &[TypeParam]) -> String {
 }
 
 fn format_type_ref(tr: &TypeRef) -> String {
+    if tr.name == "__Tuple" {
+        let args: Vec<String> = tr.args.iter().map(format_type_ref).collect();
+        return format!("({})", args.join(", "));
+    }
     if tr.args.is_empty() {
         tr.name.clone()
     } else {

@@ -722,6 +722,27 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             format_expr(expr, out);
             out.push_str(";\n");
         }
+        StmtKind::LetTuple { bindings, ty, expr } => {
+            out.push_str(&pad);
+            out.push_str("let (");
+            for (i, (is_mut, name)) in bindings.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if *is_mut {
+                    out.push_str("mut ");
+                }
+                out.push_str(name);
+            }
+            out.push(')');
+            if let Some(t) = ty {
+                out.push_str(": ");
+                format_type_ref(t, out);
+            }
+            out.push_str(" = ");
+            format_expr(expr, out);
+            out.push_str(";\n");
+        }
         StmtKind::Assign { name, expr } => {
             out.push_str(&pad);
             out.push_str(name);
@@ -1114,6 +1135,16 @@ fn format_expr(expr: &Expr, out: &mut String) {
             format_expr(url, out);
             out.push(')');
         }
+        ExprKind::TupleLit(elems) => {
+            out.push('(');
+            for (i, el) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                format_expr(el, out);
+            }
+            out.push(')');
+        }
         ExprKind::StructInit { name, fields } => {
             out.push_str(name);
             out.push_str(" { ");
@@ -1130,7 +1161,15 @@ fn format_expr(expr: &Expr, out: &mut String) {
         ExprKind::FieldAccess { target, field } => {
             format_expr(target, out);
             out.push('.');
-            out.push_str(field);
+            if let Some(idx) = field.strip_prefix('_') {
+                if !idx.is_empty() && idx.chars().all(|c| c.is_ascii_digit()) {
+                    out.push_str(idx);
+                } else {
+                    out.push_str(field);
+                }
+            } else {
+                out.push_str(field);
+            }
         }
         ExprKind::MethodCall {
             receiver,
@@ -1277,6 +1316,17 @@ fn format_type_params(params: &[TypeParam], out: &mut String) {
 }
 
 fn format_type_ref(t: &TypeRef, out: &mut String) {
+    if t.name == "__Tuple" {
+        out.push('(');
+        for (i, a) in t.args.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            format_type_ref(a, out);
+        }
+        out.push(')');
+        return;
+    }
     out.push_str(&t.name);
     if !t.args.is_empty() {
         out.push('<');

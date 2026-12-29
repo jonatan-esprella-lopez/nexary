@@ -111,6 +111,42 @@ impl Parser {
                 "profundidad máxima de tipo",
             ));
         }
+        if self.peek().kind == TokenKind::LParen {
+            let open = self.bump();
+            if self.peek().kind == TokenKind::RParen {
+                let close = self.bump();
+                return Ok(TypeRef {
+                    name: "Unit".to_string(),
+                    args: Vec::new(),
+                    span: open.span.merge(close.span),
+                });
+            }
+            let mut elems = Vec::new();
+            loop {
+                elems.push(self.parse_type_ref(depth + 1)?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.peek().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let close = self.expect(TokenKind::RParen, "')'")?;
+            if elems.len() < 2 || elems.len() > 4 {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    open.span.merge(close.span),
+                    "las tuplas tipadas admiten entre 2 y 4 elementos: (A, B[, C[, D]])",
+                ));
+            }
+            return Ok(TypeRef {
+                name: "__Tuple".to_string(),
+                args: elems,
+                span: open.span.merge(close.span),
+            });
+        }
         let (name, mut span) = self.expect_ident("tipo")?;
         let mut args = Vec::new();
         if self.peek().kind == TokenKind::Lt {
@@ -1294,6 +1330,49 @@ impl Parser {
         match self.peek().kind.clone() {
             TokenKind::Let => {
                 let start = self.bump().span;
+                if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let mut bindings = Vec::new();
+                    loop {
+                        let is_mut = if self.peek().kind == TokenKind::Mut {
+                            self.bump();
+                            true
+                        } else {
+                            false
+                        };
+                        let (bname, _) = self.expect_ident("identificador en tupla")?;
+                        bindings.push((is_mut, bname));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                            if self.peek().kind == TokenKind::RParen {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    if bindings.len() < 2 || bindings.len() > 4 {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            start.merge(close.span),
+                            "la desestructuración de tuplas admite entre 2 y 4 enlaces",
+                        ));
+                    }
+                    let ty = if self.peek().kind == TokenKind::Colon {
+                        self.bump();
+                        Some(self.parse_type_ref(depth + 1)?)
+                    } else {
+                        None
+                    };
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let expr = self.parse_expr(0, depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    return Ok(Stmt {
+                        kind: StmtKind::LetTuple { bindings, ty, expr },
+                        span: start.merge(semi.span),
+                    });
+                }
                 let mutable = if self.peek().kind == TokenKind::Mut {
                     self.bump();
                     true
@@ -1774,10 +1853,33 @@ impl Parser {
             TokenKind::Ident(name) => self.parse_ident_expr(name, tok.span, depth)?,
             TokenKind::LParen => {
                 let inner = self.parse_expr_allow_struct_lit(depth + 1)?;
-                let close = self.expect(TokenKind::RParen, "')'")?;
-                Expr {
-                    kind: inner.kind,
-                    span: tok.span.merge(close.span),
+                if self.peek().kind == TokenKind::Comma {
+                    let mut elems = vec![inner];
+                    while self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                        if self.peek().kind == TokenKind::RParen {
+                            break;
+                        }
+                        elems.push(self.parse_expr_allow_struct_lit(depth + 1)?);
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    if elems.len() < 2 || elems.len() > 4 {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            tok.span.merge(close.span),
+                            "las tuplas literales admiten entre 2 y 4 elementos",
+                        ));
+                    }
+                    Expr {
+                        kind: ExprKind::TupleLit(elems),
+                        span: tok.span.merge(close.span),
+                    }
+                } else {
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    Expr {
+                        kind: inner.kind,
+                        span: tok.span.merge(close.span),
+                    }
                 }
             }
             TokenKind::Minus | TokenKind::Bang => {
@@ -2145,6 +2247,47 @@ impl Parser {
                 };
             } else if self.peek().kind == TokenKind::Dot {
                 self.bump();
+                if let TokenKind::Int(raw) = self.peek().kind.clone() {
+                    if raw.chars().all(|c| c.is_ascii_digit()) {
+                        let itok = self.bump();
+                        let span = lhs.span.merge(itok.span);
+                        lhs = Expr {
+                            kind: ExprKind::FieldAccess {
+                                target: Box::new(lhs),
+                                field: format!("_{raw}"),
+                            },
+                            span,
+                        };
+                        continue;
+                    }
+                }
+                if let TokenKind::Float(raw) = self.peek().kind.clone() {
+                    if let Some((first, second)) = raw.split_once('.') {
+                        if !first.is_empty()
+                            && !second.is_empty()
+                            && first.chars().all(|c| c.is_ascii_digit())
+                            && second.chars().all(|c| c.is_ascii_digit())
+                        {
+                            let ftok = self.bump();
+                            let span = lhs.span.merge(ftok.span);
+                            let mid = Expr {
+                                kind: ExprKind::FieldAccess {
+                                    target: Box::new(lhs),
+                                    field: format!("_{first}"),
+                                },
+                                span,
+                            };
+                            lhs = Expr {
+                                kind: ExprKind::FieldAccess {
+                                    target: Box::new(mid),
+                                    field: format!("_{second}"),
+                                },
+                                span,
+                            };
+                            continue;
+                        }
+                    }
+                }
                 let (field, fspan) = self.expect_ident("nombre de campo o método")?;
                 if self.peek().kind == TokenKind::LParen {
                     self.bump();

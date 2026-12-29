@@ -3945,7 +3945,11 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::CheckedSub
             | BuiltinOp::CheckedMul
             | BuiltinOp::CheckedDiv
-            | BuiltinOp::PowI64 => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::PowI64
+            | BuiltinOp::Signum
+            | BuiltinOp::Midpoint
+            | BuiltinOp::DivEuclid
+            | BuiltinOp::RemEuclid => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -6001,6 +6005,42 @@ impl<'a> Runtime<'a> {
                     _ => a.checked_div(b),
                 };
                 Ok(Value::OptionI64(res))
+            }
+            BuiltinOp::Signum => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "signum espera i64"));
+                };
+                Ok(Value::I64(a.signum()))
+            }
+            BuiltinOp::Midpoint => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "midpoint espera i64"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "midpoint espera i64"));
+                };
+                Ok(Value::I64((a & b).wrapping_add((a ^ b) >> 1)))
+            }
+            BuiltinOp::DivEuclid | BuiltinOp::RemEuclid => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let res = if op == BuiltinOp::DivEuclid {
+                    a.checked_div_euclid(b)
+                } else {
+                    a.checked_rem_euclid(b)
+                };
+                match res {
+                    Some(v) => Ok(Value::I64(v)),
+                    None => Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "división/módulo euclidiano inválido (división por cero u overflow MIN/-1)",
+                    )),
+                }
             }
             BuiltinOp::PowI64 => {
                 let Value::I64(base) = self.eval_expr(&args[0], env)? else {

@@ -1450,6 +1450,58 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let b = self.lower_expr(&args[1])?;
                 Ok(self.builder.ins().imul(a, b))
             }
+            BuiltinOp::Signum => {
+                let a = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let is_pos = self.builder.ins().icmp(IntCC::SignedGreaterThan, a, zero);
+                let is_neg = self.builder.ins().icmp(IntCC::SignedLessThan, a, zero);
+                let pos_i = self.builder.ins().uextend(types::I64, is_pos);
+                let neg_i = self.builder.ins().uextend(types::I64, is_neg);
+                Ok(self.builder.ins().isub(pos_i, neg_i))
+            }
+            BuiltinOp::Midpoint => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let both = self.builder.ins().band(a, b);
+                let diff = self.builder.ins().bxor(a, b);
+                let half = self.builder.ins().sshr_imm(diff, 1);
+                Ok(self.builder.ins().iadd(both, half))
+            }
+            BuiltinOp::DivEuclid | BuiltinOp::RemEuclid => {
+                let l = self.lower_expr(&args[0])?;
+                let r = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
+                let non_zero_bb = self.builder.create_block();
+                self.builder
+                    .ins()
+                    .brif(is_zero, self.div_zero_bb, &[], non_zero_bb, &[]);
+                self.builder.switch_to_block(non_zero_bb);
+                self.builder.seal_block(non_zero_bb);
+
+                let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                let neg_one = self.builder.ins().iconst(types::I64, -1);
+                let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_v);
+                let is_neg1 = self.builder.ins().icmp(IntCC::Equal, r, neg_one);
+                let is_min_ov = self.builder.ins().band(is_min, is_neg1);
+                self.branch_if_overflow(is_min_ov);
+
+                let q = self.builder.ins().sdiv(l, r);
+                let rem = self.builder.ins().srem(l, r);
+                let r_neg = self.builder.ins().icmp(IntCC::SignedLessThan, rem, zero);
+                let b_pos = self.builder.ins().icmp(IntCC::SignedGreaterThan, r, zero);
+                if op == BuiltinOp::DivEuclid {
+                    let q_minus = self.builder.ins().iadd_imm(q, -1);
+                    let q_plus = self.builder.ins().iadd_imm(q, 1);
+                    let q_adj = self.builder.ins().select(b_pos, q_minus, q_plus);
+                    Ok(self.builder.ins().select(r_neg, q_adj, q))
+                } else {
+                    let r_plus = self.builder.ins().iadd(rem, r);
+                    let r_minus = self.builder.ins().isub(rem, r);
+                    let r_adj = self.builder.ins().select(b_pos, r_plus, r_minus);
+                    Ok(self.builder.ins().select(r_neg, r_adj, rem))
+                }
+            }
             BuiltinOp::PowI64 => {
                 let base_v = self.lower_expr(&args[0])?;
                 let exp_v = self.lower_expr(&args[1])?;
@@ -2306,5 +2358,52 @@ fn mask_and_scale(x: i64) -> i64 {
         let f = compile_unary_i64_fn(&mir, "mask_and_scale").expect("mask_and_scale");
         assert_eq!(f.call(0xAB05), Ok(5 + 36));
         assert_eq!(f.call(0xAB20), Ok(0x20 + 0o755 + 1255));
+    }
+
+    #[test]
+    fn cranelift_compiles_signum_midpoint_and_euclid_ops() {
+        let src = r#"
+fn test_signum(x: i64) -> i64 {
+    return signum(x);
+}
+
+fn test_mid(a: i64, b: i64) -> i64 {
+    return midpoint(a, b);
+}
+
+fn test_div_e(a: i64, b: i64) -> i64 {
+    return div_euclid(a, b);
+}
+
+fn test_rem_e(a: i64, b: i64) -> i64 {
+    return rem_euclid(a, b);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fs = compile_unary_i64_fn(&mir, "test_signum").expect("signum");
+        assert_eq!(fs.call(-99), Ok(-1));
+        assert_eq!(fs.call(0), Ok(0));
+        assert_eq!(fs.call(42), Ok(1));
+
+        let fm = compile_binary_i64_fn(&mir, "test_mid").expect("mid");
+        assert_eq!(fm.call(i64::MAX, i64::MAX), Ok(i64::MAX));
+        assert_eq!(fm.call(i64::MIN, i64::MIN), Ok(i64::MIN));
+        assert_eq!(fm.call(i64::MAX, i64::MIN), Ok(-1));
+        assert_eq!(fm.call(5, 6), Ok(5));
+        assert_eq!(fm.call(-5, -6), Ok(-6));
+
+        let fd = compile_binary_i64_fn(&mir, "test_div_e").expect("div_e");
+        let fr = compile_binary_i64_fn(&mir, "test_rem_e").expect("rem_e");
+        assert_eq!(fd.call(-7, 3), Ok(-3));
+        assert_eq!(fr.call(-7, 3), Ok(2));
+        assert_eq!(fd.call(-7, -3), Ok(3));
+        assert_eq!(fr.call(-7, -3), Ok(2));
+        assert_eq!(fd.call(7, -3), Ok(-2));
+        assert_eq!(fr.call(7, -3), Ok(1));
+        assert_eq!(fr.call(-1, i64::MIN), Ok(i64::MAX));
+        assert_eq!(fd.call(7, 0), Err(CraneliftError::RuntimeDivByZero));
+        assert_eq!(fd.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fr.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
     }
 }

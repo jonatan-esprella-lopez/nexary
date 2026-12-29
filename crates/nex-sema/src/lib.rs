@@ -751,6 +751,10 @@ pub enum BuiltinOp {
     CheckedMul,
     CheckedDiv,
     PowI64,
+    Signum,
+    Midpoint,
+    DivEuclid,
+    RemEuclid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1381,7 +1385,7 @@ pub fn analyze_with_policy(
     // 5. Analyze top-level statements
     let mut main_stmts = Vec::with_capacity(program.statements.len());
     for stmt in &program.statements {
-        main_stmts.push(ctx.analyze_stmt(stmt, None)?);
+        ctx.analyze_stmt_into(stmt, None, &mut main_stmts)?;
     }
 
     // 6. Verify all inferred effects against policy (NX500)
@@ -1896,6 +1900,14 @@ impl<'a> SemaCtx<'a> {
             ("Bytes", []) => Ok(TypeId::Bytes),
             ("CancelToken", []) => Ok(TypeId::CancelToken),
             ("Unit", []) => Ok(TypeId::Unit),
+            ("__Tuple", elems) if (2..=4).contains(&elems.len()) => {
+                let mut resolved = Vec::with_capacity(elems.len());
+                for e in elems {
+                    resolved.push(self.resolve_type_ref(e)?);
+                }
+                let sid = self.intern_tuple_struct(&resolved, t.span);
+                Ok(TypeId::Struct(sid))
+            }
             ("Option", [inner]) => match self.resolve_type_ref(inner)? {
                 TypeId::I64 => Ok(TypeId::OptionI64),
                 TypeId::F64 => Ok(TypeId::OptionF64),
@@ -2899,13 +2911,10 @@ impl<'a> SemaCtx<'a> {
 
         let mut body = Vec::with_capacity(f.body.statements.len());
         for stmt in &f.body.statements {
-            match self.analyze_stmt(stmt, Some(sig.return_type)) {
-                Ok(hs) => body.push(hs),
-                Err(d) => {
-                    self.current_return_type = saved_ret;
-                    self.pop_scope();
-                    return Err(d);
-                }
+            if let Err(d) = self.analyze_stmt_into(stmt, Some(sig.return_type), &mut body) {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(d);
             }
         }
         self.current_return_type = saved_ret;
@@ -4044,6 +4053,66 @@ impl<'a> SemaCtx<'a> {
         }
     }
 
+    fn type_mangle(ty: TypeId) -> String {
+        match ty {
+            TypeId::I64 => "i64".to_string(),
+            TypeId::F64 => "f64".to_string(),
+            TypeId::Bool => "bool".to_string(),
+            TypeId::String => "String".to_string(),
+            TypeId::OptionI64 => "Opt_i64".to_string(),
+            TypeId::OptionF64 => "Opt_f64".to_string(),
+            TypeId::OptionBool => "Opt_bool".to_string(),
+            TypeId::OptionString => "Opt_Str".to_string(),
+            TypeId::OptionStruct(s) => format!("Opt_S{}", s.0),
+            TypeId::OptionEnum(e) => format!("Opt_E{}", e.0),
+            TypeId::ResultI64 => "Res_i64".to_string(),
+            TypeId::ResultF64 => "Res_f64".to_string(),
+            TypeId::ResultBool => "Res_bool".to_string(),
+            TypeId::ResultString => "Res_Str".to_string(),
+            TypeId::ResultStruct(s) => format!("Res_S{}", s.0),
+            TypeId::ResultEnum(e) => format!("Res_E{}", e.0),
+            TypeId::ListI64 => "Lst_i64".to_string(),
+            TypeId::ListF64 => "Lst_f64".to_string(),
+            TypeId::ListBool => "Lst_bool".to_string(),
+            TypeId::ListString => "Lst_Str".to_string(),
+            TypeId::ListStruct(s) => format!("Lst_S{}", s.0),
+            TypeId::ListEnum(e) => format!("Lst_E{}", e.0),
+            TypeId::MapStringI64 => "Map_i64".to_string(),
+            TypeId::MapStringF64 => "Map_f64".to_string(),
+            TypeId::MapStringBool => "Map_bool".to_string(),
+            TypeId::MapStringString => "Map_Str".to_string(),
+            TypeId::Bytes => "Bytes".to_string(),
+            TypeId::ChannelI64 => "Ch_i64".to_string(),
+            TypeId::ChannelString => "Ch_Str".to_string(),
+            TypeId::CancelToken => "Cancel".to_string(),
+            TypeId::Struct(s) => format!("S{}", s.0),
+            TypeId::Enum(e) => format!("E{}", e.0),
+            TypeId::Unit => "Unit".to_string(),
+        }
+    }
+
+    fn intern_tuple_struct(&mut self, elem_tys: &[TypeId], span: Span) -> StructId {
+        let parts: Vec<String> = elem_tys.iter().map(|t| Self::type_mangle(*t)).collect();
+        let name = format!("__Tuple{}__{}", elem_tys.len(), parts.join("__"));
+        if let Some(&sid) = self.struct_names.get(&name) {
+            return sid;
+        }
+        let sid = StructId(self.structs.len() as u32);
+        let fields: Vec<(String, TypeId)> = elem_tys
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| (format!("_{i}"), ty))
+            .collect();
+        self.structs.push(HirStruct {
+            id: sid,
+            name: name.clone(),
+            fields,
+            span,
+        });
+        self.struct_names.insert(name, sid);
+        sid
+    }
+
     fn analyze_block(
         &mut self,
         block: &Block,
@@ -4052,10 +4121,120 @@ impl<'a> SemaCtx<'a> {
         self.push_scope();
         let mut out = Vec::with_capacity(block.statements.len());
         for stmt in &block.statements {
-            out.push(self.analyze_stmt(stmt, expected_ret)?);
+            self.analyze_stmt_into(stmt, expected_ret, &mut out)?;
         }
         self.pop_scope();
         Ok(out)
+    }
+
+    fn analyze_stmt_into(
+        &mut self,
+        stmt: &Stmt,
+        expected_ret: Option<TypeId>,
+        out: &mut Vec<HirStmt>,
+    ) -> Result<(), Diagnostic> {
+        if let StmtKind::LetTuple { bindings, ty, expr } = &stmt.kind {
+            let resolved_opt = match ty {
+                Some(t) => Some(self.resolve_type_ref(t)?),
+                None => None,
+            };
+            let mut hir_expr = self.analyze_expr_with_hint(expr, resolved_opt)?;
+            if let Some(resolved) = resolved_opt {
+                coerce_contextual_expr(&mut hir_expr, resolved);
+                if resolved != hir_expr.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "tipo incompatible en desestructuración de tupla: se esperaba '{}', se encontró '{}'",
+                            resolved.display_name(),
+                            hir_expr.ty.display_name()
+                        ),
+                    ));
+                }
+            }
+            let TypeId::Struct(tuple_sid) = hir_expr.ty else {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    format!(
+                        "desestructuración de tupla requiere una tupla, se encontró '{}'",
+                        hir_expr.ty.display_name()
+                    ),
+                ));
+            };
+            let st_info = self.structs[tuple_sid.0 as usize].clone();
+            if !st_info.name.starts_with("__Tuple") {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    format!(
+                        "desestructuración de tupla requiere una tupla, se encontró struct '{}'",
+                        st_info.name
+                    ),
+                ));
+            }
+            if st_info.fields.len() != bindings.len() {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    stmt.span,
+                    format!(
+                        "aridad incompatible en tupla: el patrón tiene {} enlaces pero la tupla tiene {} elementos",
+                        bindings.len(),
+                        st_info.fields.len()
+                    ),
+                ));
+            }
+            let tmp_name = format!("__tuple_tmp_{}", self.symbols.len());
+            let tmp_sym = self.define_symbol(tmp_name, hir_expr.ty, false, stmt.span)?;
+            out.push(HirStmt {
+                kind: HirStmtKind::Let {
+                    symbol: tmp_sym,
+                    mutable: false,
+                    ty: hir_expr.ty,
+                    expr: hir_expr,
+                },
+                span: stmt.span,
+            });
+            for (idx, (is_mut, bname)) in bindings.iter().enumerate() {
+                if bname == "_" {
+                    continue;
+                }
+                let (fname, fty) = &st_info.fields[idx];
+                if *fty == TypeId::Unit {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        "no se puede enlazar elemento de tupla de tipo Unit",
+                    ));
+                }
+                let bsym = self.define_symbol(bname.clone(), *fty, *is_mut, stmt.span)?;
+                out.push(HirStmt {
+                    kind: HirStmtKind::Let {
+                        symbol: bsym,
+                        mutable: *is_mut,
+                        ty: *fty,
+                        expr: HirExpr {
+                            kind: HirExprKind::FieldAccess {
+                                target: Box::new(HirExpr {
+                                    kind: HirExprKind::Var(tmp_sym),
+                                    ty: TypeId::Struct(tuple_sid),
+                                    span: stmt.span,
+                                }),
+                                struct_id: tuple_sid,
+                                field: fname.clone(),
+                            },
+                            ty: *fty,
+                            span: stmt.span,
+                        },
+                    },
+                    span: stmt.span,
+                });
+            }
+            return Ok(());
+        }
+        out.push(self.analyze_stmt(stmt, expected_ret)?);
+        Ok(())
     }
 
     fn analyze_stmt(
@@ -4107,6 +4286,13 @@ impl<'a> SemaCtx<'a> {
                     ty: declared_ty,
                     expr: hir_expr,
                 }
+            }
+            StmtKind::LetTuple { .. } => {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    stmt.span,
+                    "desestructuración de tupla solo permitida dentro de un bloque de sentencias",
+                ));
             }
             StmtKind::Assign { name, expr } => {
                 if self.lookup_symbol(name).is_none() && self.consts.contains_key(name) {
@@ -4512,12 +4698,9 @@ impl<'a> SemaCtx<'a> {
                 let mut body_stmts = Vec::with_capacity(body.statements.len());
                 let mut err = None;
                 for s in &body.statements {
-                    match self.analyze_stmt(s, expected_ret) {
-                        Ok(hs) => body_stmts.push(hs),
-                        Err(d) => {
-                            err = Some(d);
-                            break;
-                        }
+                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
+                        err = Some(d);
+                        break;
                     }
                 }
                 self.loop_depth -= 1;
@@ -4568,12 +4751,9 @@ impl<'a> SemaCtx<'a> {
                 let mut body_stmts = Vec::with_capacity(body.statements.len());
                 let mut err = None;
                 for s in &body.statements {
-                    match self.analyze_stmt(s, expected_ret) {
-                        Ok(hs) => body_stmts.push(hs),
-                        Err(d) => {
-                            err = Some(d);
-                            break;
-                        }
+                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
+                        err = Some(d);
+                        break;
                     }
                 }
                 self.loop_depth -= 1;
@@ -4976,7 +5156,7 @@ impl<'a> SemaCtx<'a> {
                     };
                     let mut body = Vec::with_capacity(arm.body.statements.len());
                     for s in &arm.body.statements {
-                        body.push(self.analyze_stmt(s, expected_ret)?);
+                        self.analyze_stmt_into(s, expected_ret, &mut body)?;
                     }
                     self.pop_scope();
                     hir_arms.push(HirMatchArm {
@@ -5560,6 +5740,57 @@ impl<'a> SemaCtx<'a> {
                     _ => TypeId::ResultI64,
                 };
                 (HirExprKind::Err(Box::new(hi)), ty)
+            }
+            ExprKind::TupleLit(elems) => {
+                if elems.len() < 2 || elems.len() > 4 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "las tuplas admiten entre 2 y 4 elementos",
+                    ));
+                }
+                let expected_fields: Option<Vec<TypeId>> = match expected {
+                    Some(TypeId::Struct(sid)) => {
+                        let st = &self.structs[sid.0 as usize];
+                        if st.name.starts_with("__Tuple") && st.fields.len() == elems.len() {
+                            Some(st.fields.iter().map(|(_, t)| *t).collect())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                let mut hir_elems = Vec::with_capacity(elems.len());
+                let mut elem_tys = Vec::with_capacity(elems.len());
+                for (i, el) in elems.iter().enumerate() {
+                    let hint = expected_fields.as_ref().map(|fs| fs[i]);
+                    let mut he = self.analyze_expr_with_hint(el, hint)?;
+                    if let Some(h) = hint {
+                        coerce_contextual_expr(&mut he, h);
+                    }
+                    if he.ty == TypeId::Unit {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            el.span,
+                            "los elementos de tupla no pueden tener tipo Unit",
+                        ));
+                    }
+                    elem_tys.push(he.ty);
+                    hir_elems.push(he);
+                }
+                let sid = self.intern_tuple_struct(&elem_tys, expr.span);
+                let fields: Vec<(String, HirExpr)> = hir_elems
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, he)| (format!("_{i}"), he))
+                    .collect();
+                (
+                    HirExprKind::StructInit {
+                        struct_id: sid,
+                        fields,
+                    },
+                    TypeId::Struct(sid),
+                )
             }
             ExprKind::ListLit(elems) => {
                 let mut hir_elems = Vec::with_capacity(elems.len());
@@ -10294,7 +10525,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" => {
+            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "signum" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -10314,13 +10545,15 @@ impl<'a> SemaCtx<'a> {
                     "bit_not" => BuiltinOp::BitNot,
                     "count_ones" => BuiltinOp::CountOnes,
                     "leading_zeros" => BuiltinOp::LeadingZeros,
-                    _ => BuiltinOp::TrailingZeros,
+                    "trailing_zeros" => BuiltinOp::TrailingZeros,
+                    _ => BuiltinOp::Signum,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
             }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "wrapping_add"
-            | "wrapping_sub" | "wrapping_mul" | "pow_i64" => {
+            | "wrapping_sub" | "wrapping_mul" | "pow_i64" | "midpoint" | "div_euclid"
+            | "rem_euclid" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -10351,7 +10584,10 @@ impl<'a> SemaCtx<'a> {
                     "wrapping_add" => BuiltinOp::WrappingAdd,
                     "wrapping_sub" => BuiltinOp::WrappingSub,
                     "wrapping_mul" => BuiltinOp::WrappingMul,
-                    _ => BuiltinOp::PowI64,
+                    "pow_i64" => BuiltinOp::PowI64,
+                    "midpoint" => BuiltinOp::Midpoint,
+                    "div_euclid" => BuiltinOp::DivEuclid,
+                    _ => BuiltinOp::RemEuclid,
                 };
                 Ok((
                     HirExprKind::Builtin {

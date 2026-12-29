@@ -3038,6 +3038,10 @@ fn uris_refer_same_file(a: &str, b: &str) -> bool {
 }
 
 fn format_type_ref_lsp(tr: &nex_syntax::TypeRef) -> String {
+    if tr.name == "__Tuple" {
+        let args: Vec<String> = tr.args.iter().map(format_type_ref_lsp).collect();
+        return format!("({})", args.join(", "));
+    }
     if tr.args.is_empty() {
         tr.name.clone()
     } else {
@@ -3713,6 +3717,7 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Let { expr, .. }
+            | StmtKind::LetTuple { expr, .. }
             | StmtKind::Assign { expr, .. }
             | StmtKind::FieldAssign { expr, .. }
             | StmtKind::Print(expr)
@@ -3830,7 +3835,7 @@ fn collect_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
             collect_calls_in_expr(left, out);
             collect_calls_in_expr(right, out);
         }
-        ExprKind::ListLit(xs) => {
+        ExprKind::ListLit(xs) | ExprKind::TupleLit(xs) => {
             for x in xs {
                 collect_calls_in_expr(x, out);
             }
@@ -3883,6 +3888,7 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Let { expr, .. }
+            | StmtKind::LetTuple { expr, .. }
             | StmtKind::Assign { expr, .. }
             | StmtKind::FieldAssign { expr, .. }
             | StmtKind::Print(expr)
@@ -3997,7 +4003,7 @@ fn collect_call_sites_in_expr(expr: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
             collect_call_sites_in_expr(left, out);
             collect_call_sites_in_expr(right, out);
         }
-        ExprKind::ListLit(xs) => {
+        ExprKind::ListLit(xs) | ExprKind::TupleLit(xs) => {
             for x in xs {
                 collect_call_sites_in_expr(x, out);
             }

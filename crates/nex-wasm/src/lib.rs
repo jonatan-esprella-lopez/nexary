@@ -1579,6 +1579,93 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(&args[1])?;
                     self.code.push(0x7E); // i64.mul
                 }
+                (BuiltinOp::Signum, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    self.code.push(0x7D); // i64.sub
+                }
+                (BuiltinOp::Midpoint, TypeId::I64) => {
+                    let a = self.alloc_local(WASM_I64);
+                    let b = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b);
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x83); // i64.and
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x85); // i64.xor
+                    self.emit_i64_const(1);
+                    self.code.push(0x87); // i64.shr_s
+                    self.code.push(0x7C); // i64.add
+                }
+                (BuiltinOp::DivEuclid | BuiltinOp::RemEuclid, TypeId::I64) => {
+                    let a = self.alloc_local(WASM_I64);
+                    let b = self.alloc_local(WASM_I64);
+                    let q = self.alloc_local(WASM_I64);
+                    let r = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b);
+                    // i64.div_s traps on b == 0 and on i64::MIN / -1 per W3C spec
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x7F); // i64.div_s
+                    self.emit_local_set(q);
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x81); // i64.rem_s
+                    self.emit_local_set(r);
+
+                    // if r < 0 { if b > 0 { adj_pos } else { adj_neg } } else { base }
+                    self.emit_local_get(r);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_I64);
+                    self.emit_local_get(b);
+                    self.emit_i64_const(0);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_I64);
+                    if *op == BuiltinOp::DivEuclid {
+                        self.emit_local_get(q);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // q - 1
+                        self.code.push(0x05); // else
+                        self.emit_local_get(q);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7C); // q + 1
+                    } else {
+                        self.emit_local_get(r);
+                        self.emit_local_get(b);
+                        self.code.push(0x7C); // r + b
+                        self.code.push(0x05); // else
+                        self.emit_local_get(r);
+                        self.emit_local_get(b);
+                        self.code.push(0x7D); // r - b
+                    }
+                    self.code.push(0x0B); // end inner if
+                    self.code.push(0x05); // else
+                    if *op == BuiltinOp::DivEuclid {
+                        self.emit_local_get(q);
+                    } else {
+                        self.emit_local_get(r);
+                    }
+                    self.code.push(0x0B); // end outer if
+                }
                 _ => {
                     return Err(WasmError::Unsupported(format!(
                         "builtin {:?} aún no soportado en nex-wasm",
@@ -2804,5 +2891,72 @@ fn mask_and_scale(x: i64) -> i64 {
             .expect("mask_and_scale");
         assert_eq!(f.call(&mut store, 0xAB05).expect("low"), 5 + 36);
         assert_eq!(f.call(&mut store, 0xAB20).expect("hi"), 0x20 + 0o755 + 1255);
+    }
+
+    #[test]
+    fn wasm_executes_signum_midpoint_and_euclid_ops() {
+        let src = r#"
+fn test_signum(x: i64) -> i64 {
+    return signum(x);
+}
+
+fn test_mid(a: i64, b: i64) -> i64 {
+    return midpoint(a, b);
+}
+
+fn test_div_e(a: i64, b: i64) -> i64 {
+    return div_euclid(a, b);
+}
+
+fn test_rem_e(a: i64, b: i64) -> i64 {
+    return rem_euclid(a, b);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fs = instance
+            .get_typed_func::<i64, i64>(&store, "test_signum")
+            .expect("signum");
+        assert_eq!(fs.call(&mut store, -99).expect("neg"), -1);
+        assert_eq!(fs.call(&mut store, 0).expect("zero"), 0);
+        assert_eq!(fs.call(&mut store, 42).expect("pos"), 1);
+
+        let fm = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "test_mid")
+            .expect("mid");
+        assert_eq!(
+            fm.call(&mut store, (i64::MAX, i64::MAX)).expect("mm"),
+            i64::MAX
+        );
+        assert_eq!(
+            fm.call(&mut store, (i64::MIN, i64::MIN)).expect("nn"),
+            i64::MIN
+        );
+        assert_eq!(fm.call(&mut store, (i64::MAX, i64::MIN)).expect("mn"), -1);
+        assert_eq!(fm.call(&mut store, (-5, -6)).expect("neg"), -6);
+
+        let fd = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "test_div_e")
+            .expect("div_e");
+        let fr = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "test_rem_e")
+            .expect("rem_e");
+        assert_eq!(fd.call(&mut store, (-7, 3)).expect("d1"), -3);
+        assert_eq!(fr.call(&mut store, (-7, 3)).expect("r1"), 2);
+        assert_eq!(fd.call(&mut store, (-7, -3)).expect("d2"), 3);
+        assert_eq!(fr.call(&mut store, (-7, -3)).expect("r2"), 2);
+        assert_eq!(fr.call(&mut store, (-1, i64::MIN)).expect("r3"), i64::MAX);
+        assert!(fd.call(&mut store, (7, 0)).is_err());
+        assert!(fd.call(&mut store, (i64::MIN, -1)).is_err());
+        assert!(fr.call(&mut store, (i64::MIN, -1)).is_err());
     }
 }

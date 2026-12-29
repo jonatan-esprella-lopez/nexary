@@ -1,0 +1,4 @@
+// Negative conformance 53: tuple destructuring arity mismatch must be rejected with NX300.
+let pair: (i64, String) = (1, "ok");
+let (a, b, c) = pair;
+print(a);
