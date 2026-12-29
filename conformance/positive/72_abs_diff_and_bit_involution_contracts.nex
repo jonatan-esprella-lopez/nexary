@@ -1,0 +1,42 @@
+// Conformance 72: Formal Prover Tier-16 — `abs_diff` exact ordered & relational bounds
+// (`result >= a - b`, `result >= b - a`, `result <= a + b`) and SSA involutions
+// `swap_bytes(swap_bytes(x)) == x`, `reverse_bits(reverse_bits(x)) == x`.
+// Verified 3/3 `--strict-contracts` and bit-for-bit reproducible across all 3 targets.
+
+fn ordered_distance(hi: i64, lo: i64) -> i64
+    requires(hi >= lo && lo >= -5000 && hi <= 5000)
+    ensures(result == hi - lo && result >= 0 && result <= 10_000)
+{
+    return abs_diff(hi, lo);
+}
+
+fn nonneg_distance_bound(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 4000 && b >= 0 && b <= 4000)
+    ensures(result >= 0 && result >= a - b && result >= b - a && result <= a + b && result <= 4000)
+{
+    return abs_diff(a, b);
+}
+
+fn codec_involution_identity(x: i64) -> i64
+    requires(x >= -100_000 && x <= 100_000)
+    ensures(result == x)
+{
+    let be = swap_bytes(x);
+    let le = swap_bytes(be);
+    assert_eq(le, x);
+    let rev = reverse_bits(le);
+    let restored = reverse_bits(rev);
+    assert_eq(restored, x);
+    return restored;
+}
+
+print(ordered_distance(250, -50));
+print(nonneg_distance_bound(120, 450));
+print(codec_involution_identity(42_424));
+
+test "prover tier16 abs_diff and swap_bytes reverse_bits involutions" {
+    assert_eq(ordered_distance(250, -50), 300);
+    assert_eq(nonneg_distance_bound(120, 450), 330);
+    assert_eq(codec_involution_identity(42_424), 42_424);
+    assert_eq(codec_involution_identity(-99_999), -99_999);
+}

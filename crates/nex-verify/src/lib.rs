@@ -778,6 +778,7 @@ struct RelState {
     sym_intervals: HashMap<SymKey, Interval>,
     diff_upper: BTreeMap<(SymKey, SymKey), i128>,
     extra_le_zero: Vec<LinearExpr>,
+    sym_involution: HashMap<SymKey, (BuiltinOp, Interval, LinearExpr)>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
@@ -790,6 +791,7 @@ impl RelState {
             sym_intervals: HashMap::new(),
             diff_upper: BTreeMap::new(),
             extra_le_zero: Vec::new(),
+            sym_involution: HashMap::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
             feasible: true,
@@ -1063,11 +1065,18 @@ impl RelState {
                 var_lin.insert(k, la.clone());
             }
         }
+        let mut sym_involution = HashMap::new();
+        for (&k, va) in &self.sym_involution {
+            if other.sym_involution.get(&k) == Some(va) {
+                sym_involution.insert(k, va.clone());
+            }
+        }
         Self {
             next_key: self.next_key.max(other.next_key),
             sym_intervals,
             diff_upper,
             extra_le_zero,
+            sym_involution,
             var_iv,
             var_lin,
             feasible: true,
@@ -1638,6 +1647,140 @@ fn eval_rel_builtin(
         }
         BuiltinOp::Ilog2 | BuiltinOp::NextPowerOfTwo => {
             eval_rel_builtin_tier15(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        BuiltinOp::AbsDiff | BuiltinOp::SwapBytes | BuiltinOp::ReverseBits => {
+            eval_rel_builtin_tier16(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier16(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::AbsDiff
+            if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() || !b_iv.fits_i64() {
+                return None;
+            }
+            let mut diff_iv = Interval {
+                lo: a_iv.lo - b_iv.hi,
+                hi: a_iv.hi - b_iv.lo,
+            };
+            if let (Some(ref al), Some(ref bl)) = (&a_lin, &b_lin) {
+                if let Some(d_lin) = al.sub(bl) {
+                    if let Some(rb) = d_lin.bound_in(state) {
+                        diff_iv = diff_iv.intersect(rb);
+                    }
+                }
+            }
+            if diff_iv.is_empty() {
+                return None;
+            }
+            // Soundness: checked abs_diff traps NX300 if |a - b| > i64::MAX
+            let max_abs = diff_iv.lo.unsigned_abs().max(diff_iv.hi.unsigned_abs());
+            if max_abs > i64::MAX as u128 {
+                return None;
+            }
+            if diff_iv.lo >= 0 {
+                let res_lin = match (a_lin, b_lin) {
+                    (Some(al), Some(bl)) => al.sub(&bl),
+                    _ => None,
+                }
+                .or_else(|| Some(LinearExpr::from_key(state.fresh_key(diff_iv))));
+                return diff_iv.fits_i64().then_some((diff_iv, res_lin));
+            }
+            if diff_iv.hi <= 0 {
+                let res_iv = Interval {
+                    lo: -diff_iv.hi,
+                    hi: -diff_iv.lo,
+                };
+                let res_lin = match (b_lin, a_lin) {
+                    (Some(bl), Some(al)) => bl.sub(&al),
+                    _ => None,
+                }
+                .or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                return res_iv.fits_i64().then_some((res_iv, res_lin));
+            }
+            let res_iv = Interval {
+                lo: 0,
+                hi: max_abs as i128,
+            };
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let (Some(al), Some(bl)) = (a_lin, b_lin) {
+                // Universal relational axioms: abs_diff(a, b) >= a - b AND abs_diff(a, b) >= b - a
+                if let Some(ab) = al.sub(&bl) {
+                    if let Some(d1) = ab.sub(&rlin) {
+                        state.assume_linear_le_zero(&d1);
+                    }
+                }
+                if let Some(ba) = bl.sub(&al) {
+                    if let Some(d2) = ba.sub(&rlin) {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+                if a_iv.lo >= 0 && b_iv.lo >= 0 {
+                    if let Some(sum_ab) = al.add(&bl) {
+                        if let Some(d3) = rlin.sub(&sum_ab) {
+                            state.assume_linear_le_zero(&d3);
+                        }
+                    }
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::SwapBytes | BuiltinOp::ReverseBits
+            if args.len() == 1 && args[0].ty == TypeId::I64 =>
+        {
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() {
+                return None;
+            }
+            if a_iv.lo == a_iv.hi {
+                let v = a_iv.lo as i64;
+                let exact_i64 = if op == BuiltinOp::SwapBytes {
+                    v.swap_bytes()
+                } else {
+                    v.reverse_bits()
+                };
+                return Some((
+                    Interval::point(exact_i64),
+                    Some(LinearExpr::from_const(i128::from(exact_i64))),
+                ));
+            }
+            // SSA involution cancellation: swap_bytes(swap_bytes(x)) == x, reverse_bits(reverse_bits(x)) == x
+            if let Some(ref al) = a_lin {
+                if al.constant == 0 && al.coeffs.len() == 1 {
+                    if let Some((&k, &1)) = al.coeffs.iter().next() {
+                        if let Some((prev_op, orig_iv, orig_lin)) = state.sym_involution.get(&k) {
+                            if *prev_op == op {
+                                return Some((*orig_iv, Some(orig_lin.clone())));
+                            }
+                        }
+                    }
+                }
+            }
+            let full = Interval::full_i64();
+            let rk = state.fresh_key(full);
+            if let Some(al) = a_lin {
+                state.sym_involution.insert(rk, (op, a_iv, al));
+            }
+            Some((full, Some(LinearExpr::from_key(rk))))
         }
         _ => None,
     }
@@ -5006,18 +5149,29 @@ fn pack_unpack_and_ilog2_pow2(hi: i64, lo: i64, cap: i64) -> i64
     assert(p2 >= cap && p2 <= 1024);
     return p2 + lg;
 }
+
+fn abs_diff_and_bit_involutions(a: i64, b: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000)
+    ensures(result >= 0 && result <= 2000 && result >= a - b && result >= b - a)
+{
+    let swapped = swap_bytes(a);
+    assert_eq(swap_bytes(swapped), a);
+    let rev = reverse_bits(b);
+    assert_eq(reverse_bits(rev), b);
+    return abs_diff(a, b);
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 17
+    if rep.functions_checked != 18
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 17
-        || rep.termination_proven_functions != 17
+        || rep.universally_proven_functions != 18
+        || rep.termination_proven_functions != 18
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 17 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 18 funciones de referencia"
                 .to_string(),
         );
     }
@@ -5059,7 +5213,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 17);
+        assert_eq!(rep.contracts_universally_proven, 18);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -6439,6 +6593,66 @@ fn bad_next_p2_ov(x: i64) -> i64
         assert!(
             !ov2 && !univ2,
             "next_power_of_two(2^62 + 1) traps and MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn abs_diff_swap_bytes_and_reverse_bits_prover() {
+        let src = r#"
+fn ordered_abs_diff(a: i64, b: i64) -> i64
+    requires(a >= b && b >= -10_000 && a <= 10_000)
+    ensures(result == a - b && result >= 0)
+{
+    return abs_diff(a, b);
+}
+
+fn symmetric_nonneg_diff(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 5000 && b >= 0 && b <= 5000)
+    ensures(result >= 0 && result >= a - b && result >= b - a && result <= a + b && result <= 5000)
+{
+    return abs_diff(a, b);
+}
+
+fn double_involution_roundtrip(x: i64) -> i64
+    requires(x >= -1_000_000 && x <= 1_000_000)
+    ensures(result == x)
+{
+    let s = swap_bytes(x);
+    let back1 = swap_bytes(s);
+    assert_eq(back1, x);
+    let r = reverse_bits(back1);
+    return reverse_bits(r);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-16 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: abs_diff(i64::MAX, -1) overflows i64 -> MUST NOT prove!
+        let bad_diff = r#"
+fn bad_abs_diff_ov(a: i64, b: i64) -> i64
+    requires(a >= 0 && b >= -1 && b <= 0)
+    ensures(result >= 0)
+{
+    return abs_diff(a, b);
+}
+"#;
+        let bad = lower_and_check(&analyze(&parse(bad_diff).expect("p")).expect("s")).expect("m");
+        let (ov, univ, _) = prove_fn_intervals_universally(&bad.hir.functions[0]);
+        assert!(
+            !ov && !univ,
+            "abs_diff(i64::MAX, -1) traps overflow and MUST NOT prove"
         );
     }
 }
