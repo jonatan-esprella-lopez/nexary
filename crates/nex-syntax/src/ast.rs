@@ -304,6 +304,14 @@ pub enum ViewItemKind {
         title: Expr,
         pairs: Expr,
     },
+    ProgressRing {
+        label: Expr,
+        percent: Expr,
+    },
+    Timeline {
+        title: Expr,
+        events: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

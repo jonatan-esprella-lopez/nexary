@@ -692,6 +692,22 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(pairs, out);
             out.push_str(");\n");
         }
+        ViewItemKind::ProgressRing { label, percent } => {
+            out.push_str(&pad);
+            out.push_str("progress_ring(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(percent, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Timeline { title, events } => {
+            out.push_str(&pad);
+            out.push_str("timeline(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(events, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

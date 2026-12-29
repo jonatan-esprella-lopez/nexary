@@ -1884,6 +1884,34 @@ fn eval_view_items_into(
                     pairs: rows,
                 });
             }
+            HirViewItem::ProgressRing { label, percent } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::I64(pct) = rt.eval_expr(percent, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        percent.span,
+                        "progress_ring(...) requiere i64",
+                    ));
+                };
+                out.push(RenderedViewItem::ProgressRing {
+                    label: lbl,
+                    percent: pct,
+                });
+            }
+            HirViewItem::Timeline { title, events } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(evs) = rt.eval_expr(events, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        events.span,
+                        "timeline(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::Timeline {
+                    title: t,
+                    events: evs,
+                });
+            }
         }
     }
     Ok(())
@@ -2053,6 +2081,14 @@ pub enum RenderedViewItem {
     KeyValueList {
         title: String,
         pairs: Vec<String>,
+    },
+    ProgressRing {
+        label: String,
+        percent: i64,
+    },
+    Timeline {
+        title: String,
+        events: Vec<String>,
     },
 }
 

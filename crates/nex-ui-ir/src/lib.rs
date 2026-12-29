@@ -658,6 +658,29 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible radial progress ring (`Role::ProgressBar`) rendered in batched quads (RTL-aware).
+    pub fn progress_ring(key: impl Into<String>, label: impl Into<String>, percent: i64) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::ProgressRing {
+                label: label.into(),
+                percent: percent.clamp(0, 100),
+            },
+        }
+    }
+
+    /// Builds an accessible chronological timeline (`Role::List` + `Role::ListItem` entries, RTL-aware).
+    /// Each entry in `events` uses `"status|title|detail"` (`done`/`active`/`pending`/`error`).
+    pub fn timeline(key: impl Into<String>, title: impl Into<String>, events: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Timeline {
+                title: title.into(),
+                events,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -847,6 +870,16 @@ pub enum UiNodeKind {
     KeyValueList {
         title: String,
         pairs: Vec<String>,
+    },
+    /// Accessible radial progress ring (`Role::ProgressBar`).
+    ProgressRing {
+        label: String,
+        percent: i64,
+    },
+    /// Accessible chronological timeline (`Role::List` + `Role::ListItem`).
+    Timeline {
+        title: String,
+        events: Vec<String>,
     },
 }
 
@@ -4118,6 +4151,204 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::ProgressRing { label, percent } => {
+            let pct = (*percent).clamp(0, 100);
+            let h = (64.0 * scale).max(58.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let ring_r = (h * 0.32).clamp(14.0, 26.0);
+            let seg_sz = (6.0 * scale).clamp(4.0, 10.0);
+            let (ring_cx, text_x) = if theme.direction == TextDirection::Rtl {
+                (rect.x + rect.w - 16.0 - ring_r, rect.x + 12.0)
+            } else {
+                (rect.x + 16.0 + ring_r, rect.x + 28.0 + 2.0 * ring_r)
+            };
+            let ring_cy = rect.y + h * 0.5;
+            let active_segs = ((pct * 12 + 50) / 100).clamp(0, 12) as usize;
+            let active_col = if theme.high_contrast {
+                theme.text
+            } else if pct >= 90 {
+                Color::rgb(22, 163, 74)
+            } else if pct >= 50 {
+                theme.primary
+            } else {
+                Color::rgb(217, 119, 6)
+            };
+            for seg in 0..12usize {
+                let angle =
+                    -std::f32::consts::FRAC_PI_2 + (seg as f32) * (std::f32::consts::TAU / 12.0);
+                let sx = ring_cx + ring_r * angle.cos() - seg_sz * 0.5;
+                let sy = ring_cy + ring_r * angle.sin() - seg_sz * 0.5;
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: sx,
+                        y: sy,
+                        w: seg_sz,
+                        h: seg_sz,
+                    },
+                    color: if seg < active_segs {
+                        active_col
+                    } else {
+                        theme.bg
+                    },
+                });
+            }
+            dl.commands.push(DrawCmd::DrawText {
+                x: text_x,
+                y: rect.y + 12.0,
+                text: label.clone(),
+                color: theme.text,
+                scale: 0.95 * scale,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: text_x,
+                y: rect.y + 34.0,
+                text: format!("{pct}% completado"),
+                color: theme.muted_text,
+                scale: 0.85 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::ProgressBar,
+                name: label.clone(),
+                value: Some(format!("{pct}%")),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::Timeline { title, events } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (30.0 * scale).max(26.0);
+            let shown = events.len().clamp(1, 32);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} events", events.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let dot_sz = (10.0 * scale).clamp(8.0, 14.0);
+            let (rail_x, text_x) = if theme.direction == TextDirection::Rtl {
+                (rect.x + rect.w - 18.0, rect.x + 12.0)
+            } else {
+                (rect.x + 18.0, rect.x + 34.0)
+            };
+            if !events.is_empty() {
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: rail_x - 1.0,
+                        y: rect.y + header_h + 6.0,
+                        w: 2.0,
+                        h: ((shown as f32) * row_h - 8.0).max(4.0),
+                    },
+                    color: theme.border,
+                });
+            }
+            for (idx, raw) in events.iter().take(32).enumerate() {
+                let mut parts = raw.splitn(3, '|');
+                let status = parts.next().unwrap_or("pending").trim();
+                let ev_title = parts.next().unwrap_or(status).trim();
+                let detail = parts.next().unwrap_or("").trim();
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 4.0,
+                    y: row_y,
+                    w: (rect.w - 8.0).max(20.0),
+                    h: (row_h - 2.0).max(20.0),
+                };
+                let dot_col = if theme.high_contrast {
+                    theme.text
+                } else {
+                    match status.to_ascii_lowercase().as_str() {
+                        "done" | "ok" | "completed" => Color::rgb(22, 163, 74),
+                        "active" | "running" => theme.primary,
+                        "error" | "failed" => Color::rgb(220, 38, 38),
+                        _ => theme.muted_text,
+                    }
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: rail_x - dot_sz * 0.5,
+                        y: row_rect.y + (row_rect.h - dot_sz) * 0.5,
+                        w: dot_sz,
+                        h: dot_sz,
+                    },
+                    color: dot_col,
+                });
+                let line_txt = if detail.is_empty() {
+                    format!("[{status}] {ev_title}")
+                } else {
+                    format!("[{status}] {ev_title} - {detail}")
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: line_txt,
+                    color: theme.text,
+                    scale: 0.85 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_ev_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: ev_title.to_string(),
+                    value: Some(if detail.is_empty() {
+                        format!("[{status}]")
+                    } else {
+                        format!("[{status}] {detail}")
+                    }),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -4492,5 +4723,56 @@ mod tests {
             })
             .expect("dot rtl");
         assert!(dot_x_rtl > dot_x_ltr);
+    }
+
+    #[test]
+    fn progress_ring_and_timeline_emit_semantics_and_rtl() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::progress_ring("pr", "Rollout", 75),
+                UiNode::timeline(
+                    "tl",
+                    "Release Steps",
+                    vec![
+                        "done|Build|SHA verified".to_string(),
+                        "active|Canary|25% traffic".to_string(),
+                        "pending|Global|Waiting gate".to_string(),
+                    ],
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 300.0, &Theme::default(), None);
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ProgressBar
+                && n.name == "Rollout"
+                && n.value.as_deref() == Some("75%")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Release Steps"
+                && n.value.as_deref() == Some("3 events")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "Canary"
+                && n.value.as_deref() == Some("[active] 25% traffic")
+        }));
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 300.0, &rtl, None);
+        let find_done_dot_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color } if *color == Color::rgb(22, 163, 74) => {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("done dot")
+        };
+        assert!(find_done_dot_x(&dl_rtl) > find_done_dot_x(&dl_ltr));
     }
 }

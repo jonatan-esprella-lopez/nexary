@@ -1146,6 +1146,18 @@ impl Parser {
                 let pairs = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::KeyValueList { title, pairs }
             }
+            "progress_ring" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let percent = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::ProgressRing { label, percent }
+            }
+            "timeline" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let events = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Timeline { title, events }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

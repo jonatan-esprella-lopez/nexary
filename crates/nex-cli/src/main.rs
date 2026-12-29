@@ -3053,6 +3053,10 @@ fn rendered_to_ui_node(
         RenderedViewItem::KeyValueList { title, pairs } => {
             UiNode::key_value_list(key, title, pairs)
         }
+        RenderedViewItem::ProgressRing { label, percent } => {
+            UiNode::progress_ring(key, label, percent)
+        }
+        RenderedViewItem::Timeline { title, events } => UiNode::timeline(key, title, events),
     }
 }
 

@@ -413,6 +413,14 @@ pub enum HirViewItem {
         title: HirExpr,
         pairs: HirExpr,
     },
+    ProgressRing {
+        label: HirExpr,
+        percent: HirExpr,
+    },
+    Timeline {
+        title: HirExpr,
+        events: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4096,6 +4104,60 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::KeyValueList {
                         title: htitle,
                         pairs: hpairs,
+                    }
+                }
+                ViewItemKind::ProgressRing { label, percent } => {
+                    let hlbl = self.analyze_expr(label)?;
+                    let hpct = self.analyze_expr(percent)?;
+                    for e in [&hlbl, &hpct] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("progress_ring(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hpct.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            percent.span,
+                            format!(
+                                "progress_ring(...) requiere porcentaje i64 (recibido '{}')",
+                                hpct.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::ProgressRing {
+                        label: hlbl,
+                        percent: hpct,
+                    }
+                }
+                ViewItemKind::Timeline { title, events } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hevents = self.analyze_expr(events)?;
+                    for e in [&htitle, &hevents] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("timeline(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hevents.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            events.span,
+                            format!(
+                                "timeline(...) requiere List<String> en eventos 'estado|titulo|detalle' (recibido '{}')",
+                                hevents.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Timeline {
+                        title: htitle,
+                        events: hevents,
                     }
                 }
             };

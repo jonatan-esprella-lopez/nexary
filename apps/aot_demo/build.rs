@@ -186,5 +186,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "cluster_cockpit.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../release_timeline.nex",
+        None,
+        "release_timeline.rs",
+    )?;
     Ok(())
 }

@@ -1,0 +1,123 @@
+// NEXARY 21st Real AOT App — Release Timeline (`apps/release_timeline.nex`)
+// Exercises Sprint 21: `/=` and `%=` compound assignments, tuple pattern matching in `match`,
+// 4-way `is_power_of_two`/`ilog2`/`next_power_of_two`, Tier-14 stdlib (`f64_signum`,
+// `f64_rem_euclid`, `str_truncate`, `str_ensure_prefix`, `str_ensure_suffix`, `list_flatten_str`,
+// `list_interleave`, `map_from_pairs`, `map_entries`, `bytes_pad_left`), and Canvas UI Tier-15
+// (`progress_ring` + `timeline` with RTL support).
+
+fn rollout_pct(stage: i64, canary_boost: bool) -> i64 {
+    return match (stage, canary_boost) {
+        (0, _) => 25,
+        (1, true) => 75,
+        (1, false) => 50,
+        (_, _) => 100,
+    };
+}
+
+fn shard_budget(nodes: i64) -> i64 {
+    let cap = next_power_of_two(nodes);
+    let lg = if is_power_of_two(cap) { ilog2(cap) } else { 0 };
+    let mut slots = 100;
+    slots /= 4;
+    slots %= 7;
+    return cap + lg + slots;
+}
+
+fn release_tag() -> String {
+    let full = str_ensure_prefix(str_ensure_suffix("21.0", "-rc1"), "v");
+    return str_truncate(full, 5);
+}
+
+fn padded_frame_hex() -> String {
+    return bytes_to_hex(bytes_pad_left(bytes_from_hex("15"), 4, 0));
+}
+
+fn metadata_rows() -> List<String> {
+    let mp = map_from_pairs([("tag", release_tag()), ("frame", padded_frame_hex())]);
+    let entries = map_entries(mp);
+    let flat = list_flatten_str(["us,eu", "ap"], ",");
+    let mixed = list_interleave(["R1", "R2"], flat);
+    let drift = f64_to_i64(f64_rem_euclid(-1.0, 4.0) + f64_signum(2.5));
+    return [
+        entries[1].0 + "|" + entries[1].1,
+        entries[0].0 + "|" + entries[0].1,
+        "Zonas|" + join(mixed, " "),
+        "Shards|" + to_string(shard_budget(12)) + " (drift=" + to_string(drift) + ")"
+    ];
+}
+
+fn timeline_events(stage: i64) -> List<String> {
+    return match stage {
+        0 => [
+            "active|Compilacion AOT|Frame " + padded_frame_hex(),
+            "pending|Canario|Esperando",
+            "pending|Produccion|Bloqueado"
+        ],
+        1 => [
+            "done|Compilacion AOT|Frame " + padded_frame_hex(),
+            "active|Canario|" + release_tag(),
+            "pending|Produccion|Esperando"
+        ],
+        _ => [
+            "done|Compilacion AOT|Frame " + padded_frame_hex(),
+            "done|Canario|" + release_tag(),
+            "done|Produccion|Global 100%"
+        ],
+    };
+}
+
+app ReleaseTimeline {
+    theme rtl(is_rtl);
+
+    state stage: i64 = 0;
+    state canary_boost: bool = false;
+    state is_rtl: bool = false;
+
+    on "stg_0" {
+        stage = 0;
+    }
+
+    on "stg_1" {
+        stage = 1;
+    }
+
+    on "stg_2" {
+        stage = 2;
+    }
+
+    on "toggle_boost" {
+        canary_boost = !canary_boost;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Release Timeline");
+        tag_group("Etapa", ["Build", "Canario", "Global"], stage, "stg_");
+        progress_ring("Despliegue " + release_tag(), rollout_pct(stage, canary_boost));
+        timeline("Hitos de Entrega", timeline_events(stage));
+        key_value_list("Metadatos", metadata_rows());
+        row {
+            checkbox("Acelerar Canario", canary_boost, "toggle_boost");
+            checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+        }
+    }
+}
+
+test "release_timeline_sprint21_features" {
+    assert_eq(rollout_pct(0, false), 25);
+    assert_eq(rollout_pct(1, false), 50);
+    assert_eq(rollout_pct(1, true), 75);
+    assert_eq(rollout_pct(2, false), 100);
+    assert_eq(shard_budget(12), 24);
+    assert_eq(release_tag(), "v21.0");
+    assert_eq(padded_frame_hex(), "00000015");
+    let rows = metadata_rows();
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "tag|v21.0");
+    assert_eq(rows[1], "frame|00000015");
+    assert_eq(rows[2], "Zonas|R1 us R2 eu ap");
+    assert_eq(rows[3], "Shards|24 (drift=4)");
+}

@@ -306,6 +306,21 @@ pub mod cluster_cockpit {
     include!(concat!(env!("OUT_DIR"), "/cluster_cockpit.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod release_timeline {
+    include!(concat!(env!("OUT_DIR"), "/release_timeline.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1770,5 +1785,75 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_text_x(&session, "Firma Build") > find_text_x(&session, "NX20"));
+    }
+
+    #[test]
+    fn aot_release_timeline_progress_ring_timeline_rtl_tuple_match_and_tier14() {
+        let mut session =
+            HeadlessSession::new(release_timeline::ReleaseTimelineApp::default(), 920, 720);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Release Timeline"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "Despliegue v21.0"
+                && n.value.as_deref() == Some("25%")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Hitos de Entrega"
+                && n.value.as_deref() == Some("3 events")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Compilacion AOT"
+                && n.value.as_deref() == Some("[active] Frame 00000015")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Shards"
+                && n.value.as_deref() == Some("24 (drift=4)")
+        }));
+
+        // Advance stage to Canary (1) + toggle canary_boost -> tuple match (1, true) => 75%!
+        session.app.on_action("stg_1");
+        session.app.on_action("toggle_boost");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "Despliegue v21.0"
+                && n.value.as_deref() == Some("75%")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Compilacion AOT"
+                && n.value.as_deref() == Some("[done] Frame 00000015")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Canario"
+                && n.value.as_deref() == Some("[active] v21.0")
+        }));
+
+        // Toggle RTL -> timeline done marker dot moves right!
+        let find_done_dot_x = |s: &HeadlessSession<release_timeline::ReleaseTimelineApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(22, 163, 74) =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("done dot")
+        };
+        let x_ltr = find_done_dot_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_done_dot_x(&session) > x_ltr);
     }
 }

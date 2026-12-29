@@ -1762,6 +1762,22 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::key_value_list(format!(\"kvlist_{idx}_{{__nex_key_seq}}\"), {t}, {ps}));\n"
                 ));
             }
+            HirViewItem::ProgressRing { label, percent } => {
+                let lbl = emit_display_string(label, ctx);
+                let pct = emit_expr(percent, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::progress_ring(format!(\"pring_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
+                ));
+            }
+            HirViewItem::Timeline { title, events } => {
+                let t = emit_display_string(title, ctx);
+                let evs = emit_expr(events, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::timeline(format!(\"tline_{idx}_{{__nex_key_seq}}\"), {t}, {evs}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,
@@ -2143,7 +2159,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         }
         HirStmtKind::Match { scrutinee, arms } => {
             let s = emit_expr(scrutinee, false, ctx);
-            out.push_str(&format!("{pad}match {s} {{\n"));
+            out.push_str(&format!("{pad}match ({s}) {{\n"));
             let arm_pad = "    ".repeat(indent + 1);
             for arm in arms {
                 let pat = emit_pattern(&arm.pattern);
@@ -2693,7 +2709,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     parts.push(format!("{pat} => {{ {b} }}"));
                 }
             }
-            format!("(match {s} {{ {} }})", parts.join(", "))
+            format!("(match ({s}) {{ {} }})", parts.join(", "))
         }
         HirExprKind::EnumVariant {
             enum_id,
@@ -3612,7 +3628,7 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
         BuiltinOp::ListInterleave => {
             let a = emit_expr(&args[0], true, ctx);
             let b = emit_expr(&args[1], true, ctx);
-            format!("{{ let __a = {a}; let __b = {b}; let __m = __a.len().max(__b.len()); let mut __out = Vec::with_capacity(__a.len() + __b.len()); for __i in 0..__m {{ if let Some(__x) = __a.get(__i) {{ __out.push(__x.clone()); }} if let Some(__y) = __b.get(__i) {{ __out.push(__y.clone()); }} }} __out }}")
+            format!("{{ let __a = {a}; let __b = {b}; let __m = __a.len().max(__b.len()); let mut __out = Vec::with_capacity(__a.len() + __b.len()); for __i in 0..__m {{ if let Some(__x) = __a.get(__i) {{ __out.push(__x.clone()); }}; if let Some(__y) = __b.get(__i) {{ __out.push(__y.clone()); }}; }} __out }}")
         }
         BuiltinOp::MapEntries => {
             let m = emit_expr(&args[0], true, ctx);

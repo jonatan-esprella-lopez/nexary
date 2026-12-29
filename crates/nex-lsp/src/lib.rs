@@ -4686,6 +4686,14 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(pairs, out);
             }
+            ViewItemKind::ProgressRing { label, percent } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(percent, out);
+            }
+            ViewItemKind::Timeline { title, events } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(events, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,
