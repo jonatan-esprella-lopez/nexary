@@ -3072,6 +3072,16 @@ fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
     let out_opt = flag_value(args, "-o")
         .or_else(|| flag_value(args, "--output"))
         .map(str::to_string);
+    let check_mode = args.iter().any(|a| a == "--check");
+    if check_mode && out_opt.is_none() {
+        emit_err(
+            "doc",
+            json_mode,
+            vec![],
+            "doc --check requiere -o <archivo.md|dir>".to_string(),
+        );
+        return 1;
+    }
 
     match target {
         ResolvedTarget::Workspace(ws) => {
@@ -3182,33 +3192,46 @@ fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
             let index_md = docgen::build_workspace_index_markdown(&ws_disp, &pkg_docs);
             if let Some(ref dest_dir) = out_opt {
                 let dir = Path::new(dest_dir);
-                if let Err(e) = fs::create_dir_all(dir) {
-                    emit_err(
-                        "doc",
-                        json_mode,
-                        vec![],
-                        format!("no se pudo crear directorio '{dest_dir}': {e}"),
-                    );
-                    return 1;
-                }
-                if let Err(e) = fs::write(dir.join("INDEX.md"), &index_md) {
-                    emit_err(
-                        "doc",
-                        json_mode,
-                        vec![],
-                        format!("no se pudo escribir INDEX.md: {e}"),
-                    );
-                    return 1;
-                }
-                for (fname, content) in &per_pkg_md {
-                    if let Err(e) = fs::write(dir.join(fname), content) {
+                if check_mode {
+                    if let Err(e) = docgen::check_doc_matches(&dir.join("INDEX.md"), &index_md) {
+                        emit_err("doc", json_mode, vec![], e);
+                        return 1;
+                    }
+                    for (fname, content) in &per_pkg_md {
+                        if let Err(e) = docgen::check_doc_matches(&dir.join(fname), content) {
+                            emit_err("doc", json_mode, vec![], e);
+                            return 1;
+                        }
+                    }
+                } else {
+                    if let Err(e) = fs::create_dir_all(dir) {
                         emit_err(
                             "doc",
                             json_mode,
                             vec![],
-                            format!("no se pudo escribir '{fname}': {e}"),
+                            format!("no se pudo crear directorio '{dest_dir}': {e}"),
                         );
                         return 1;
+                    }
+                    if let Err(e) = fs::write(dir.join("INDEX.md"), &index_md) {
+                        emit_err(
+                            "doc",
+                            json_mode,
+                            vec![],
+                            format!("no se pudo escribir INDEX.md: {e}"),
+                        );
+                        return 1;
+                    }
+                    for (fname, content) in &per_pkg_md {
+                        if let Err(e) = fs::write(dir.join(fname), content) {
+                            emit_err(
+                                "doc",
+                                json_mode,
+                                vec![],
+                                format!("no se pudo escribir '{fname}': {e}"),
+                            );
+                            return 1;
+                        }
                     }
                 }
             }
@@ -3247,11 +3270,11 @@ fn cmd_doc(args: &[String], json_mode: bool) -> u8 {
                 flag_value(args, "--target").map(str::to_string),
             )
             .unwrap_or_else(|_| (CompilePolicy::default(), String::new()));
-            emit_single_file_doc(&proj.entry, &policy, out_opt, json_mode)
+            emit_single_file_doc(&proj.entry, &policy, out_opt, check_mode, json_mode)
         }
         ResolvedTarget::SingleFile(path) => {
             let policy = load_policy(args).unwrap_or_default();
-            emit_single_file_doc(&path, &policy, out_opt, json_mode)
+            emit_single_file_doc(&path, &policy, out_opt, check_mode, json_mode)
         }
     }
 }
@@ -3260,6 +3283,7 @@ fn emit_single_file_doc(
     path: &Path,
     policy: &CompilePolicy,
     out_path: Option<String>,
+    check_mode: bool,
     json_mode: bool,
 ) -> u8 {
     let file = path.display().to_string();
@@ -3290,19 +3314,26 @@ fn emit_single_file_doc(
     let mir = compile_file(path, policy).ok();
     let report = docgen::generate_markdown_doc(&file, &ast, mir.as_ref(), out_path.clone());
     if let Some(ref dest) = out_path {
-        if let Some(parent) = Path::new(dest).parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
+        if check_mode {
+            if let Err(e) = docgen::check_doc_matches(Path::new(dest), &report.markdown) {
+                emit_err("doc", json_mode, vec![], e);
+                return 1;
             }
-        }
-        if let Err(e) = fs::write(dest, &report.markdown) {
-            emit_err(
-                "doc",
-                json_mode,
-                vec![],
-                format!("no se pudo escribir '{dest}': {e}"),
-            );
-            return 1;
+        } else {
+            if let Some(parent) = Path::new(dest).parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            if let Err(e) = fs::write(dest, &report.markdown) {
+                emit_err(
+                    "doc",
+                    json_mode,
+                    vec![],
+                    format!("no se pudo escribir '{dest}': {e}"),
+                );
+                return 1;
+            }
         }
     }
     if json_mode {

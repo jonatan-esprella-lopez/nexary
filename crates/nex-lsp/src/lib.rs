@@ -1043,6 +1043,81 @@ impl LspServer {
                 3,
                 "Lista estructurada clave|valor accesible (Role::List + ListItem, RTL-aware) en view",
             ),
+            (
+                "is_power_of_two",
+                3,
+                "Comprueba si un i64 es potencia exacta de 2 (4-vías + probador Tier-15)",
+            ),
+            (
+                "ilog2",
+                3,
+                "Logaritmo entero floor(log2(x)) para x > 0 (4-vías + probador Tier-15)",
+            ),
+            (
+                "next_power_of_two",
+                3,
+                "Menor potencia de 2 >= x hasta 2^62 (4-vías + probador Tier-15)",
+            ),
+            (
+                "f64_signum",
+                3,
+                "Signo IEEE-754 de 3 vías (-1.0, 0.0, 1.0; preserva NaN)",
+            ),
+            (
+                "f64_rem_euclid",
+                3,
+                "Residuo euclidiano no negativo en IEEE-754 binary64",
+            ),
+            (
+                "str_truncate",
+                3,
+                "Trunca String de forma segura por caracteres UTF-8 -> String",
+            ),
+            (
+                "str_ensure_prefix",
+                3,
+                "Anteponer prefijo a String solo si no lo tiene ya",
+            ),
+            (
+                "str_ensure_suffix",
+                3,
+                "Añadir sufijo a String solo si no lo tiene ya",
+            ),
+            (
+                "list_flatten_str",
+                3,
+                "Divide cada elemento de List<String> por sep y aplana en List<String>",
+            ),
+            (
+                "list_interleave",
+                3,
+                "Intercala elementos de dos List<String> alternadamente",
+            ),
+            (
+                "map_entries",
+                3,
+                "Devuelve pares ordenados de Map<String, String> como List<(String, String)>",
+            ),
+            (
+                "map_from_pairs",
+                3,
+                "Construye Map<String, String> determinista desde List<(String, String)>",
+            ),
+            (
+                "bytes_pad_left",
+                3,
+                "Rellena Bytes por la izquierda con byte fill hasta target_len",
+            ),
+            (
+                "progress_ring",
+                3,
+                "Anillo radial de progreso accesible (Role::ProgressBar, 1 draw-call, RTL) en view",
+            ),
+            (
+                "timeline",
+                3,
+                "Línea temporal cronológica accesible (Role::List + ListItem, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2979,39 +3054,59 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_reverse" => Some("```nex\nfn bytes_reverse(b: Bytes) -> Bytes [pure]\n```\nDevuelve una copia del buffer `Bytes` con el orden de bytes invertido."),
         "status_dot" => Some("```nex\nstatus_dot(label: String, level: String)\n```\nIndicador compacto de estado accesible (`Role::Status`, niveles `healthy`/`degraded`/`down`, soporte RTL) en `view`."),
         "key_value_list" => Some("```nex\nkey_value_list(title: String, pairs: List<String>)\n```\nLista estructurada clave-valor accesible (`Role::List` + `Role::ListItem`, formato `'clave|valor'`, soporte RTL) en `view`."),
+        "is_power_of_two" => Some("```nex\nfn is_power_of_two(x: i64) -> bool [pure]\n```\nDevuelve `true` si `x > 0` y `(x & (x - 1)) == 0` (paridad 4-vías + refinamiento `x >= 1` en probador Tier-15)."),
+        "ilog2" => Some("```nex\nfn ilog2(x: i64) -> i64 [pure]\n```\nLogaritmo binario entero `floor(log2(x))` para `x > 0` (trap `NX300` si `x <= 0`; paridad 4-vías + probador Tier-15)."),
+        "next_power_of_two" => Some("```nex\nfn next_power_of_two(x: i64) -> i64 [pure]\n```\nMenor potencia de 2 `>= x` (`1` para `x <= 1`, trap `NX300` si `x > 2^62`; paridad 4-vías + probador Tier-15)."),
+        "f64_signum" => Some("```nex\nfn f64_signum(x: f64) -> f64 [pure]\n```\nSigno matemático de 3 vías (`-1.0`, `0.0`, `1.0`, preservando `NaN`) en IEEE-754 binary64."),
+        "f64_rem_euclid" => Some("```nex\nfn f64_rem_euclid(a: f64, b: f64) -> f64 [pure]\n```\nResiduo euclidiano no negativo `a.rem_euclid(b)` en IEEE-754 binary64."),
+        "str_truncate" => Some("```nex\nfn str_truncate(s: String, max_chars: i64) -> String [pure]\n```\nTrunca `s` a un máximo de `max_chars >= 0` caracteres UTF-8 (trap `NX300` si es negativo)."),
+        "str_ensure_prefix" => Some("```nex\nfn str_ensure_prefix(s: String, prefix: String) -> String [pure]\n```\nDevuelve `s` sin cambios si ya comienza por `prefix`, o `prefix + s` en caso contrario."),
+        "str_ensure_suffix" => Some("```nex\nfn str_ensure_suffix(s: String, suffix: String) -> String [pure]\n```\nDevuelve `s` sin cambios si ya termina en `suffix`, o `s + suffix` en caso contrario."),
+        "list_flatten_str" => Some("```nex\nfn list_flatten_str(xs: List<String>, sep: String) -> List<String> [pure]\n```\nDivide cada cadena de `xs` por `sep` y aplana los fragmentos en una sola `List<String>`."),
+        "list_interleave" => Some("```nex\nfn list_interleave(a: List<String>, b: List<String>) -> List<String> [pure]\n```\nIntercala alternadamente los elementos de `a` y `b`, conservando el resto de la lista más larga."),
+        "map_entries" => Some("```nex\nfn map_entries(m: Map<String, String>) -> List<(String, String)> [pure]\n```\nDevuelve todas las entradas ordenadas de `m` como lista determinista de tuplas `List<(String, String)>`."),
+        "map_from_pairs" => Some("```nex\nfn map_from_pairs(pairs: List<(String, String)>) -> Map<String, String> [pure]\n```\nConstruye un mapa ordenado `Map<String, String>` a partir de `List<(String, String)>`."),
+        "bytes_pad_left" => Some("```nex\nfn bytes_pad_left(b: Bytes, target_len: i64, fill: i64) -> Bytes [pure]\n```\nRellena `b` por la izquierda con el byte `fill` (`0..=255`) hasta alcanzar `target_len` (máx. 1 MiB)."),
+        "progress_ring" => Some("```nex\nprogress_ring(label: String, percent: i64)\n```\nAnillo radial de progreso accesible (`Role::ProgressBar`, 12 segmentos en quads en 1 draw-call, soporte RTL) en `view`."),
+        "timeline" => Some("```nex\ntimeline(title: String, events: List<String>)\n```\nLínea temporal cronológica accesible (`Role::List` + `Role::ListItem`, formato `'estado|titulo|detalle'`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
     }
 }
 
+fn format_hir_struct_name(idx: usize, hir: &HirProgram) -> String {
+    let Some(s) = hir.structs.get(idx) else {
+        return "struct".to_string();
+    };
+    if s.name.starts_with("__Tuple") {
+        let parts: Vec<String> = s
+            .fields
+            .iter()
+            .map(|(_, fty)| format_hir_type(*fty, hir))
+            .collect();
+        format!("({})", parts.join(", "))
+    } else {
+        s.name.clone()
+    }
+}
+
 fn format_hir_type(ty: TypeId, hir: &HirProgram) -> String {
     match ty {
-        TypeId::Struct(sid) => hir
-            .structs
-            .get(sid.0 as usize)
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| "struct".to_string()),
-        TypeId::ListStruct(sid) => hir
-            .structs
-            .get(sid.0 as usize)
-            .map(|s| format!("List<{}>", s.name))
-            .unwrap_or_else(|| "List<struct>".to_string()),
-        TypeId::OptionStruct(sid) => hir
-            .structs
-            .get(sid.0 as usize)
-            .map(|s| format!("Option<{}>", s.name))
-            .unwrap_or_else(|| "Option<struct>".to_string()),
+        TypeId::Struct(sid) => format_hir_struct_name(sid.0 as usize, hir),
+        TypeId::ListStruct(sid) => format!("List<{}>", format_hir_struct_name(sid.0 as usize, hir)),
+        TypeId::OptionStruct(sid) => {
+            format!("Option<{}>", format_hir_struct_name(sid.0 as usize, hir))
+        }
         TypeId::OptionEnum(eid) => hir
             .enums
             .get(eid.0 as usize)
             .map(|e| format!("Option<{}>", e.name))
             .unwrap_or_else(|| "Option<enum>".to_string()),
-        TypeId::ResultStruct(sid) => hir
-            .structs
-            .get(sid.0 as usize)
-            .map(|s| format!("Result<{}, String>", s.name))
-            .unwrap_or_else(|| "Result<struct, String>".to_string()),
+        TypeId::ResultStruct(sid) => format!(
+            "Result<{}, String>",
+            format_hir_struct_name(sid.0 as usize, hir)
+        ),
         TypeId::ResultEnum(eid) => hir
             .enums
             .get(eid.0 as usize)
@@ -3154,6 +3249,13 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             StmtKind::Let { name, ty: None, .. } => {
                 out.push((name.clone(), stmt.span));
             }
+            StmtKind::LetTuple { bindings, .. } => {
+                for (_, bname) in bindings {
+                    if bname != "_" {
+                        out.push((bname.clone(), stmt.span));
+                    }
+                }
+            }
             StmtKind::If {
                 then_block,
                 else_block,
@@ -3193,8 +3295,18 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
     let is_id_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut i = search_from;
     let mut saw_let = false;
+    let mut in_tuple = false;
     while i < bytes.len() {
-        if is_id_start(bytes[i]) {
+        let b = bytes[i];
+        if saw_let && b == b'(' {
+            in_tuple = true;
+            i += 1;
+            continue;
+        }
+        if in_tuple && (b == b')' || b == b'=') {
+            return None;
+        }
+        if is_id_start(b) {
             let start = i;
             i += 1;
             while i < bytes.len() && is_id_cont(bytes[i]) {
@@ -3208,8 +3320,8 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
             } else if tok == "mut" {
                 continue;
             } else if tok == name {
-                return Some(i);
-            } else {
+                return Some(line[..i].encode_utf16().count());
+            } else if !in_tuple {
                 return None;
             }
         } else {
@@ -4034,6 +4146,81 @@ fn builtin_signature_info(
             "key_value_list(title: String, pairs: List<String>)",
             "Lista clave|valor accesible (Role::List + ListItem, RTL-aware) en view.",
             &["title: String", "pairs: List<String>"],
+        )),
+        "is_power_of_two" => Some((
+            "fn is_power_of_two(x: i64) -> bool",
+            "Devuelve true si x es potencia exacta de 2 (x > 0).",
+            &["x: i64"],
+        )),
+        "ilog2" => Some((
+            "fn ilog2(x: i64) -> i64",
+            "Logaritmo entero floor(log2(x)) para x > 0.",
+            &["x: i64"],
+        )),
+        "next_power_of_two" => Some((
+            "fn next_power_of_two(x: i64) -> i64",
+            "Menor potencia de 2 >= x hasta 2^62.",
+            &["x: i64"],
+        )),
+        "f64_signum" => Some((
+            "fn f64_signum(x: f64) -> f64",
+            "Signo de 3 vías (-1.0, 0.0, 1.0) en f64.",
+            &["x: f64"],
+        )),
+        "f64_rem_euclid" => Some((
+            "fn f64_rem_euclid(a: f64, b: f64) -> f64",
+            "Residuo euclidiano no negativo en f64.",
+            &["a: f64", "b: f64"],
+        )),
+        "str_truncate" => Some((
+            "fn str_truncate(s: String, max_chars: i64) -> String",
+            "Trunca s a un máximo de max_chars caracteres UTF-8.",
+            &["s: String", "max_chars: i64"],
+        )),
+        "str_ensure_prefix" => Some((
+            "fn str_ensure_prefix(s: String, prefix: String) -> String",
+            "Asegura que s comience por prefix.",
+            &["s: String", "prefix: String"],
+        )),
+        "str_ensure_suffix" => Some((
+            "fn str_ensure_suffix(s: String, suffix: String) -> String",
+            "Asegura que s termine en suffix.",
+            &["s: String", "suffix: String"],
+        )),
+        "list_flatten_str" => Some((
+            "fn list_flatten_str(xs: List<String>, sep: String) -> List<String>",
+            "Divide cada cadena de xs por sep y aplana el resultado.",
+            &["xs: List<String>", "sep: String"],
+        )),
+        "list_interleave" => Some((
+            "fn list_interleave(a: List<String>, b: List<String>) -> List<String>",
+            "Intercala alternadamente los elementos de a y b.",
+            &["a: List<String>", "b: List<String>"],
+        )),
+        "map_entries" => Some((
+            "fn map_entries(m: Map<String, String>) -> List<(String, String)>",
+            "Devuelve las entradas ordenadas de m como List<(String, String)>.",
+            &["m: Map<String, String>"],
+        )),
+        "map_from_pairs" => Some((
+            "fn map_from_pairs(pairs: List<(String, String)>) -> Map<String, String>",
+            "Construye Map<String, String> desde una lista de pares (clave, valor).",
+            &["pairs: List<(String, String)>"],
+        )),
+        "bytes_pad_left" => Some((
+            "fn bytes_pad_left(b: Bytes, target_len: i64, fill: i64) -> Bytes",
+            "Rellena b por la izquierda con el byte fill (0..=255) hasta target_len.",
+            &["b: Bytes", "target_len: i64", "fill: i64"],
+        )),
+        "progress_ring" => Some((
+            "progress_ring(label: String, percent: i64)",
+            "Anillo radial de progreso accesible (Role::ProgressBar, RTL-aware) en view.",
+            &["label: String", "percent: i64"],
+        )),
+        "timeline" => Some((
+            "timeline(title: String, events: List<String>)",
+            "Línea temporal accesible (Role::List + ListItem, RTL-aware) en view.",
+            &["title: String", "events: List<String>"],
         )),
         _ => None,
     }
@@ -5107,6 +5294,8 @@ fn encode_semantic_tokens(
                         | b"+="
                         | b"-="
                         | b"*="
+                        | b"/="
+                        | b"%="
                         | b"=="
                         | b"!="
                         | b"<="
@@ -7159,5 +7348,125 @@ app MiniCockpit {
         assert_eq!(sig[0]["result"]["activeParameter"], json!(1));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lsp_tuple_destructuring_inlay_hints_and_sprint21_docs() {
+        let uri = "file:///sprint21_demo.nex";
+        let src = "\
+fn demo() -> i64 {
+    let (label, mut count) = (\"ok\", 32);
+    count /= 2;
+    count %= 10;
+    let mp = map_from_pairs([(\"a\", \"1\")]);
+    let entries = map_entries(mp);
+    let _p = bytes_pad_left(bytes_from_hex(\"ff\"), 4, 0);
+    if is_power_of_two(count) {
+        return ilog2(count) + len(entries);
+    }
+    return next_power_of_two(count);
+}
+
+app TimelineMini {
+    view {
+        progress_ring(\"Rollout\", 75);
+        timeline(\"Steps\", [\"done|Build|ok\"]);
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. inlayHint emits `: String` and `: i64` on tuple destructuring `let (label, mut count) = ...;`
+        //    AND pretty tuple type `: List<(String, String)>` on `let entries = map_entries(mp);`!
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":12,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(1) && h["label"] == json!(": String")),
+            "expected `: String` hint for `label`, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(1) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `count`, got {h_arr:?}"
+        );
+        assert!(
+            h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+                && h["label"] == json!(": List<(String, String)>")),
+            "expected pretty `: List<(String, String)>` hint for `entries`, got {h_arr:?}"
+        );
+
+        // 2. semanticTokens/full tokenizes `/=` and `%=` as TOK_OPERATOR (7) of length 2
+        let sem = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/semanticTokens/full",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let data = sem[0]["result"]["data"].as_array().expect("sem data");
+        let mut cur_line = 0u64;
+        let mut op_lines = Vec::new();
+        for chunk in data.chunks(5) {
+            cur_line += chunk[0].as_u64().unwrap_or(0);
+            if chunk[2] == json!(2) && chunk[3] == json!(7) {
+                op_lines.push(cur_line);
+            }
+        }
+        assert!(
+            op_lines.contains(&2),
+            "expected `/=` operator token on line 2"
+        );
+        assert!(
+            op_lines.contains(&3),
+            "expected `%=` operator token on line 3"
+        );
+
+        // 3. Hover & signatureHelp on Sprint 21 builtins & Canvas UI Tier-15 widgets
+        for (line_idx, needle, expect_sub) in [
+            (4usize, "map_from_pairs", "List<(String, String)>"),
+            (5, "map_entries", "List<(String, String)>"),
+            (6, "bytes_pad_left", "bytes_pad_left("),
+            (7, "is_power_of_two", "is_power_of_two(x: i64)"),
+            (8, "ilog2", "ilog2(x: i64)"),
+            (10, "next_power_of_two", "next_power_of_two(x: i64)"),
+            (15, "progress_ring", "progress_ring("),
+            (16, "timeline", "timeline("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":20 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line6 = src.lines().nth(6).expect("line 6");
+        let fill_col = line6.find("0);").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":40,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":6,"character":fill_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("fn bytes_pad_left(b: Bytes, target_len: i64, fill: i64) -> Bytes")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
     }
 }

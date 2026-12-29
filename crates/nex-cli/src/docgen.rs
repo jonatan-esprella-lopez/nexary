@@ -9,6 +9,8 @@ use nex_verify::{verify_contracts_bounded, ContractFnSummary};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DocReport {
@@ -450,6 +452,19 @@ pub fn generate_markdown_doc(
     }
 }
 
+/// Verifies deterministically that `dest` exists and matches `expected` byte-for-byte.
+pub fn check_doc_matches(dest: &Path, expected: &str) -> Result<(), String> {
+    let existing = fs::read_to_string(dest)
+        .map_err(|_| format!("documentación faltante o ilegible en '{}'", dest.display()))?;
+    if existing != expected {
+        return Err(format!(
+            "documentación desactualizada en '{}' (ejecuta 'nexary doc' para regenerarla)",
+            dest.display()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,5 +532,33 @@ test "debit_ok" {
         assert!(rep.markdown.contains(
             "**formal proof**: `universally_proven` (overflow_free=`true`, termination=`true`)"
         ));
+    }
+
+    #[test]
+    fn doc_check_detects_fresh_and_stale_markdown() {
+        let dir = std::env::temp_dir().join(format!(
+            "nex_doc_check_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let out_file = dir.join("API.md");
+        let ast = parse("fn id(x: i64) -> i64 { return x; }").expect("parse");
+        let rep = generate_markdown_doc("sample.nex", &ast, None, None);
+
+        // Missing file fails check
+        assert!(check_doc_matches(&out_file, &rep.markdown).is_err());
+
+        // Matching file passes check
+        fs::write(&out_file, &rep.markdown).expect("write");
+        assert!(check_doc_matches(&out_file, &rep.markdown).is_ok());
+
+        // Stale/modified file fails check
+        fs::write(&out_file, format!("{}\n<!-- stale -->\n", rep.markdown)).expect("write stale");
+        assert!(check_doc_matches(&out_file, &rep.markdown).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -423,5 +423,30 @@
       "key_value_list(\"${1:Resumen}\", [\"${2:Clave}|${3:Valor}\"]);"
     ],
     "description": "Lista estructurada clave-valor accesible (Role::List + ListItem, soporte RTL) en view"
+  },
+  "NEXARY Accessible Progress Ring": {
+    "prefix": "pring",
+    "body": [
+      "progress_ring(\"${1:Despliegue}\", ${2:75});"
+    ],
+    "description": "Anillo radial de progreso accesible (Role::ProgressBar, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Timeline": {
+    "prefix": "timeline",
+    "body": [
+      "timeline(\"${1:Hitos}\", [\"done|${2:Build}|${3:OK}\", \"active|${4:Canario}|${5:50%}\"]);"
+    ],
+    "description": "Línea temporal cronológica accesible (Role::List + ListItem, soporte RTL) en view"
+  },
+  "NEXARY Tuple Match Expression": {
+    "prefix": "matchtuple",
+    "body": [
+      "match (${1:a}, ${2:b}) {",
+      "    (0, ${3:y}) => ${4:y},",
+      "    (${5:x}, ${3:y}) if ${5:x} > ${3:y} => ${5:x} - ${3:y},",
+      "    (${5:x}, ${3:y}) => ${5:x} + ${3:y},",
+      "}"
+    ],
+    "description": "Emparejamiento exhaustivo de patrones de tupla con guardas en match"
   }
 }
