@@ -139,6 +139,7 @@ fn format_expr_canonical(expr: &Expr) -> String {
     let p = Program {
         imports: Vec::new(),
         capabilities: Vec::new(),
+        type_aliases: Vec::new(),
         consts: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),

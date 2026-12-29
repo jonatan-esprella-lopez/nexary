@@ -21,6 +21,7 @@ impl Default for LexLimits {
 pub enum TokenKind {
     // Keywords
     Const,
+    TypeKw,
     Let,
     Mut,
     Inout,
@@ -250,6 +251,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
                 match &source[start..pos] {
                     "const" => TokenKind::Const,
+                    "type" => TokenKind::TypeKw,
                     "let" => TokenKind::Let,
                     "mut" => TokenKind::Mut,
                     "inout" => TokenKind::Inout,

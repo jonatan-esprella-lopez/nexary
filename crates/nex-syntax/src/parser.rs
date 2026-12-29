@@ -290,6 +290,7 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut imports = Vec::new();
         let mut capabilities = Vec::new();
+        let mut type_aliases = Vec::new();
         let mut consts = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
@@ -305,6 +306,7 @@ impl Parser {
             match self.peek().kind {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
+                TokenKind::TypeKw => type_aliases.push(self.parse_type_alias(0)?),
                 TokenKind::Const => consts.push(self.parse_const(0)?),
                 TokenKind::Struct => structs.push(self.parse_struct(0)?),
                 TokenKind::Enum => enums.push(self.parse_enum(0)?),
@@ -321,6 +323,7 @@ impl Parser {
         Ok(Program {
             imports,
             capabilities,
+            type_aliases,
             consts,
             structs,
             enums,
@@ -331,6 +334,19 @@ impl Parser {
             apps,
             tests,
             statements,
+        })
+    }
+
+    fn parse_type_alias(&mut self, depth: usize) -> Result<TypeAliasDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de alias de tipo")?;
+        self.expect(TokenKind::Assign, "'='")?;
+        let target = self.parse_type_ref(depth + 1)?;
+        let semi = self.expect(TokenKind::Semi, "';'")?;
+        Ok(TypeAliasDecl {
+            name,
+            target,
+            span: kw.span.merge(semi.span),
         })
     }
 

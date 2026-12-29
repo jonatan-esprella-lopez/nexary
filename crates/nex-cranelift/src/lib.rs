@@ -924,6 +924,35 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirStmtKind::Expr(expr) => {
                 let _ = self.lower_expr(expr)?;
             }
+            HirStmtKind::Assert(cond) => {
+                let cv = self.lower_expr(cond)?;
+                let ok_bb = self.builder.create_block();
+                self.builder
+                    .ins()
+                    .brif(cv, ok_bb, &[], self.overflow_bb, &[]);
+                self.builder.switch_to_block(ok_bb);
+                self.builder.seal_block(ok_bb);
+            }
+            HirStmtKind::AssertEq { left, right } => {
+                let lv = self.lower_expr(left)?;
+                let rv = self.lower_expr(right)?;
+                let is_eq = match left.ty {
+                    TypeId::F64 => self.builder.ins().fcmp(FloatCC::Equal, lv, rv),
+                    TypeId::I64 | TypeId::Bool => self.builder.ins().icmp(IntCC::Equal, lv, rv),
+                    other => {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "assert_eq sobre '{}' no soportado en backend Cranelift",
+                            other.display_name()
+                        )));
+                    }
+                };
+                let ok_bb = self.builder.create_block();
+                self.builder
+                    .ins()
+                    .brif(is_eq, ok_bb, &[], self.overflow_bb, &[]);
+                self.builder.switch_to_block(ok_bb);
+                self.builder.seal_block(ok_bb);
+            }
             other => {
                 return Err(CraneliftError::UnsupportedFeature(format!(
                     "sentencia {other:?} no soportada en backend Cranelift"
@@ -2405,5 +2434,32 @@ fn test_rem_e(a: i64, b: i64) -> i64 {
         assert_eq!(fd.call(7, 0), Err(CraneliftError::RuntimeDivByZero));
         assert_eq!(fd.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fr.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_compiles_assert_assert_eq_and_type_aliases() {
+        let src = r#"
+type Score = i64;
+const LIMIT: Score = 100;
+
+fn checked_step(x: Score) -> Score {
+    assert(x >= 0 && x <= LIMIT);
+    let doubled: Score = x + x;
+    assert_eq(doubled, x * 2);
+    return doubled;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let f = compile_unary_i64_fn(&mir, "checked_step").expect("checked_step");
+        assert_eq!(f.call(0), Ok(0));
+        assert_eq!(f.call(42), Ok(84));
+        assert_eq!(f.call(-1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(f.call(101), Err(CraneliftError::RuntimeOverflow));
+
+        let obj = emit_object_bytes(&mir, "nexary_assert_alias_aot").expect("emit obj");
+        assert!(obj
+            .exported_symbols
+            .contains(&"nex_checked_step".to_string()));
     }
 }

@@ -1,0 +1,48 @@
+// Conformance 64: Module-level `type` aliases (including chained aliases, tuples, structs,
+// maps, and options) + 4-way `assert`/`assert_eq` across MIR, Rust, Cranelift, and Wasm.
+
+type LatencyMs = i64;
+type HostPort = (String, LatencyMs);
+type OptEndpoint = Option<HostPort>;
+type MetricsTable = Map<String, LatencyMs>;
+
+const MAX_LATENCY: LatencyMs = 250;
+
+fn clamp_and_check(x: LatencyMs) -> LatencyMs {
+    let clamped: LatencyMs = clamp(x, 0, MAX_LATENCY);
+    assert(clamped >= 0 && clamped <= MAX_LATENCY);
+    assert_eq(clamped + 0, clamped);
+    return clamped;
+}
+
+fn build_endpoint(host: String, port: LatencyMs) -> OptEndpoint {
+    if port <= 0 {
+        return None;
+    }
+    return Some((host, port));
+}
+
+print(clamp_and_check(42));
+print(clamp_and_check(999));
+
+let metrics: MetricsTable = map { "edge": 18, "core": 44 };
+print(map_get_or(metrics, "edge", -1));
+
+if let Some(ep) = build_endpoint("api.nexary.dev", 8443) {
+    let (h, p) = ep;
+    print(h);
+    print(p);
+}
+
+test "type aliases and 4-way assert/assert_eq" {
+    assert_eq(clamp_and_check(-10), 0);
+    assert_eq(clamp_and_check(120), 120);
+    assert_eq(clamp_and_check(500), 250);
+    assert(is_none(build_endpoint("bad", 0)));
+    if let Some(ep) = build_endpoint("edge", 443) {
+        assert_eq(ep.0, "edge");
+        assert_eq(ep.1, 443);
+    } else {
+        assert(false);
+    }
+}

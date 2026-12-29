@@ -1,0 +1,4 @@
+// Negative conformance 55: cyclic type alias must be rejected with NX300.
+type NodeA = NodeB;
+type NodeB = NodeA;
+print(1);

@@ -949,6 +949,8 @@ pub fn analyze_with_policy(
 
     let mut ctx = SemaCtx {
         symbols: Vec::new(),
+        type_aliases: HashMap::new(),
+        resolving_aliases: HashSet::new(),
         consts: HashMap::new(),
         structs: Vec::new(),
         struct_names: HashMap::new(),
@@ -980,6 +982,18 @@ pub fn analyze_with_policy(
         policy,
         inferred_effects: EffectSet::default(),
     };
+
+    // 2a-0. Pre-register module-level `type Alias = Target;` declarations
+    for ta in &program.type_aliases {
+        if ctx.type_aliases.contains_key(&ta.name) {
+            return Err(Diagnostic::error(
+                "NX300",
+                ta.span,
+                format!("alias de tipo duplicado: '{}'", ta.name),
+            ));
+        }
+        ctx.type_aliases.insert(ta.name.clone(), ta.target.clone());
+    }
 
     // 2a. Pre-register module-level compile-time `const` declarations
     for c in &program.consts {
@@ -1099,6 +1113,15 @@ pub fn analyze_with_policy(
             fields: Vec::new(),
             span: st.span,
         });
+    }
+
+    // Validate all type aliases eagerly (detects cycles and unknown targets even if unused)
+    for ta in &program.type_aliases {
+        ctx.resolving_aliases.clear();
+        ctx.resolving_aliases.insert(ta.name.clone());
+        let res = ctx.resolve_type_ref(&ta.target);
+        ctx.resolving_aliases.remove(&ta.name);
+        res?;
     }
 
     // 2c. Resolve concrete enum variant payloads
@@ -1685,6 +1708,8 @@ fn parse_f64_literal(raw: &str) -> Option<f64> {
 
 struct SemaCtx<'a> {
     symbols: Vec<SymbolInfo>,
+    type_aliases: HashMap<String, TypeRef>,
+    resolving_aliases: HashSet<String>,
     consts: HashMap<String, ConstVal>,
     structs: Vec<HirStruct>,
     struct_names: HashMap<String, StructId>,
@@ -2006,6 +2031,19 @@ impl<'a> SemaCtx<'a> {
                     "Channel soporta Channel<i64> y Channel<String>",
                 )),
             },
+            (name, []) if self.type_aliases.contains_key(name) => {
+                if !self.resolving_aliases.insert(name.to_string()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        format!("alias de tipo cíclico detectado: '{name}'"),
+                    ));
+                }
+                let target = self.type_aliases[name].clone();
+                let res = self.resolve_type_ref(&target);
+                self.resolving_aliases.remove(name);
+                res
+            }
             (name, []) if self.struct_names.contains_key(name) => {
                 Ok(TypeId::Struct(self.struct_names[name]))
             }

@@ -1006,6 +1006,25 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x00); // unreachable
                     self.code.push(0x0B); // end
                 }
+                HirStmtKind::AssertEq { left, right } => {
+                    self.emit_expr(left)?;
+                    self.emit_expr(right)?;
+                    match left.ty {
+                        TypeId::I64 => self.code.push(0x52),  // i64.ne
+                        TypeId::Bool => self.code.push(0x47), // i32.ne
+                        TypeId::F64 => self.code.push(0x62),  // f64.ne
+                        other => {
+                            return Err(WasmError::Unsupported(format!(
+                                "assert_eq sobre '{}' aún no soportado en nex-wasm",
+                                other.display_name()
+                            )));
+                        }
+                    }
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                }
                 other => {
                     return Err(WasmError::Unsupported(format!(
                         "sentencia aún no soportada en nex-wasm: {other:?}"
@@ -2958,5 +2977,37 @@ fn test_rem_e(a: i64, b: i64) -> i64 {
         assert!(fd.call(&mut store, (7, 0)).is_err());
         assert!(fd.call(&mut store, (i64::MIN, -1)).is_err());
         assert!(fr.call(&mut store, (i64::MIN, -1)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_assert_assert_eq_and_type_aliases() {
+        let src = r#"
+type Score = i64;
+const LIMIT: Score = 100;
+
+fn checked_step(x: Score) -> Score {
+    assert(x >= 0 && x <= LIMIT);
+    let doubled: Score = x + x;
+    assert_eq(doubled, x * 2);
+    return doubled;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+        let f = instance
+            .get_typed_func::<i64, i64>(&store, "checked_step")
+            .expect("checked_step");
+        assert_eq!(f.call(&mut store, 0).expect("zero"), 0);
+        assert_eq!(f.call(&mut store, 42).expect("42"), 84);
+        assert!(f.call(&mut store, -1).is_err());
+        assert!(f.call(&mut store, 101).is_err());
     }
 }

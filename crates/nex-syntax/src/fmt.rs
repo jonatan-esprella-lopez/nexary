@@ -15,11 +15,31 @@ pub fn format_program(prog: &Program) -> String {
         out.push_str(&format!("capability {};\n", cap.name));
     }
     if !prog.capabilities.is_empty()
-        && (!prog.consts.is_empty()
+        && (!prog.type_aliases.is_empty()
+            || !prog.consts.is_empty()
             || !prog.structs.is_empty()
             || !prog.functions.is_empty()
             || !prog.views.is_empty()
             || !prog.apps.is_empty()
+            || !prog.statements.is_empty())
+    {
+        out.push('\n');
+    }
+    for ta in &prog.type_aliases {
+        out.push_str(&format!("type {} = ", ta.name));
+        format_type_ref(&ta.target, &mut out);
+        out.push_str(";\n");
+    }
+    if !prog.type_aliases.is_empty()
+        && (!prog.consts.is_empty()
+            || !prog.structs.is_empty()
+            || !prog.enums.is_empty()
+            || !prog.traits.is_empty()
+            || !prog.impls.is_empty()
+            || !prog.functions.is_empty()
+            || !prog.views.is_empty()
+            || !prog.apps.is_empty()
+            || !prog.tests.is_empty()
             || !prog.statements.is_empty())
     {
         out.push('\n');
