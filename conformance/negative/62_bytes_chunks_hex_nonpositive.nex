@@ -1,0 +1,4 @@
+// Negative 62: `bytes_chunks_hex` with non-positive chunk size must trap with NX300.
+
+let b = bytes_from_hex("deadbeef");
+print(len(bytes_chunks_hex(b, 0)));

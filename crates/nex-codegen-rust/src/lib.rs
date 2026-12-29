@@ -3718,6 +3718,52 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let needle = emit_expr(&args[2], true, ctx);
             format!("{{ let __src = {b}; let __n = {needle}; usize::try_from({off}).ok().and_then(|__o| __o.checked_add(__n.len()).and_then(|__e| __src.get(__o..__e))).is_some_and(|__sl| __sl == __n.as_slice()) }}")
         }
+        BuiltinOp::F64Cbrt => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).cbrt())")
+        }
+        BuiltinOp::F64Log2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).log2())")
+        }
+        BuiltinOp::F64Exp2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).exp2())")
+        }
+        BuiltinOp::StrRsplitN => {
+            let s = emit_expr(&args[0], true, ctx);
+            let sep = emit_expr(&args[1], true, ctx);
+            let max_p = emit_expr(&args[2], false, ctx);
+            format!("{{ let __s = {s}; let __sep = {sep}; let __n = usize::try_from({max_p}).expect(\"str_rsplit_n negative max_parts\"); if __n == 0 {{ Vec::<String>::new() }} else {{ __s.rsplitn(__n, __sep.as_str()).map(ToString::to_string).collect::<Vec<String>>() }} }}")
+        }
+        BuiltinOp::StrRemoveMatches => {
+            let s = emit_expr(&args[0], true, ctx);
+            let pat = emit_expr(&args[1], true, ctx);
+            format!("{{ let __s = {s}; let __pat = {pat}; if __pat.is_empty() {{ __s.clone() }} else {{ __s.replace(__pat.as_str(), \"\") }} }}")
+        }
+        BuiltinOp::ListRunningMaxI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __out = Vec::with_capacity(__xs.len()); let mut __cur: i64 = i64::MIN; for (__i, &__v) in __xs.iter().enumerate() {{ __cur = if __i == 0 {{ __v }} else {{ __cur.max(__v) }}; __out.push(__cur); }} __out }}")
+        }
+        BuiltinOp::ListDedupAdjacentStr => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __out: Vec<String> = Vec::with_capacity(__xs.len()); for __s in __xs.iter() {{ if __out.last().is_none_or(|__p| __p != __s) {{ __out.push(__s.clone()); }} }} __out }}")
+        }
+        BuiltinOp::MapUpdateAddI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            let k = emit_expr(&args[1], false, ctx);
+            let delta = emit_expr(&args[2], false, ctx);
+            format!("{{ let mut __m = ({m}).clone(); let __k: String = {k}; let __d: i64 = ({delta}); let __prev = __m.get(&__k).copied().unwrap_or(0i64); let __next = __prev.checked_add(__d).expect(\"map_update_add_i64 overflow\"); __m.insert(__k, __next); __m }}")
+        }
+        BuiltinOp::MapSumValuesI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            format!("{{ let __m = {m}; let mut __acc: i64 = 0; for &__v in __m.values() {{ __acc = __acc.checked_add(__v).expect(\"map_sum_values_i64 overflow\"); }} __acc }}")
+        }
+        BuiltinOp::BytesChunksHex => {
+            let b = emit_expr(&args[0], true, ctx);
+            let csz = emit_expr(&args[1], false, ctx);
+            format!("{{ let __bs = {b}; let __csz: i64 = ({csz}); assert!(__csz > 0, \"bytes_chunks_hex non-positive chunk_size\"); const __HEX: &[u8; 16] = b\"0123456789abcdef\"; __bs.chunks(__csz as usize).map(|__ch| {{ let mut __s = String::with_capacity(__ch.len() * 2); for &__b in __ch {{ __s.push(__HEX[(__b >> 4) as usize] as char); __s.push(__HEX[(__b & 0x0F) as usize] as char); }} __s }}).collect::<Vec<String>>() }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

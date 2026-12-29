@@ -1,0 +1,41 @@
+// Conformance 74: Stdlib Tier-16 (`f64_cbrt`, `f64_log2`, `f64_exp2`, `str_rsplit_n`,
+// `str_remove_matches`, `list_running_max_i64`, `list_dedup_adjacent_str`,
+// `map_update_add_i64`, `map_sum_values_i64`, `bytes_chunks_hex`).
+
+print(f64_cbrt(27.0));
+print(f64_log2(64.0));
+print(f64_exp2(10.0));
+
+let parts = str_rsplit_n("a/b/c/d", "/", 2);
+print(join(parts, "|"));
+print(str_remove_matches("foo-bar-baz-bar", "-bar"));
+
+let rmax = list_running_max_i64([3, 1, 5, 2, 9, 4]);
+print(list_join_i64(rmax, ","));
+
+let deduped = list_dedup_adjacent_str(["ok", "ok", "warn", "ok", "ok", "err"]);
+print(join(deduped, ","));
+
+let base: Map<String, i64> = map { "api": 10, "db": 25 };
+let u1 = map_update_add_i64(base, "api", 15);
+let u2 = map_update_add_i64(u1, "cache", 7);
+print(map_sum_values_i64(u2));
+
+let chunks = bytes_chunks_hex(bytes_from_hex("deadbeefcafe"), 2);
+print(join(chunks, ":"));
+
+test "stdlib tier16 cbrt log2 exp2 rsplit running max map update and byte chunks" {
+    assert_eq(f64_to_i64(round(f64_cbrt(64.0))), 4);
+    assert_eq(f64_to_i64(round(f64_log2(1024.0))), 10);
+    assert_eq(f64_to_i64(round(f64_exp2(8.0))), 256);
+    assert_eq(join(str_rsplit_n("x:y:z", ":", 2), "|"), "z|x:y");
+    assert_eq(len(str_rsplit_n("x:y", ":", 0)), 0);
+    assert_eq(str_remove_matches("nx_1_2_3", "_"), "nx123");
+    assert_eq(list_join_i64(list_running_max_i64([-5, -2, -9, 4, 1]), ","), "-5,-2,-2,4,4");
+    assert_eq(join(list_dedup_adjacent_str(["a", "a", "b", "b", "a"]), "-"), "a-b-a");
+    let m0: Map<String, i64> = map { "k": 5 };
+    let m1 = map_update_add_i64(m0, "k", 12);
+    let m2 = map_update_add_i64(m1, "n", -3);
+    assert_eq(map_sum_values_i64(m2), 14);
+    assert_eq(join(bytes_chunks_hex(bytes_from_hex("0102030405"), 2), "-"), "0102-0304-05");
+}
