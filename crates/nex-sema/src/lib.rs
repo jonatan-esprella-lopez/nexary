@@ -2899,6 +2899,35 @@ impl<'a> SemaCtx<'a> {
         None
     }
 
+    fn undefined_ident_error(&self, span: Span, name: &str) -> Diagnostic {
+        let diag = Diagnostic::error("NX300", span, format!("nombre no definido: '{name}'"));
+        let candidates = self
+            .scopes
+            .iter()
+            .flat_map(|s| s.keys().map(String::as_str))
+            .chain(self.consts.keys().map(String::as_str));
+        if let Some(cand) = did_you_mean(name, candidates) {
+            diag.with_help(format!("¿quisiste decir '{cand}'?"))
+        } else {
+            diag
+        }
+    }
+
+    fn undefined_fn_error(&self, span: Span, callee: &str) -> Diagnostic {
+        let diag = Diagnostic::error("NX300", span, format!("función no definida: '{callee}'"));
+        let candidates = self
+            .fn_sigs
+            .keys()
+            .map(String::as_str)
+            .chain(self.generic_fns.keys().map(String::as_str))
+            .chain(KNOWN_BUILTINS.iter().copied());
+        if let Some(cand) = did_you_mean(callee, candidates) {
+            diag.with_help(format!("¿quisiste decir '{cand}'?"))
+        } else {
+            diag
+        }
+    }
+
     fn analyze_fn(&mut self, f: &FnDecl) -> Result<HirFn, Diagnostic> {
         let sig = self
             .fn_sigs
@@ -4664,9 +4693,10 @@ impl<'a> SemaCtx<'a> {
                         format!("no se puede reasignar la constante '{name}'"),
                     ));
                 }
-                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
-                    Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
-                })?;
+                let info = self
+                    .lookup_symbol(name)
+                    .cloned()
+                    .ok_or_else(|| self.undefined_ident_error(stmt.span, name))?;
                 self.check_no_spawn_mutation(info.id, stmt.span)?;
                 let mut hir_expr = self.analyze_expr_with_hint(expr, Some(info.ty))?;
                 coerce_contextual_expr(&mut hir_expr, info.ty);
@@ -4687,9 +4717,10 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             StmtKind::IndexAssign { name, index, expr } => {
-                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
-                    Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
-                })?;
+                let info = self
+                    .lookup_symbol(name)
+                    .cloned()
+                    .ok_or_else(|| self.undefined_ident_error(stmt.span, name))?;
                 self.check_no_spawn_mutation(info.id, stmt.span)?;
                 let hi = self.analyze_expr(index)?;
                 let hv = self.analyze_expr(expr)?;
@@ -4831,9 +4862,10 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             StmtKind::FieldAssign { name, field, expr } => {
-                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
-                    Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
-                })?;
+                let info = self
+                    .lookup_symbol(name)
+                    .cloned()
+                    .ok_or_else(|| self.undefined_ident_error(stmt.span, name))?;
                 self.check_no_spawn_mutation(info.id, stmt.span)?;
                 if !info.mutable {
                     return Err(Diagnostic::error(
@@ -5884,11 +5916,7 @@ impl<'a> SemaCtx<'a> {
                     let h = cv.to_hir_expr(expr.span);
                     (h.kind, h.ty)
                 } else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        format!("nombre no definido: '{name}'"),
-                    ));
+                    return Err(self.undefined_ident_error(expr.span, name));
                 }
             }
             ExprKind::Unary { op, operand } => {
@@ -7001,9 +7029,10 @@ impl<'a> SemaCtx<'a> {
                         "préstamo mutable 'inout' no permitido dentro de 'view' pura (FR-03)",
                     ));
                 }
-                let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
-                    Diagnostic::error("NX300", expr.span, format!("nombre no definido: '{name}'"))
-                })?;
+                let info = self
+                    .lookup_symbol(name)
+                    .cloned()
+                    .ok_or_else(|| self.undefined_ident_error(expr.span, name))?;
                 if !info.mutable {
                     return Err(Diagnostic::error(
                         "NX400",
@@ -12217,13 +12246,271 @@ impl<'a> SemaCtx<'a> {
                     TypeId::OptionI64,
                 ))
             }
-            _ => Err(Diagnostic::error(
-                "NX300",
-                span,
-                format!("función no definida: '{callee}'"),
-            )),
+            _ => Err(self.undefined_fn_error(span, callee)),
         }
     }
+}
+
+const KNOWN_BUILTINS: &[&str] = &[
+    "print",
+    "len",
+    "to_string",
+    "abs",
+    "abs_f64",
+    "sqrt",
+    "floor",
+    "ceil",
+    "trunc",
+    "round",
+    "copysign_f64",
+    "is_nan_f64",
+    "is_finite_f64",
+    "pow_f64",
+    "sin_f64",
+    "cos_f64",
+    "ln_f64",
+    "exp_f64",
+    "log10_f64",
+    "atan2_f64",
+    "hypot_f64",
+    "f64_min",
+    "f64_max",
+    "f64_clamp",
+    "lerp_f64",
+    "f64_signum",
+    "f64_rem_euclid",
+    "f64_fract",
+    "f64_to_radians",
+    "f64_to_degrees",
+    "i64_to_f64",
+    "f64_to_i64",
+    "f64_to_i64_checked",
+    "i64_to_hex",
+    "i64_to_bin",
+    "parse_i64_radix",
+    "pow_i64",
+    "signum",
+    "midpoint",
+    "div_euclid",
+    "rem_euclid",
+    "is_power_of_two",
+    "ilog2",
+    "next_power_of_two",
+    "abs_diff",
+    "swap_bytes",
+    "reverse_bits",
+    "min",
+    "max",
+    "clamp",
+    "saturating_add",
+    "saturating_sub",
+    "saturating_mul",
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_mul",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "checked_div",
+    "contains",
+    "trim",
+    "to_upper",
+    "to_lower",
+    "chars_len",
+    "str_slice",
+    "str_index_of",
+    "str_repeat",
+    "str_pad_left",
+    "str_pad_right",
+    "str_lines",
+    "str_lines_count",
+    "str_capitalize",
+    "str_truncate",
+    "str_ensure_prefix",
+    "str_ensure_suffix",
+    "str_between",
+    "str_chars",
+    "str_split_whitespace",
+    "str_replace_first",
+    "str_trim_start",
+    "str_trim_end",
+    "str_count",
+    "str_strip_prefix",
+    "str_strip_suffix",
+    "str_is_ascii",
+    "str_reverse",
+    "str_is_empty",
+    "str_trim_matches",
+    "str_split_once",
+    "str_rsplit_once",
+    "split",
+    "join",
+    "replace",
+    "append",
+    "list_slice",
+    "list_concat",
+    "list_take",
+    "list_drop",
+    "list_first",
+    "list_last",
+    "list_contains",
+    "list_dedup",
+    "list_unique_count",
+    "list_chunk",
+    "list_window_sum",
+    "list_enumerate",
+    "list_partition_count",
+    "list_flatten_str",
+    "list_interleave",
+    "list_prefix_sum_i64",
+    "list_join_i64",
+    "list_sum_i64",
+    "list_sum_f64",
+    "list_min_i64",
+    "list_max_i64",
+    "list_min_f64",
+    "list_max_f64",
+    "list_count",
+    "list_index_of",
+    "list_range",
+    "list_sort_desc",
+    "list_zip_str",
+    "list_map",
+    "list_filter",
+    "list_fold",
+    "list_any",
+    "list_all",
+    "list_find",
+    "map_keys",
+    "map_values",
+    "map_remove",
+    "map_contains_key",
+    "map_get_or",
+    "map_merge",
+    "map_is_empty",
+    "map_filter_values",
+    "map_invert_str",
+    "map_entries",
+    "map_from_pairs",
+    "map_filter_keys_prefix",
+    "map_count_values_ge",
+    "sort",
+    "reverse",
+    "starts_with",
+    "ends_with",
+    "parse_i64",
+    "parse_f64",
+    "parse_bool",
+    "is_some",
+    "is_none",
+    "is_ok",
+    "is_err",
+    "unwrap_or",
+    "input_value",
+    "clear_input",
+    "channel",
+    "channel_str",
+    "chan_send",
+    "chan_try_send",
+    "chan_recv",
+    "chan_try_recv",
+    "chan_select_recv",
+    "chan_len",
+    "chan_is_closed",
+    "chan_close",
+    "cancel_token",
+    "cancel_child",
+    "cancel",
+    "is_cancelled",
+    "bytes_new",
+    "bytes_from_str",
+    "bytes_to_str",
+    "bytes_to_hex",
+    "bytes_from_hex",
+    "bytes_push",
+    "bytes_get",
+    "bytes_slice",
+    "bytes_concat",
+    "bytes_xor",
+    "bytes_starts_with",
+    "bytes_ends_with",
+    "bytes_eq",
+    "bytes_repeat",
+    "bytes_find",
+    "bytes_reverse",
+    "bytes_pad_left",
+    "bytes_count_byte",
+    "bytes_slice_eq",
+    "sha256_hex",
+    "bit_and",
+    "bit_or",
+    "bit_xor",
+    "bit_not",
+    "count_ones",
+    "leading_zeros",
+    "trailing_zeros",
+    "rotate_left",
+    "rotate_right",
+    "shl",
+    "shr",
+    "assert",
+    "assert_eq",
+    "db_put",
+    "db_get",
+    "http_status",
+];
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let m = av.len();
+    let n = bv.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut prev: Vec<usize> = (0..=n).collect();
+    let mut curr = vec![0usize; n + 1];
+    for (i, &ac) in av.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in bv.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n]
+}
+
+fn did_you_mean<'a>(needle: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    let nlen = needle.chars().count();
+    if nlen < 2 {
+        return None;
+    }
+    let max_dist = if nlen <= 3 { 1 } else { 2 };
+    let mut best: Option<(usize, &str)> = None;
+    for cand in candidates {
+        if cand == needle || cand.starts_with("__") {
+            continue;
+        }
+        let clen = cand.chars().count();
+        if clen.abs_diff(nlen) > max_dist {
+            continue;
+        }
+        let d = levenshtein(needle, cand);
+        if d > 0 && d <= max_dist && d < nlen {
+            let replace = match best {
+                None => true,
+                Some((bd, bc)) => d < bd || (d == bd && cand < bc),
+            };
+            if replace {
+                best = Some((d, cand));
+            }
+        }
+    }
+    best.map(|(_, c)| c.to_string())
 }
 
 #[cfg(test)]
@@ -12264,5 +12551,24 @@ mod tests {
                 .code,
             "NX600"
         );
+    }
+
+    #[test]
+    fn suggests_did_you_mean_for_typos_in_idents_and_functions() {
+        let p1 = parse("let total = 10; print(totla);").expect("parse");
+        let e1 = analyze(&p1).expect_err("typo ident");
+        assert_eq!(e1.code, "NX300");
+        assert_eq!(e1.help.as_deref(), Some("¿quisiste decir 'total'?"));
+
+        let p2 = parse("print(abs_dif(10, 3));").expect("parse");
+        let e2 = analyze(&p2).expect_err("typo builtin");
+        assert_eq!(e2.code, "NX300");
+        assert_eq!(e2.help.as_deref(), Some("¿quisiste decir 'abs_diff'?"));
+
+        let p3 = parse("fn compute_tax(x: i64) -> i64 { return x; } print(compute_txa(5));")
+            .expect("parse");
+        let e3 = analyze(&p3).expect_err("typo user fn");
+        assert_eq!(e3.code, "NX300");
+        assert_eq!(e3.help.as_deref(), Some("¿quisiste decir 'compute_tax'?"));
     }
 }

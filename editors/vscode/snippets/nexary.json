@@ -448,5 +448,28 @@
       "}"
     ],
     "description": "Emparejamiento exhaustivo de patrones de tupla con guardas en match"
+  },
+  "NEXARY For-Tuple Destructuring Loop": {
+    "prefix": "fortuple",
+    "body": [
+      "for (${1:idx}, ${2:item}) in list_enumerate(${3:items}) {",
+      "    ${4:print(to_string(idx) + \": \" + item);}",
+      "}"
+    ],
+    "description": "Bucle for con desestructuración ergonómica de tuplas (a, b) sobre List<(A, B)>"
+  },
+  "NEXARY Accessible Bar Chart": {
+    "prefix": "barchart",
+    "body": [
+      "bar_chart(\"${1:Gasto por Servicio}\", [\"${2:Compute}|${3:420}\", \"${4:Storage}|${5:180}\"], \"${6:USD}\");"
+    ],
+    "description": "Gráfico de barras horizontales proporcionales accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Callout Panel": {
+    "prefix": "callout",
+    "body": [
+      "callout(\"${1|info,success,warning,error|}\", \"${2:Aviso}\", \"${3:Detalle del mensaje}\");"
+    ],
+    "description": "Panel callout destacado accesible (Role::Alert / Role::Status, barra lateral RTL) en view"
   }
 }

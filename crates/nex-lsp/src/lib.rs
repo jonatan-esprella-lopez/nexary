@@ -1118,6 +1118,81 @@ impl LspServer {
                 3,
                 "Línea temporal cronológica accesible (Role::List + ListItem, RTL) en view",
             ),
+            (
+                "abs_diff",
+                3,
+                "Diferencia absoluta comprobada |a - b| en i64 (paridad 4-vías + probador Tier-16)",
+            ),
+            (
+                "swap_bytes",
+                3,
+                "Invierte el orden de los 8 bytes de un i64 (bswap nativo, involución Tier-16)",
+            ),
+            (
+                "reverse_bits",
+                3,
+                "Invierte el orden de los 64 bits de un i64 (bitrev nativo, involución Tier-16)",
+            ),
+            (
+                "f64_fract",
+                3,
+                "Parte fraccionaria IEEE-754 de un f64",
+            ),
+            (
+                "f64_to_radians",
+                3,
+                "Convierte grados a radianes en IEEE-754 binary64",
+            ),
+            (
+                "f64_to_degrees",
+                3,
+                "Convierte radianes a grados en IEEE-754 binary64",
+            ),
+            (
+                "str_between",
+                3,
+                "Extrae la subcadena delimitada entre start y end devolviendo Option<String>",
+            ),
+            (
+                "list_prefix_sum_i64",
+                3,
+                "Sumas acumuladas checked (prefix sum) sobre List<i64>",
+            ),
+            (
+                "list_join_i64",
+                3,
+                "Formatea y une una List<i64> con separador String",
+            ),
+            (
+                "map_filter_keys_prefix",
+                3,
+                "Filtra entradas de Map<String, String> cuyas claves inician con prefix",
+            ),
+            (
+                "map_count_values_ge",
+                3,
+                "Cuenta entradas de Map<String, i64> con valor >= threshold",
+            ),
+            (
+                "bytes_count_byte",
+                3,
+                "Cuenta apariciones de un byte (0..=255) dentro de Bytes",
+            ),
+            (
+                "bytes_slice_eq",
+                3,
+                "Comprueba sin pánico si Bytes coincide con needle desde offset",
+            ),
+            (
+                "bar_chart",
+                3,
+                "Gráfico de barras horizontales proporcionales accesible (Role::List + ListItem, 1 draw-call, RTL) en view",
+            ),
+            (
+                "callout",
+                3,
+                "Panel callout destacado accesible (Role::Alert / Role::Status, barra lateral RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2813,12 +2888,16 @@ impl LspServer {
             .check_diagnostics_for(uri, src)
             .into_iter()
             .map(|d| {
+                let message = match d.help {
+                    Some(h) if !h.is_empty() => format!("{} ({h})", d.message),
+                    _ => d.message,
+                };
                 json!({
                     "range": span_to_lsp_range(d.span),
                     "severity": 1,
                     "code": d.code,
                     "source": "nexary",
-                    "message": d.message
+                    "message": message
                 })
             })
             .collect();
@@ -3069,6 +3148,21 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_pad_left" => Some("```nex\nfn bytes_pad_left(b: Bytes, target_len: i64, fill: i64) -> Bytes [pure]\n```\nRellena `b` por la izquierda con el byte `fill` (`0..=255`) hasta alcanzar `target_len` (máx. 1 MiB)."),
         "progress_ring" => Some("```nex\nprogress_ring(label: String, percent: i64)\n```\nAnillo radial de progreso accesible (`Role::ProgressBar`, 12 segmentos en quads en 1 draw-call, soporte RTL) en `view`."),
         "timeline" => Some("```nex\ntimeline(title: String, events: List<String>)\n```\nLínea temporal cronológica accesible (`Role::List` + `Role::ListItem`, formato `'estado|titulo|detalle'`, soporte RTL) en `view`."),
+        "abs_diff" => Some("```nex\nfn abs_diff(a: i64, b: i64) -> i64 [pure]\n```\nDiferencia absoluta comprobada `|a - b|` (trap `NX300` si desborda `i64::MAX`; paridad 4-vías + probador Tier-16)."),
+        "swap_bytes" => Some("```nex\nfn swap_bytes(x: i64) -> i64 [pure]\n```\nInvierte el orden de los 8 bytes de `x` (`bswap` nativo en Cranelift, paridad 4-vías + cancelación universal `swap_bytes(swap_bytes(x)) == x` Tier-16)."),
+        "reverse_bits" => Some("```nex\nfn reverse_bits(x: i64) -> i64 [pure]\n```\nInvierte el orden de los 64 bits de `x` (`bitrev` nativo en Cranelift, paridad 4-vías + cancelación universal `reverse_bits(reverse_bits(x)) == x` Tier-16)."),
+        "f64_fract" => Some("```nex\nfn f64_fract(x: f64) -> f64 [pure]\n```\nParte fraccionaria IEEE-754 `x.fract()` en binary64."),
+        "f64_to_radians" => Some("```nex\nfn f64_to_radians(deg: f64) -> f64 [pure]\n```\nConvierte grados `deg` a radianes en IEEE-754 binary64."),
+        "f64_to_degrees" => Some("```nex\nfn f64_to_degrees(rad: f64) -> f64 [pure]\n```\nConvierte radianes `rad` a grados en IEEE-754 binary64."),
+        "str_between" => Some("```nex\nfn str_between(s: String, start: String, end: String) -> Option<String> [pure]\n```\nExtrae el primer segmento comprendido entre `start` y `end`, devolviendo `Some(sub)` o `None`."),
+        "list_prefix_sum_i64" => Some("```nex\nfn list_prefix_sum_i64(xs: List<i64>) -> List<i64> [pure]\n```\nCalcula las sumas acumuladas comprobadas (prefix sum) de `xs` (trap `NX300` en overflow)."),
+        "list_join_i64" => Some("```nex\nfn list_join_i64(xs: List<i64>, sep: String) -> String [pure]\n```\nConvierte y concatena los enteros de `xs` separados por `sep`."),
+        "map_filter_keys_prefix" => Some("```nex\nfn map_filter_keys_prefix(m: Map<String, String>, prefix: String) -> Map<String, String> [pure]\n```\nDevuelve un submapa ordenado con las claves de `m` que comienzan por `prefix`."),
+        "map_count_values_ge" => Some("```nex\nfn map_count_values_ge(m: Map<String, i64>, threshold: i64) -> i64 [pure]\n```\nCuenta cuántas entradas de `m` satisfacen `valor >= threshold`."),
+        "bytes_count_byte" => Some("```nex\nfn bytes_count_byte(b: Bytes, needle: i64) -> i64 [pure]\n```\nCuenta las ocurrencias del byte `needle` (`0..=255`; trap `NX300` fuera de rango) en `b`."),
+        "bytes_slice_eq" => Some("```nex\nfn bytes_slice_eq(b: Bytes, offset: i64, needle: Bytes) -> bool [pure]\n```\nComprueba de forma segura (devolviendo `false` si `offset` está fuera de límites) si `b` coincide con `needle` a partir de `offset`."),
+        "bar_chart" => Some("```nex\nbar_chart(title: String, entries: List<String>, unit: String)\n```\nGráfico de barras horizontales proporcionales accesible (`Role::List` + `Role::ListItem`, formato `'etiqueta|valor'`, 1 draw-call, soporte RTL) en `view`."),
+        "callout" => Some("```nex\ncallout(kind: String, title: String, body: String)\n```\nPanel callout destacado accesible (`Role::Alert` para `warning`/`error`, `Role::Status` para `info`/`success`, barra lateral RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -3271,10 +3365,17 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                     collect_unannotated_lets_block(eb, out);
                 }
             }
+            StmtKind::ForTuple { vars, body, .. } => {
+                for v in vars {
+                    if v != "_" {
+                        out.push((v.clone(), stmt.span));
+                    }
+                }
+                collect_unannotated_lets_block(body, out);
+            }
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }
             | StmtKind::For { body, .. }
-            | StmtKind::ForTuple { body, .. }
             | StmtKind::ForRange { body, .. }
             | StmtKind::Scope(body)
             | StmtKind::Spawn(body) => {
@@ -3315,7 +3416,7 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
             }
             let tok = &line[start..i];
             if !saw_let {
-                if tok == "let" {
+                if tok == "let" || tok == "for" {
                     saw_let = true;
                 }
             } else if tok == "mut" {
@@ -4222,6 +4323,81 @@ fn builtin_signature_info(
             "timeline(title: String, events: List<String>)",
             "Línea temporal accesible (Role::List + ListItem, RTL-aware) en view.",
             &["title: String", "events: List<String>"],
+        )),
+        "abs_diff" => Some((
+            "fn abs_diff(a: i64, b: i64) -> i64",
+            "Diferencia absoluta comprobada |a - b| en i64 (paridad 4-vías).",
+            &["a: i64", "b: i64"],
+        )),
+        "swap_bytes" => Some((
+            "fn swap_bytes(x: i64) -> i64",
+            "Invierte el orden de bytes de x (involución exacta).",
+            &["x: i64"],
+        )),
+        "reverse_bits" => Some((
+            "fn reverse_bits(x: i64) -> i64",
+            "Invierte el orden de los 64 bits de x (involución exacta).",
+            &["x: i64"],
+        )),
+        "f64_fract" => Some((
+            "fn f64_fract(x: f64) -> f64",
+            "Devuelve la parte fraccionaria IEEE-754 de x.",
+            &["x: f64"],
+        )),
+        "f64_to_radians" => Some((
+            "fn f64_to_radians(deg: f64) -> f64",
+            "Convierte grados a radianes en f64.",
+            &["deg: f64"],
+        )),
+        "f64_to_degrees" => Some((
+            "fn f64_to_degrees(rad: f64) -> f64",
+            "Convierte radianes a grados en f64.",
+            &["rad: f64"],
+        )),
+        "str_between" => Some((
+            "fn str_between(s: String, start: String, end: String) -> Option<String>",
+            "Extrae el segmento delimitado entre start y end.",
+            &["s: String", "start: String", "end: String"],
+        )),
+        "list_prefix_sum_i64" => Some((
+            "fn list_prefix_sum_i64(xs: List<i64>) -> List<i64>",
+            "Calcula sumas acumuladas checked sobre List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "list_join_i64" => Some((
+            "fn list_join_i64(xs: List<i64>, sep: String) -> String",
+            "Une los enteros de xs separados por sep.",
+            &["xs: List<i64>", "sep: String"],
+        )),
+        "map_filter_keys_prefix" => Some((
+            "fn map_filter_keys_prefix(m: Map<String, String>, prefix: String) -> Map<String, String>",
+            "Filtra claves de Map<String, String> que empiezan con prefix.",
+            &["m: Map<String, String>", "prefix: String"],
+        )),
+        "map_count_values_ge" => Some((
+            "fn map_count_values_ge(m: Map<String, i64>, threshold: i64) -> i64",
+            "Cuenta valores >= threshold en Map<String, i64>.",
+            &["m: Map<String, i64>", "threshold: i64"],
+        )),
+        "bytes_count_byte" => Some((
+            "fn bytes_count_byte(b: Bytes, needle: i64) -> i64",
+            "Cuenta apariciones de needle (0..=255) en Bytes.",
+            &["b: Bytes", "needle: i64"],
+        )),
+        "bytes_slice_eq" => Some((
+            "fn bytes_slice_eq(b: Bytes, offset: i64, needle: Bytes) -> bool",
+            "Comprueba sin pánico si b coincide con needle en offset.",
+            &["b: Bytes", "offset: i64", "needle: Bytes"],
+        )),
+        "bar_chart" => Some((
+            "bar_chart(title: String, entries: List<String>, unit: String)",
+            "Gráfico de barras horizontales proporcionales accesible (Role::List + ListItem, RTL) en view.",
+            &["title: String", "entries: List<String>", "unit: String"],
+        )),
+        "callout" => Some((
+            "callout(kind: String, title: String, body: String)",
+            "Panel callout destacado accesible (Role::Alert / Role::Status, RTL) en view.",
+            &["kind: String", "title: String", "body: String"],
         )),
         _ => None,
     }
@@ -7481,6 +7657,124 @@ app TimelineMini {
         assert_eq!(
             sig[0]["result"]["signatures"][0]["label"],
             json!("fn bytes_pad_left(b: Bytes, target_len: i64, fill: i64) -> Bytes")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+    }
+
+    #[test]
+    fn lsp_for_tuple_inlay_hints_did_you_mean_and_sprint22_docs() {
+        let uri = "file:///sprint22_demo.nex";
+        let src = "\
+fn demo() -> i64 {
+    let mut total = 0;
+    for (idx, item) in list_enumerate([\"a\", \"b\"]) {
+        total += idx + len(item);
+    }
+    let tag = unwrap_or(str_between(\"[k]\", \"[\", \"]\"), \"\");
+    let ps = list_prefix_sum_i64([1, 2, 3]);
+    let ok = bytes_slice_eq(bytes_from_hex(\"cafe\"), 0, bytes_from_hex(\"ca\"));
+    let d = abs_diff(swap_bytes(1), reverse_bits(1));
+    if ok { return total + len(tag) + len(ps) + d; }
+    return total;
+}
+
+app CostMini {
+    view {
+        callout(\"info\", \"Resumen\", \"OK\");
+        bar_chart(\"Gasto\", [\"CPU|40\"], \"USD\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. inlayHint emits `: i64` on `idx` and `: String` on `item` inside `for (idx, item) in ...`
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":10,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(2) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `idx` in for-tuple, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(2) && h["label"] == json!(": String")),
+            "expected `: String` hint for `item` in for-tuple, got {h_arr:?}"
+        );
+
+        // 2. publishDiagnostics surfaces Levenshtein "did you mean" hints on NX300 typos
+        let typo_uri = "file:///sprint22_typo.nex";
+        let typo_diags = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":typo_uri,"languageId":"nexary","version":1,"text":"let total = 1;\nprint(totla);\n"}}
+        }));
+        let msg = typo_diags[0]["params"]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            msg.contains("¿quisiste decir 'total'?"),
+            "expected Levenshtein ident hint in diagnostic, got: {msg}"
+        );
+
+        let fn_typo_uri = "file:///sprint22_fn_typo.nex";
+        let fn_typo_diags = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":fn_typo_uri,"languageId":"nexary","version":1,"text":"print(abs_dif(10, 3));\n"}}
+        }));
+        let fn_msg = fn_typo_diags[0]["params"]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            fn_msg.contains("¿quisiste decir 'abs_diff'?"),
+            "expected Levenshtein fn hint in diagnostic, got: {fn_msg}"
+        );
+
+        // 3. Hover & signatureHelp on Sprint 22 builtins & Canvas UI Tier-16 widgets
+        for (line_idx, needle, expect_sub) in [
+            (5usize, "str_between", "Option<String>"),
+            (6, "list_prefix_sum_i64", "list_prefix_sum_i64("),
+            (7, "bytes_slice_eq", "bytes_slice_eq("),
+            (8, "abs_diff", "abs_diff(a: i64, b: i64)"),
+            (8, "swap_bytes", "swap_bytes(x: i64)"),
+            (8, "reverse_bits", "reverse_bits(x: i64)"),
+            (15, "callout", "callout("),
+            (16, "bar_chart", "bar_chart("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":40 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line16 = src.lines().nth(16).expect("line 16");
+        let unit_col = line16.find("\"USD\"").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":101,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":16,"character":unit_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("bar_chart(title: String, entries: List<String>, unit: String)")
         );
         assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
     }
