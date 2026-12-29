@@ -1,0 +1,4 @@
+// Negative conformance 51: Compile-time i64 overflow in `const` expression must fail with NX300.
+
+const OVERFLOW: i64 = 9_223_372_036_854_775_807 + 1;
+print(OVERFLOW);

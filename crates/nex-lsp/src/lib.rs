@@ -4588,6 +4588,7 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
     let mut merged = Program {
         imports: Vec::new(),
         capabilities: Vec::new(),
+        consts: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
         traits: Vec::new(),
@@ -4600,6 +4601,7 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
     };
     for (_, p) in imported {
         merged.capabilities.extend(p.capabilities);
+        merged.consts.extend(p.consts);
         merged.structs.extend(p.structs);
         merged.enums.extend(p.enums);
         merged.traits.extend(p.traits);
@@ -4609,6 +4611,7 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
         merged.apps.extend(p.apps);
     }
     merged.capabilities.extend(entry.capabilities);
+    merged.consts.extend(entry.consts);
     merged.structs.extend(entry.structs);
     merged.enums.extend(entry.enums);
     merged.traits.extend(entry.traits);

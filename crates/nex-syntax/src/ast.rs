@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub capabilities: Vec<CapabilityDecl>,
+    pub consts: Vec<ConstDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub traits: Vec<TraitDecl>,
@@ -16,6 +17,14 @@ pub struct Program {
     pub apps: Vec<AppDecl>,
     pub tests: Vec<TestDecl>,
     pub statements: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstDecl {
+    pub name: String,
+    pub ty: TypeRef,
+    pub value: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

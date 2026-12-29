@@ -20,6 +20,7 @@ impl Default for LexLimits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
     // Keywords
+    Const,
     Let,
     Mut,
     Inout,
@@ -176,20 +177,68 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 TokenKind::String(decoded)
             }
             b'0'..=b'9' => {
-                while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-                    pos += 1;
-                    col += 1;
-                }
-                if pos + 1 < bytes.len() && bytes[pos] == b'.' && bytes[pos + 1].is_ascii_digit() {
-                    pos += 1;
-                    col += 1;
-                    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                if b == b'0'
+                    && pos + 1 < bytes.len()
+                    && matches!(bytes[pos + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+                {
+                    let pref = bytes[pos + 1];
+                    pos += 2;
+                    col += 2;
+                    let mut digits = 0usize;
+                    while pos < bytes.len()
+                        && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                    {
+                        let ch = bytes[pos];
+                        if ch != b'_' {
+                            let valid = match pref {
+                                b'x' | b'X' => ch.is_ascii_hexdigit(),
+                                b'b' | b'B' => ch == b'0' || ch == b'1',
+                                _ => (b'0'..=b'7').contains(&ch),
+                            };
+                            if !valid {
+                                return Err(Diagnostic::error(
+                                    "NX100",
+                                    Span::new(start, pos + 1, start_line, start_col),
+                                    format!(
+                                        "dígito inválido '{}' en literal numérico con prefijo 0{}",
+                                        ch as char, pref as char
+                                    ),
+                                ));
+                            }
+                            digits += 1;
+                        }
                         pos += 1;
                         col += 1;
                     }
-                    TokenKind::Float(source[start..pos].to_string())
-                } else {
+                    if digits == 0 {
+                        return Err(Diagnostic::error(
+                            "NX100",
+                            Span::new(start, pos, start_line, start_col),
+                            format!("literal numérico incompleto tras prefijo 0{}", pref as char),
+                        ));
+                    }
                     TokenKind::Int(source[start..pos].to_string())
+                } else {
+                    while pos < bytes.len() && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_') {
+                        pos += 1;
+                        col += 1;
+                    }
+                    if pos + 1 < bytes.len()
+                        && bytes[pos] == b'.'
+                        && bytes[pos + 1].is_ascii_digit()
+                    {
+                        pos += 1;
+                        col += 1;
+                        while pos < bytes.len()
+                            && (bytes[pos].is_ascii_digit() || bytes[pos] == b'_')
+                        {
+                            pos += 1;
+                            col += 1;
+                        }
+                        TokenKind::Float(source[start..pos].to_string())
+                    } else {
+                        TokenKind::Int(source[start..pos].to_string())
+                    }
                 }
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
@@ -200,6 +249,7 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                     col += 1;
                 }
                 match &source[start..pos] {
+                    "const" => TokenKind::Const,
                     "let" => TokenKind::Let,
                     "mut" => TokenKind::Mut,
                     "inout" => TokenKind::Inout,

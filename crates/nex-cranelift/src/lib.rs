@@ -2284,4 +2284,27 @@ fn classify_f64(x: f64) -> f64 {
         assert_eq!(clf.call(f64::NEG_INFINITY), Ok(0.0));
         assert_eq!(clf.call(f64::NAN), Ok(-1.0));
     }
+
+    #[test]
+    fn cranelift_compiles_module_consts_and_radix_literals() {
+        let src = r#"
+const BASE_MASK: i64 = 0x00FF;
+const STEP_BITS: i64 = 0b0010_0100;
+const PERMS: i64 = 0o755;
+const SCALE: i64 = 1_000 + BASE_MASK;
+
+fn mask_and_scale(x: i64) -> i64 {
+    let masked = bit_and(x, BASE_MASK);
+    return match masked {
+        0x00..=0x0F => masked + STEP_BITS,
+        _ => masked + PERMS + SCALE,
+    };
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let f = compile_unary_i64_fn(&mir, "mask_and_scale").expect("mask_and_scale");
+        assert_eq!(f.call(0xAB05), Ok(5 + 36));
+        assert_eq!(f.call(0xAB20), Ok(0x20 + 0o755 + 1255));
+    }
 }

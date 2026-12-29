@@ -903,6 +903,7 @@ pub fn analyze_with_policy(
 
     let mut ctx = SemaCtx {
         symbols: Vec::new(),
+        consts: HashMap::new(),
         structs: Vec::new(),
         struct_names: HashMap::new(),
         generic_structs: HashMap::new(),
@@ -934,7 +935,47 @@ pub fn analyze_with_policy(
         inferred_effects: EffectSet::default(),
     };
 
-    // 2a. Pre-register enum names (concrete vs generic templates), trait names, and struct names
+    // 2a. Pre-register module-level compile-time `const` declarations
+    for c in &program.consts {
+        if ctx.consts.contains_key(&c.name) {
+            return Err(Diagnostic::error(
+                "NX300",
+                c.span,
+                format!("constante duplicada: '{}'", c.name),
+            ));
+        }
+        let declared_ty = ctx.resolve_type_ref(&c.ty)?;
+        if !matches!(
+            declared_ty,
+            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String
+        ) {
+            return Err(Diagnostic::error(
+                "NX300",
+                c.ty.span,
+                format!(
+                    "const '{}' solo soporta tipos primitivos i64, f64, bool o String (recibido '{}')",
+                    c.name,
+                    declared_ty.display_name()
+                ),
+            ));
+        }
+        let val = ctx.eval_const_expr(&c.value)?;
+        if val.ty() != declared_ty {
+            return Err(Diagnostic::error(
+                "NX300",
+                c.value.span,
+                format!(
+                    "const '{}' declaró '{}', pero la expresión constante es '{}'",
+                    c.name,
+                    declared_ty.display_name(),
+                    val.ty().display_name()
+                ),
+            ));
+        }
+        ctx.consts.insert(c.name.clone(), val);
+    }
+
+    // 2a'. Pre-register enum names (concrete vs generic templates), trait names, and struct names
     let mut concrete_enums: Vec<&EnumDecl> = Vec::new();
     for en in &program.enums {
         if ctx.enum_names.contains_key(&en.name) || ctx.generic_enums.contains_key(&en.name) {
@@ -1507,8 +1548,98 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
     }
 }
 
+#[derive(Debug, Clone)]
+enum ConstVal {
+    I64(i64),
+    F64(u64),
+    Bool(bool),
+    String(String),
+}
+
+impl ConstVal {
+    fn ty(&self) -> TypeId {
+        match self {
+            Self::I64(_) => TypeId::I64,
+            Self::F64(_) => TypeId::F64,
+            Self::Bool(_) => TypeId::Bool,
+            Self::String(_) => TypeId::String,
+        }
+    }
+
+    fn to_hir_expr(&self, span: Span) -> HirExpr {
+        match self {
+            Self::I64(v) => HirExpr {
+                kind: HirExprKind::IntLit(*v),
+                ty: TypeId::I64,
+                span,
+            },
+            Self::F64(bits) => HirExpr {
+                kind: HirExprKind::FloatLit(*bits),
+                ty: TypeId::F64,
+                span,
+            },
+            Self::Bool(b) => HirExpr {
+                kind: HirExprKind::BoolLit(*b),
+                ty: TypeId::Bool,
+                span,
+            },
+            Self::String(s) => HirExpr {
+                kind: HirExprKind::StringLit(s.clone()),
+                ty: TypeId::String,
+                span,
+            },
+        }
+    }
+}
+
+fn parse_i64_literal(raw: &str) -> Option<i64> {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let clean: String = body.chars().filter(|&c| c != '_').collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let mag = if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()?
+    } else if let Some(bin) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        u64::from_str_radix(bin, 2).ok()?
+    } else if let Some(oct) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        u64::from_str_radix(oct, 8).ok()?
+    } else {
+        clean.parse::<u64>().ok()?
+    };
+    if neg {
+        if mag == (i64::MAX as u64) + 1 {
+            Some(i64::MIN)
+        } else if mag <= i64::MAX as u64 {
+            Some(-(mag as i64))
+        } else {
+            None
+        }
+    } else {
+        i64::try_from(mag).ok()
+    }
+}
+
+fn parse_f64_literal(raw: &str) -> Option<f64> {
+    let clean: String = raw.chars().filter(|&c| c != '_').collect();
+    clean.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 struct SemaCtx<'a> {
     symbols: Vec<SymbolInfo>,
+    consts: HashMap<String, ConstVal>,
     structs: Vec<HirStruct>,
     struct_names: HashMap<String, StructId>,
     generic_structs: HashMap<String, StructDecl>,
@@ -1541,6 +1672,165 @@ struct SemaCtx<'a> {
 }
 
 impl<'a> SemaCtx<'a> {
+    fn eval_const_expr(&self, expr: &Expr) -> Result<ConstVal, Diagnostic> {
+        match &expr.kind {
+            ExprKind::IntLit(raw) => {
+                let v = parse_i64_literal(raw).ok_or_else(|| {
+                    Diagnostic::error("NX300", expr.span, "literal i64 fuera de rango")
+                })?;
+                Ok(ConstVal::I64(v))
+            }
+            ExprKind::FloatLit(raw) => {
+                let v = parse_f64_literal(raw).ok_or_else(|| {
+                    Diagnostic::error("NX300", expr.span, "literal f64 inválido o no finito")
+                })?;
+                Ok(ConstVal::F64(v.to_bits()))
+            }
+            ExprKind::BoolLit(b) => Ok(ConstVal::Bool(*b)),
+            ExprKind::StringLit(s) => Ok(ConstVal::String(s.clone())),
+            ExprKind::Ident(name) => self.consts.get(name).cloned().ok_or_else(|| {
+                Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    format!("constante no definida en expresión constante: '{name}'"),
+                )
+            }),
+            ExprKind::Unary { op, operand } => {
+                let val = self.eval_const_expr(operand)?;
+                match (op, val) {
+                    (UnaryOp::Neg, ConstVal::I64(v)) => {
+                        v.checked_neg().map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error("NX300", expr.span, "overflow i64 en constante")
+                        })
+                    }
+                    (UnaryOp::Neg, ConstVal::F64(bits)) => {
+                        let f = -f64::from_bits(bits);
+                        if !f.is_finite() {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "constante f64 no finita",
+                            ));
+                        }
+                        Ok(ConstVal::F64(f.to_bits()))
+                    }
+                    (UnaryOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "operador unario incompatible en expresión constante",
+                    )),
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let lv = self.eval_const_expr(left)?;
+                let rv = self.eval_const_expr(right)?;
+                match (op, lv, rv) {
+                    (BinaryOp::Add, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        a.checked_add(b).map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error("NX300", expr.span, "overflow i64 en constante")
+                        })
+                    }
+                    (BinaryOp::Sub, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        a.checked_sub(b).map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error("NX300", expr.span, "overflow i64 en constante")
+                        })
+                    }
+                    (BinaryOp::Mul, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        a.checked_mul(b).map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error("NX300", expr.span, "overflow i64 en constante")
+                        })
+                    }
+                    (BinaryOp::Div, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        a.checked_div(b).map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "división por cero u overflow i64 en constante",
+                            )
+                        })
+                    }
+                    (BinaryOp::Rem, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        a.checked_rem(b).map(ConstVal::I64).ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "módulo por cero u overflow i64 en constante",
+                            )
+                        })
+                    }
+                    (BinaryOp::Add, ConstVal::String(a), ConstVal::String(b)) => {
+                        Ok(ConstVal::String(format!("{a}{b}")))
+                    }
+                    (
+                        op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+                        ConstVal::F64(ab),
+                        ConstVal::F64(bb),
+                    ) => {
+                        let a = f64::from_bits(ab);
+                        let b = f64::from_bits(bb);
+                        let r = match op {
+                            BinaryOp::Add => a + b,
+                            BinaryOp::Sub => a - b,
+                            BinaryOp::Mul => a * b,
+                            _ => a / b,
+                        };
+                        if !r.is_finite() {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "resultado f64 no finito en expresión constante",
+                            ));
+                        }
+                        Ok(ConstVal::F64(r.to_bits()))
+                    }
+                    (BinaryOp::And, ConstVal::Bool(a), ConstVal::Bool(b)) => {
+                        Ok(ConstVal::Bool(a && b))
+                    }
+                    (BinaryOp::Or, ConstVal::Bool(a), ConstVal::Bool(b)) => {
+                        Ok(ConstVal::Bool(a || b))
+                    }
+                    (BinaryOp::Eq, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        Ok(ConstVal::Bool(a == b))
+                    }
+                    (BinaryOp::Ne, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        Ok(ConstVal::Bool(a != b))
+                    }
+                    (BinaryOp::Lt, ConstVal::I64(a), ConstVal::I64(b)) => Ok(ConstVal::Bool(a < b)),
+                    (BinaryOp::Le, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        Ok(ConstVal::Bool(a <= b))
+                    }
+                    (BinaryOp::Gt, ConstVal::I64(a), ConstVal::I64(b)) => Ok(ConstVal::Bool(a > b)),
+                    (BinaryOp::Ge, ConstVal::I64(a), ConstVal::I64(b)) => {
+                        Ok(ConstVal::Bool(a >= b))
+                    }
+                    (BinaryOp::Eq, ConstVal::Bool(a), ConstVal::Bool(b)) => {
+                        Ok(ConstVal::Bool(a == b))
+                    }
+                    (BinaryOp::Ne, ConstVal::Bool(a), ConstVal::Bool(b)) => {
+                        Ok(ConstVal::Bool(a != b))
+                    }
+                    (BinaryOp::Eq, ConstVal::String(a), ConstVal::String(b)) => {
+                        Ok(ConstVal::Bool(a == b))
+                    }
+                    (BinaryOp::Ne, ConstVal::String(a), ConstVal::String(b)) => {
+                        Ok(ConstVal::Bool(a != b))
+                    }
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "operación binaria incompatible en expresión constante",
+                    )),
+                }
+            }
+            _ => Err(Diagnostic::error(
+                "NX300",
+                expr.span,
+                "la expresión en declaración 'const' debe ser evaluable en tiempo de compilación",
+            )),
+        }
+    }
+
     fn parse_effects(
         &self,
         owner: &str,
@@ -3707,6 +3997,13 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             StmtKind::Assign { name, expr } => {
+                if self.lookup_symbol(name).is_none() && self.consts.contains_key(name) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!("no se puede reasignar la constante '{name}'"),
+                    ));
+                }
                 let info = self.lookup_symbol(name).cloned().ok_or_else(|| {
                     Diagnostic::error("NX300", stmt.span, format!("nombre no definido: '{name}'"))
                 })?;
@@ -4383,7 +4680,7 @@ impl<'a> SemaCtx<'a> {
                             HirPattern::Bool(false)
                         }
                         (TypeId::I64, Pattern::Int(raw)) => {
-                            let Ok(v) = raw.parse::<i64>() else {
+                            let Some(v) = parse_i64_literal(raw) else {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
                                     "NX300",
@@ -4402,7 +4699,8 @@ impl<'a> SemaCtx<'a> {
                             HirPattern::Int(v)
                         }
                         (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                            let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>())
+                            let (Some(lo), Some(hi)) =
+                                (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
                             else {
                                 self.pop_scope();
                                 return Err(Diagnostic::error(
@@ -4782,38 +5080,36 @@ impl<'a> SemaCtx<'a> {
     ) -> Result<HirExpr, Diagnostic> {
         let (kind, ty) = match &expr.kind {
             ExprKind::IntLit(raw) => {
-                if raw.len() > 19 {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        "literal i64 fuera de rango",
-                    ));
-                }
-                let val: i64 = raw.parse().map_err(|_| {
+                let val = parse_i64_literal(raw).ok_or_else(|| {
                     Diagnostic::error("NX300", expr.span, "literal i64 fuera de rango")
                 })?;
                 (HirExprKind::IntLit(val), TypeId::I64)
             }
             ExprKind::FloatLit(raw) => {
-                let val: f64 = raw
-                    .parse()
-                    .map_err(|_| Diagnostic::error("NX300", expr.span, "literal f64 inválido"))?;
-                if !val.is_finite() {
-                    return Err(Diagnostic::error(
+                let val = parse_f64_literal(raw).ok_or_else(|| {
+                    Diagnostic::error(
                         "NX300",
                         expr.span,
-                        "literal f64 fuera de rango finito IEEE-754",
-                    ));
-                }
+                        "literal f64 inválido o fuera de rango finito IEEE-754",
+                    )
+                })?;
                 (HirExprKind::FloatLit(val.to_bits()), TypeId::F64)
             }
             ExprKind::BoolLit(b) => (HirExprKind::BoolLit(*b), TypeId::Bool),
             ExprKind::StringLit(s) => (HirExprKind::StringLit(s.clone()), TypeId::String),
             ExprKind::Ident(name) => {
-                let info = self.lookup_symbol(name).ok_or_else(|| {
-                    Diagnostic::error("NX300", expr.span, format!("nombre no definido: '{name}'"))
-                })?;
-                (HirExprKind::Var(info.id), info.ty)
+                if let Some(info) = self.lookup_symbol(name) {
+                    (HirExprKind::Var(info.id), info.ty)
+                } else if let Some(cv) = self.consts.get(name) {
+                    let h = cv.to_hir_expr(expr.span);
+                    (h.kind, h.ty)
+                } else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!("nombre no definido: '{name}'"),
+                    ));
+                }
             }
             ExprKind::Unary { op, operand } => {
                 let ho = self.analyze_expr(operand)?;
@@ -6082,7 +6378,7 @@ impl<'a> SemaCtx<'a> {
         for alt in alts {
             match (scrutinee_ty, alt) {
                 (TypeId::I64, Pattern::Int(raw)) => {
-                    let Ok(v) = raw.parse::<i64>() else {
+                    let Some(v) = parse_i64_literal(raw) else {
                         return Err(Diagnostic::error(
                             "NX300",
                             span,
@@ -6099,7 +6395,8 @@ impl<'a> SemaCtx<'a> {
                     hir_alts.push(HirPattern::Int(v));
                 }
                 (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                    let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>()) else {
+                    let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
+                    else {
                         return Err(Diagnostic::error(
                             "NX300",
                             span,
@@ -6406,7 +6703,7 @@ impl<'a> SemaCtx<'a> {
                     HirPattern::Bool(false)
                 }
                 (TypeId::I64, Pattern::Int(raw)) => {
-                    let Ok(v) = raw.parse::<i64>() else {
+                    let Some(v) = parse_i64_literal(raw) else {
                         self.pop_scope();
                         return Err(Diagnostic::error(
                             "NX300",
@@ -6425,7 +6722,8 @@ impl<'a> SemaCtx<'a> {
                     HirPattern::Int(v)
                 }
                 (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                    let (Ok(lo), Ok(hi)) = (lo_s.parse::<i64>(), hi_s.parse::<i64>()) else {
+                    let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
+                    else {
                         self.pop_scope();
                         return Err(Diagnostic::error(
                             "NX300",

@@ -2772,4 +2772,37 @@ fn classify_f64(x: f64) -> i64 {
         assert_eq!(clf.call(&mut store, f64::NEG_INFINITY).expect("ninf"), 0);
         assert_eq!(clf.call(&mut store, f64::NAN).expect("nan"), -1);
     }
+
+    #[test]
+    fn wasm_executes_module_consts_and_radix_literals() {
+        let src = r#"
+const BASE_MASK: i64 = 0x00FF;
+const STEP_BITS: i64 = 0b0010_0100;
+const PERMS: i64 = 0o755;
+const SCALE: i64 = 1_000 + BASE_MASK;
+
+fn mask_and_scale(x: i64) -> i64 {
+    let masked = bit_and(x, BASE_MASK);
+    return match masked {
+        0x00..=0x0F => masked + STEP_BITS,
+        _ => masked + PERMS + SCALE,
+    };
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+        let f = instance
+            .get_typed_func::<i64, i64>(&store, "mask_and_scale")
+            .expect("mask_and_scale");
+        assert_eq!(f.call(&mut store, 0xAB05).expect("low"), 5 + 36);
+        assert_eq!(f.call(&mut store, 0xAB20).expect("hi"), 0x20 + 0o755 + 1255);
+    }
 }

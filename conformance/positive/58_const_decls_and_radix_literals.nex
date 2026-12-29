@@ -1,0 +1,43 @@
+// Conformance 58: Typed module `const` declarations + hex/binary/octal & `_` numeric literals.
+
+const MAX_ITEMS: i64 = 1_000_000;
+const LOW_BYTE_MASK: i64 = 0x00_FF;
+const FLAG_BITS: i64 = 0b1010_0101;
+const UNIX_MODE: i64 = 0o755;
+const DOUBLE_MASK: i64 = LOW_BYTE_MASK * 2 + 1;
+const PI_APPROX: f64 = 3.14_159;
+const ENABLE_STRICT: bool = true;
+const GREETING: String = "NEXARY-" + "V18";
+
+fn decode_packet(word: i64) -> i64 {
+    let low = bit_and(word, LOW_BYTE_MASK);
+    return match low {
+        0x00..=0x0F => low + FLAG_BITS,
+        0x10..=0xFF => low + UNIX_MODE,
+        _ => 0,
+    };
+}
+
+print(MAX_ITEMS);
+print(LOW_BYTE_MASK);
+print(FLAG_BITS);
+print(UNIX_MODE);
+print(DOUBLE_MASK);
+print(PI_APPROX);
+print(ENABLE_STRICT);
+print(GREETING);
+print(decode_packet(0xABCD_0005));
+print(decode_packet(0xABCD_0020));
+
+test "module consts and radix/underscore literals" {
+    assert_eq(MAX_ITEMS, 1000000);
+    assert_eq(LOW_BYTE_MASK, 255);
+    assert_eq(FLAG_BITS, 165);
+    assert_eq(UNIX_MODE, 493);
+    assert_eq(DOUBLE_MASK, 511);
+    assert_eq(PI_APPROX, 3.14159);
+    assert(ENABLE_STRICT);
+    assert_eq(GREETING, "NEXARY-V18");
+    assert_eq(decode_packet(0x0005), 170);
+    assert_eq(decode_packet(0x0020), 525);
+}

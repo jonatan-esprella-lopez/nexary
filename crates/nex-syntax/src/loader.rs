@@ -104,6 +104,7 @@ pub fn load_program_with_package_imports(
     let mut merged = Program {
         imports: Vec::new(),
         capabilities: Vec::new(),
+        consts: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),
         traits: Vec::new(),
@@ -161,6 +162,7 @@ fn load_recursive(
     }
 
     merged.capabilities.extend(prog.capabilities);
+    merged.consts.extend(prog.consts);
     merged.structs.extend(prog.structs);
     merged.enums.extend(prog.enums);
     merged.traits.extend(prog.traits);

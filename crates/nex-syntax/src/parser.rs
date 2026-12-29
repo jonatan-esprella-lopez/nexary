@@ -237,6 +237,7 @@ impl Parser {
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
         let mut imports = Vec::new();
         let mut capabilities = Vec::new();
+        let mut consts = Vec::new();
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut traits = Vec::new();
@@ -251,6 +252,7 @@ impl Parser {
             match self.peek().kind {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
+                TokenKind::Const => consts.push(self.parse_const(0)?),
                 TokenKind::Struct => structs.push(self.parse_struct(0)?),
                 TokenKind::Enum => enums.push(self.parse_enum(0)?),
                 TokenKind::Trait => traits.push(self.parse_trait(0)?),
@@ -266,6 +268,7 @@ impl Parser {
         Ok(Program {
             imports,
             capabilities,
+            consts,
             structs,
             enums,
             traits,
@@ -275,6 +278,22 @@ impl Parser {
             apps,
             tests,
             statements,
+        })
+    }
+
+    fn parse_const(&mut self, depth: usize) -> Result<ConstDecl, Diagnostic> {
+        let kw = self.bump();
+        let (name, _) = self.expect_ident("nombre de constante")?;
+        self.expect(TokenKind::Colon, "':'")?;
+        let ty = self.parse_type_ref(depth + 1)?;
+        self.expect(TokenKind::Assign, "'='")?;
+        let value = self.parse_expr(0, depth + 1)?;
+        let semi = self.expect(TokenKind::Semi, "';'")?;
+        Ok(ConstDecl {
+            name,
+            ty,
+            value,
+            span: kw.span.merge(semi.span),
         })
     }
 
