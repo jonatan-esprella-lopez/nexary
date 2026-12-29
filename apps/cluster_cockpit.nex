@@ -1,0 +1,120 @@
+// NEXARY 20th Real AOT App — Cluster Cockpit (`apps/cluster_cockpit.nex`)
+// Milestone Sprint 20 showcase: module `type` aliases, `const`, Tier-13 stdlib
+// (`f64_min`, `f64_max`, `f64_clamp`, `lerp_f64`, `str_lines_count`, `str_capitalize`,
+// `list_enumerate`, `list_partition_count`, `map_invert_str`, `bytes_reverse`),
+// and Canvas UI Tier-14 (`status_dot`, `key_value_list`, RTL flow).
+
+type NodeScore = i64;
+type RoleMap = Map<String, String>;
+type IndexedNodes = List<(i64, String)>;
+
+const SLO_LIMIT_MS: NodeScore = 50;
+const REV_BUILD_HEX: String = "3032584e";
+
+fn cluster_level(mode: i64) -> String {
+    return match mode {
+        0 => "healthy",
+        1 => "degraded",
+        _ => "down",
+    };
+}
+
+fn cluster_samples(mode: i64) -> List<i64> {
+    return match mode {
+        0 => [14, 18, 22, 19, 25, 21],
+        1 => [42, 58, 65, 51, 70, 62],
+        _ => [110, 145, 130, 160, 152, 175],
+    };
+}
+
+fn blended_load_pct(mode: i64) -> i64 {
+    let base = match mode {
+        0 => 20.0,
+        1 => 60.0,
+        _ => 92.0,
+    };
+    let lo = f64_min(base, 100.0);
+    let hi = f64_max(base, 40.0);
+    let mid = lerp_f64(lo, hi, 0.5);
+    return f64_to_i64(f64_clamp(mid, 0.0, 100.0));
+}
+
+fn build_signature() -> String {
+    let rev = bytes_reverse(bytes_from_hex(REV_BUILD_HEX));
+    return unwrap_or(bytes_to_str(rev), "ERR");
+}
+
+fn primary_node_name() -> String {
+    let roles: RoleMap = map {
+        "alpha": "primary",
+        "beta": "replica",
+        "gamma": "arbiter"
+    };
+    let inv = map_invert_str(roles);
+    let raw = map_get_or(inv, "primary", "none");
+    return str_capitalize(raw);
+}
+
+fn kv_summary_rows(mode: i64) -> List<String> {
+    let nodes: IndexedNodes = list_enumerate(["alpha", "beta", "gamma"]);
+    let (fast, slow) = list_partition_count(cluster_samples(mode), SLO_LIMIT_MS);
+    let notes_lines = str_lines_count("quorum ok\nwal synced\nsnapshot clean");
+    return [
+        "Lider|" + primary_node_name() + " (#" + to_string(nodes[0].0) + ")",
+        "SLO <=50ms|" + to_string(fast) + " ok / " + to_string(slow) + " slow",
+        "Firma Build|" + build_signature(),
+        "Logs Activos|" + to_string(notes_lines) + " lineas"
+    ];
+}
+
+app ClusterCockpit {
+    theme rtl(is_rtl);
+
+    state mode: i64 = 0;
+    state is_rtl: bool = false;
+
+    on "mode_0" {
+        mode = 0;
+    }
+
+    on "mode_1" {
+        mode = 1;
+    }
+
+    on "mode_2" {
+        mode = 2;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Cluster Cockpit");
+        tag_group("Estado del Cluster", ["Sano", "Degradado", "Caido"], mode, "mode_");
+        status_dot("Plano de Control", cluster_level(mode));
+        key_value_list("Resumen del Cluster", kv_summary_rows(mode));
+        sparkline("Latencia Nodos", cluster_samples(mode), "ms");
+        gauge("Carga Combinada", blended_load_pct(mode), 100, "%");
+        checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+    }
+}
+
+test "cluster_cockpit_type_aliases_and_tier13" {
+    assert_eq(cluster_level(0), "healthy");
+    assert_eq(cluster_level(1), "degraded");
+    assert_eq(cluster_level(2), "down");
+    assert_eq(blended_load_pct(0), 30);
+    assert_eq(blended_load_pct(1), 60);
+    assert_eq(blended_load_pct(2), 92);
+    assert_eq(build_signature(), "NX20");
+    assert_eq(primary_node_name(), "Alpha");
+    let rows0 = kv_summary_rows(0);
+    assert_eq(len(rows0), 4);
+    assert_eq(rows0[0], "Lider|Alpha (#0)");
+    assert_eq(rows0[1], "SLO <=50ms|6 ok / 0 slow");
+    assert_eq(rows0[2], "Firma Build|NX20");
+    assert_eq(rows0[3], "Logs Activos|3 lineas");
+    let rows1 = kv_summary_rows(1);
+    assert_eq(rows1[1], "SLO <=50ms|1 ok / 5 slow");
+}

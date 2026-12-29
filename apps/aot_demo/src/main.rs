@@ -291,6 +291,21 @@ pub mod network_profiler {
     include!(concat!(env!("OUT_DIR"), "/network_profiler.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod cluster_cockpit {
+    include!(concat!(env!("OUT_DIR"), "/cluster_cockpit.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1684,5 +1699,76 @@ mod tests {
             .bounds
             .x;
         assert!(x_us > x_eu, "RTL tag_group must flow right-to-left");
+    }
+
+    #[test]
+    fn aot_cluster_cockpit_status_dot_kv_list_rtl_type_aliases_and_tier13() {
+        let mut session =
+            HeadlessSession::new(cluster_cockpit::ClusterCockpitApp::default(), 920, 680);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Cluster Cockpit"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Plano de Control"
+                && n.value.as_deref() == Some("healthy")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Resumen del Cluster"
+                && n.value.as_deref() == Some("4 items")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Lider"
+                && n.value.as_deref() == Some("Alpha (#0)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "SLO <=50ms"
+                && n.value.as_deref() == Some("6 ok / 0 slow")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Firma Build"
+                && n.value.as_deref() == Some("NX20")
+        }));
+
+        // Switch mode via TagGroup action to degraded -> status_dot & kv_list update live!
+        session.app.on_action("mode_1");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Plano de Control"
+                && n.value.as_deref() == Some("degraded")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "SLO <=50ms"
+                && n.value.as_deref() == Some("1 ok / 5 slow")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "Carga Combinada"
+                && n.value.as_deref() == Some("60/100 % (60%)")
+        }));
+
+        // Check LTR vs RTL key/value column order on `key_value_list`
+        let find_text_x =
+            |s: &HeadlessSession<cluster_cockpit::ClusterCockpitApp>, needle: &str| -> f32 {
+                s.last_scene
+                    .commands
+                    .iter()
+                    .find_map(|c| match c {
+                        nex_ui_ir::DrawCmd::DrawText { x, text, .. } if text == needle => Some(*x),
+                        _ => None,
+                    })
+                    .expect("draw text")
+            };
+        assert!(find_text_x(&session, "Firma Build") < find_text_x(&session, "NX20"));
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_text_x(&session, "Firma Build") > find_text_x(&session, "NX20"));
     }
 }

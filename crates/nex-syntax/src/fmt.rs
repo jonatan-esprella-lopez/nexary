@@ -676,6 +676,22 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::StatusDot { label, level } => {
+            out.push_str(&pad);
+            out.push_str("status_dot(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(level, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::KeyValueList { title, pairs } => {
+            out.push_str(&pad);
+            out.push_str("key_value_list(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(pairs, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

@@ -179,5 +179,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "network_profiler.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../cluster_cockpit.nex",
+        None,
+        "cluster_cockpit.rs",
+    )?;
     Ok(())
 }

@@ -627,6 +627,37 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds a compact accessible status dot indicator (`Role::Status`) with RTL-aware layout.
+    pub fn status_dot(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        level: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::StatusDot {
+                label: label.into(),
+                level: level.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible structured key/value list (`Role::List` + `Role::ListItem` rows).
+    /// Each entry in `pairs` uses `"key|value"` format (RTL-aware column placement).
+    pub fn key_value_list(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        pairs: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::KeyValueList {
+                title: title.into(),
+                pairs,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -806,6 +837,16 @@ pub enum UiNodeKind {
         tags: Vec<String>,
         active_idx: usize,
         action_prefix: String,
+    },
+    /// Accessible semantic status indicator dot (`Role::Status`).
+    StatusDot {
+        label: String,
+        level: String,
+    },
+    /// Accessible structured key/value list (`Role::List` + `Role::ListItem`).
+    KeyValueList {
+        title: String,
+        pairs: Vec<String>,
     },
 }
 
@@ -3922,6 +3963,161 @@ fn layout_node(
             }
             h
         }
+        UiNodeKind::StatusDot { label, level } => {
+            let h = (32.0 * scale).max(28.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let norm_level = level.to_ascii_lowercase();
+            let dot_color = if theme.high_contrast {
+                theme.text
+            } else {
+                match norm_level.as_str() {
+                    "ok" | "healthy" | "online" => Color::rgb(22, 163, 74),
+                    "warn" | "warning" | "degraded" => Color::rgb(217, 119, 6),
+                    "error" | "down" | "critical" => Color::rgb(220, 38, 38),
+                    _ => theme.primary,
+                }
+            };
+            let dot_size = (10.0 * scale).clamp(8.0, 18.0);
+            let dot_y = rect.y + (h - dot_size) * 0.5;
+            let (dot_x, text_x) = if theme.direction == TextDirection::Rtl {
+                (rect.x + rect.w - 12.0 - dot_size, rect.x + 12.0)
+            } else {
+                (rect.x + 12.0, rect.x + 12.0 + dot_size + 8.0)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: Rect {
+                    x: dot_x,
+                    y: dot_y,
+                    w: dot_size,
+                    h: dot_size,
+                },
+                color: dot_color,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: text_x,
+                y: rect.y + (h - 8.0 * scale) * 0.5,
+                text: format!("{label} [{level}]"),
+                color: theme.text,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Status,
+                name: label.clone(),
+                value: Some(level.clone()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::KeyValueList { title, pairs } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            let shown_rows = pairs.len().clamp(1, 32);
+            let total_h = header_h + (shown_rows as f32) * row_h + 6.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} items", pairs.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let half_w = ((rect.w - 20.0) * 0.5).max(40.0);
+            let (key_x, val_x) = if theme.direction == TextDirection::Rtl {
+                (rect.x + 10.0 + half_w, rect.x + 10.0)
+            } else {
+                (rect.x + 10.0, rect.x + 10.0 + half_w)
+            };
+            for (idx, raw) in pairs.iter().take(32).enumerate() {
+                let (k_str, v_str) = match raw.split_once('|') {
+                    Some((k, v)) => (k.trim(), v.trim()),
+                    None => (raw.as_str(), ""),
+                };
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 4.0,
+                    y: row_y,
+                    w: (rect.w - 8.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                if idx % 2 == 1 {
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: row_rect,
+                        color: theme.bg,
+                    });
+                }
+                let text_y = row_rect.y + (row_rect.h - 8.0 * scale) * 0.5;
+                dl.commands.push(DrawCmd::DrawText {
+                    x: key_x,
+                    y: text_y,
+                    text: k_str.to_string(),
+                    color: theme.muted_text,
+                    scale: 0.85 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: val_x,
+                    y: text_y,
+                    text: v_str.to_string(),
+                    color: theme.text,
+                    scale: 0.85 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_kv_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: k_str.to_string(),
+                    value: Some(v_str.to_string()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -4226,5 +4422,75 @@ mod tests {
             .find(|n| n.key == "tg_tag_1")
             .expect("tag 1 rtl");
         assert!(t0_rtl.bounds.x > t1_rtl.bounds.x);
+    }
+
+    #[test]
+    fn status_dot_and_key_value_list_emit_semantics_and_rtl() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::status_dot("sd", "Control Plane", "healthy"),
+                UiNode::key_value_list(
+                    "kvl",
+                    "Cluster Summary",
+                    vec![
+                        "Region|us-east-1".to_string(),
+                        "Quorum|3/3 online".to_string(),
+                    ],
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 260.0, &Theme::default(), None);
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::Status
+                && n.name == "Control Plane"
+                && n.value.as_deref() == Some("healthy")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Cluster Summary"
+                && n.value.as_deref() == Some("2 items")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "Region"
+                && n.value.as_deref() == Some("us-east-1")
+        }));
+        let find_text_x = |dl: &DisplayList, needle: &str| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::DrawText { x, text, .. } if text == needle => Some(*x),
+                    _ => None,
+                })
+                .expect("draw text")
+        };
+        assert!(find_text_x(&dl_ltr, "Region") < find_text_x(&dl_ltr, "us-east-1"));
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 260.0, &rtl, None);
+        assert!(find_text_x(&dl_rtl, "Region") > find_text_x(&dl_rtl, "us-east-1"));
+        let dot_x_ltr = dl_ltr
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::FillRect { rect, color } if *color == Color::rgb(22, 163, 74) => {
+                    Some(rect.x)
+                }
+                _ => None,
+            })
+            .expect("dot ltr");
+        let dot_x_rtl = dl_rtl
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::FillRect { rect, color } if *color == Color::rgb(22, 163, 74) => {
+                    Some(rect.x)
+                }
+                _ => None,
+            })
+            .expect("dot rtl");
+        assert!(dot_x_rtl > dot_x_ltr);
     }
 }

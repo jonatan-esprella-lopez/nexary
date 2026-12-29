@@ -3049,6 +3049,10 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::tag_group(key, label, tags, active_idx, action_prefix),
+        RenderedViewItem::StatusDot { label, level } => UiNode::status_dot(key, label, level),
+        RenderedViewItem::KeyValueList { title, pairs } => {
+            UiNode::key_value_list(key, title, pairs)
+        }
     }
 }
 

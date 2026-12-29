@@ -405,6 +405,14 @@ pub enum HirViewItem {
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    StatusDot {
+        label: HirExpr,
+        level: HirExpr,
+    },
+    KeyValueList {
+        title: HirExpr,
+        pairs: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4026,6 +4034,50 @@ impl<'a> SemaCtx<'a> {
                         tags: htags,
                         active_idx: Box::new(hidx),
                         action_prefix: Box::new(hpref),
+                    }
+                }
+                ViewItemKind::StatusDot { label, level } => {
+                    let hlbl = self.analyze_expr(label)?;
+                    let hlvl = self.analyze_expr(level)?;
+                    for e in [&hlbl, &hlvl] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("status_dot(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    HirViewItem::StatusDot {
+                        label: hlbl,
+                        level: hlvl,
+                    }
+                }
+                ViewItemKind::KeyValueList { title, pairs } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hpairs = self.analyze_expr(pairs)?;
+                    for e in [&htitle, &hpairs] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("key_value_list(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hpairs.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            pairs.span,
+                            format!(
+                                "key_value_list(...) requiere List<String> en pares 'clave|valor' (recibido '{}')",
+                                hpairs.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::KeyValueList {
+                        title: htitle,
+                        pairs: hpairs,
                     }
                 }
             };

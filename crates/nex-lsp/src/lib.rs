@@ -4494,6 +4494,14 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
+            ViewItemKind::StatusDot { label, level } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(level, out);
+            }
+            ViewItemKind::KeyValueList { title, pairs } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(pairs, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

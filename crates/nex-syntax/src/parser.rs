@@ -1099,6 +1099,18 @@ impl Parser {
                     action_prefix: Box::new(action_prefix),
                 }
             }
+            "status_dot" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let level = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::StatusDot { label, level }
+            }
+            "key_value_list" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let pairs = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::KeyValueList { title, pairs }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

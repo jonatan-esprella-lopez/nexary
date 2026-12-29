@@ -1883,6 +1883,28 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::StatusDot { label, level } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let lvl = rt.eval_expr(level, env)?.format_output();
+                out.push(RenderedViewItem::StatusDot {
+                    label: lbl,
+                    level: lvl,
+                });
+            }
+            HirViewItem::KeyValueList { title, pairs } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rows) = rt.eval_expr(pairs, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        pairs.span,
+                        "key_value_list(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::KeyValueList {
+                    title: t,
+                    pairs: rows,
+                });
+            }
         }
     }
     Ok(())
@@ -2044,6 +2066,14 @@ pub enum RenderedViewItem {
         tags: Vec<String>,
         active_idx: i64,
         action_prefix: String,
+    },
+    StatusDot {
+        label: String,
+        level: String,
+    },
+    KeyValueList {
+        title: String,
+        pairs: Vec<String>,
     },
 }
 

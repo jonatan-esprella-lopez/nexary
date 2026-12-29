@@ -1764,6 +1764,22 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::tag_group(format!(\"taggrp_{idx}_{{__nex_key_seq}}\"), {lbl}, {tlist}, {aidx}, {pref}));\n"
                 ));
             }
+            HirViewItem::StatusDot { label, level } => {
+                let lbl = emit_display_string(label, ctx);
+                let lvl = emit_display_string(level, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::status_dot(format!(\"sdot_{idx}_{{__nex_key_seq}}\"), {lbl}, {lvl}));\n"
+                ));
+            }
+            HirViewItem::KeyValueList { title, pairs } => {
+                let t = emit_display_string(title, ctx);
+                let ps = emit_expr(pairs, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::key_value_list(format!(\"kvlist_{idx}_{{__nex_key_seq}}\"), {t}, {ps}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

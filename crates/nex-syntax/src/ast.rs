@@ -296,6 +296,14 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    StatusDot {
+        label: Expr,
+        level: Expr,
+    },
+    KeyValueList {
+        title: Expr,
+        pairs: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
