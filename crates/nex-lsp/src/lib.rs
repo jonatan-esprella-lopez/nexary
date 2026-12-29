@@ -1193,6 +1193,86 @@ impl LspServer {
                 3,
                 "Panel callout destacado accesible (Role::Alert / Role::Status, barra lateral RTL) en view",
             ),
+            (
+                "isqrt",
+                3,
+                "Raíz cuadrada entera exacta floor(sqrt(x)) para x >= 0 (paridad 4-vías + probador Tier-17)",
+            ),
+            (
+                "saturating_abs",
+                3,
+                "Valor absoluto saturado en i64 (i64::MIN -> i64::MAX sin overflow; paridad 4-vías + Tier-17)",
+            ),
+            (
+                "saturating_neg",
+                3,
+                "Negación saturada en i64 (i64::MIN -> i64::MAX sin overflow; paridad 4-vías + Tier-17)",
+            ),
+            (
+                "checked_rem",
+                3,
+                "Residuo entero comprobado que devuelve Option<i64> (None en /0 o MIN%-1)",
+            ),
+            (
+                "f64_cbrt",
+                3,
+                "Raíz cúbica IEEE-754 binary64 de un f64",
+            ),
+            (
+                "f64_log2",
+                3,
+                "Logaritmo en base 2 IEEE-754 binary64 de un f64",
+            ),
+            (
+                "f64_exp2",
+                3,
+                "Exponencial base 2 (2^x) IEEE-754 binary64 de un f64",
+            ),
+            (
+                "str_rsplit_n",
+                3,
+                "Divide String desde la derecha en hasta max_parts segmentos",
+            ),
+            (
+                "str_remove_matches",
+                3,
+                "Elimina todas las apariciones del patrón pat en String",
+            ),
+            (
+                "list_running_max_i64",
+                3,
+                "Calcula máximos acumulados (running max) sobre List<i64>",
+            ),
+            (
+                "list_dedup_adjacent_str",
+                3,
+                "Colapsa duplicados consecutivos en List<String> preservando orden",
+            ),
+            (
+                "map_update_add_i64",
+                3,
+                "Incrementa (checked) el valor asociado a key en Map<String, i64> por delta",
+            ),
+            (
+                "map_sum_values_i64",
+                3,
+                "Suma comprobada de todos los valores de Map<String, i64>",
+            ),
+            (
+                "bytes_chunks_hex",
+                3,
+                "Divide Bytes en bloques de chunk_size y los codifica en hexadecimal",
+            ),
+            (
+                "metric_grid",
+                3,
+                "Cuadrícula KPI de 2 columnas accesible (Role::List + ListItem, 1 draw-call, RTL) en view",
+            ),
+            (
+                "log_stream",
+                3,
+                "Flujo de logs con severidad cromática accesible (Role::List + ListItem, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2367,6 +2447,40 @@ impl LspServer {
                     }
                 }
             }
+            if d.code == "NX300" {
+                if let Some(help) = &d.help {
+                    if let Some(suggestion) = help
+                        .split("¿quisiste decir '")
+                        .nth(1)
+                        .and_then(|s| s.split('\'').next())
+                    {
+                        if let Some(typo) = d.message.split('\'').nth(1) {
+                            if !typo.is_empty() && typo != suggestion {
+                                if let Some((line_idx, start_col, end_col)) =
+                                    find_ident_token_range(src, d.span.line, d.span.col, typo)
+                                {
+                                    actions.push(json!({
+                                        "title": format!("Reemplazar '{typo}' por '{suggestion}'"),
+                                        "kind": "quickfix",
+                                        "isPreferred": true,
+                                        "edit": {
+                                            "changes": {
+                                                uri: [{
+                                                    "range": {
+                                                        "start": { "line": line_idx, "character": start_col },
+                                                        "end": { "line": line_idx, "character": end_col }
+                                                    },
+                                                    "newText": suggestion
+                                                }]
+                                            }
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if let Ok(ast) = parse(src) {
@@ -3163,6 +3277,22 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_slice_eq" => Some("```nex\nfn bytes_slice_eq(b: Bytes, offset: i64, needle: Bytes) -> bool [pure]\n```\nComprueba de forma segura (devolviendo `false` si `offset` está fuera de límites) si `b` coincide con `needle` a partir de `offset`."),
         "bar_chart" => Some("```nex\nbar_chart(title: String, entries: List<String>, unit: String)\n```\nGráfico de barras horizontales proporcionales accesible (`Role::List` + `Role::ListItem`, formato `'etiqueta|valor'`, 1 draw-call, soporte RTL) en `view`."),
         "callout" => Some("```nex\ncallout(kind: String, title: String, body: String)\n```\nPanel callout destacado accesible (`Role::Alert` para `warning`/`error`, `Role::Status` para `info`/`success`, barra lateral RTL) en `view`."),
+        "isqrt" => Some("```nex\nfn isqrt(x: i64) -> i64 [pure]\n```\nRaíz cuadrada entera exacta `floor(sqrt(x))` para `x >= 0` (trap `NX300` si `x < 0`; paridad 4-vías + probador Tier-17)."),
+        "saturating_abs" => Some("```nex\nfn saturating_abs(x: i64) -> i64 [pure]\n```\nValor absoluto saturado en `i64` (`i64::MIN -> i64::MAX`, sin trap; paridad 4-vías + probador Tier-17)."),
+        "saturating_neg" => Some("```nex\nfn saturating_neg(x: i64) -> i64 [pure]\n```\nNegación saturada en `i64` (`i64::MIN -> i64::MAX`, sin trap; paridad 4-vías + probador Tier-17)."),
+        "checked_rem" => Some("```nex\nfn checked_rem(a: i64, b: i64) -> Option<i64> [pure]\n```\nResiduo entero comprobado que devuelve `Some(a % b)` o `None` si `b == 0` o `(i64::MIN, -1)`."),
+        "f64_cbrt" => Some("```nex\nfn f64_cbrt(x: f64) -> f64 [pure]\n```\nRaíz cúbica IEEE-754 `x.cbrt()` en binary64."),
+        "f64_log2" => Some("```nex\nfn f64_log2(x: f64) -> f64 [pure]\n```\nLogaritmo binario IEEE-754 `x.log2()` en binary64."),
+        "f64_exp2" => Some("```nex\nfn f64_exp2(x: f64) -> f64 [pure]\n```\nPotencia de 2 IEEE-754 `x.exp2()` en binary64."),
+        "str_rsplit_n" => Some("```nex\nfn str_rsplit_n(s: String, sep: String, max_parts: i64) -> List<String> [pure]\n```\nDivide `s` por `sep` desde la derecha en un máximo de `max_parts >= 0` fragmentos."),
+        "str_remove_matches" => Some("```nex\nfn str_remove_matches(s: String, pat: String) -> String [pure]\n```\nElimina todas las ocurrencias exactas de `pat` dentro de `s`."),
+        "list_running_max_i64" => Some("```nex\nfn list_running_max_i64(xs: List<i64>) -> List<i64> [pure]\n```\nDevuelve los máximos prefijos acumulados de `xs`."),
+        "list_dedup_adjacent_str" => Some("```nex\nfn list_dedup_adjacent_str(xs: List<String>) -> List<String> [pure]\n```\nElimina duplicados adyacentes consecutivos en `xs` preservando el orden."),
+        "map_update_add_i64" => Some("```nex\nfn map_update_add_i64(m: Map<String, i64>, key: String, delta: i64) -> Map<String, i64> [pure]\n```\nDevuelve un mapa actualizado sumando `delta` (checked) al valor actual de `key` (0 si no existe)."),
+        "map_sum_values_i64" => Some("```nex\nfn map_sum_values_i64(m: Map<String, i64>) -> i64 [pure]\n```\nSuma comprobada (checked) de todos los valores enteros de `m`."),
+        "bytes_chunks_hex" => Some("```nex\nfn bytes_chunks_hex(b: Bytes, chunk_size: i64) -> List<String> [pure]\n```\nDivide `b` en bloques de `chunk_size > 0` bytes codificados en hexadecimal minúsculas."),
+        "metric_grid" => Some("```nex\nmetric_grid(title: String, items: List<String>)\n```\nCuadrícula KPI de 2 columnas accesible (`Role::List` + `Role::ListItem`, formato `'etiqueta|valor|delta'`, 1 draw-call, soporte RTL) en `view`."),
+        "log_stream" => Some("```nex\nlog_stream(title: String, lines: List<String>)\n```\nFlujo de logs estructurado con barras de severidad (`INFO`/`WARN`/`ERROR`/`OK`, `Role::List` + `Role::ListItem`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -4399,8 +4529,118 @@ fn builtin_signature_info(
             "Panel callout destacado accesible (Role::Alert / Role::Status, RTL) en view.",
             &["kind: String", "title: String", "body: String"],
         )),
+        "isqrt" => Some((
+            "fn isqrt(x: i64) -> i64",
+            "Raíz cuadrada entera exacta floor(sqrt(x)) para x >= 0 (paridad 4-vías).",
+            &["x: i64"],
+        )),
+        "saturating_abs" => Some((
+            "fn saturating_abs(x: i64) -> i64",
+            "Valor absoluto saturado en i64 sin overflow (paridad 4-vías).",
+            &["x: i64"],
+        )),
+        "saturating_neg" => Some((
+            "fn saturating_neg(x: i64) -> i64",
+            "Negación saturada en i64 sin overflow (paridad 4-vías).",
+            &["x: i64"],
+        )),
+        "checked_rem" => Some((
+            "fn checked_rem(a: i64, b: i64) -> Option<i64>",
+            "Residuo entero comprobado que devuelve None en división por cero o MIN % -1.",
+            &["a: i64", "b: i64"],
+        )),
+        "f64_cbrt" => Some((
+            "fn f64_cbrt(x: f64) -> f64",
+            "Raíz cúbica IEEE-754 de x.",
+            &["x: f64"],
+        )),
+        "f64_log2" => Some((
+            "fn f64_log2(x: f64) -> f64",
+            "Logaritmo en base 2 IEEE-754 de x.",
+            &["x: f64"],
+        )),
+        "f64_exp2" => Some((
+            "fn f64_exp2(x: f64) -> f64",
+            "Exponencial base 2 IEEE-754 (2^x).",
+            &["x: f64"],
+        )),
+        "str_rsplit_n" => Some((
+            "fn str_rsplit_n(s: String, sep: String, max_parts: i64) -> List<String>",
+            "Divide s desde la derecha por sep en hasta max_parts partes.",
+            &["s: String", "sep: String", "max_parts: i64"],
+        )),
+        "str_remove_matches" => Some((
+            "fn str_remove_matches(s: String, pat: String) -> String",
+            "Elimina todas las ocurrencias de pat en s.",
+            &["s: String", "pat: String"],
+        )),
+        "list_running_max_i64" => Some((
+            "fn list_running_max_i64(xs: List<i64>) -> List<i64>",
+            "Calcula los máximos prefijos acumulados sobre List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "list_dedup_adjacent_str" => Some((
+            "fn list_dedup_adjacent_str(xs: List<String>) -> List<String>",
+            "Elimina duplicados adyacentes consecutivos en List<String>.",
+            &["xs: List<String>"],
+        )),
+        "map_update_add_i64" => Some((
+            "fn map_update_add_i64(m: Map<String, i64>, key: String, delta: i64) -> Map<String, i64>",
+            "Suma delta (checked) a la clave key en Map<String, i64>.",
+            &["m: Map<String, i64>", "key: String", "delta: i64"],
+        )),
+        "map_sum_values_i64" => Some((
+            "fn map_sum_values_i64(m: Map<String, i64>) -> i64",
+            "Suma comprobada de todos los valores de Map<String, i64>.",
+            &["m: Map<String, i64>"],
+        )),
+        "bytes_chunks_hex" => Some((
+            "fn bytes_chunks_hex(b: Bytes, chunk_size: i64) -> List<String>",
+            "Divide Bytes en bloques de chunk_size > 0 codificados en hexadecimal.",
+            &["b: Bytes", "chunk_size: i64"],
+        )),
+        "metric_grid" => Some((
+            "metric_grid(title: String, items: List<String>)",
+            "Cuadrícula KPI de 2 columnas accesible (Role::List + ListItem, RTL) en view.",
+            &["title: String", "items: List<String>"],
+        )),
+        "log_stream" => Some((
+            "log_stream(title: String, lines: List<String>)",
+            "Flujo de logs con severidad accesible (Role::List + ListItem, RTL) en view.",
+            &["title: String", "lines: List<String>"],
+        )),
         _ => None,
     }
+}
+
+fn find_ident_token_range(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+    ident: &str,
+) -> Option<(u32, u32, u32)> {
+    let line_idx = line_1based.saturating_sub(1);
+    let line = src.lines().nth(line_idx)?;
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = line.as_bytes();
+    let find_from = |start_byte: usize| -> Option<(u32, u32, u32)> {
+        let mut search = start_byte.min(line.len());
+        while let Some(rel) = line[search..].find(ident) {
+            let pos = search + rel;
+            let end = pos + ident.len();
+            let before_ok = pos == 0 || !is_id(bytes[pos - 1]);
+            let after_ok = end >= bytes.len() || !is_id(bytes[end]);
+            if before_ok && after_ok {
+                let s_utf16 = line[..pos].encode_utf16().count() as u32;
+                let e_utf16 = line[..end].encode_utf16().count() as u32;
+                return Some((line_idx as u32, s_utf16, e_utf16));
+            }
+            search = pos + 1;
+        }
+        None
+    };
+    let hint_col = col_1based.saturating_sub(1);
+    find_from(hint_col).or_else(|| find_from(0))
 }
 
 fn find_immutable_let_insert_pos(
@@ -7783,6 +8023,141 @@ app CostMini {
         assert_eq!(
             sig[0]["result"]["signatures"][0]["label"],
             json!("bar_chart(title: String, entries: List<String>, unit: String)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+    }
+
+    #[test]
+    fn lsp_levenshtein_quickfix_struct_match_and_sprint23_docs() {
+        let mut server = LspServer::new();
+
+        // 1. Levenshtein quick-fix codeAction on misspelled variable
+        let var_uri = "file:///sprint23_var_typo.nex";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":var_uri,"languageId":"nexary","version":1,"text":"let total = 10;\nprint(totla);\n"}}
+        }));
+        let var_acts = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":var_uri},"range":{"start":{"line":1,"character":6},"end":{"line":1,"character":11}},"context":{"diagnostics":[]}}
+        }));
+        let var_fix = var_acts[0]["result"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .find(|a| a["title"] == json!("Reemplazar 'totla' por 'total'"))
+            .expect("expected Levenshtein variable quickfix");
+        assert_eq!(var_fix["isPreferred"], json!(true));
+        let var_edit = &var_fix["edit"]["changes"][var_uri][0];
+        assert_eq!(var_edit["range"]["start"], json!({"line":1,"character":6}));
+        assert_eq!(var_edit["range"]["end"], json!({"line":1,"character":11}));
+        assert_eq!(var_edit["newText"], json!("total"));
+
+        // 2. Levenshtein quick-fix codeAction on misspelled builtin `isqr` -> `isqrt`
+        let fn_uri = "file:///sprint23_fn_typo.nex";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":fn_uri,"languageId":"nexary","version":1,"text":"print(isqr(9));\n"}}
+        }));
+        let fn_acts = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":fn_uri},"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":10}},"context":{"diagnostics":[]}}
+        }));
+        let fn_fix = fn_acts[0]["result"]
+            .as_array()
+            .expect("fn actions")
+            .iter()
+            .find(|a| a["title"] == json!("Reemplazar 'isqr' por 'isqrt'"))
+            .expect("expected Levenshtein builtin quickfix");
+        let fn_edit = &fn_fix["edit"]["changes"][fn_uri][0];
+        assert_eq!(fn_edit["range"]["start"], json!({"line":0,"character":6}));
+        assert_eq!(fn_edit["range"]["end"], json!({"line":0,"character":10}));
+        assert_eq!(fn_edit["newText"], json!("isqrt"));
+
+        // 3. Levenshtein quick-fix codeAction on misspelled struct match field
+        let st_uri = "file:///sprint23_struct_typo.nex";
+        let st_src = "struct Metric { total: i64, count: i64 }\nlet m = Metric { total: 5, count: 1 };\nlet v = match m { Metric { totla, .. } => totla };\n";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":st_uri,"languageId":"nexary","version":1,"text":st_src}}
+        }));
+        let st_acts = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":st_uri},"range":{"start":{"line":2,"character":27},"end":{"line":2,"character":32}},"context":{"diagnostics":[]}}
+        }));
+        assert!(
+            st_acts[0]["result"]
+                .as_array()
+                .expect("st actions")
+                .iter()
+                .any(|a| a["title"] == json!("Reemplazar 'totla' por 'total'")),
+            "expected struct match field quickfix"
+        );
+
+        // 4. Hover & signatureHelp on Sprint 23 builtins & Canvas UI Tier-17 widgets
+        let uri = "file:///sprint23_docs.nex";
+        let src = "\
+fn demo(x: i64) -> i64 {
+    let r = isqrt(saturating_abs(saturating_neg(x)));
+    let rem = unwrap_or(checked_rem(r, 3), 0);
+    let _f = f64_cbrt(27.0) + f64_log2(8.0) + f64_exp2(2.0);
+    let _s = str_remove_matches(join(str_rsplit_n(\"a/b\", \"/\", 2), \":\"), \":\");
+    let _rm = list_running_max_i64([1, 3, 2]);
+    let _dd = list_dedup_adjacent_str([\"a\", \"a\"]);
+    let m: Map<String, i64> = map { \"k\": 1 };
+    let m2 = map_update_add_i64(m, \"k\", 2);
+    let _ch = bytes_chunks_hex(bytes_from_hex(\"cafe\"), 2);
+    return rem + map_sum_values_i64(m2);
+}
+
+app SloMini {
+    view {
+        metric_grid(\"KPIs\", [\"SLO|99.9%|+0.1%\"]);
+        log_stream(\"Logs\", [\"INFO|ok\"]);
+    }
+}
+";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+        for (line_idx, needle, expect_sub) in [
+            (1usize, "isqrt", "isqrt(x: i64)"),
+            (1, "saturating_abs", "saturating_abs(x: i64)"),
+            (1, "saturating_neg", "saturating_neg(x: i64)"),
+            (2, "checked_rem", "Option<i64>"),
+            (3, "f64_cbrt", "f64_cbrt(x: f64)"),
+            (4, "str_rsplit_n", "str_rsplit_n("),
+            (5, "list_running_max_i64", "list_running_max_i64("),
+            (8, "map_update_add_i64", "map_update_add_i64("),
+            (9, "bytes_chunks_hex", "bytes_chunks_hex("),
+            (15, "metric_grid", "metric_grid("),
+            (16, "log_stream", "log_stream("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":60 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line8 = src.lines().nth(8).expect("line 8");
+        let delta_col = line8.find("2);").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":110,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":8,"character":delta_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("fn map_update_add_i64(m: Map<String, i64>, key: String, delta: i64) -> Map<String, i64>")
         );
         assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
     }

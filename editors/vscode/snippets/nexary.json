@@ -471,5 +471,29 @@
       "callout(\"${1|info,success,warning,error|}\", \"${2:Aviso}\", \"${3:Detalle del mensaje}\");"
     ],
     "description": "Panel callout destacado accesible (Role::Alert / Role::Status, barra lateral RTL) en view"
+  },
+  "NEXARY Struct Match Expression": {
+    "prefix": "matchstruct",
+    "body": [
+      "match ${1:sample} {",
+      "    ${2:Point} { ${3:x}: 0, ${4:y} } => ${5:y},",
+      "    ${2:Point} { ${3:x}, .. } => ${6:x},",
+      "}"
+    ],
+    "description": "Emparejamiento de patrones de struct en match con campos abreviados, rangos, guardas y .."
+  },
+  "NEXARY Accessible Metric Grid": {
+    "prefix": "metricgrid",
+    "body": [
+      "metric_grid(\"${1:Indicadores SLO}\", [\"${2:Disponibilidad}|${3:99.98%}|${4:+0.02%}\", \"${5:Latencia P99}|${6:28 ms}|${7:-4 ms}\"]);"
+    ],
+    "description": "Cuadrícula KPI de 2 columnas accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Log Stream": {
+    "prefix": "logstream",
+    "body": [
+      "log_stream(\"${1:Flujo de Eventos}\", [\"${2|INFO,OK,WARN,ERROR|}|${3:Servicio operativo}\"]);"
+    ],
+    "description": "Flujo de logs con barras de severidad accesible (Role::List + ListItem, soporte RTL) en view"
   }
 }
