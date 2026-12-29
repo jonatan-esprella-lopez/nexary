@@ -462,6 +462,8 @@ pub enum Pattern {
         variant: String,
         bind: Option<String>,
     },
+    Bind(String),
+    Tuple(Vec<Pattern>),
     Wildcard,
 }
 

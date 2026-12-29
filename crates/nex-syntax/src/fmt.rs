@@ -1360,6 +1360,17 @@ fn format_pattern(pat: &Pattern, out: &mut String) {
                 out.push_str(&format!("({b})"));
             }
         }
+        Pattern::Bind(name) => out.push_str(name),
+        Pattern::Tuple(elems) => {
+            out.push('(');
+            for (idx, p) in elems.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                format_pattern(p, out);
+            }
+            out.push(')');
+        }
         Pattern::Wildcard => out.push('_'),
     }
 }

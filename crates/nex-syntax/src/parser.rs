@@ -188,7 +188,7 @@ impl Parser {
         }
     }
 
-    fn parse_atom_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
+    fn parse_atom_pattern(&mut self, allow_bind: bool) -> Result<(Pattern, Span), Diagnostic> {
         let tok = self.bump();
         match tok.kind {
             TokenKind::SomeKw => {
@@ -242,6 +242,36 @@ impl Parser {
                     )),
                 }
             }
+            TokenKind::LParen => {
+                let mut elems = Vec::new();
+                if self.peek().kind != TokenKind::RParen {
+                    loop {
+                        let (elem, _) = self.parse_pattern_inner(true)?;
+                        elems.push(elem);
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                            if self.peek().kind == TokenKind::RParen {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                let span = tok.span.merge(close.span);
+                if !(2..=4).contains(&elems.len()) {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        span,
+                        format!(
+                            "patrón de tupla requiere entre 2 y 4 elementos (recibidos {})",
+                            elems.len()
+                        ),
+                    ));
+                }
+                Ok((Pattern::Tuple(elems), span))
+            }
             TokenKind::Ident(ref s) if s == "_" => Ok((Pattern::Wildcard, tok.span)),
             TokenKind::Ident(enum_name) if self.peek().kind == TokenKind::ColonColon => {
                 self.bump();
@@ -264,6 +294,7 @@ impl Parser {
                     tok.span.merge(end_span),
                 ))
             }
+            TokenKind::Ident(name) if allow_bind => Ok((Pattern::Bind(name), tok.span)),
             _ => Err(Diagnostic::error(
                 "NX200",
                 tok.span,
@@ -272,19 +303,23 @@ impl Parser {
         }
     }
 
-    fn parse_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
-        let (first, mut span) = self.parse_atom_pattern()?;
+    fn parse_pattern_inner(&mut self, allow_bind: bool) -> Result<(Pattern, Span), Diagnostic> {
+        let (first, mut span) = self.parse_atom_pattern(allow_bind)?;
         if self.peek().kind != TokenKind::Pipe {
             return Ok((first, span));
         }
         let mut alts = vec![first];
         while self.peek().kind == TokenKind::Pipe {
             self.bump();
-            let (next, nspan) = self.parse_atom_pattern()?;
+            let (next, nspan) = self.parse_atom_pattern(allow_bind)?;
             span = span.merge(nspan);
             alts.push(next);
         }
         Ok((Pattern::Or(alts), span))
+    }
+
+    fn parse_pattern(&mut self) -> Result<(Pattern, Span), Diagnostic> {
+        self.parse_pattern_inner(false)
     }
 
     fn parse_program(&mut self) -> Result<Program, Diagnostic> {
@@ -1733,6 +1768,8 @@ impl Parser {
                             | TokenKind::PlusEq
                             | TokenKind::MinusEq
                             | TokenKind::StarEq
+                            | TokenKind::SlashEq
+                            | TokenKind::PercentEq
                     )
                 }) =>
             {
@@ -1742,11 +1779,17 @@ impl Parser {
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 let expr = match op_tok.kind {
                     TokenKind::Assign => rhs,
-                    TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq => {
+                    TokenKind::PlusEq
+                    | TokenKind::MinusEq
+                    | TokenKind::StarEq
+                    | TokenKind::SlashEq
+                    | TokenKind::PercentEq => {
                         let bin_op = match op_tok.kind {
                             TokenKind::PlusEq => BinaryOp::Add,
                             TokenKind::MinusEq => BinaryOp::Sub,
-                            _ => BinaryOp::Mul,
+                            TokenKind::StarEq => BinaryOp::Mul,
+                            TokenKind::SlashEq => BinaryOp::Div,
+                            _ => BinaryOp::Rem,
                         };
                         let span = ident_tok.span.merge(rhs.span);
                         Expr {
@@ -1796,7 +1839,12 @@ impl Parser {
                 }
                 if matches!(
                     self.peek().kind,
-                    TokenKind::Assign | TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq
+                    TokenKind::Assign
+                        | TokenKind::PlusEq
+                        | TokenKind::MinusEq
+                        | TokenKind::StarEq
+                        | TokenKind::SlashEq
+                        | TokenKind::PercentEq
                 ) && matches!(
                     &expr.kind,
                     ExprKind::FieldAccess { target, .. } if matches!(&target.kind, ExprKind::Ident(_))
@@ -1810,11 +1858,17 @@ impl Parser {
                         if let ExprKind::Ident(name) = target.kind {
                             let final_expr = match op_tok.kind {
                                 TokenKind::Assign => rhs,
-                                TokenKind::PlusEq | TokenKind::MinusEq | TokenKind::StarEq => {
+                                TokenKind::PlusEq
+                                | TokenKind::MinusEq
+                                | TokenKind::StarEq
+                                | TokenKind::SlashEq
+                                | TokenKind::PercentEq => {
                                     let bin_op = match op_tok.kind {
                                         TokenKind::PlusEq => BinaryOp::Add,
                                         TokenKind::MinusEq => BinaryOp::Sub,
-                                        _ => BinaryOp::Mul,
+                                        TokenKind::StarEq => BinaryOp::Mul,
+                                        TokenKind::SlashEq => BinaryOp::Div,
+                                        _ => BinaryOp::Rem,
                                     };
                                     let bspan = lhs_clone.span.merge(rhs.span);
                                     Expr {

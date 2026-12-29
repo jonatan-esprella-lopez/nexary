@@ -76,6 +76,8 @@ pub enum TokenKind {
     PlusEq,
     MinusEq,
     StarEq,
+    SlashEq,
+    PercentEq,
     Semi,
     Comma,
     Colon,
@@ -399,14 +401,26 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
             }
             b'/' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Slash
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::SlashEq
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Slash
+                }
             }
             b'%' => {
-                pos += 1;
-                col += 1;
-                TokenKind::Percent
+                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::PercentEq
+                } else {
+                    pos += 1;
+                    col += 1;
+                    TokenKind::Percent
+                }
             }
             b'?' => {
                 pos += 1;

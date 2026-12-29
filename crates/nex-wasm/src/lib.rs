@@ -1612,6 +1612,69 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0xAD); // i64.extend_i32_u
                     self.code.push(0x7D); // i64.sub
                 }
+                (BuiltinOp::IsPowerOfTwo, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    // (x > 0) && ((x & (x - 1)) == 0)
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.code.push(0x55); // i64.gt_s
+                    self.emit_local_get(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x83); // i64.and
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x71); // i32.and
+                }
+                (BuiltinOp::Ilog2, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    // if x <= 0 { trap }
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.code.push(0x57); // i64.le_s
+                    self.code.push(0x04); // if void
+                    self.code.push(0x40);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_i64_const(63);
+                    self.emit_local_get(x);
+                    self.code.push(0x79); // i64.clz
+                    self.code.push(0x7D); // i64.sub
+                }
+                (BuiltinOp::NextPowerOfTwo, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    // if x > (1 << 62) { trap }
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1i64 << 62);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x04); // if void
+                    self.code.push(0x40);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // if x <= 1 { 1 } else { 1 << (64 - clz(x - 1)) }
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x57); // i64.le_s
+                    self.code.push(0x04); // if (result i64)
+                    self.code.push(WASM_I64);
+                    self.emit_i64_const(1);
+                    self.code.push(0x05); // else
+                    self.emit_i64_const(1);
+                    self.emit_i64_const(64);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x79); // i64.clz
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x86); // i64.shl
+                    self.code.push(0x0B); // end
+                }
                 (BuiltinOp::Midpoint, TypeId::I64) => {
                     let a = self.alloc_local(WASM_I64);
                     let b = self.alloc_local(WASM_I64);
@@ -3009,5 +3072,75 @@ fn checked_step(x: Score) -> Score {
         assert_eq!(f.call(&mut store, 42).expect("42"), 84);
         assert!(f.call(&mut store, -1).is_err());
         assert!(f.call(&mut store, 101).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_divmod_assign_and_pow2_ilog2_ops() {
+        let src = r#"
+fn reduce_divmod(x: i64) -> i64 {
+    let mut v = x;
+    v /= 3;
+    v %= 10;
+    return v;
+}
+
+fn check_pow2_score(x: i64) -> i64 {
+    if is_power_of_two(x) {
+        return ilog2(x);
+    }
+    return next_power_of_two(x);
+}
+
+fn test_ilog2(x: i64) -> i64 {
+    return ilog2(x);
+}
+
+fn test_next_p2(x: i64) -> i64 {
+    return next_power_of_two(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fr = instance
+            .get_typed_func::<i64, i64>(&store, "reduce_divmod")
+            .expect("reduce_divmod");
+        assert_eq!(fr.call(&mut store, 100).expect("100"), 3);
+        assert_eq!(fr.call(&mut store, 37).expect("37"), 2);
+
+        let fp = instance
+            .get_typed_func::<i64, i64>(&store, "check_pow2_score")
+            .expect("check_pow2_score");
+        assert_eq!(fp.call(&mut store, 1).expect("1"), 0);
+        assert_eq!(fp.call(&mut store, 16).expect("16"), 4);
+        assert_eq!(fp.call(&mut store, 1i64 << 62).expect("2^62"), 62);
+        assert_eq!(fp.call(&mut store, 0).expect("0"), 1);
+        assert_eq!(fp.call(&mut store, -5).expect("-5"), 1);
+        assert_eq!(fp.call(&mut store, 17).expect("17"), 32);
+
+        let fl = instance
+            .get_typed_func::<i64, i64>(&store, "test_ilog2")
+            .expect("test_ilog2");
+        assert_eq!(fl.call(&mut store, i64::MAX).expect("max"), 62);
+        assert!(fl.call(&mut store, 0).is_err());
+        assert!(fl.call(&mut store, -8).is_err());
+
+        let fn2 = instance
+            .get_typed_func::<i64, i64>(&store, "test_next_p2")
+            .expect("test_next_p2");
+        assert_eq!(fn2.call(&mut store, i64::MIN).expect("min"), 1);
+        assert_eq!(
+            fn2.call(&mut store, 1i64 << 62).expect("max_p2"),
+            1i64 << 62
+        );
+        assert!(fn2.call(&mut store, (1i64 << 62) + 1).is_err());
     }
 }

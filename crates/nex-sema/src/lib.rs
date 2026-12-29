@@ -617,6 +617,11 @@ pub enum HirPattern {
         variant_idx: u32,
         bind: Option<SymbolId>,
     },
+    Bind(SymbolId),
+    Tuple {
+        struct_id: StructId,
+        elems: Vec<HirPattern>,
+    },
     Wildcard,
 }
 
@@ -794,6 +799,9 @@ pub enum BuiltinOp {
     Midpoint,
     DivEuclid,
     RemEuclid,
+    IsPowerOfTwo,
+    Ilog2,
+    NextPowerOfTwo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4998,29 +5006,35 @@ impl<'a> SemaCtx<'a> {
             }
             StmtKind::Match { scrutinee, arms } => {
                 let hs = self.analyze_expr(scrutinee)?;
-                if !matches!(
+                let is_tuple_scrutinee = matches!(
                     hs.ty,
-                    TypeId::OptionI64
-                        | TypeId::OptionF64
-                        | TypeId::OptionBool
-                        | TypeId::OptionString
-                        | TypeId::OptionStruct(_)
-                        | TypeId::OptionEnum(_)
-                        | TypeId::ResultI64
-                        | TypeId::ResultF64
-                        | TypeId::ResultBool
-                        | TypeId::ResultString
-                        | TypeId::ResultStruct(_)
-                        | TypeId::ResultEnum(_)
-                        | TypeId::Bool
-                        | TypeId::I64
-                        | TypeId::Enum(_)
-                ) {
+                    TypeId::Struct(sid) if self.structs[sid.0 as usize].name.starts_with("__Tuple")
+                );
+                if !is_tuple_scrutinee
+                    && !matches!(
+                        hs.ty,
+                        TypeId::OptionI64
+                            | TypeId::OptionF64
+                            | TypeId::OptionBool
+                            | TypeId::OptionString
+                            | TypeId::OptionStruct(_)
+                            | TypeId::OptionEnum(_)
+                            | TypeId::ResultI64
+                            | TypeId::ResultF64
+                            | TypeId::ResultBool
+                            | TypeId::ResultString
+                            | TypeId::ResultStruct(_)
+                            | TypeId::ResultEnum(_)
+                            | TypeId::Bool
+                            | TypeId::I64
+                            | TypeId::Enum(_)
+                    )
+                {
                     return Err(Diagnostic::error(
                         "NX300",
                         scrutinee.span,
                         format!(
-                            "match requiere Option, Result, bool, i64 o enum (recibido '{}')",
+                            "match requiere Option, Result, bool, i64, enum o tupla (recibido '{}')",
                             hs.ty.display_name()
                         ),
                     ));
@@ -5322,6 +5336,25 @@ impl<'a> SemaCtx<'a> {
                                 variant_idx: vidx,
                                 bind: bound_sid,
                             }
+                        }
+                        (TypeId::Struct(sid), Pattern::Tuple(elems)) => {
+                            let mut bound_names = HashSet::new();
+                            let (hpat, irrefutable) = match self.analyze_tuple_pattern(
+                                *sid,
+                                elems,
+                                arm.span,
+                                &mut bound_names,
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
+                            if !has_guard && irrefutable {
+                                seen_wild = true;
+                            }
+                            hpat
                         }
                         (_, Pattern::Wildcard) => {
                             if !has_guard {
@@ -6912,6 +6945,287 @@ impl<'a> SemaCtx<'a> {
     }
 
     #[inline(never)]
+    fn analyze_tuple_pattern(
+        &mut self,
+        sid: StructId,
+        elems: &[Pattern],
+        span: Span,
+        bound_names: &mut HashSet<String>,
+    ) -> Result<(HirPattern, bool), Diagnostic> {
+        let st_name = self.structs[sid.0 as usize].name.clone();
+        if !st_name.starts_with("__Tuple") {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("patrón de tupla requiere scrutinee de tipo tupla (recibido '{st_name}')"),
+            ));
+        }
+        let field_tys: Vec<TypeId> = self.structs[sid.0 as usize]
+            .fields
+            .iter()
+            .map(|(_, ty)| *ty)
+            .collect();
+        if elems.len() != field_tys.len() {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "aridad de patrón de tupla ({}) no coincide con tupla de {} elementos",
+                    elems.len(),
+                    field_tys.len()
+                ),
+            ));
+        }
+        let mut hir_elems = Vec::with_capacity(elems.len());
+        let mut all_irrefutable = true;
+        for (pat, fty) in elems.iter().zip(field_tys) {
+            let (hp, irref) = self.analyze_subpattern(pat, fty, span, bound_names)?;
+            if !irref {
+                all_irrefutable = false;
+            }
+            hir_elems.push(hp);
+        }
+        Ok((
+            HirPattern::Tuple {
+                struct_id: sid,
+                elems: hir_elems,
+            },
+            all_irrefutable,
+        ))
+    }
+
+    #[inline(never)]
+    fn analyze_subpattern(
+        &mut self,
+        pat: &Pattern,
+        expected_ty: TypeId,
+        span: Span,
+        bound_names: &mut HashSet<String>,
+    ) -> Result<(HirPattern, bool), Diagnostic> {
+        match (expected_ty, pat) {
+            (_, Pattern::Wildcard) => Ok((HirPattern::Wildcard, true)),
+            (_, Pattern::Bind(name)) => {
+                if !bound_names.insert(name.clone()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("identificador duplicado '{name}' en patrón de tupla"),
+                    ));
+                }
+                let sym = self.define_symbol(name.clone(), expected_ty, false, span)?;
+                Ok((HirPattern::Bind(sym), true))
+            }
+            (TypeId::Bool, Pattern::Bool(b)) => Ok((HirPattern::Bool(*b), false)),
+            (TypeId::I64, Pattern::Int(raw)) => {
+                let Some(v) = parse_i64_literal(raw) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("literal i64 fuera de rango en patrón de tupla: '{raw}'"),
+                    ));
+                };
+                Ok((HirPattern::Int(v), false))
+            }
+            (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
+                let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
+                else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("rango i64 fuera de rango en patrón de tupla: '{lo_s}..={hi_s}'"),
+                    ));
+                };
+                if lo > hi {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("rango vacío en patrón de tupla: {lo}..={hi}"),
+                    ));
+                }
+                Ok((
+                    HirPattern::IntRange(lo, hi),
+                    lo == i64::MIN && hi == i64::MAX,
+                ))
+            }
+            (ty, Pattern::Or(alts)) => {
+                let mut t = false;
+                let mut f = false;
+                let mut ints = BTreeSet::new();
+                let mut evars = BTreeSet::new();
+                let mut wild = false;
+                let hp = self.analyze_or_pattern(
+                    ty, alts, span, &mut t, &mut f, &mut ints, &mut evars, &mut wild,
+                )?;
+                let irref = wild || (ty == TypeId::Bool && t && f);
+                Ok((hp, irref))
+            }
+            (
+                TypeId::OptionI64
+                | TypeId::OptionF64
+                | TypeId::OptionBool
+                | TypeId::OptionString
+                | TypeId::OptionStruct(_)
+                | TypeId::OptionEnum(_),
+                Pattern::Some(b),
+            ) => {
+                if !bound_names.insert(b.clone()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("identificador duplicado '{b}' en patrón de tupla"),
+                    ));
+                }
+                let inner_ty = match expected_ty {
+                    TypeId::OptionString => TypeId::String,
+                    TypeId::OptionF64 => TypeId::F64,
+                    TypeId::OptionBool => TypeId::Bool,
+                    TypeId::OptionStruct(s) => TypeId::Struct(s),
+                    TypeId::OptionEnum(e) => TypeId::Enum(e),
+                    _ => TypeId::I64,
+                };
+                let sym = self.define_symbol(b.clone(), inner_ty, false, span)?;
+                Ok((HirPattern::Some(sym), false))
+            }
+            (
+                TypeId::OptionI64
+                | TypeId::OptionF64
+                | TypeId::OptionBool
+                | TypeId::OptionString
+                | TypeId::OptionStruct(_)
+                | TypeId::OptionEnum(_),
+                Pattern::None,
+            ) => Ok((HirPattern::None, false)),
+            (
+                TypeId::ResultI64
+                | TypeId::ResultF64
+                | TypeId::ResultBool
+                | TypeId::ResultString
+                | TypeId::ResultStruct(_)
+                | TypeId::ResultEnum(_),
+                Pattern::Ok(b),
+            ) => {
+                if !bound_names.insert(b.clone()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("identificador duplicado '{b}' en patrón de tupla"),
+                    ));
+                }
+                let inner_ty = match expected_ty {
+                    TypeId::ResultString => TypeId::String,
+                    TypeId::ResultF64 => TypeId::F64,
+                    TypeId::ResultBool => TypeId::Bool,
+                    TypeId::ResultStruct(s) => TypeId::Struct(s),
+                    TypeId::ResultEnum(e) => TypeId::Enum(e),
+                    _ => TypeId::I64,
+                };
+                let sym = self.define_symbol(b.clone(), inner_ty, false, span)?;
+                Ok((HirPattern::Ok(sym), false))
+            }
+            (
+                TypeId::ResultI64
+                | TypeId::ResultF64
+                | TypeId::ResultBool
+                | TypeId::ResultString
+                | TypeId::ResultStruct(_)
+                | TypeId::ResultEnum(_),
+                Pattern::Err(b),
+            ) => {
+                if !bound_names.insert(b.clone()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("identificador duplicado '{b}' en patrón de tupla"),
+                    ));
+                }
+                let sym = self.define_symbol(b.clone(), TypeId::String, false, span)?;
+                Ok((HirPattern::Err(sym), false))
+            }
+            (
+                TypeId::Enum(eid),
+                Pattern::EnumVariant {
+                    enum_name,
+                    variant,
+                    bind,
+                },
+            ) => {
+                let (ename, vidx, payload_ty) = {
+                    let en = &self.enums[eid.0 as usize];
+                    if en.name != *enum_name {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!(
+                                "patrón '{enum_name}::{variant}' no coincide con enum '{}'",
+                                en.name
+                            ),
+                        ));
+                    }
+                    let Some((idx, v)) = en
+                        .variants
+                        .iter()
+                        .enumerate()
+                        .find(|(_, v)| v.name == *variant)
+                    else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("variante desconocida '{variant}' en enum '{}'", en.name),
+                        ));
+                    };
+                    (en.name.clone(), idx as u32, v.payload)
+                };
+                let bound_sid = match (payload_ty, bind) {
+                    (Some(pty), Some(bname)) => {
+                        if !bound_names.insert(bname.clone()) {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                format!("identificador duplicado '{bname}' en patrón de tupla"),
+                            ));
+                        }
+                        Some(self.define_symbol(bname.clone(), pty, false, span)?)
+                    }
+                    (None, None) => None,
+                    (Some(_), None) => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("la variante '{ename}::{variant}' espera enlace de datos"),
+                        ));
+                    }
+                    (None, Some(_)) => {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            format!("la variante unitaria '{ename}::{variant}' no acepta enlace"),
+                        ));
+                    }
+                };
+                Ok((
+                    HirPattern::EnumVariant {
+                        enum_id: eid,
+                        variant_idx: vidx,
+                        bind: bound_sid,
+                    },
+                    false,
+                ))
+            }
+            (TypeId::Struct(sub_sid), Pattern::Tuple(sub_elems)) => {
+                self.analyze_tuple_pattern(sub_sid, sub_elems, span, bound_names)
+            }
+            _ => Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "subpatrón de tupla incompatible con tipo '{}'",
+                    expected_ty.display_name()
+                ),
+            )),
+        }
+    }
+
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn analyze_or_pattern(
         &self,
@@ -7074,29 +7388,35 @@ impl<'a> SemaCtx<'a> {
         span: Span,
     ) -> Result<(HirExprKind, TypeId), Diagnostic> {
         let hs = self.analyze_expr(scrutinee)?;
-        if !matches!(
+        let is_tuple_scrutinee = matches!(
             hs.ty,
-            TypeId::OptionI64
-                | TypeId::OptionF64
-                | TypeId::OptionBool
-                | TypeId::OptionString
-                | TypeId::OptionStruct(_)
-                | TypeId::OptionEnum(_)
-                | TypeId::ResultI64
-                | TypeId::ResultF64
-                | TypeId::ResultBool
-                | TypeId::ResultString
-                | TypeId::ResultStruct(_)
-                | TypeId::ResultEnum(_)
-                | TypeId::Bool
-                | TypeId::I64
-                | TypeId::Enum(_)
-        ) {
+            TypeId::Struct(sid) if self.structs[sid.0 as usize].name.starts_with("__Tuple")
+        );
+        if !is_tuple_scrutinee
+            && !matches!(
+                hs.ty,
+                TypeId::OptionI64
+                    | TypeId::OptionF64
+                    | TypeId::OptionBool
+                    | TypeId::OptionString
+                    | TypeId::OptionStruct(_)
+                    | TypeId::OptionEnum(_)
+                    | TypeId::ResultI64
+                    | TypeId::ResultF64
+                    | TypeId::ResultBool
+                    | TypeId::ResultString
+                    | TypeId::ResultStruct(_)
+                    | TypeId::ResultEnum(_)
+                    | TypeId::Bool
+                    | TypeId::I64
+                    | TypeId::Enum(_)
+            )
+        {
             return Err(Diagnostic::error(
                 "NX300",
                 scrutinee.span,
                 format!(
-                    "match requiere Option, Result, bool, i64 o enum (recibido '{}')",
+                    "match requiere Option, Result, bool, i64, enum o tupla (recibido '{}')",
                     hs.ty.display_name()
                 ),
             ));
@@ -7394,6 +7714,21 @@ impl<'a> SemaCtx<'a> {
                         variant_idx: vidx,
                         bind: bound_sid,
                     }
+                }
+                (TypeId::Struct(sid), Pattern::Tuple(elems)) => {
+                    let mut bound_names = HashSet::new();
+                    let (hpat, irrefutable) =
+                        match self.analyze_tuple_pattern(*sid, elems, arm.span, &mut bound_names) {
+                            Ok(v) => v,
+                            Err(d) => {
+                                self.pop_scope();
+                                return Err(d);
+                            }
+                        };
+                    if !has_guard && irrefutable {
+                        seen_wild = true;
+                    }
+                    hpat
                 }
                 (_, Pattern::Wildcard) => {
                     if !has_guard {
@@ -11084,7 +11419,8 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "signum" => {
+            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "signum" | "ilog2"
+            | "next_power_of_two" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -11105,9 +11441,38 @@ impl<'a> SemaCtx<'a> {
                     "count_ones" => BuiltinOp::CountOnes,
                     "leading_zeros" => BuiltinOp::LeadingZeros,
                     "trailing_zeros" => BuiltinOp::TrailingZeros,
-                    _ => BuiltinOp::Signum,
+                    "signum" => BuiltinOp::Signum,
+                    "ilog2" => BuiltinOp::Ilog2,
+                    _ => BuiltinOp::NextPowerOfTwo,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::I64))
+            }
+            "is_power_of_two" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_power_of_two espera 1 argumento i64",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                if a.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "is_power_of_two requiere i64 (recibido '{}')",
+                            a.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::IsPowerOfTwo,
+                        args: vec![a],
+                    },
+                    TypeId::Bool,
+                ))
             }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "wrapping_add"

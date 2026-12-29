@@ -599,15 +599,7 @@ fn collect_stmts_vars(
                 collect_expr_vars(scrutinee, defined, used);
                 for arm in arms {
                     let mut arm_def = defined.clone();
-                    match &arm.pattern {
-                        HirPattern::Some(s)
-                        | HirPattern::Ok(s)
-                        | HirPattern::Err(s)
-                        | HirPattern::EnumVariant { bind: Some(s), .. } => {
-                            arm_def.insert(*s);
-                        }
-                        _ => {}
-                    }
+                    collect_pattern_defs(&arm.pattern, &mut arm_def);
                     if let Some(g) = &arm.guard {
                         collect_expr_vars(g, &arm_def, used);
                     }
@@ -689,17 +681,7 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
             collect_expr_vars(scrutinee, defined, used);
             for arm in arms {
                 let mut sub_def = defined.clone();
-                match &arm.pattern {
-                    HirPattern::Some(sid)
-                    | HirPattern::Ok(sid)
-                    | HirPattern::Err(sid)
-                    | HirPattern::EnumVariant {
-                        bind: Some(sid), ..
-                    } => {
-                        sub_def.insert(*sid);
-                    }
-                    _ => {}
-                }
+                collect_pattern_defs(&arm.pattern, &mut sub_def);
                 if let Some(g) = &arm.guard {
                     collect_expr_vars(g, &sub_def, used);
                 }
@@ -3777,6 +3759,20 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"pow_i64 negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.checked_mul(__b).expect(\"pow_i64 overflow\"); }} __e >>= 1; if __e > 0 {{ __b = __b.checked_mul(__b).expect(\"pow_i64 overflow\"); }} }} __acc }}"
             )
         }
+        BuiltinOp::IsPowerOfTwo => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); __x > 0 && (__x & (__x - 1)) == 0 }}")
+        }
+        BuiltinOp::Ilog2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); assert!(__x > 0, \"ilog2 non-positive\"); 63i64 - (__x.leading_zeros() as i64) }}")
+        }
+        BuiltinOp::NextPowerOfTwo => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); assert!(__x <= (1i64 << 62), \"next_power_of_two overflow\"); if __x <= 1 {{ 1i64 }} else {{ 1i64 << (64u32 - ((__x - 1) as u64).leading_zeros()) }} }}"
+            )
+        }
         _ => unreachable!(),
     }
 }
@@ -3786,6 +3782,29 @@ fn emit_i64_lit_pat(v: i64) -> String {
         "i64::MIN".to_string()
     } else {
         format!("{v}i64")
+    }
+}
+
+fn collect_pattern_defs(pattern: &HirPattern, defs: &mut HashSet<SymbolId>) {
+    match pattern {
+        HirPattern::Some(s)
+        | HirPattern::Ok(s)
+        | HirPattern::Err(s)
+        | HirPattern::Bind(s)
+        | HirPattern::EnumVariant { bind: Some(s), .. } => {
+            defs.insert(*s);
+        }
+        HirPattern::Tuple { elems, .. } => {
+            for e in elems {
+                collect_pattern_defs(e, defs);
+            }
+        }
+        HirPattern::Or(pats) => {
+            for p in pats {
+                collect_pattern_defs(p, defs);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -3813,6 +3832,16 @@ fn emit_pattern(pattern: &HirPattern) -> String {
             Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
             None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
         },
+        HirPattern::Bind(sid) => format!("v{}", sid.0),
+        HirPattern::Tuple { struct_id, elems } => {
+            let fields = elems
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("f__{i}: {}", emit_pattern(p)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("NexStruct{} {{ {fields} }}", struct_id.0)
+        }
         HirPattern::Wildcard => "_".to_string(),
     }
 }

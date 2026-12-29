@@ -1,0 +1,9 @@
+// Negative 57: Tuple pattern arity mismatch in match must fail with NX300.
+
+fn bad_tuple_match(p: (i64, i64)) -> i64 {
+    return match p {
+        (a, b, c) => a + b + c,
+    };
+}
+
+print(bad_tuple_match((1, 2)));

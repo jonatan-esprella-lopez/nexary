@@ -1488,6 +1488,44 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let neg_i = self.builder.ins().uextend(types::I64, is_neg);
                 Ok(self.builder.ins().isub(pos_i, neg_i))
             }
+            BuiltinOp::IsPowerOfTwo => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let is_pos = self.builder.ins().icmp(IntCC::SignedGreaterThan, x, zero);
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                let masked = self.builder.ins().band(x, xm1);
+                let is_zero = self.builder.ins().icmp(IntCC::Equal, masked, zero);
+                Ok(self.builder.ins().band(is_pos, is_zero))
+            }
+            BuiltinOp::Ilog2 => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let non_pos = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, x, zero);
+                self.branch_if_overflow(non_pos);
+                let clz = self.builder.ins().clz(x);
+                let c63 = self.builder.ins().iconst(types::I64, 63);
+                Ok(self.builder.ins().isub(c63, clz))
+            }
+            BuiltinOp::NextPowerOfTwo => {
+                let x = self.lower_expr(&args[0])?;
+                let max_p2 = self.builder.ins().iconst(types::I64, 1i64 << 62);
+                let too_big = self.builder.ins().icmp(IntCC::SignedGreaterThan, x, max_p2);
+                self.branch_if_overflow(too_big);
+                let one = self.builder.ins().iconst(types::I64, 1);
+                let le_one = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, x, one);
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                let clz = self.builder.ins().clz(xm1);
+                let c64 = self.builder.ins().iconst(types::I64, 64);
+                let shift = self.builder.ins().isub(c64, clz);
+                let p2 = self.builder.ins().ishl(one, shift);
+                Ok(self.builder.ins().select(le_one, one, p2))
+            }
             BuiltinOp::Midpoint => {
                 let a = self.lower_expr(&args[0])?;
                 let b = self.lower_expr(&args[1])?;
@@ -2461,5 +2499,58 @@ fn checked_step(x: Score) -> Score {
         assert!(obj
             .exported_symbols
             .contains(&"nex_checked_step".to_string()));
+    }
+
+    #[test]
+    fn cranelift_compiles_divmod_assign_and_pow2_ilog2_ops() {
+        let src = r#"
+fn reduce_divmod(x: i64) -> i64 {
+    let mut v = x;
+    v /= 3;
+    v %= 10;
+    return v;
+}
+
+fn check_pow2_score(x: i64) -> i64 {
+    if is_power_of_two(x) {
+        return ilog2(x);
+    }
+    return next_power_of_two(x);
+}
+
+fn test_ilog2(x: i64) -> i64 {
+    return ilog2(x);
+}
+
+fn test_next_p2(x: i64) -> i64 {
+    return next_power_of_two(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fr = compile_unary_i64_fn(&mir, "reduce_divmod").expect("reduce_divmod");
+        assert_eq!(fr.call(100), Ok(3));
+        assert_eq!(fr.call(37), Ok(2));
+
+        let fp = compile_unary_i64_fn(&mir, "check_pow2_score").expect("check_pow2_score");
+        assert_eq!(fp.call(1), Ok(0));
+        assert_eq!(fp.call(16), Ok(4));
+        assert_eq!(fp.call(1i64 << 62), Ok(62));
+        assert_eq!(fp.call(0), Ok(1));
+        assert_eq!(fp.call(-5), Ok(1));
+        assert_eq!(fp.call(17), Ok(32));
+
+        let fl = compile_unary_i64_fn(&mir, "test_ilog2").expect("test_ilog2");
+        assert_eq!(fl.call(i64::MAX), Ok(62));
+        assert_eq!(fl.call(0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fl.call(-8), Err(CraneliftError::RuntimeOverflow));
+
+        let fn2 = compile_unary_i64_fn(&mir, "test_next_p2").expect("test_next_p2");
+        assert_eq!(fn2.call(i64::MIN), Ok(1));
+        assert_eq!(fn2.call(1i64 << 62), Ok(1i64 << 62));
+        assert_eq!(
+            fn2.call((1i64 << 62) + 1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
     }
 }
