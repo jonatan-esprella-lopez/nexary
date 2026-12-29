@@ -294,6 +294,44 @@ impl Parser {
                     tok.span.merge(end_span),
                 ))
             }
+            TokenKind::Ident(struct_name) if self.peek().kind == TokenKind::LBrace => {
+                self.bump();
+                let mut fields = Vec::new();
+                let mut has_rest = false;
+                while self.peek().kind != TokenKind::RBrace && self.peek().kind != TokenKind::Eof {
+                    if self.peek().kind == TokenKind::DotDot {
+                        self.bump();
+                        has_rest = true;
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        }
+                        break;
+                    }
+                    let (fname, _) = self.expect_ident("campo en patrón de struct")?;
+                    let fpat = if self.peek().kind == TokenKind::Colon {
+                        self.bump();
+                        let (p, _) = self.parse_pattern_inner(true)?;
+                        p
+                    } else {
+                        Pattern::Bind(fname.clone())
+                    };
+                    fields.push((fname, fpat));
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let close = self.expect(TokenKind::RBrace, "'}'")?;
+                Ok((
+                    Pattern::Struct {
+                        struct_name,
+                        fields,
+                        has_rest,
+                    },
+                    tok.span.merge(close.span),
+                ))
+            }
             TokenKind::Ident(name) if allow_bind => Ok((Pattern::Bind(name), tok.span)),
             _ => Err(Diagnostic::error(
                 "NX200",

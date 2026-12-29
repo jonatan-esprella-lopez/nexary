@@ -1,0 +1,71 @@
+// Conformance 73: Struct pattern matching in `match` (shorthand, explicit, ranges, guards, `..` rest,
+// nested structs & type aliases) + 4-way `isqrt`, `saturating_abs`, `saturating_neg` and `checked_rem`.
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+type Coord = Point;
+
+struct Segment {
+    origin: Point,
+    length: i64,
+}
+
+fn classify_point(p: Point) -> String {
+    return match p {
+        Point { x: 0, y: 0 } => "origin",
+        Coord { x: 0, y } => "y-axis:" + to_string(y),
+        Point { x: 100..=200, .. } => "far",
+        Point { x, y } if x >= 1 && x <= 10 && x == y => "diag:" + to_string(x),
+        Point { x, .. } if x < 0 => "left:" + to_string(x),
+        Point { x, y } => to_string(x) + "," + to_string(y),
+    };
+}
+
+fn segment_score(s: Segment) -> i64 {
+    match s {
+        Segment { origin: Point { x: 0, y: 0 }, length } => {
+            return length * 2;
+        }
+        Segment { origin: Point { x, y }, .. } => {
+            return isqrt(x * x + y * y);
+        }
+    }
+}
+
+print(classify_point(Point { x: 0, y: 0 }));
+print(classify_point(Point { x: 0, y: 7 }));
+print(classify_point(Point { x: 150, y: 0 }));
+print(classify_point(Point { x: 5, y: 5 }));
+print(classify_point(Point { x: -4, y: 9 }));
+print(classify_point(Point { x: 3, y: 8 }));
+print(segment_score(Segment { origin: Point { x: 0, y: 0 }, length: 12 }));
+print(segment_score(Segment { origin: Point { x: 3, y: 4 }, length: 1 }));
+print(isqrt(0));
+print(isqrt(99));
+print(isqrt(100));
+print(saturating_abs(-9223372036854775807 - 1));
+print(saturating_neg(-9223372036854775807 - 1));
+print(saturating_neg(17));
+print(unwrap_or(checked_rem(17, 5), -1));
+print(is_none(checked_rem(17, 0)));
+print(is_none(checked_rem(-9223372036854775807 - 1, -1)));
+
+test "struct match patterns and isqrt saturating_abs saturating_neg checked_rem" {
+    assert_eq(classify_point(Point { x: 0, y: 0 }), "origin");
+    assert_eq(classify_point(Point { x: 0, y: 7 }), "y-axis:7");
+    assert_eq(classify_point(Point { x: 150, y: 0 }), "far");
+    assert_eq(classify_point(Point { x: 5, y: 5 }), "diag:5");
+    assert_eq(classify_point(Point { x: -4, y: 9 }), "left:-4");
+    assert_eq(classify_point(Point { x: 3, y: 8 }), "3,8");
+    assert_eq(segment_score(Segment { origin: Point { x: 3, y: 4 }, length: 1 }), 5);
+    assert_eq(isqrt(9223372036854775807), 3037000499);
+    assert_eq(saturating_abs(-42), 42);
+    assert_eq(saturating_abs(-9223372036854775807 - 1), 9223372036854775807);
+    assert_eq(saturating_neg(42), -42);
+    assert_eq(saturating_neg(-9223372036854775807 - 1), 9223372036854775807);
+    assert_eq(unwrap_or(checked_rem(23, 6), -1), 5);
+    assert(is_none(checked_rem(23, 0)));
+}

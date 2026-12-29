@@ -1424,6 +1424,33 @@ fn format_pattern(pat: &Pattern, out: &mut String) {
             }
             out.push(')');
         }
+        Pattern::Struct {
+            struct_name,
+            fields,
+            has_rest,
+        } => {
+            out.push_str(struct_name);
+            out.push_str(" { ");
+            for (idx, (fname, fpat)) in fields.iter().enumerate() {
+                if idx > 0 {
+                    out.push_str(", ");
+                }
+                if matches!(fpat, Pattern::Bind(b) if b == fname) {
+                    out.push_str(fname);
+                } else {
+                    out.push_str(fname);
+                    out.push_str(": ");
+                    format_pattern(fpat, out);
+                }
+            }
+            if *has_rest {
+                if !fields.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str("..");
+            }
+            out.push_str(" }");
+        }
         Pattern::Wildcard => out.push('_'),
     }
 }

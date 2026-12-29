@@ -1543,6 +1543,80 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let x = self.lower_expr(&args[0])?;
                 Ok(self.builder.ins().bitrev(x))
             }
+            BuiltinOp::Isqrt => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let is_neg = self.builder.ins().icmp(IntCC::SignedLessThan, x, zero);
+                self.branch_if_overflow(is_neg);
+
+                let max_r = self.builder.ins().iconst(types::I64, 3_037_000_499);
+                let init_hi = self.builder.ins().smin(x, max_r);
+
+                let lo_var = self.declare_tmp_i64();
+                let hi_var = self.declare_tmp_i64();
+                let ans_var = self.declare_tmp_i64();
+                self.builder.def_var(lo_var, zero);
+                self.builder.def_var(hi_var, init_hi);
+                self.builder.def_var(ans_var, zero);
+
+                let hdr_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let le_bb = self.builder.create_block();
+                let gt_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(hdr_bb, &[]);
+                self.builder.switch_to_block(hdr_bb);
+                let lo_cur = self.builder.use_var(lo_var);
+                let hi_cur = self.builder.use_var(hi_var);
+                let cond = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, lo_cur, hi_cur);
+                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                let sum = self.builder.ins().iadd(lo_cur, hi_cur);
+                let mid = self.builder.ins().ushr_imm(sum, 1);
+                let sq = self.builder.ins().imul(mid, mid);
+                let ok = self.builder.ins().icmp(IntCC::SignedLessThanOrEqual, sq, x);
+                self.builder.ins().brif(ok, le_bb, &[], gt_bb, &[]);
+
+                self.builder.switch_to_block(le_bb);
+                self.builder.def_var(ans_var, mid);
+                let next_lo = self.builder.ins().iadd_imm(mid, 1);
+                self.builder.def_var(lo_var, next_lo);
+                self.builder.ins().jump(hdr_bb, &[]);
+
+                self.builder.switch_to_block(gt_bb);
+                let next_hi = self.builder.ins().iadd_imm(mid, -1);
+                self.builder.def_var(hi_var, next_hi);
+                self.builder.ins().jump(hdr_bb, &[]);
+
+                self.builder.seal_block(body_bb);
+                self.builder.seal_block(le_bb);
+                self.builder.seal_block(gt_bb);
+                self.builder.seal_block(hdr_bb);
+                self.builder.seal_block(exit_bb);
+                self.builder.switch_to_block(exit_bb);
+                Ok(self.builder.use_var(ans_var))
+            }
+            BuiltinOp::SaturatingAbs => {
+                let x = self.lower_expr(&args[0])?;
+                let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                let max_v = self.builder.ins().iconst(types::I64, i64::MAX);
+                let is_min = self.builder.ins().icmp(IntCC::Equal, x, min_v);
+                let abs_x = self.builder.ins().iabs(x);
+                Ok(self.builder.ins().select(is_min, max_v, abs_x))
+            }
+            BuiltinOp::SaturatingNeg => {
+                let x = self.lower_expr(&args[0])?;
+                let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                let max_v = self.builder.ins().iconst(types::I64, i64::MAX);
+                let is_min = self.builder.ins().icmp(IntCC::Equal, x, min_v);
+                let neg_x = self.builder.ins().ineg(x);
+                Ok(self.builder.ins().select(is_min, max_v, neg_x))
+            }
             BuiltinOp::Midpoint => {
                 let a = self.lower_expr(&args[0])?;
                 let b = self.lower_expr(&args[1])?;
@@ -2608,5 +2682,48 @@ fn bitrev_val(x: i64) -> i64 {
             fr.call(0x0123_4567_89AB_CDEF_u64 as i64),
             Ok((0x0123_4567_89AB_CDEF_u64 as i64).reverse_bits())
         );
+    }
+
+    #[test]
+    fn cranelift_executes_isqrt_saturating_abs_and_saturating_neg() {
+        let src = r#"
+fn root(x: i64) -> i64 {
+    return isqrt(x);
+}
+
+fn sabs(x: i64) -> i64 {
+    return saturating_abs(x);
+}
+
+fn sneg(x: i64) -> i64 {
+    return saturating_neg(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fr = compile_unary_i64_fn(&mir, "root").expect("root");
+        assert_eq!(fr.call(0), Ok(0));
+        assert_eq!(fr.call(1), Ok(1));
+        assert_eq!(fr.call(2), Ok(1));
+        assert_eq!(fr.call(8), Ok(2));
+        assert_eq!(fr.call(9), Ok(3));
+        assert_eq!(fr.call(10_000), Ok(100));
+        assert_eq!(fr.call(i64::MAX), Ok(3_037_000_499));
+        assert_eq!(fr.call(-1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fr.call(i64::MIN), Err(CraneliftError::RuntimeOverflow));
+
+        let fa = compile_unary_i64_fn(&mir, "sabs").expect("sabs");
+        assert_eq!(fa.call(0), Ok(0));
+        assert_eq!(fa.call(42), Ok(42));
+        assert_eq!(fa.call(-42), Ok(42));
+        assert_eq!(fa.call(i64::MIN), Ok(i64::MAX));
+        assert_eq!(fa.call(i64::MAX), Ok(i64::MAX));
+
+        let fn_neg = compile_unary_i64_fn(&mir, "sneg").expect("sneg");
+        assert_eq!(fn_neg.call(0), Ok(0));
+        assert_eq!(fn_neg.call(42), Ok(-42));
+        assert_eq!(fn_neg.call(-42), Ok(42));
+        assert_eq!(fn_neg.call(i64::MIN), Ok(i64::MAX));
+        assert_eq!(fn_neg.call(i64::MAX), Ok(-i64::MAX));
     }
 }

@@ -317,6 +317,20 @@ impl<'a> MoveState<'a> {
                     self.init_pattern_bindings(sub_pat, fty);
                 }
             }
+            HirPattern::Struct {
+                struct_id, fields, ..
+            } => {
+                let field_tys: Vec<TypeId> = self.hir.structs[struct_id.0 as usize]
+                    .fields
+                    .iter()
+                    .map(|(_, ty)| *ty)
+                    .collect();
+                for (_, fidx, sub_pat) in fields {
+                    if let Some(&fty) = field_tys.get(*fidx) {
+                        self.init_pattern_bindings(sub_pat, fty);
+                    }
+                }
+            }
             HirPattern::None
             | HirPattern::Bool(_)
             | HirPattern::Int(_)
@@ -4143,6 +4157,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::CheckedSub
             | BuiltinOp::CheckedMul
             | BuiltinOp::CheckedDiv
+            | BuiltinOp::CheckedRem
             | BuiltinOp::PowI64
             | BuiltinOp::Signum
             | BuiltinOp::Midpoint
@@ -4153,7 +4168,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::NextPowerOfTwo
             | BuiltinOp::AbsDiff
             | BuiltinOp::SwapBytes
-            | BuiltinOp::ReverseBits => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::ReverseBits
+            | BuiltinOp::Isqrt
+            | BuiltinOp::SaturatingAbs
+            | BuiltinOp::SaturatingNeg => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -6949,7 +6967,8 @@ impl<'a> Runtime<'a> {
             BuiltinOp::CheckedAdd
             | BuiltinOp::CheckedSub
             | BuiltinOp::CheckedMul
-            | BuiltinOp::CheckedDiv => {
+            | BuiltinOp::CheckedDiv
+            | BuiltinOp::CheckedRem => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
                 };
@@ -6960,7 +6979,8 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::CheckedAdd => a.checked_add(b),
                     BuiltinOp::CheckedSub => a.checked_sub(b),
                     BuiltinOp::CheckedMul => a.checked_mul(b),
-                    _ => a.checked_div(b),
+                    BuiltinOp::CheckedDiv => a.checked_div(b),
+                    _ => a.checked_rem(b),
                 };
                 Ok(Value::OptionI64(res))
             }
@@ -7105,6 +7125,39 @@ impl<'a> Runtime<'a> {
                     return Err(Diagnostic::error("NX300", span, "reverse_bits espera i64"));
                 };
                 Ok(Value::I64(x.reverse_bits()))
+            }
+            BuiltinOp::Isqrt => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "isqrt espera i64"));
+                };
+                if x < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("isqrt requiere entero no negativo >= 0 (recibido {x})"),
+                    ));
+                }
+                Ok(Value::I64((x as u64).isqrt() as i64))
+            }
+            BuiltinOp::SaturatingAbs => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "saturating_abs espera i64",
+                    ));
+                };
+                Ok(Value::I64(x.saturating_abs()))
+            }
+            BuiltinOp::SaturatingNeg => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "saturating_neg espera i64",
+                    ));
+                };
+                Ok(Value::I64(x.saturating_neg()))
             }
             _ => unreachable!(),
         }
@@ -7350,6 +7403,33 @@ fn bind_match_pattern(
             }
             let mut local_binds = HashMap::new();
             for ((_, fval), pat) in fields.iter().zip(elems.iter()) {
+                if !bind_match_pattern(fval, pat, &mut local_binds) {
+                    return false;
+                }
+            }
+            env.extend(local_binds);
+            true
+        }
+        (
+            Value::Struct {
+                id,
+                fields: vfields,
+                ..
+            },
+            HirPattern::Struct {
+                struct_id,
+                fields: pfields,
+                ..
+            },
+        ) => {
+            if id != struct_id {
+                return false;
+            }
+            let mut local_binds = HashMap::new();
+            for (fname, _, pat) in pfields {
+                let Some(fval) = vfields.get(fname) else {
+                    return false;
+                };
                 if !bind_match_pattern(fval, pat, &mut local_binds) {
                     return false;
                 }

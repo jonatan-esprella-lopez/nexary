@@ -3871,6 +3871,11 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[1], false, ctx);
             format!("(({a}).checked_div({b}))")
         }
+        BuiltinOp::CheckedRem => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).checked_rem({b}))")
+        }
         BuiltinOp::Signum => {
             let a = emit_expr(&args[0], false, ctx);
             format!("(({a}).signum())")
@@ -3926,6 +3931,18 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let x = emit_expr(&args[0], false, ctx);
             format!("(({x}).reverse_bits())")
         }
+        BuiltinOp::Isqrt => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); assert!(__x >= 0, \"isqrt negative\"); ((__x as u64).isqrt() as i64) }}")
+        }
+        BuiltinOp::SaturatingAbs => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).saturating_abs())")
+        }
+        BuiltinOp::SaturatingNeg => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).saturating_neg())")
+        }
         _ => unreachable!(),
     }
 }
@@ -3950,6 +3967,11 @@ fn collect_pattern_defs(pattern: &HirPattern, defs: &mut HashSet<SymbolId>) {
         HirPattern::Tuple { elems, .. } => {
             for e in elems {
                 collect_pattern_defs(e, defs);
+            }
+        }
+        HirPattern::Struct { fields, .. } => {
+            for (_, _, p) in fields {
+                collect_pattern_defs(p, defs);
             }
         }
         HirPattern::Or(pats) => {
@@ -3994,6 +4016,20 @@ fn emit_pattern(pattern: &HirPattern) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("NexStruct{} {{ {fields} }}", struct_id.0)
+        }
+        HirPattern::Struct {
+            struct_id,
+            fields,
+            has_rest,
+        } => {
+            let mut parts: Vec<String> = fields
+                .iter()
+                .map(|(fname, _, p)| format!("f_{fname}: {}", emit_pattern(p)))
+                .collect();
+            if *has_rest {
+                parts.push("..".to_string());
+            }
+            format!("NexStruct{} {{ {} }}", struct_id.0, parts.join(", "))
         }
         HirPattern::Wildcard => "_".to_string(),
     }

@@ -487,6 +487,11 @@ pub enum Pattern {
     },
     Bind(String),
     Tuple(Vec<Pattern>),
+    Struct {
+        struct_name: String,
+        fields: Vec<(String, Pattern)>,
+        has_rest: bool,
+    },
     Wildcard,
 }
 
