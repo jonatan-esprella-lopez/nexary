@@ -3780,6 +3780,50 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let csz = emit_expr(&args[1], false, ctx);
             format!("{{ let __bs = {b}; let __csz: i64 = ({csz}); assert!(__csz > 0, \"bytes_chunks_hex non-positive chunk_size\"); const __HEX: &[u8; 16] = b\"0123456789abcdef\"; __bs.chunks(__csz as usize).map(|__ch| {{ let mut __s = String::with_capacity(__ch.len() * 2); for &__b in __ch {{ __s.push(__HEX[(__b >> 4) as usize] as char); __s.push(__HEX[(__b & 0x0F) as usize] as char); }} __s }}).collect::<Vec<String>>() }}")
         }
+        BuiltinOp::F64Tan => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).tan())")
+        }
+        BuiltinOp::F64Asin => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).asin())")
+        }
+        BuiltinOp::F64Acos => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).acos())")
+        }
+        BuiltinOp::StrCommonPrefix => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; __a.chars().zip(__b.chars()).take_while(|(__ca, __cb)| __ca == __cb).map(|(__ca, _)| __ca).collect::<String>() }}")
+        }
+        BuiltinOp::StrWrapWords => {
+            let s = emit_expr(&args[0], true, ctx);
+            let mw = emit_expr(&args[1], false, ctx);
+            format!("{{ let __s = {s}; let __mw: i64 = ({mw}); assert!(__mw > 0, \"str_wrap_words non-positive width\"); let __max_w = __mw as usize; let mut __lines: Vec<String> = Vec::new(); let mut __cur = String::new(); let mut __cur_len: usize = 0; for __w in __s.split_whitespace() {{ let __wl = __w.chars().count(); if __cur.is_empty() {{ __cur.push_str(__w); __cur_len = __wl; }} else if __cur_len + 1 + __wl <= __max_w {{ __cur.push(' '); __cur.push_str(__w); __cur_len += 1 + __wl; }} else {{ __lines.push(std::mem::take(&mut __cur)); __cur.push_str(__w); __cur_len = __wl; }} }} if !__cur.is_empty() {{ __lines.push(__cur); }} __lines }}")
+        }
+        BuiltinOp::ListRunningMinI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __out = Vec::with_capacity(__xs.len()); let mut __cur: i64 = i64::MAX; for (__i, &__v) in __xs.iter().enumerate() {{ __cur = if __i == 0 {{ __v }} else {{ __cur.min(__v) }}; __out.push(__cur); }} __out }}")
+        }
+        BuiltinOp::ListFrequenciesStr => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __freq = std::collections::BTreeMap::<String, i64>::new(); for __s in __xs.iter() {{ *__freq.entry(__s.clone()).or_insert(0i64) += 1i64; }} __freq }}")
+        }
+        BuiltinOp::MapKeysSortedByValI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            format!("{{ let __m = {m}; let mut __ps: Vec<(String, i64)> = __m.iter().map(|(__k, &__v)| (__k.clone(), __v)).collect(); __ps.sort_by(|(__ka, __va), (__kb, __vb)| __vb.cmp(__va).then_with(|| __ka.cmp(__kb))); __ps.into_iter().map(|(__k, _)| __k).collect::<Vec<String>>() }}")
+        }
+        BuiltinOp::BytesStartsWithHex => {
+            let b = emit_expr(&args[0], true, ctx);
+            let hp = emit_expr(&args[1], true, ctx);
+            format!("{{ let __bs = {b}; let __hp = {hp}; let __hb = __hp.as_bytes(); assert!(__hb.len() % 2 == 0, \"bytes_starts_with_hex odd length\"); let mut __pref = Vec::with_capacity(__hb.len() / 2); for __p in __hb.as_chunks::<2>().0 {{ let __hi = (__p[0] as char).to_digit(16).expect(\"hex hi\"); let __lo = (__p[1] as char).to_digit(16).expect(\"hex lo\"); __pref.push(((__hi << 4) | __lo) as u8); }} __bs.starts_with(__pref.as_slice()) }}")
+        }
+        BuiltinOp::BytesHammingDistance => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; assert_eq!(__a.len(), __b.len(), \"bytes_hamming_distance length mismatch\"); __a.iter().zip(__b.iter()).map(|(&__x, &__y)| i64::from((__x ^ __y).count_ones())).sum::<i64>() }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

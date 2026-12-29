@@ -1,0 +1,36 @@
+// Conformance 77: Stdlib Tier-17 (`f64_tan`, `f64_asin`, `f64_acos`, `str_common_prefix`,
+// `str_wrap_words`, `list_running_min_i64`, `list_frequencies_str`,
+// `map_keys_sorted_by_val_i64`, `bytes_starts_with_hex`, `bytes_hamming_distance`).
+
+print(f64_to_i64(round(f64_tan(0.0))));
+print(f64_to_i64(round(f64_to_degrees(f64_asin(1.0)))));
+print(f64_to_i64(round(f64_to_degrees(f64_acos(0.0)))));
+
+print(str_common_prefix("nexary_core", "nexary_cli"));
+print(join(str_wrap_words("one two three four five", 9), "|"));
+
+print(list_join_i64(list_running_min_i64([9, 5, 7, 2, 4, 1]), ","));
+
+let freq = list_frequencies_str(["eu", "us", "eu", "ap", "us", "eu"]);
+print(join(map_keys_sorted_by_val_i64(freq), ","));
+
+let pkt = bytes_from_hex("deadbeef");
+print(bytes_starts_with_hex(pkt, "dead"));
+print(bytes_starts_with_hex(pkt, "beef"));
+print(bytes_hamming_distance(bytes_from_hex("ff00"), bytes_from_hex("f00f")));
+
+test "stdlib tier17 trig prefix wrap running min freq sorted keys and hamming" {
+    assert_eq(f64_to_i64(round(f64_tan(0.0))), 0);
+    assert_eq(f64_to_i64(round(f64_to_degrees(f64_asin(0.5)))), 30);
+    assert_eq(f64_to_i64(round(f64_to_degrees(f64_acos(0.5)))), 60);
+    assert_eq(str_common_prefix("alpha/beta/1", "alpha/beta/2"), "alpha/beta/");
+    assert_eq(str_common_prefix("abc", "xyz"), "");
+    assert_eq(join(str_wrap_words("alpha beta gamma delta", 10), "/"), "alpha beta/gamma/delta");
+    assert_eq(list_join_i64(list_running_min_i64([10, 12, 6, 8, 3]), "-"), "10-10-6-6-3");
+    let f = list_frequencies_str(["b", "a", "c", "a", "b", "a"]);
+    assert_eq(join(map_keys_sorted_by_val_i64(f), ","), "a,b,c");
+    assert(bytes_starts_with_hex(bytes_from_hex("cafe0024"), "cafe"));
+    assert(!bytes_starts_with_hex(bytes_from_hex("cafe0024"), "babe"));
+    assert_eq(bytes_hamming_distance(bytes_from_hex("0000"), bytes_from_hex("ffff")), 16);
+    assert_eq(bytes_hamming_distance(bytes_from_hex("aa55"), bytes_from_hex("aa55")), 0);
+}

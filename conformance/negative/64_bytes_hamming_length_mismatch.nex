@@ -1,0 +1,5 @@
+// Negative 64: `bytes_hamming_distance` with mismatched lengths must trap with NX300.
+
+let a = bytes_from_hex("dead");
+let b = bytes_from_hex("deadbeef");
+print(bytes_hamming_distance(a, b));

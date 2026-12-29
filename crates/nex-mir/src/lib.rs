@@ -758,6 +758,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesCountByte
                     | BuiltinOp::BytesSliceEq
                     | BuiltinOp::BytesChunksHex
+                    | BuiltinOp::BytesStartsWithHex
+                    | BuiltinOp::BytesHammingDistance
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -768,6 +770,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrBetween
                     | BuiltinOp::StrRsplitN
                     | BuiltinOp::StrRemoveMatches
+                    | BuiltinOp::StrCommonPrefix
+                    | BuiltinOp::StrWrapWords
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -778,6 +782,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListJoinI64
                     | BuiltinOp::ListRunningMaxI64
                     | BuiltinOp::ListDedupAdjacentStr
+                    | BuiltinOp::ListRunningMinI64
+                    | BuiltinOp::ListFrequenciesStr
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -786,6 +792,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapCountValuesGe
                     | BuiltinOp::MapUpdateAddI64
                     | BuiltinOp::MapSumValuesI64
+                    | BuiltinOp::MapKeysSortedByValI64
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -4145,6 +4152,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesCountByte
             | BuiltinOp::BytesSliceEq
             | BuiltinOp::BytesChunksHex
+            | BuiltinOp::BytesStartsWithHex
+            | BuiltinOp::BytesHammingDistance
             | BuiltinOp::StrSplitOnce
             | BuiltinOp::StrRsplitOnce
             | BuiltinOp::StrLinesCount
@@ -4155,6 +4164,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::StrBetween
             | BuiltinOp::StrRsplitN
             | BuiltinOp::StrRemoveMatches
+            | BuiltinOp::StrCommonPrefix
+            | BuiltinOp::StrWrapWords
             | BuiltinOp::ListChunk
             | BuiltinOp::ListWindowSum
             | BuiltinOp::ListEnumerate
@@ -4165,6 +4176,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::ListJoinI64
             | BuiltinOp::ListRunningMaxI64
             | BuiltinOp::ListDedupAdjacentStr
+            | BuiltinOp::ListRunningMinI64
+            | BuiltinOp::ListFrequenciesStr
             | BuiltinOp::MapFilterValues
             | BuiltinOp::MapInvertStr
             | BuiltinOp::MapEntries
@@ -4173,6 +4186,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::MapCountValuesGe
             | BuiltinOp::MapUpdateAddI64
             | BuiltinOp::MapSumValuesI64
+            | BuiltinOp::MapKeysSortedByValI64
             | BuiltinOp::F64Clamp
             | BuiltinOp::LerpF64
             | BuiltinOp::F64Signum
@@ -4183,6 +4197,9 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64Cbrt
             | BuiltinOp::F64Log2
             | BuiltinOp::F64Exp2
+            | BuiltinOp::F64Tan
+            | BuiltinOp::F64Asin
+            | BuiltinOp::F64Acos
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -6642,7 +6659,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64ToDegrees
             | BuiltinOp::F64Cbrt
             | BuiltinOp::F64Log2
-            | BuiltinOp::F64Exp2 => {
+            | BuiltinOp::F64Exp2
+            | BuiltinOp::F64Tan
+            | BuiltinOp::F64Asin
+            | BuiltinOp::F64Acos => {
                 let Value::F64(b) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
                 };
@@ -6653,7 +6673,10 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::F64ToDegrees => x.to_degrees(),
                     BuiltinOp::F64Cbrt => x.cbrt(),
                     BuiltinOp::F64Log2 => x.log2(),
-                    _ => x.exp2(),
+                    BuiltinOp::F64Exp2 => x.exp2(),
+                    BuiltinOp::F64Tan => x.tan(),
+                    BuiltinOp::F64Asin => x.asin(),
+                    _ => x.acos(),
                 };
                 Ok(Value::F64(out.to_bits()))
             }
@@ -6982,6 +7005,190 @@ impl<'a> Runtime<'a> {
                 let n = usize::try_from(csz).unwrap_or(1);
                 let chunks: Vec<String> = bs.chunks(n).map(encode_hex).collect();
                 Ok(Value::ListString(chunks))
+            }
+            BuiltinOp::StrCommonPrefix => {
+                let Value::String(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_common_prefix espera String",
+                    ));
+                };
+                let Value::String(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_common_prefix espera String",
+                    ));
+                };
+                let pref: String = a
+                    .chars()
+                    .zip(b.chars())
+                    .take_while(|(ca, cb)| ca == cb)
+                    .map(|(ca, _)| ca)
+                    .collect();
+                Ok(Value::String(pref))
+            }
+            BuiltinOp::StrWrapWords => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_wrap_words espera String",
+                    ));
+                };
+                let Value::I64(mw) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_wrap_words espera max_width i64",
+                    ));
+                };
+                if mw <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("str_wrap_words requiere max_width > 0 (recibido {mw})"),
+                    ));
+                }
+                let max_w = usize::try_from(mw).unwrap_or(1);
+                let mut lines: Vec<String> = Vec::new();
+                let mut cur = String::new();
+                let mut cur_len = 0usize;
+                for word in s.split_whitespace() {
+                    let wlen = word.chars().count();
+                    if cur.is_empty() {
+                        cur.push_str(word);
+                        cur_len = wlen;
+                    } else if cur_len + 1 + wlen <= max_w {
+                        cur.push(' ');
+                        cur.push_str(word);
+                        cur_len += 1 + wlen;
+                    } else {
+                        lines.push(std::mem::take(&mut cur));
+                        cur.push_str(word);
+                        cur_len = wlen;
+                    }
+                }
+                if !cur.is_empty() {
+                    lines.push(cur);
+                }
+                Ok(Value::ListString(lines))
+            }
+            BuiltinOp::ListRunningMinI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_running_min_i64 espera List<i64>",
+                    ));
+                };
+                let mut out = Vec::with_capacity(xs.len());
+                let mut cur = i64::MAX;
+                for (i, v) in xs.into_iter().enumerate() {
+                    cur = if i == 0 { v } else { cur.min(v) };
+                    out.push(cur);
+                }
+                Ok(Value::ListI64(out))
+            }
+            BuiltinOp::ListFrequenciesStr => {
+                let Value::ListString(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_frequencies_str espera List<String>",
+                    ));
+                };
+                let mut freq: BTreeMap<String, i64> = BTreeMap::new();
+                for s in xs {
+                    *freq.entry(s).or_insert(0) += 1;
+                }
+                Ok(Value::MapStringI64(freq))
+            }
+            BuiltinOp::MapKeysSortedByValI64 => {
+                let Value::MapStringI64(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_keys_sorted_by_val_i64 espera Map<String, i64>",
+                    ));
+                };
+                let mut pairs: Vec<(String, i64)> = m.into_iter().collect();
+                pairs.sort_by(|(ka, va), (kb, vb)| vb.cmp(va).then_with(|| ka.cmp(kb)));
+                Ok(Value::ListString(
+                    pairs.into_iter().map(|(k, _)| k).collect(),
+                ))
+            }
+            BuiltinOp::BytesStartsWithHex => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_starts_with_hex espera Bytes",
+                    ));
+                };
+                let Value::String(hex) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_starts_with_hex espera String hexadecimal",
+                    ));
+                };
+                let hb = hex.as_bytes();
+                if hb.len() % 2 != 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_starts_with_hex requiere cadena hexadecimal de longitud par",
+                    ));
+                }
+                let mut pref = Vec::with_capacity(hb.len() / 2);
+                for pair in hb.as_chunks::<2>().0 {
+                    let hi = (pair[0] as char).to_digit(16);
+                    let lo = (pair[1] as char).to_digit(16);
+                    let (Some(h), Some(l)) = (hi, lo) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            span,
+                            "bytes_starts_with_hex contiene dígito hexadecimal inválido",
+                        ));
+                    };
+                    pref.push(((h << 4) | l) as u8);
+                }
+                Ok(Value::Bool(bs.starts_with(&pref)))
+            }
+            BuiltinOp::BytesHammingDistance => {
+                let Value::Bytes(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_hamming_distance espera Bytes",
+                    ));
+                };
+                let Value::Bytes(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_hamming_distance espera Bytes",
+                    ));
+                };
+                if a.len() != b.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_hamming_distance requiere igual longitud ({} != {})",
+                            a.len(),
+                            b.len()
+                        ),
+                    ));
+                }
+                let dist: i64 = a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(&x, &y)| i64::from((x ^ y).count_ones()))
+                    .sum();
+                Ok(Value::I64(dist))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {

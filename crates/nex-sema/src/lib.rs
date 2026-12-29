@@ -694,6 +694,9 @@ pub enum BuiltinOp {
     F64Cbrt,
     F64Log2,
     F64Exp2,
+    F64Tan,
+    F64Asin,
+    F64Acos,
     I64ToF64,
     F64ToI64,
     F64ToI64Checked,
@@ -805,6 +808,8 @@ pub enum BuiltinOp {
     BytesCountByte,
     BytesSliceEq,
     BytesChunksHex,
+    BytesStartsWithHex,
+    BytesHammingDistance,
     StrSplitOnce,
     StrRsplitOnce,
     StrLinesCount,
@@ -815,6 +820,8 @@ pub enum BuiltinOp {
     StrBetween,
     StrRsplitN,
     StrRemoveMatches,
+    StrCommonPrefix,
+    StrWrapWords,
     ListChunk,
     ListWindowSum,
     ListEnumerate,
@@ -825,6 +832,8 @@ pub enum BuiltinOp {
     ListJoinI64,
     ListRunningMaxI64,
     ListDedupAdjacentStr,
+    ListRunningMinI64,
+    ListFrequenciesStr,
     MapFilterValues,
     MapInvertStr,
     MapEntries,
@@ -833,6 +842,7 @@ pub enum BuiltinOp {
     MapCountValuesGe,
     MapUpdateAddI64,
     MapSumValuesI64,
+    MapKeysSortedByValI64,
     Sha256Hex,
     BitAnd,
     BitOr,
@@ -8543,7 +8553,8 @@ impl<'a> SemaCtx<'a> {
             | "exp_f64" | "log10_f64" | "atan2_f64" | "hypot_f64" | "f64_min" | "f64_max"
             | "f64_clamp" | "lerp_f64" | "f64_signum" | "f64_rem_euclid" | "f64_fract"
             | "f64_to_radians" | "f64_to_degrees" | "f64_cbrt" | "f64_log2" | "f64_exp2"
-            | "i64_to_f64" | "f64_to_i64" | "f64_to_i64_checked" | "min" | "max" | "clamp" => {
+            | "f64_tan" | "f64_asin" | "f64_acos" | "i64_to_f64" | "f64_to_i64"
+            | "f64_to_i64_checked" | "min" | "max" | "clamp" => {
                 self.analyze_builtin_call_math(callee, args, span)
             }
             "contains"
@@ -8595,6 +8606,8 @@ impl<'a> SemaCtx<'a> {
             | "list_join_i64"
             | "list_running_max_i64"
             | "list_dedup_adjacent_str"
+            | "list_running_min_i64"
+            | "list_frequencies_str"
             | "map_get_or"
             | "map_merge"
             | "map_is_empty"
@@ -8606,6 +8619,7 @@ impl<'a> SemaCtx<'a> {
             | "map_count_values_ge"
             | "map_update_add_i64"
             | "map_sum_values_i64"
+            | "map_keys_sorted_by_val_i64"
             | "list_index_of"
             | "list_range"
             | "str_reverse"
@@ -8619,6 +8633,8 @@ impl<'a> SemaCtx<'a> {
             | "str_between"
             | "str_rsplit_n"
             | "str_remove_matches"
+            | "str_common_prefix"
+            | "str_wrap_words"
             | "map_keys"
             | "map_values"
             | "map_remove"
@@ -8750,7 +8766,7 @@ impl<'a> SemaCtx<'a> {
                 ))
             }
             "f64_signum" | "f64_fract" | "f64_to_radians" | "f64_to_degrees" | "f64_cbrt"
-            | "f64_log2" | "f64_exp2" => {
+            | "f64_log2" | "f64_exp2" | "f64_tan" | "f64_asin" | "f64_acos" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -8776,7 +8792,10 @@ impl<'a> SemaCtx<'a> {
                     "f64_to_degrees" => BuiltinOp::F64ToDegrees,
                     "f64_cbrt" => BuiltinOp::F64Cbrt,
                     "f64_log2" => BuiltinOp::F64Log2,
-                    _ => BuiltinOp::F64Exp2,
+                    "f64_exp2" => BuiltinOp::F64Exp2,
+                    "f64_tan" => BuiltinOp::F64Tan,
+                    "f64_asin" => BuiltinOp::F64Asin,
+                    _ => BuiltinOp::F64Acos,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
             }
@@ -10644,6 +10663,137 @@ impl<'a> SemaCtx<'a> {
                         args: vec![m],
                     },
                     TypeId::I64,
+                ))
+            }
+            "str_common_prefix" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_common_prefix espera 2 argumentos (String, String)",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::String || b.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_common_prefix requiere (String, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::StrCommonPrefix,
+                        args: vec![a, b],
+                    },
+                    TypeId::String,
+                ))
+            }
+            "str_wrap_words" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_wrap_words espera 2 argumentos (String, max_width: i64)",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let w = self.analyze_expr(&args[1])?;
+                if s.ty != TypeId::String || w.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_wrap_words requiere (String, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::StrWrapWords,
+                        args: vec![s, w],
+                    },
+                    TypeId::ListString,
+                ))
+            }
+            "list_running_min_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_running_min_i64 espera 1 argumento List<i64>",
+                    ));
+                }
+                let xs = self.analyze_expr(&args[0])?;
+                if xs.ty != TypeId::ListI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "list_running_min_i64 requiere List<i64> (recibido '{}')",
+                            xs.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListRunningMinI64,
+                        args: vec![xs],
+                    },
+                    TypeId::ListI64,
+                ))
+            }
+            "list_frequencies_str" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_frequencies_str espera 1 argumento List<String>",
+                    ));
+                }
+                let xs = self.analyze_expr(&args[0])?;
+                if xs.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "list_frequencies_str requiere List<String> (recibido '{}')",
+                            xs.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListFrequenciesStr,
+                        args: vec![xs],
+                    },
+                    TypeId::MapStringI64,
+                ))
+            }
+            "map_keys_sorted_by_val_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_keys_sorted_by_val_i64 espera 1 argumento Map<String, i64>",
+                    ));
+                }
+                let m = self.analyze_expr(&args[0])?;
+                if m.ty != TypeId::MapStringI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "map_keys_sorted_by_val_i64 requiere Map<String, i64> (recibido '{}')",
+                            m.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapKeysSortedByValI64,
+                        args: vec![m],
+                    },
+                    TypeId::ListString,
                 ))
             }
             "str_is_empty" => {
@@ -12585,6 +12735,56 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ListString,
                 ))
             }
+            "bytes_starts_with_hex" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_starts_with_hex espera 2 argumentos (Bytes, hex_prefix: String)",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                let hp = self.analyze_expr(&args[1])?;
+                if b.ty != TypeId::Bytes || hp.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_starts_with_hex requiere (Bytes, String)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesStartsWithHex,
+                        args: vec![b, hp],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "bytes_hamming_distance" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_hamming_distance espera 2 argumentos (Bytes, Bytes)",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::Bytes || b.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_hamming_distance requiere (Bytes, Bytes)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesHammingDistance,
+                        args: vec![a, b],
+                    },
+                    TypeId::I64,
+                ))
+            }
             "bytes_push" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
@@ -12898,6 +13098,9 @@ const KNOWN_BUILTINS: &[&str] = &[
     "f64_cbrt",
     "f64_log2",
     "f64_exp2",
+    "f64_tan",
+    "f64_asin",
+    "f64_acos",
     "i64_to_f64",
     "f64_to_i64",
     "f64_to_i64_checked",
@@ -12954,6 +13157,8 @@ const KNOWN_BUILTINS: &[&str] = &[
     "str_between",
     "str_rsplit_n",
     "str_remove_matches",
+    "str_common_prefix",
+    "str_wrap_words",
     "str_chars",
     "str_split_whitespace",
     "str_replace_first",
@@ -12991,6 +13196,8 @@ const KNOWN_BUILTINS: &[&str] = &[
     "list_join_i64",
     "list_running_max_i64",
     "list_dedup_adjacent_str",
+    "list_running_min_i64",
+    "list_frequencies_str",
     "list_sum_i64",
     "list_sum_f64",
     "list_min_i64",
@@ -13023,6 +13230,7 @@ const KNOWN_BUILTINS: &[&str] = &[
     "map_count_values_ge",
     "map_update_add_i64",
     "map_sum_values_i64",
+    "map_keys_sorted_by_val_i64",
     "sort",
     "reverse",
     "starts_with",
@@ -13071,6 +13279,8 @@ const KNOWN_BUILTINS: &[&str] = &[
     "bytes_count_byte",
     "bytes_slice_eq",
     "bytes_chunks_hex",
+    "bytes_starts_with_hex",
+    "bytes_hamming_distance",
     "sha256_hex",
     "bit_and",
     "bit_or",
