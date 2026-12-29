@@ -402,5 +402,26 @@
       "tag_group(\"${1:Regiones}\", [\"${2:us-east}\", \"${3:eu-west}\"], ${4:active_idx}, \"${5:reg_}\");"
     ],
     "description": "Grupo horizontal de etiquetas seleccionables (Role::List + ArrowLeft/ArrowRight) con soporte RTL"
+  },
+  "NEXARY Module Type Alias": {
+    "prefix": "type",
+    "body": [
+      "type ${1:NodeId} = ${2:i64};"
+    ],
+    "description": "Alias de tipo de módulo con detección de ciclos NX300"
+  },
+  "NEXARY Accessible Status Dot": {
+    "prefix": "statusdot",
+    "body": [
+      "status_dot(\"${1:Control Plane}\", \"${2|healthy,degraded,down|}\");"
+    ],
+    "description": "Indicador compacto de estado accesible (Role::Status, soporte RTL) en view"
+  },
+  "NEXARY Accessible Key-Value List": {
+    "prefix": "kvlist",
+    "body": [
+      "key_value_list(\"${1:Resumen}\", [\"${2:Clave}|${3:Valor}\"]);"
+    ],
+    "description": "Lista estructurada clave-valor accesible (Role::List + ListItem, soporte RTL) en view"
   }
 }

@@ -377,6 +377,23 @@ impl LspServer {
             }
         }
         if let Ok((entry_ast, imported)) = self.load_workspace_ast(&uri, &src) {
+            if let Some(ta) = entry_ast
+                .type_aliases
+                .iter()
+                .chain(imported.iter().flat_map(|(_, p)| p.type_aliases.iter()))
+                .find(|t| t.name == word)
+            {
+                return Some(json!({
+                    "contents": {
+                        "kind": "markdown",
+                        "value": format!(
+                            "```nex\ntype {} = {};\n```",
+                            ta.name,
+                            format_type_ref_lsp(&ta.target)
+                        )
+                    }
+                }));
+            }
             if let Some(c) = entry_ast.consts.iter().find(|c| c.name == word) {
                 let val_snip = src
                     .get(c.value.span.start..c.value.span.end)
@@ -428,6 +445,7 @@ impl LspServer {
         let mut items: Vec<Value> = [
             ("let", 14, "Declaración inmutable"),
             ("mut", 14, "Modificador mutable"),
+            ("type", 14, "Alias de tipo de módulo"),
             (
                 "const",
                 14,
@@ -981,6 +999,50 @@ impl LspServer {
                 3,
                 "Grupo horizontal de etiquetas seleccionables (Role::List + ArrowLeft/Right) en view",
             ),
+            ("f64_min", 3, "Mínimo IEEE-754 entre dos f64"),
+            ("f64_max", 3, "Máximo IEEE-754 entre dos f64"),
+            ("f64_clamp", 3, "Acota un f64 al rango [lo, hi]"),
+            ("lerp_f64", 3, "Interpolación lineal a + (b - a) * t en f64"),
+            (
+                "str_lines_count",
+                3,
+                "Cuenta las líneas lógicas de un String -> i64",
+            ),
+            (
+                "str_capitalize",
+                3,
+                "Capitaliza el primer carácter UTF-8 y convierte el resto a minúsculas",
+            ),
+            (
+                "list_enumerate",
+                3,
+                "Enumera List<String> en tuplas List<(i64, String)>",
+            ),
+            (
+                "list_partition_count",
+                3,
+                "Cuenta (< umbral, >= umbral) en List<i64> -> (i64, i64)",
+            ),
+            (
+                "map_invert_str",
+                3,
+                "Invierte claves y valores de Map<String, String>",
+            ),
+            (
+                "bytes_reverse",
+                3,
+                "Invierte el orden de los bytes en un buffer Bytes",
+            ),
+            (
+                "status_dot",
+                3,
+                "Indicador de estado compacto accesible (Role::Status, RTL-aware) en view",
+            ),
+            (
+                "key_value_list",
+                3,
+                "Lista estructurada clave|valor accesible (Role::List + ListItem, RTL-aware) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -1016,6 +1078,17 @@ impl LspServer {
         if let Some(uri) = params.pointer("/textDocument/uri").and_then(|v| v.as_str()) {
             if let Some(src) = self.docs.get(uri) {
                 if let Ok((entry_ast, imported)) = self.load_workspace_ast(uri, src) {
+                    for ta in entry_ast
+                        .type_aliases
+                        .iter()
+                        .chain(imported.iter().flat_map(|(_, p)| p.type_aliases.iter()))
+                    {
+                        items.push(json!({
+                            "label": ta.name,
+                            "kind": 25,
+                            "detail": format!("type {}", format_type_ref_lsp(&ta.target))
+                        }));
+                    }
                     for c in entry_ast
                         .consts
                         .iter()
@@ -1194,7 +1267,16 @@ impl LspServer {
         }
         if target_type.is_none()
             && (hir.structs.iter().any(|s| s.name == word)
-                || hir.enums.iter().any(|e| e.name == word))
+                || hir.enums.iter().any(|e| e.name == word)
+                || self
+                    .load_workspace_ast(&uri, &src)
+                    .ok()
+                    .is_some_and(|(entry, imported)| {
+                        entry.type_aliases.iter().any(|ta| ta.name == word)
+                            || imported
+                                .iter()
+                                .any(|(_, p)| p.type_aliases.iter().any(|ta| ta.name == word))
+                    }))
         {
             target_type = Some(word.clone());
         }
@@ -1910,6 +1992,16 @@ impl LspServer {
         };
 
         let mut symbols = Vec::new();
+        for ta in &ast.type_aliases {
+            let r = span_to_lsp_range(ta.span);
+            symbols.push(json!({
+                "name": ta.name,
+                "kind": 26,
+                "detail": format_type_ref_lsp(&ta.target),
+                "range": r,
+                "selectionRange": r
+            }));
+        }
         for c in &ast.consts {
             let r = span_to_lsp_range(c.span);
             symbols.push(json!({
@@ -2261,12 +2353,21 @@ impl LspServer {
         };
 
         // Best-effort AST symbol catalog so declarations/types/functions/consts highlight semantically
+        let mut alias_names = HashSet::new();
         let mut const_names = HashSet::new();
         let mut struct_names = HashSet::new();
         let mut enum_names = HashSet::new();
         let mut fn_names = HashSet::new();
         let mut param_names = HashSet::new();
         if let Ok((entry_ast, imported)) = self.load_workspace_ast(uri, src) {
+            for ta in &entry_ast.type_aliases {
+                alias_names.insert(ta.name.clone());
+            }
+            for (_, imp_ast) in &imported {
+                for ta in &imp_ast.type_aliases {
+                    alias_names.insert(ta.name.clone());
+                }
+            }
             for c in &entry_ast.consts {
                 const_names.insert(c.name.clone());
             }
@@ -2302,6 +2403,7 @@ impl LspServer {
 
         let data = encode_semantic_tokens(
             src,
+            &alias_names,
             &const_names,
             &struct_names,
             &enum_names,
@@ -2422,6 +2524,15 @@ impl LspServer {
             };
             let matches_query =
                 |name: &str| query.is_empty() || name.to_lowercase().contains(&query);
+            for ta in &ast.type_aliases {
+                if matches_query(&ta.name) {
+                    results.push(json!({
+                        "name": ta.name,
+                        "kind": 26,
+                        "location": { "uri": uri, "range": span_to_lsp_range(ta.span) }
+                    }));
+                }
+            }
             for c in &ast.consts {
                 if matches_query(&c.name) {
                     results.push(json!({
@@ -2856,8 +2967,20 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_from_hex" => Some("```nex\nfn bytes_from_hex(hex: String) -> Bytes [pure]\n```\nDecodifica una cadena hexadecimal de longitud par en `Bytes` (trap `NX300` en longitud impar o dígito inválido)."),
         "sparkline" => Some("```nex\nsparkline(label: String, samples: List<i64>, unit: String)\n```\nGráfico sparkline accesible (`Role::Status`, hasta 64 muestras normalizadas en 1 draw-call, soporte RTL) en `view`."),
         "tag_group" => Some("```nex\ntag_group(label: String, tags: List<String>, active_idx: i64, action_prefix: String)\n```\nGrupo horizontal de etiquetas seleccionables accesible (`Role::List` + `Role::ToggleButton`, navegación `ArrowLeft`/`ArrowRight`, soporte RTL) en `view`."),
-        "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
-        "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
+        "f64_min" => Some("```nex\nfn f64_min(a: f64, b: f64) -> f64 [pure]\n```\nDevuelve el mínimo IEEE-754 entre `a` y `b`."),
+        "f64_max" => Some("```nex\nfn f64_max(a: f64, b: f64) -> f64 [pure]\n```\nDevuelve el máximo IEEE-754 entre `a` y `b`."),
+        "f64_clamp" => Some("```nex\nfn f64_clamp(x: f64, lo: f64, hi: f64) -> f64 [pure]\n```\nAcota `x` al intervalo `[lo, hi]` en IEEE-754 binary64 (trap `NX300` si `lo > hi`)."),
+        "lerp_f64" => Some("```nex\nfn lerp_f64(a: f64, b: f64, t: f64) -> f64 [pure]\n```\nInterpolación lineal `a + (b - a) * t` en IEEE-754 binary64."),
+        "str_lines_count" => Some("```nex\nfn str_lines_count(s: String) -> i64 [pure]\n```\nCuenta las líneas lógicas UTF-8 de `s` (`0` si está vacía)."),
+        "str_capitalize" => Some("```nex\nfn str_capitalize(s: String) -> String [pure]\n```\nConvierte el primer carácter Unicode de `s` a mayúsculas y el resto a minúsculas."),
+        "list_enumerate" => Some("```nex\nfn list_enumerate(xs: List<String>) -> List<(i64, String)> [pure]\n```\nEmpareja cada elemento de `xs` con su índice base 0 en `List<(i64, String)>`."),
+        "list_partition_count" => Some("```nex\nfn list_partition_count(xs: List<i64>, threshold: i64) -> (i64, i64) [pure]\n```\nCuenta elementos `(< threshold, >= threshold)` devolviendo la tupla `(i64, i64)`."),
+        "map_invert_str" => Some("```nex\nfn map_invert_str(m: Map<String, String>) -> Map<String, String> [pure]\n```\nInvierte deterministamente claves y valores de un mapa ordenado `Map<String, String>`."),
+        "bytes_reverse" => Some("```nex\nfn bytes_reverse(b: Bytes) -> Bytes [pure]\n```\nDevuelve una copia del buffer `Bytes` con el orden de bytes invertido."),
+        "status_dot" => Some("```nex\nstatus_dot(label: String, level: String)\n```\nIndicador compacto de estado accesible (`Role::Status`, niveles `healthy`/`degraded`/`down`, soporte RTL) en `view`."),
+        "key_value_list" => Some("```nex\nkey_value_list(title: String, pairs: List<String>)\n```\nLista estructurada clave-valor accesible (`Role::List` + `Role::ListItem`, formato `'clave|valor'`, soporte RTL) en `view`."),
+        "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
+        "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
     }
 }
@@ -2914,6 +3037,7 @@ fn is_reserved_keyword(word: &str) -> bool {
         "let"
             | "mut"
             | "const"
+            | "type"
             | "inout"
             | "fn"
             | "if"
@@ -3851,6 +3975,66 @@ fn builtin_signature_info(
                 "action_prefix: String",
             ],
         )),
+        "f64_min" => Some((
+            "fn f64_min(a: f64, b: f64) -> f64",
+            "Mínimo IEEE-754 entre a y b.",
+            &["a: f64", "b: f64"],
+        )),
+        "f64_max" => Some((
+            "fn f64_max(a: f64, b: f64) -> f64",
+            "Máximo IEEE-754 entre a y b.",
+            &["a: f64", "b: f64"],
+        )),
+        "f64_clamp" => Some((
+            "fn f64_clamp(x: f64, lo: f64, hi: f64) -> f64",
+            "Acota x al rango [lo, hi] en IEEE-754.",
+            &["x: f64", "lo: f64", "hi: f64"],
+        )),
+        "lerp_f64" => Some((
+            "fn lerp_f64(a: f64, b: f64, t: f64) -> f64",
+            "Interpolación lineal a + (b - a) * t.",
+            &["a: f64", "b: f64", "t: f64"],
+        )),
+        "str_lines_count" => Some((
+            "fn str_lines_count(s: String) -> i64",
+            "Cuenta las líneas lógicas UTF-8 de s.",
+            &["s: String"],
+        )),
+        "str_capitalize" => Some((
+            "fn str_capitalize(s: String) -> String",
+            "Capitaliza el primer carácter Unicode y pasa el resto a minúsculas.",
+            &["s: String"],
+        )),
+        "list_enumerate" => Some((
+            "fn list_enumerate(xs: List<String>) -> List<(i64, String)>",
+            "Devuelve pares (índice, texto) de xs.",
+            &["xs: List<String>"],
+        )),
+        "list_partition_count" => Some((
+            "fn list_partition_count(xs: List<i64>, threshold: i64) -> (i64, i64)",
+            "Cuenta elementos menores y mayores/iguales al umbral.",
+            &["xs: List<i64>", "threshold: i64"],
+        )),
+        "map_invert_str" => Some((
+            "fn map_invert_str(m: Map<String, String>) -> Map<String, String>",
+            "Invierte claves y valores del mapa ordenado.",
+            &["m: Map<String, String>"],
+        )),
+        "bytes_reverse" => Some((
+            "fn bytes_reverse(b: Bytes) -> Bytes",
+            "Invierte el orden de bytes de b.",
+            &["b: Bytes"],
+        )),
+        "status_dot" => Some((
+            "status_dot(label: String, level: String)",
+            "Indicador compacto de estado accesible (Role::Status, RTL-aware) en view.",
+            &["label: String", "level: String"],
+        )),
+        "key_value_list" => Some((
+            "key_value_list(title: String, pairs: List<String>)",
+            "Lista clave|valor accesible (Role::List + ListItem, RTL-aware) en view.",
+            &["title: String", "pairs: List<String>"],
+        )),
         _ => None,
     }
 }
@@ -4517,6 +4701,11 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
 }
 
 fn find_type_decl_span_in_program(ast: &Program, name: &str) -> Option<Span> {
+    for ta in &ast.type_aliases {
+        if ta.name == name {
+            return Some(ta.span);
+        }
+    }
     for st in &ast.structs {
         if st.name == name {
             return Some(st.span);
@@ -4772,6 +4961,7 @@ fn extract_folding_ranges(src: &str) -> Vec<(u32, u32, &'static str)> {
 /// Encodes LSP 3.17 delta-compressed semantic tokens `[deltaLine, deltaStart, length, tokenType, tokenModifiers]`.
 fn encode_semantic_tokens(
     src: &str,
+    alias_names: &HashSet<String>,
     const_names: &HashSet<String>,
     struct_names: &HashSet<String>,
     enum_names: &HashSet<String>,
@@ -4972,6 +5162,14 @@ fn encode_semantic_tokens(
                         | "CancelToken"
                 ) {
                     push_tok(line, col_u16, len_u16, TOK_TYPE, 0);
+                    prev_kw = None;
+                } else if prev_kw == Some("type") || alias_names.contains(word) {
+                    let mods = if prev_kw == Some("type") {
+                        MOD_DECLARATION
+                    } else {
+                        0
+                    };
+                    push_tok(line, col_u16, len_u16, TOK_TYPE, mods);
                     prev_kw = None;
                 } else if struct_names.contains(word) {
                     let mods = if matches!(prev_kw, Some("struct" | "app")) {
@@ -5193,6 +5391,11 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
 }
 
 fn find_decl_span_in_program(prog: &Program, word: &str) -> Option<Span> {
+    for ta in &prog.type_aliases {
+        if ta.name == word {
+            return Some(ta.span);
+        }
+    }
     for c in &prog.consts {
         if c.name == word {
             return Some(c.span);
@@ -6789,5 +6992,164 @@ app NetMini {
                 "hover for {needle} must contain {expect_sub}"
             );
         }
+    }
+
+    #[test]
+    fn lsp_type_aliases_symbols_hover_def_tokens_and_sprint20_docs() {
+        let root = std::env::temp_dir().join(format!(
+            "nex_lsp_sprint20_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&root);
+        let types_path = root.join("types_mod.nex");
+        let main_path = root.join("main.nex");
+        let types_src = "\
+type Score = i64;
+type Indexed = List<(i64, String)>;
+";
+        let main_src = "\
+import \"./types_mod.nex\";
+
+fn evaluate(x: Score) -> Score {
+    let items: Indexed = list_enumerate([\"a\", \"b\"]);
+    let _p = list_partition_count([1, 5], 3);
+    let _v = lerp_f64(0.0, 10.0, 0.5);
+    let _m = map_invert_str(map { \"k\": \"v\" });
+    let _b = bytes_reverse(bytes_from_hex(\"0102\"));
+    return x + len(items);
+}
+
+app MiniCockpit {
+    view {
+        status_dot(\"API\", \"healthy\");
+        key_value_list(\"Info\", [\"A|1\"]);
+    }
+}
+";
+        fs::write(&types_path, types_src).expect("write types_mod");
+        fs::write(&main_path, main_src).expect("write main");
+        let types_uri = path_to_uri(&types_path);
+        let main_uri = path_to_uri(&main_path);
+
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"rootUri":path_to_uri(&root)}
+        }));
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":types_uri,"languageId":"nexary","version":1,"text":types_src}}
+        }));
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":main_uri,"languageId":"nexary","version":1,"text":main_src}}
+        }));
+
+        // 1. documentSymbol on types_mod.nex reports both type aliases with kind 26 & target detail
+        let syms = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/documentSymbol",
+            "params":{"textDocument":{"uri":types_uri}}
+        }));
+        let sym_arr = syms[0]["result"].as_array().expect("doc symbols");
+        assert!(sym_arr.iter().any(|s| s["name"] == json!("Score")
+            && s["kind"] == json!(26)
+            && s["detail"] == json!("i64")));
+        assert!(sym_arr.iter().any(|s| {
+            s["name"] == json!("Indexed")
+                && s["kind"] == json!(26)
+                && s["detail"] == json!("List<(i64, String)>")
+        }));
+
+        // 2. workspace/symbol finds `Score`
+        let wsyms = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"workspace/symbol",
+            "params":{"query":"Score"}
+        }));
+        assert!(wsyms[0]["result"]
+            .as_array()
+            .expect("ws symbols")
+            .iter()
+            .any(|s| s["name"] == json!("Score") && s["kind"] == json!(26)));
+
+        // 3. Cross-file hover, definition & typeDefinition on `Score` in main.nex
+        let line2 = main_src.lines().nth(2).expect("line 2");
+        let score_col = line2.find("Score").expect("Score col");
+        let hov = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":4,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":2,"character":score_col}}
+        }));
+        assert!(hov[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("type Score = i64;"));
+
+        let def = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":5,"method":"textDocument/definition",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":2,"character":score_col}}
+        }));
+        assert_eq!(def[0]["result"]["uri"], json!(types_uri));
+
+        let tdef = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":6,"method":"textDocument/typeDefinition",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":2,"character":score_col}}
+        }));
+        assert_eq!(tdef[0]["result"]["uri"], json!(types_uri));
+
+        // 4. semanticTokens/full marks `type` (TOK_KEYWORD=0) and `Score` (TOK_TYPE=1, MOD_DECLARATION=1)
+        let sem = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":7,"method":"textDocument/semanticTokens/full",
+            "params":{"textDocument":{"uri":types_uri}}
+        }));
+        let data = sem[0]["result"]["data"].as_array().expect("sem data");
+        assert!(data.len() >= 10);
+        // Token 0: `type` (len 4, TOK_KEYWORD=0, mods=0)
+        assert_eq!(data[2], json!(4));
+        assert_eq!(data[3], json!(0));
+        // Token 1: `Score` (len 5, TOK_TYPE=1, MOD_DECLARATION=1)
+        assert_eq!(data[7], json!(5));
+        assert_eq!(data[8], json!(1));
+        assert_eq!(data[9], json!(1));
+
+        // 5. Hover & signatureHelp on Sprint 20 builtins & Canvas UI Tier-14 widgets
+        for (line_idx, needle, expect_sub) in [
+            (3usize, "list_enumerate", "List<(i64, String)>"),
+            (4, "list_partition_count", "(i64, i64)"),
+            (5, "lerp_f64", "lerp_f64(a: f64, b: f64, t: f64)"),
+            (6, "map_invert_str", "map_invert_str("),
+            (7, "bytes_reverse", "bytes_reverse(b: Bytes)"),
+            (13, "status_dot", "status_dot("),
+            (14, "key_value_list", "key_value_list("),
+        ] {
+            let line = main_src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":20 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":main_uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line4 = main_src.lines().nth(4).expect("line 4");
+        let thr_col = line4.find("3)").expect("arg2 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":40,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":main_uri},"position":{"line":4,"character":thr_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("fn list_partition_count(xs: List<i64>, threshold: i64) -> (i64, i64)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(1));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
