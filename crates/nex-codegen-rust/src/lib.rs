@@ -3648,6 +3648,54 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let fill = emit_expr(&args[2], false, ctx);
             format!("{{ let __src = {b}; let __tlen = usize::try_from({tlen}).expect(\"bytes_pad_left negative len\"); assert!(__tlen <= 1_048_576, \"bytes_pad_left limit\"); let __byte = u8::try_from({fill}).expect(\"bytes_pad_left fill 0..=255\"); if __src.len() >= __tlen {{ __src.clone() }} else {{ let mut __out = vec![__byte; __tlen - __src.len()]; __out.extend_from_slice(__src.as_slice()); __out }} }}")
         }
+        BuiltinOp::F64Fract => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).fract())")
+        }
+        BuiltinOp::F64ToRadians => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).to_radians())")
+        }
+        BuiltinOp::F64ToDegrees => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).to_degrees())")
+        }
+        BuiltinOp::StrBetween => {
+            let s = emit_expr(&args[0], true, ctx);
+            let st = emit_expr(&args[1], true, ctx);
+            let en = emit_expr(&args[2], true, ctx);
+            format!("{{ let __s = {s}; let __st = {st}; let __en = {en}; if __st.is_empty() || __en.is_empty() {{ None }} else {{ __s.find(__st.as_str()).and_then(|__i| {{ let __after = &__s[__i + __st.len()..]; __after.find(__en.as_str()).map(|__j| __after[..__j].to_string()) }}) }} }}")
+        }
+        BuiltinOp::ListPrefixSumI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __acc: i64 = 0; let mut __out = Vec::with_capacity(__xs.len()); for &__v in __xs.iter() {{ __acc = __acc.checked_add(__v).expect(\"list_prefix_sum_i64 overflow\"); __out.push(__acc); }} __out }}")
+        }
+        BuiltinOp::ListJoinI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let sep = emit_expr(&args[1], true, ctx);
+            format!("{{ let __xs = {xs}; let __sep = {sep}; __xs.iter().map(ToString::to_string).collect::<Vec<String>>().join(__sep.as_str()) }}")
+        }
+        BuiltinOp::MapFilterKeysPrefix => {
+            let m = emit_expr(&args[0], true, ctx);
+            let pref = emit_expr(&args[1], true, ctx);
+            format!("{{ let __m = {m}; let __p = {pref}; __m.iter().filter(|(__k, _)| __k.starts_with(__p.as_str())).map(|(__k, __v)| (__k.clone(), __v.clone())).collect::<std::collections::BTreeMap<String, String>>() }}")
+        }
+        BuiltinOp::MapCountValuesGe => {
+            let m = emit_expr(&args[0], true, ctx);
+            let thr = emit_expr(&args[1], false, ctx);
+            format!("{{ let __m = {m}; let __thr: i64 = ({thr}); __m.values().filter(|&&__v| __v >= __thr).count() as i64 }}")
+        }
+        BuiltinOp::BytesCountByte => {
+            let b = emit_expr(&args[0], true, ctx);
+            let bv = emit_expr(&args[1], false, ctx);
+            format!("{{ let __byte = u8::try_from({bv}).expect(\"bytes_count_byte 0..=255\"); ({b}).iter().filter(|&&__x| __x == __byte).count() as i64 }}")
+        }
+        BuiltinOp::BytesSliceEq => {
+            let b = emit_expr(&args[0], true, ctx);
+            let off = emit_expr(&args[1], false, ctx);
+            let needle = emit_expr(&args[2], true, ctx);
+            format!("{{ let __src = {b}; let __n = {needle}; usize::try_from({off}).ok().and_then(|__o| __o.checked_add(__n.len()).and_then(|__e| __src.get(__o..__e))).is_some_and(|__sl| __sl == __n.as_slice()) }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

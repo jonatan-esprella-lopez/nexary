@@ -1,0 +1,43 @@
+// Conformance 71: Stdlib Tier-15 (`f64_fract`, `f64_to_radians`, `f64_to_degrees`,
+// `str_between`, `list_prefix_sum_i64`, `list_join_i64`, `map_filter_keys_prefix`,
+// `map_count_values_ge`, `bytes_count_byte`, `bytes_slice_eq`).
+
+print(f64_fract(3.25));
+print(f64_to_degrees(f64_to_radians(180.0)));
+
+print(unwrap_or(str_between("url=<https://nexary.dev/v22>", "<", ">"), "none"));
+print(is_none(str_between("no_tags_here", "<", ">")));
+
+let psum = list_prefix_sum_i64([10, 20, 5, 15]);
+print(list_join_i64(psum, ","));
+
+let env_map = map_from_pairs([("net_host", "edge"), ("net_port", "443"), ("db_path", "/data")]);
+let net_only = map_filter_keys_prefix(env_map, "net_");
+print(len(net_only));
+print(map_get_or(net_only, "net_host", ""));
+
+let scores: Map<String, i64> = map { "a": 40, "b": 85, "c": 95, "d": 60 };
+print(map_count_values_ge(scores, 60));
+
+let frame = bytes_from_hex("00aa00bb00cc");
+print(bytes_count_byte(frame, 0));
+print(bytes_slice_eq(frame, 1, bytes_from_hex("aa00bb")));
+print(bytes_slice_eq(frame, 5, bytes_from_hex("cc00")));
+
+test "stdlib tier15 between prefix sum filter keys count byte slice eq and f64" {
+    assert_eq(f64_fract(7.5), 0.5);
+    assert_eq(f64_to_i64(round(f64_to_degrees(f64_to_radians(90.0)))), 90);
+    assert_eq(unwrap_or(str_between("[key=42]", "[", "]"), ""), "key=42");
+    assert(is_none(str_between("abc", "[", "]")));
+    assert_eq(list_join_i64(list_prefix_sum_i64([1, 2, 3, 4]), "-"), "1-3-6-10");
+    let m = map_from_pairs([("svc_a", "1"), ("svc_b", "2"), ("db_c", "3")]);
+    let f = map_filter_keys_prefix(m, "svc_");
+    assert_eq(len(f), 2);
+    let m2: Map<String, i64> = map { "x": 10, "y": 50, "z": 50 };
+    assert_eq(map_count_values_ge(m2, 50), 2);
+    let bs = bytes_from_hex("dead00beef00");
+    assert_eq(bytes_count_byte(bs, 0), 2);
+    assert(bytes_slice_eq(bs, 3, bytes_from_hex("beef")));
+    assert(!bytes_slice_eq(bs, -1, bytes_from_hex("de")));
+    assert(!bytes_slice_eq(bs, 10, bytes_from_hex("00")));
+}

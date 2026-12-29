@@ -1,0 +1,4 @@
+// Negative 60: map_count_values_ge requires Map<String, i64>, rejecting Map<String, String>.
+
+let m = map_from_pairs([("a", "10"), ("b", "20")]);
+print(map_count_values_ge(m, 5));
