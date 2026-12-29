@@ -312,6 +312,16 @@ pub enum ViewItemKind {
         title: Expr,
         events: Expr,
     },
+    BarChart {
+        title: Expr,
+        entries: Expr,
+        unit: Box<Expr>,
+    },
+    Callout {
+        kind: Expr,
+        title: Expr,
+        body: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

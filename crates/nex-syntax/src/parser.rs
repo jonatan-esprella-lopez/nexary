@@ -1158,6 +1158,30 @@ impl Parser {
                 let events = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::Timeline { title, events }
             }
+            "bar_chart" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let entries = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let unit = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::BarChart {
+                    title,
+                    entries,
+                    unit: Box::new(unit),
+                }
+            }
+            "callout" => {
+                let kind = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let body = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Callout {
+                    kind,
+                    title,
+                    body: Box::new(body),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

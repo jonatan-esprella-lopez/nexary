@@ -3057,6 +3057,12 @@ fn rendered_to_ui_node(
             UiNode::progress_ring(key, label, percent)
         }
         RenderedViewItem::Timeline { title, events } => UiNode::timeline(key, title, events),
+        RenderedViewItem::BarChart {
+            title,
+            entries,
+            unit,
+        } => UiNode::bar_chart(key, title, entries, unit),
+        RenderedViewItem::Callout { kind, title, body } => UiNode::callout(key, kind, title, body),
     }
 }
 

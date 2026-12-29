@@ -321,6 +321,21 @@ pub mod release_timeline {
     include!(concat!(env!("OUT_DIR"), "/release_timeline.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod cost_analyzer {
+    include!(concat!(env!("OUT_DIR"), "/cost_analyzer.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1855,5 +1870,80 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_done_dot_x(&session) > x_ltr);
+    }
+
+    #[test]
+    fn aot_cost_analyzer_bar_chart_callout_rtl_for_tuple_and_tier15() {
+        let mut session = HeadlessSession::new(cost_analyzer::CostAnalyzerApp::default(), 920, 760);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Cloud Cost Analyzer"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Alert
+                && n.name == "Alerta de Presupuesto"
+                && n.value.as_deref()
+                    == Some("[warning] Gasto 720 USD supera limite 650 USD (delta 70 USD)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Gasto por Servicio"
+                && n.value.as_deref() == Some("3 bars")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "prod_compute"
+                && n.value.as_deref() == Some("420 USD")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Telemetria"
+                && n.value.as_deref() == Some("zeros=2 magic=OK ang=90.25")
+        }));
+
+        // Raise budget +100 -> 750 USD >= 720 USD => callout turns into healthy Status!
+        session.app.on_action("raise_budget");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Presupuesto Saludable"
+                && n.value.as_deref()
+                    == Some("[success] Gasto 720 USD dentro de limite 750 USD (margen 30 USD)")
+        }));
+
+        // Switch to staging ("env_1") -> filtered bar_chart has 2 bars
+        session.app.on_action("env_1");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Gasto por Servicio"
+                && n.value.as_deref() == Some("2 bars")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "stg_compute"
+                && n.value.as_deref() == Some("180 USD")
+        }));
+
+        // Toggle RTL -> callout accent strip moves right & bar label moves right!
+        let find_success_strip_x = |s: &HeadlessSession<cost_analyzer::CostAnalyzerApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(22, 163, 74)
+                            && (rect.w - 5.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("success strip")
+        };
+        let x_ltr = find_success_strip_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_success_strip_x(&session) > x_ltr);
     }
 }

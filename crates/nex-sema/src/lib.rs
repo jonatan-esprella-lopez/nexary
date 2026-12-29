@@ -421,6 +421,16 @@ pub enum HirViewItem {
         title: HirExpr,
         events: HirExpr,
     },
+    BarChart {
+        title: HirExpr,
+        entries: HirExpr,
+        unit: Box<HirExpr>,
+    },
+    Callout {
+        kind: HirExpr,
+        title: HirExpr,
+        body: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4171,6 +4181,58 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::Timeline {
                         title: htitle,
                         events: hevents,
+                    }
+                }
+                ViewItemKind::BarChart {
+                    title,
+                    entries,
+                    unit,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hentries = self.analyze_expr(entries)?;
+                    let hunit = self.analyze_expr(unit)?;
+                    for e in [&htitle, &hentries, &hunit] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("bar_chart(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hentries.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            entries.span,
+                            format!(
+                                "bar_chart(...) requiere List<String> en entradas 'etiqueta|valor' (recibido '{}')",
+                                hentries.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::BarChart {
+                        title: htitle,
+                        entries: hentries,
+                        unit: Box::new(hunit),
+                    }
+                }
+                ViewItemKind::Callout { kind, title, body } => {
+                    let hkind = self.analyze_expr(kind)?;
+                    let htitle = self.analyze_expr(title)?;
+                    let hbody = self.analyze_expr(body)?;
+                    for e in [&hkind, &htitle, &hbody] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("callout(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    HirViewItem::Callout {
+                        kind: hkind,
+                        title: htitle,
+                        body: Box::new(hbody),
                     }
                 }
             };

@@ -708,6 +708,30 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(events, out);
             out.push_str(");\n");
         }
+        ViewItemKind::BarChart {
+            title,
+            entries,
+            unit,
+        } => {
+            out.push_str(&pad);
+            out.push_str("bar_chart(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(entries, out);
+            out.push_str(", ");
+            format_expr(unit, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Callout { kind, title, body } => {
+            out.push_str(&pad);
+            out.push_str("callout(");
+            format_expr(kind, out);
+            out.push_str(", ");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(body, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

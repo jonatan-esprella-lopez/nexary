@@ -193,5 +193,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "release_timeline.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../cost_analyzer.nex",
+        None,
+        "cost_analyzer.rs",
+    )?;
     Ok(())
 }

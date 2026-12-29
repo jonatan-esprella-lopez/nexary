@@ -4882,6 +4882,20 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(events, out);
             }
+            ViewItemKind::BarChart {
+                title,
+                entries,
+                unit,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(entries, out);
+                collect_call_sites_in_expr(unit, out);
+            }
+            ViewItemKind::Callout { kind, title, body } => {
+                collect_call_sites_in_expr(kind, out);
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(body, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

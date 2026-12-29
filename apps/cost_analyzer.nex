@@ -1,0 +1,157 @@
+// NEXARY 22nd Real AOT App — Cloud Cost Analyzer (`apps/cost_analyzer.nex`)
+// Exercises Sprint 22: `for (a, b) in ...` tuple destructuring, 4-way `abs_diff`/`swap_bytes`/
+// `reverse_bits`, Tier-15 stdlib (`f64_fract`, `f64_to_radians`, `f64_to_degrees`, `str_between`,
+// `list_prefix_sum_i64`, `list_join_i64`, `map_filter_keys_prefix`, `map_count_values_ge`,
+// `bytes_count_byte`, `bytes_slice_eq`), and Canvas UI Tier-16 (`bar_chart` + `callout` with RTL).
+
+fn env_prefix(env_idx: i64) -> String {
+    return match env_idx {
+        0 => "prod_",
+        1 => "stg_",
+        _ => "dev_",
+    };
+}
+
+fn env_total(env_idx: i64) -> i64 {
+    return match env_idx {
+        0 => 720,
+        1 => 275,
+        _ => 115,
+    };
+}
+
+fn cost_bars(env_idx: i64) -> List<String> {
+    let raw = map_from_pairs([
+        ("prod_compute", "420"),
+        ("prod_storage", "190"),
+        ("prod_egress", "110"),
+        ("stg_compute", "180"),
+        ("stg_storage", "95"),
+        ("dev_compute", "75"),
+        ("dev_storage", "40")
+    ]);
+    let filtered = map_filter_keys_prefix(raw, env_prefix(env_idx));
+    let mut out: List<String> = [];
+    for (k, v) in map_entries(filtered) {
+        out = append(out, k + "|" + v);
+    }
+    return out;
+}
+
+fn callout_kind(env_idx: i64, budget: i64) -> String {
+    if env_total(env_idx) > budget {
+        return "warning";
+    } else {
+        return "success";
+    }
+}
+
+fn callout_title(env_idx: i64, budget: i64) -> String {
+    if env_total(env_idx) > budget {
+        return "Alerta de Presupuesto";
+    } else {
+        return "Presupuesto Saludable";
+    }
+}
+
+fn callout_body(env_idx: i64, budget: i64) -> String {
+    let total = env_total(env_idx);
+    let delta = abs_diff(total, budget);
+    if total > budget {
+        return "Gasto " + to_string(total) + " USD supera limite " + to_string(budget) + " USD (delta " + to_string(delta) + " USD)";
+    } else {
+        return "Gasto " + to_string(total) + " USD dentro de limite " + to_string(budget) + " USD (margen " + to_string(delta) + " USD)";
+    }
+}
+
+fn bit_signature(seed: i64) -> i64 {
+    return swap_bytes(swap_bytes(seed)) + reverse_bits(reverse_bits(seed)) - seed;
+}
+
+fn weighted_env_score() -> i64 {
+    let mut acc = 0;
+    for (idx, name) in list_enumerate(["prod", "staging", "dev"]) {
+        acc += (idx + 1) * len(name);
+    }
+    return acc;
+}
+
+fn finops_metrics(env_idx: i64, budget: i64) -> List<String> {
+    let cluster = unwrap_or(str_between("cluster=[nx-22-finops]", "[", "]"), "unknown");
+    let psum = list_join_i64(list_prefix_sum_i64([420, 190, 110]), " -> ");
+    let scores: Map<String, i64> = map { "compute": 420, "storage": 190, "egress": 110 };
+    let high_services = map_count_values_ge(scores, 150);
+    let frame = bytes_from_hex("00cafe00babe");
+    let zeros = bytes_count_byte(frame, 0);
+    let magic = if bytes_slice_eq(frame, 1, bytes_from_hex("cafe")) { "OK" } else { "ERR" };
+    let deg = f64_to_i64(round(f64_to_degrees(f64_to_radians(90.0))));
+    let frac = f64_to_i64(round(f64_fract(12.25) * 100.0));
+    let delta = abs_diff(env_total(env_idx), budget);
+    return [
+        "Cluster|" + cluster,
+        "Acumulado|" + psum,
+        "Delta|" + to_string(delta) + " USD (altos=" + to_string(high_services) + ")",
+        "Firma Bits|" + to_string(bit_signature(42)) + " / peso=" + to_string(weighted_env_score()),
+        "Telemetria|zeros=" + to_string(zeros) + " magic=" + magic + " ang=" + to_string(deg) + "." + to_string(frac)
+    ];
+}
+
+app CostAnalyzer {
+    theme rtl(is_rtl);
+
+    state env_idx: i64 = 0;
+    state budget_usd: i64 = 650;
+    state is_rtl: bool = false;
+
+    on "env_0" {
+        env_idx = 0;
+    }
+
+    on "env_1" {
+        env_idx = 1;
+    }
+
+    on "env_2" {
+        env_idx = 2;
+    }
+
+    on "raise_budget" {
+        budget_usd += 100;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Cloud Cost Analyzer");
+        tag_group("Entorno", ["prod", "staging", "dev"], env_idx, "env_");
+        callout(callout_kind(env_idx, budget_usd), callout_title(env_idx, budget_usd), callout_body(env_idx, budget_usd));
+        bar_chart("Gasto por Servicio", cost_bars(env_idx), "USD");
+        key_value_list("Metricas FinOps", finops_metrics(env_idx, budget_usd));
+        row {
+            button("Subir Presupuesto +100", "raise_budget");
+            checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+        }
+    }
+}
+
+test "cost_analyzer_sprint22_features" {
+    assert_eq(bit_signature(42), 42);
+    assert_eq(weighted_env_score(), 27);
+    let prod_bars = cost_bars(0);
+    assert_eq(len(prod_bars), 3);
+    assert_eq(prod_bars[0], "prod_compute|420");
+    assert_eq(prod_bars[1], "prod_egress|110");
+    assert_eq(prod_bars[2], "prod_storage|190");
+    assert_eq(callout_kind(0, 650), "warning");
+    assert_eq(callout_kind(0, 750), "success");
+    assert_eq(callout_kind(1, 650), "success");
+    let m = finops_metrics(0, 650);
+    assert_eq(len(m), 5);
+    assert_eq(m[0], "Cluster|nx-22-finops");
+    assert_eq(m[1], "Acumulado|420 -> 610 -> 720");
+    assert_eq(m[2], "Delta|70 USD (altos=2)");
+    assert_eq(m[3], "Firma Bits|42 / peso=27");
+    assert_eq(m[4], "Telemetria|zeros=2 magic=OK ang=90.25");
+}

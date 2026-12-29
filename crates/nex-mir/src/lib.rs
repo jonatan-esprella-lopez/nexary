@@ -1919,6 +1919,36 @@ fn eval_view_items_into(
                     events: evs,
                 });
             }
+            HirViewItem::BarChart {
+                title,
+                entries,
+                unit,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rows) = rt.eval_expr(entries, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        entries.span,
+                        "bar_chart(...) requiere List<String>",
+                    ));
+                };
+                let u = rt.eval_expr(unit, env)?.format_output();
+                out.push(RenderedViewItem::BarChart {
+                    title: t,
+                    entries: rows,
+                    unit: u,
+                });
+            }
+            HirViewItem::Callout { kind, title, body } => {
+                let k = rt.eval_expr(kind, env)?.format_output();
+                let t = rt.eval_expr(title, env)?.format_output();
+                let b = rt.eval_expr(body, env)?.format_output();
+                out.push(RenderedViewItem::Callout {
+                    kind: k,
+                    title: t,
+                    body: b,
+                });
+            }
         }
     }
     Ok(())
@@ -2096,6 +2126,16 @@ pub enum RenderedViewItem {
     Timeline {
         title: String,
         events: Vec<String>,
+    },
+    BarChart {
+        title: String,
+        entries: Vec<String>,
+        unit: String,
+    },
+    Callout {
+        kind: String,
+        title: String,
+        body: String,
     },
 }
 

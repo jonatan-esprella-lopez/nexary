@@ -1778,6 +1778,28 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::timeline(format!(\"tline_{idx}_{{__nex_key_seq}}\"), {t}, {evs}));\n"
                 ));
             }
+            HirViewItem::BarChart {
+                title,
+                entries,
+                unit,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let ents = emit_expr(entries, false, ctx);
+                let u = emit_display_string(unit, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::bar_chart(format!(\"bchart_{idx}_{{__nex_key_seq}}\"), {t}, {ents}, {u}));\n"
+                ));
+            }
+            HirViewItem::Callout { kind, title, body } => {
+                let k = emit_display_string(kind, ctx);
+                let t = emit_display_string(title, ctx);
+                let b = emit_display_string(body, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::callout(format!(\"callout_{idx}_{{__nex_key_seq}}\"), {k}, {t}, {b}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

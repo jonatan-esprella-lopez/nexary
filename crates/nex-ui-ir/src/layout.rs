@@ -199,6 +199,12 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let row_h = (30.0 * scale).max(26.0);
             header_h + (events.len().clamp(1, 32) as f32) * row_h + 8.0
         }
+        UiNodeKind::BarChart { entries, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            header_h + (entries.len().clamp(1, 16) as f32) * row_h + 8.0
+        }
+        UiNodeKind::Callout { .. } => (58.0 * scale).max(52.0),
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {
