@@ -1220,6 +1220,18 @@ impl Parser {
                     body: Box::new(body),
                 }
             }
+            "metric_grid" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let items = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::MetricGrid { title, items }
+            }
+            "log_stream" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let lines = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::LogStream { title, lines }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

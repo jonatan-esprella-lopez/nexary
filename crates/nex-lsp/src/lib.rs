@@ -5072,6 +5072,14 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(body, out);
             }
+            ViewItemKind::MetricGrid { title, items } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(items, out);
+            }
+            ViewItemKind::LogStream { title, lines } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(lines, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

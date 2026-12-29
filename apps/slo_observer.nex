@@ -1,0 +1,135 @@
+// NEXARY 23rd Real AOT App — SLO Observer (`apps/slo_observer.nex`)
+// Exercises Sprint 23: struct pattern matching in `match` (exact, ranges, guards, `..` rest,
+// type aliases), 4-way `isqrt`/`saturating_abs`/`saturating_neg` + `checked_rem`, Tier-16 stdlib
+// (`f64_cbrt`, `f64_log2`, `f64_exp2`, `str_rsplit_n`, `str_remove_matches`, `list_running_max_i64`,
+// `list_dedup_adjacent_str`, `map_update_add_i64`, `map_sum_values_i64`, `bytes_chunks_hex`),
+// and Canvas UI Tier-17 (`metric_grid` + `log_stream` with RTL support).
+
+struct SloWindow {
+    p99_ms: i64,
+    err_bps: i64,
+}
+
+type ProbeSample = SloWindow;
+
+fn classify_slo(w: SloWindow) -> String {
+    return match w {
+        SloWindow { p99_ms: 0..=40, err_bps: 0..=5 } => "OK",
+        ProbeSample { p99_ms, err_bps } if p99_ms <= 90 && err_bps <= 25 => "WARN",
+        SloWindow { err_bps, .. } if err_bps > 25 => "ERROR",
+        SloWindow { .. } => "WARN",
+    };
+}
+
+fn current_window(svc_idx: i64, spike_on: bool) -> SloWindow {
+    let base_p99 = match svc_idx {
+        0 => 28,
+        1 => 64,
+        _ => 36,
+    };
+    let base_err = match svc_idx {
+        0 => 2,
+        1 => 14,
+        _ => 4,
+    };
+    if spike_on {
+        return SloWindow { p99_ms: base_p99 + 116, err_bps: base_err + 40 };
+    } else {
+        return SloWindow { p99_ms: base_p99, err_bps: base_err };
+    }
+}
+
+fn slo_kpi_items(svc_idx: i64, spike_on: bool) -> List<String> {
+    let w = current_window(svc_idx, spike_on);
+    let p99 = w.p99_ms;
+    let errs = w.err_bps;
+    let tier = classify_slo(w);
+    let root_p99 = isqrt(p99 * 100);
+    let signed_drift = saturating_neg(saturating_abs(errs - 5));
+    let bucket_rem = unwrap_or(checked_rem(p99, 10), 0);
+    let rmax = list_running_max_i64([18, 24, p99, 30]);
+    let peak = rmax[3];
+    let counts0: Map<String, i64> = map { "edge": 120, "auth": 80 };
+    let counts1 = map_update_add_i64(counts0, "auth", 40);
+    let total_probes = map_sum_values_i64(counts1);
+    let scale_f = f64_to_i64(round(f64_cbrt(27.0) + f64_log2(64.0) + f64_exp2(3.0)));
+    let delta_tag = if tier == "OK" { "+0.02%" } else { "-1.40%" };
+    return [
+        "Estado SLO|" + tier + "|" + delta_tag,
+        "Latencia P99|" + to_string(p99) + " ms (pico " + to_string(peak) + ")|rem=" + to_string(bucket_rem),
+        "Indice Raiz|" + to_string(root_p99) + " (drift " + to_string(signed_drift) + ")|f=" + to_string(scale_f),
+        "Sondas Totales|" + to_string(total_probes) + "|+40"
+    ];
+}
+
+fn slo_log_lines(svc_idx: i64, spike_on: bool) -> List<String> {
+    let w = current_window(svc_idx, spike_on);
+    let p99 = w.p99_ms;
+    let tier = classify_slo(w);
+    let path_parts = str_rsplit_n("prod/eu-west/checkout", "/", 2);
+    let svc_clean = str_remove_matches(path_parts[0] + "_svc", "_svc");
+    let frame_chunks = join(bytes_chunks_hex(bytes_from_hex("cafe0023"), 2), ":");
+    let raw_events = [
+        tier + "|servicio=" + svc_clean + " p99=" + to_string(p99) + "ms",
+        tier + "|servicio=" + svc_clean + " p99=" + to_string(p99) + "ms",
+        "INFO|paquete_hex=" + frame_chunks,
+        "OK|contratos Tier-17 activos"
+    ];
+    return list_dedup_adjacent_str(raw_events);
+}
+
+app SloObserver {
+    theme rtl(is_rtl);
+
+    state svc_idx: i64 = 0;
+    state spike_on: bool = false;
+    state is_rtl: bool = false;
+
+    on "svc_0" {
+        svc_idx = 0;
+    }
+
+    on "svc_1" {
+        svc_idx = 1;
+    }
+
+    on "svc_2" {
+        svc_idx = 2;
+    }
+
+    on "toggle_spike" {
+        spike_on = !spike_on;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY SLO Observer");
+        tag_group("Servicio", ["checkout", "billing", "search"], svc_idx, "svc_");
+        metric_grid("Indicadores SLO", slo_kpi_items(svc_idx, spike_on));
+        log_stream("Flujo de Eventos", slo_log_lines(svc_idx, spike_on));
+        row {
+            button("Simular Pico", "toggle_spike");
+            checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+        }
+    }
+}
+
+test "slo_observer_sprint23_features" {
+    assert_eq(classify_slo(SloWindow { p99_ms: 28, err_bps: 2 }), "OK");
+    assert_eq(classify_slo(SloWindow { p99_ms: 64, err_bps: 14 }), "WARN");
+    assert_eq(classify_slo(SloWindow { p99_ms: 144, err_bps: 42 }), "ERROR");
+    let kpis = slo_kpi_items(0, false);
+    assert_eq(len(kpis), 4);
+    assert_eq(kpis[0], "Estado SLO|OK|+0.02%");
+    assert_eq(kpis[1], "Latencia P99|28 ms (pico 30)|rem=8");
+    assert_eq(kpis[2], "Indice Raiz|52 (drift -3)|f=17");
+    assert_eq(kpis[3], "Sondas Totales|240|+40");
+    let logs = slo_log_lines(0, false);
+    assert_eq(len(logs), 3);
+    assert_eq(logs[0], "OK|servicio=checkout p99=28ms");
+    assert_eq(logs[1], "INFO|paquete_hex=cafe:0023");
+    assert_eq(logs[2], "OK|contratos Tier-17 activos");
+}

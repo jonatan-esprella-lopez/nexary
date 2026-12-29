@@ -3063,6 +3063,8 @@ fn rendered_to_ui_node(
             unit,
         } => UiNode::bar_chart(key, title, entries, unit),
         RenderedViewItem::Callout { kind, title, body } => UiNode::callout(key, kind, title, body),
+        RenderedViewItem::MetricGrid { title, items } => UiNode::metric_grid(key, title, items),
+        RenderedViewItem::LogStream { title, lines } => UiNode::log_stream(key, title, lines),
     }
 }
 

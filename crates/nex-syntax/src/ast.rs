@@ -322,6 +322,14 @@ pub enum ViewItemKind {
         title: Expr,
         body: Box<Expr>,
     },
+    MetricGrid {
+        title: Expr,
+        items: Expr,
+    },
+    LogStream {
+        title: Expr,
+        lines: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

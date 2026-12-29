@@ -716,6 +716,38 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible 2-column KPI metric grid (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each entry in `items` uses `"label|value|delta"` format rendered in batched quads.
+    pub fn metric_grid(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        items: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::MetricGrid {
+                title: title.into(),
+                items,
+            },
+        }
+    }
+
+    /// Builds an accessible structured severity-colored log stream (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each entry in `lines` uses `"level|message"` format (`INFO`/`WARN`/`ERROR`/`OK`).
+    pub fn log_stream(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        lines: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::LogStream {
+                title: title.into(),
+                lines,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -927,6 +959,16 @@ pub enum UiNodeKind {
         kind: String,
         title: String,
         body: String,
+    },
+    /// Accessible 2-column KPI metric grid (`Role::List` + `Role::ListItem`, RTL-aware).
+    MetricGrid {
+        title: String,
+        items: Vec<String>,
+    },
+    /// Accessible severity-colored log stream (`Role::List` + `Role::ListItem`, RTL-aware).
+    LogStream {
+        title: String,
+        lines: Vec<String>,
     },
 }
 
@@ -4616,6 +4658,230 @@ fn layout_node(
             });
             h
         }
+        UiNodeKind::MetricGrid { title, items } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let tile_h = (52.0 * scale).max(46.0);
+            let gap = 6.0f32;
+            let shown = items.len().clamp(1, 12);
+            let rows = shown.div_ceil(2);
+            let total_h =
+                header_h + (rows as f32) * tile_h + (rows.saturating_sub(1) as f32) * gap + 12.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} metrics", items.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let tile_w = ((rect.w - 20.0 - gap) * 0.5).max(40.0);
+            for (idx, raw) in items.iter().take(12).enumerate() {
+                let mut parts = raw.splitn(3, '|');
+                let lbl = parts.next().unwrap_or("").trim();
+                let val = parts.next().unwrap_or("").trim();
+                let delta = parts.next().unwrap_or("").trim();
+                let row_idx = idx / 2;
+                let col_idx = idx % 2;
+                let visual_col = if theme.direction == TextDirection::Rtl {
+                    1 - col_idx
+                } else {
+                    col_idx
+                };
+                let tx = rect.x + 10.0 + (visual_col as f32) * (tile_w + gap);
+                let ty = rect.y + header_h + 4.0 + (row_idx as f32) * (tile_h + gap);
+                let tile_rect = Rect {
+                    x: tx,
+                    y: ty,
+                    w: tile_w,
+                    h: tile_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: tile_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: tile_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: tile_rect.x + 8.0,
+                    y: tile_rect.y + 6.0,
+                    text: lbl.to_string(),
+                    color: theme.muted_text,
+                    scale: 0.78 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: tile_rect.x + 8.0,
+                    y: tile_rect.y + 22.0 * scale,
+                    text: val.to_string(),
+                    color: theme.text,
+                    scale: 1.05 * scale,
+                });
+                if !delta.is_empty() {
+                    let delta_col = if theme.high_contrast {
+                        theme.text
+                    } else if delta.starts_with('+') {
+                        Color::rgb(22, 163, 74)
+                    } else if delta.starts_with('-') {
+                        Color::rgb(220, 38, 38)
+                    } else {
+                        theme.muted_text
+                    };
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: tile_rect.x + tile_rect.w * 0.56,
+                        y: tile_rect.y + 24.0 * scale,
+                        text: delta.to_string(),
+                        color: delta_col,
+                        scale: 0.8 * scale,
+                    });
+                }
+                let sem_val = if delta.is_empty() {
+                    val.to_string()
+                } else {
+                    format!("{val} ({delta})")
+                };
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_mg_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: lbl.to_string(),
+                    value: Some(sem_val),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: tile_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::LogStream { title, lines } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            let shown = lines.len().clamp(1, 24);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} lines", lines.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let bar_w = 4.0f32;
+            for (idx, raw) in lines.iter().take(24).enumerate() {
+                let (lvl, msg) = match raw.split_once('|') {
+                    Some((l, m)) => (l.trim(), m.trim()),
+                    None => ("INFO", raw.trim()),
+                };
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                if idx % 2 == 1 {
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: row_rect,
+                        color: theme.bg,
+                    });
+                }
+                let sev_col = if theme.high_contrast {
+                    theme.text
+                } else {
+                    match lvl.to_ascii_lowercase().as_str() {
+                        "error" | "err" | "fatal" => Color::rgb(220, 38, 38),
+                        "warn" | "warning" => Color::rgb(217, 119, 6),
+                        "ok" | "success" => Color::rgb(22, 163, 74),
+                        _ => theme.primary,
+                    }
+                };
+                let (bar_x, text_x) = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - bar_w - 2.0, row_rect.x + 8.0)
+                } else {
+                    (row_rect.x + 2.0, row_rect.x + 12.0)
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: bar_x,
+                        y: row_rect.y + 2.0,
+                        w: bar_w,
+                        h: (row_rect.h - 4.0).max(10.0),
+                    },
+                    color: sev_col,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("[{lvl}] {msg}"),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_log_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: format!("[{lvl}]"),
+                    value: Some(msg.to_string()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -5111,5 +5377,83 @@ mod tests {
                 .expect("bar label")
         };
         assert!(find_label_x(&dl_rtl, "Compute") > find_label_x(&dl_ltr, "Compute"));
+    }
+
+    #[test]
+    fn metric_grid_and_log_stream_emit_semantics_and_rtl() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::metric_grid(
+                    "mg",
+                    "SLO KPIs",
+                    vec![
+                        "Availability|99.98%|+0.02%".to_string(),
+                        "Error Budget|82%|-4%".to_string(),
+                    ],
+                ),
+                UiNode::log_stream(
+                    "ls",
+                    "Event Stream",
+                    vec![
+                        "ERROR|p99 spike detected".to_string(),
+                        "INFO|canary stabilized".to_string(),
+                    ],
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 340.0, &Theme::default(), None);
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "SLO KPIs"
+                && n.value.as_deref() == Some("2 metrics")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "Availability"
+                && n.value.as_deref() == Some("99.98% (+0.02%)")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Event Stream"
+                && n.value.as_deref() == Some("2 lines")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "[ERROR]"
+                && n.value.as_deref() == Some("p99 spike detected")
+        }));
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 340.0, &rtl, None);
+        let mg0_ltr = dl_ltr
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "mg_mg_0")
+            .expect("mg0 ltr");
+        let mg0_rtl = dl_rtl
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "mg_mg_0")
+            .expect("mg0 rtl");
+        assert!(mg0_rtl.bounds.x > mg0_ltr.bounds.x);
+
+        let find_err_bar_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(220, 38, 38) && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("err severity bar")
+        };
+        assert!(find_err_bar_x(&dl_rtl) > find_err_bar_x(&dl_ltr));
     }
 }

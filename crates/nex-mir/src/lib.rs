@@ -1970,6 +1970,34 @@ fn eval_view_items_into(
                     body: b,
                 });
             }
+            HirViewItem::MetricGrid { title, items } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rows) = rt.eval_expr(items, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        items.span,
+                        "metric_grid(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::MetricGrid {
+                    title: t,
+                    items: rows,
+                });
+            }
+            HirViewItem::LogStream { title, lines } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rows) = rt.eval_expr(lines, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        lines.span,
+                        "log_stream(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::LogStream {
+                    title: t,
+                    lines: rows,
+                });
+            }
         }
     }
     Ok(())
@@ -2157,6 +2185,14 @@ pub enum RenderedViewItem {
         kind: String,
         title: String,
         body: String,
+    },
+    MetricGrid {
+        title: String,
+        items: Vec<String>,
+    },
+    LogStream {
+        title: String,
+        lines: Vec<String>,
     },
 }
 

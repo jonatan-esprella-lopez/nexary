@@ -1800,6 +1800,22 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::callout(format!(\"callout_{idx}_{{__nex_key_seq}}\"), {k}, {t}, {b}));\n"
                 ));
             }
+            HirViewItem::MetricGrid { title, items } => {
+                let t = emit_display_string(title, ctx);
+                let its = emit_expr(items, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::metric_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {its}));\n"
+                ));
+            }
+            HirViewItem::LogStream { title, lines } => {
+                let t = emit_display_string(title, ctx);
+                let ls = emit_expr(lines, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::log_stream(format!(\"lstream_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

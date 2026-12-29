@@ -431,6 +431,14 @@ pub enum HirViewItem {
         title: HirExpr,
         body: Box<HirExpr>,
     },
+    MetricGrid {
+        title: HirExpr,
+        items: HirExpr,
+    },
+    LogStream {
+        title: HirExpr,
+        lines: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4281,6 +4289,60 @@ impl<'a> SemaCtx<'a> {
                         kind: hkind,
                         title: htitle,
                         body: Box::new(hbody),
+                    }
+                }
+                ViewItemKind::MetricGrid { title, items } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hitems = self.analyze_expr(items)?;
+                    for e in [&htitle, &hitems] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("metric_grid(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hitems.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            items.span,
+                            format!(
+                                "metric_grid(...) requiere List<String> en formato 'etiqueta|valor|delta' (recibido '{}')",
+                                hitems.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::MetricGrid {
+                        title: htitle,
+                        items: hitems,
+                    }
+                }
+                ViewItemKind::LogStream { title, lines } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hlines = self.analyze_expr(lines)?;
+                    for e in [&htitle, &hlines] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("log_stream(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hlines.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            lines.span,
+                            format!(
+                                "log_stream(...) requiere List<String> en formato 'nivel|mensaje' (recibido '{}')",
+                                hlines.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::LogStream {
+                        title: htitle,
+                        lines: hlines,
                     }
                 }
             };

@@ -732,6 +732,22 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(body, out);
             out.push_str(");\n");
         }
+        ViewItemKind::MetricGrid { title, items } => {
+            out.push_str(&pad);
+            out.push_str("metric_grid(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(items, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::LogStream { title, lines } => {
+            out.push_str(&pad);
+            out.push_str("log_stream(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(lines, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

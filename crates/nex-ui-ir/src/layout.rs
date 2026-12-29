@@ -205,6 +205,18 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             header_h + (entries.len().clamp(1, 16) as f32) * row_h + 8.0
         }
         UiNodeKind::Callout { .. } => (58.0 * scale).max(52.0),
+        UiNodeKind::MetricGrid { items, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let tile_h = (52.0 * scale).max(46.0);
+            let rows = items.len().clamp(1, 12).div_ceil(2);
+            let gaps = rows.saturating_sub(1) as f32 * 6.0;
+            header_h + (rows as f32) * tile_h + gaps + 12.0
+        }
+        UiNodeKind::LogStream { lines, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            header_h + (lines.len().clamp(1, 24) as f32) * row_h + 8.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

@@ -200,5 +200,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "cost_analyzer.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../slo_observer.nex",
+        None,
+        "slo_observer.rs",
+    )?;
     Ok(())
 }

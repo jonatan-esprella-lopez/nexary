@@ -336,6 +336,21 @@ pub mod cost_analyzer {
     include!(concat!(env!("OUT_DIR"), "/cost_analyzer.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod slo_observer {
+    include!(concat!(env!("OUT_DIR"), "/slo_observer.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1945,5 +1960,74 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_success_strip_x(&session) > x_ltr);
+    }
+
+    #[test]
+    fn aot_slo_observer_metric_grid_log_stream_rtl_struct_match_and_tier16() {
+        let mut session = HeadlessSession::new(slo_observer::SloObserverApp::default(), 920, 760);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY SLO Observer"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Indicadores SLO"
+                && n.value.as_deref() == Some("4 metrics")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Estado SLO"
+                && n.value.as_deref() == Some("OK (+0.02%)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Sondas Totales"
+                && n.value.as_deref() == Some("240 (+40)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Flujo de Eventos"
+                && n.value.as_deref() == Some("3 lines")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "[INFO]"
+                && n.value.as_deref() == Some("paquete_hex=cafe:0023")
+        }));
+
+        // Inject latency/error spike -> struct match classifies ERROR & emits red log bar
+        session.app.on_action("toggle_spike");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Estado SLO"
+                && n.value.as_deref() == Some("ERROR (-1.40%)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "[ERROR]"
+                && n.value.as_deref() == Some("servicio=checkout p99=144ms")
+        }));
+
+        // Toggle RTL -> metric tile 0 & ERROR severity bar both move right!
+        let find_err_bar_x = |s: &HeadlessSession<slo_observer::SloObserverApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(220, 38, 38)
+                            && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("err bar")
+        };
+        let x_ltr = find_err_bar_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_err_bar_x(&session) > x_ltr);
     }
 }
