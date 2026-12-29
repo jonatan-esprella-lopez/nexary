@@ -1816,6 +1816,22 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::log_stream(format!(\"lstream_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
                 ));
             }
+            HirViewItem::Heatmap { title, rows } => {
+                let t = emit_display_string(title, ctx);
+                let rs = emit_expr(rows, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::heatmap(format!(\"hmap_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
+                ));
+            }
+            HirViewItem::DiffView { title, lines } => {
+                let t = emit_display_string(title, ctx);
+                let ls = emit_expr(lines, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::diff_view(format!(\"dview_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

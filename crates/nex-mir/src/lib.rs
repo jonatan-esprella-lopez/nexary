@@ -2005,6 +2005,31 @@ fn eval_view_items_into(
                     lines: rows,
                 });
             }
+            HirViewItem::Heatmap { title, rows } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rs) = rt.eval_expr(rows, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        rows.span,
+                        "heatmap(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::Heatmap { title: t, rows: rs });
+            }
+            HirViewItem::DiffView { title, lines } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(ls) = rt.eval_expr(lines, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        lines.span,
+                        "diff_view(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::DiffView {
+                    title: t,
+                    lines: ls,
+                });
+            }
         }
     }
     Ok(())
@@ -2198,6 +2223,14 @@ pub enum RenderedViewItem {
         items: Vec<String>,
     },
     LogStream {
+        title: String,
+        lines: Vec<String>,
+    },
+    Heatmap {
+        title: String,
+        rows: Vec<String>,
+    },
+    DiffView {
         title: String,
         lines: Vec<String>,
     },

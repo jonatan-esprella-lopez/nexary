@@ -351,6 +351,21 @@ pub mod slo_observer {
     include!(concat!(env!("OUT_DIR"), "/slo_observer.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod config_diff_studio {
+    include!(concat!(env!("OUT_DIR"), "/config_diff_studio.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2029,5 +2044,75 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_err_bar_x(&session) > x_ltr);
+    }
+
+    #[test]
+    fn aot_config_diff_studio_heatmap_diff_view_rtl_let_struct_and_tier17() {
+        let mut session =
+            HeadlessSession::new(config_diff_studio::ConfigDiffStudioApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Config Diff Studio"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Mapa de Calor"
+                && n.value.as_deref() == Some("3 rows")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "eu-west"
+                && n.value.as_deref() == Some("18,86,30,16")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Parche de Configuracion"
+                && n.value.as_deref() == Some("3 lines")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "ADD"
+                && n.value.as_deref() == Some("+aligned_cap: 24")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Binario"
+                && n.value.as_deref() == Some("magic=OK hamming=8 trig=90 ones=68")
+        }));
+
+        // Apply patch -> diff_view grows to 4 lines and capacity aligns to 24!
+        session.app.on_action("toggle_patch");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Parche de Configuracion"
+                && n.value.as_deref() == Some("4 lines")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Capacidad"
+                && n.value.as_deref() == Some("24 (raw=17)")
+        }));
+
+        // Toggle RTL -> diff_view green accent bar moves right!
+        let find_add_bar_x = |s: &HeadlessSession<config_diff_studio::ConfigDiffStudioApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(22, 163, 74)
+                            && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("add bar")
+        };
+        let x_ltr = find_add_bar_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_add_bar_x(&session) > x_ltr);
     }
 }

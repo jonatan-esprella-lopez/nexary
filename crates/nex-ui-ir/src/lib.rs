@@ -748,6 +748,30 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible color-intensity heatmap matrix (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each entry in `rows` uses `"row_label|v1,v2,v3"` integer intensities (`0..=100`) in batched quads.
+    pub fn heatmap(key: impl Into<String>, title: impl Into<String>, rows: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Heatmap {
+                title: title.into(),
+                rows,
+            },
+        }
+    }
+
+    /// Builds an accessible unified diff viewer (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Lines prefixed with `'+'` render as additions, `'-'` as deletions, and others as context.
+    pub fn diff_view(key: impl Into<String>, title: impl Into<String>, lines: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::DiffView {
+                title: title.into(),
+                lines,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -967,6 +991,16 @@ pub enum UiNodeKind {
     },
     /// Accessible severity-colored log stream (`Role::List` + `Role::ListItem`, RTL-aware).
     LogStream {
+        title: String,
+        lines: Vec<String>,
+    },
+    /// Accessible color-intensity heatmap matrix (`Role::List` + `Role::ListItem`, RTL-aware).
+    Heatmap {
+        title: String,
+        rows: Vec<String>,
+    },
+    /// Accessible unified diff viewer (`Role::List` + `Role::ListItem`, RTL-aware).
+    DiffView {
         title: String,
         lines: Vec<String>,
     },
@@ -4882,6 +4916,226 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::Heatmap { title, rows } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let shown = rows.len().clamp(1, 12);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} rows", rows.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_w = (rect.w - 20.0).max(80.0);
+            let label_w = (inner_w * 0.28).clamp(60.0, 180.0);
+            let gap = 8.0f32;
+            let grid_w = (inner_w - label_w - gap).max(40.0);
+            let (label_x, grid_x) = if theme.direction == TextDirection::Rtl {
+                (rect.x + 10.0 + grid_w + gap, rect.x + 10.0)
+            } else {
+                (rect.x + 10.0, rect.x + 10.0 + label_w + gap)
+            };
+            for (idx, raw) in rows.iter().take(12).enumerate() {
+                let (lbl, vals_raw) = match raw.split_once('|') {
+                    Some((l, v)) => (l.trim(), v.trim()),
+                    None => (raw.trim(), ""),
+                };
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 4.0,
+                    y: row_y,
+                    w: (rect.w - 8.0).max(20.0),
+                    h: (row_h - 2.0).max(20.0),
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: lbl.to_string(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                let cells: Vec<i64> = vals_raw
+                    .split(',')
+                    .filter(|s| !s.trim().is_empty())
+                    .take(12)
+                    .map(|s| s.trim().parse::<i64>().unwrap_or(0).clamp(0, 100))
+                    .collect();
+                let n = cells.len().max(1);
+                let cell_gap = 3.0f32;
+                let cell_w = ((grid_w - cell_gap * ((n - 1) as f32)) / (n as f32)).max(8.0);
+                let cell_h = (row_rect.h - 4.0).max(12.0);
+                let cell_y = row_rect.y + (row_rect.h - cell_h) * 0.5;
+                for (cidx, &v) in cells.iter().enumerate() {
+                    let vcol = if theme.direction == TextDirection::Rtl {
+                        n - 1 - cidx
+                    } else {
+                        cidx
+                    };
+                    let cx = grid_x + (vcol as f32) * (cell_w + cell_gap);
+                    let col = if theme.high_contrast {
+                        if v >= 50 {
+                            theme.text
+                        } else {
+                            theme.bg
+                        }
+                    } else if v >= 80 {
+                        Color::rgb(220, 38, 38)
+                    } else if v >= 50 {
+                        Color::rgb(217, 119, 6)
+                    } else if v >= 25 {
+                        Color::rgb(37, 99, 235)
+                    } else {
+                        Color::rgb(22, 163, 74)
+                    };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: Rect {
+                            x: cx,
+                            y: cell_y,
+                            w: cell_w,
+                            h: cell_h,
+                        },
+                        color: col,
+                    });
+                }
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_hm_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: lbl.to_string(),
+                    value: Some(vals_raw.to_string()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::DiffView { title, lines } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            let shown = lines.len().clamp(1, 24);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} lines", lines.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let bar_w = 4.0f32;
+            for (idx, line) in lines.iter().take(24).enumerate() {
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                let (tag, accent, tint) = if line.starts_with('+') {
+                    ("ADD", Color::rgb(22, 163, 74), Color::rgb(16, 48, 30))
+                } else if line.starts_with('-') {
+                    ("DEL", Color::rgb(220, 38, 38), Color::rgb(56, 20, 24))
+                } else {
+                    ("CTX", theme.border, theme.bg)
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if theme.high_contrast { theme.bg } else { tint },
+                });
+                let (bar_x, text_x) = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - bar_w - 2.0, row_rect.x + 8.0)
+                } else {
+                    (row_rect.x + 2.0, row_rect.x + 12.0)
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: bar_x,
+                        y: row_rect.y + 1.0,
+                        w: bar_w,
+                        h: (row_rect.h - 2.0).max(10.0),
+                    },
+                    color: if theme.high_contrast {
+                        theme.text
+                    } else {
+                        accent
+                    },
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: line.clone(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_dv_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: tag.to_string(),
+                    value: Some(line.clone()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -5455,5 +5709,81 @@ mod tests {
                 .expect("err severity bar")
         };
         assert!(find_err_bar_x(&dl_rtl) > find_err_bar_x(&dl_ltr));
+    }
+
+    #[test]
+    fn heatmap_and_diff_view_emit_semantics_and_rtl() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::heatmap(
+                    "hm",
+                    "Cluster Heat",
+                    vec![
+                        "us-east|15,45,88".to_string(),
+                        "eu-west|20,60,30".to_string(),
+                    ],
+                ),
+                UiNode::diff_view(
+                    "dv",
+                    "Config Patch",
+                    vec![
+                        " replicas: 4".to_string(),
+                        "-stride: 6".to_string(),
+                        "+stride: 8".to_string(),
+                    ],
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 360.0, &Theme::default(), None);
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Cluster Heat"
+                && n.value.as_deref() == Some("2 rows")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "us-east"
+                && n.value.as_deref() == Some("15,45,88")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Config Patch"
+                && n.value.as_deref() == Some("3 lines")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "ADD"
+                && n.value.as_deref() == Some("+stride: 8")
+        }));
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 360.0, &rtl, None);
+        let find_label_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::DrawText { x, text, .. } if text == label => Some(*x),
+                    _ => None,
+                })
+                .expect("hm label")
+        };
+        assert!(find_label_x(&dl_rtl, "us-east") > find_label_x(&dl_ltr, "us-east"));
+
+        let find_add_bar_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(22, 163, 74) && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("diff add bar")
+        };
+        assert!(find_add_bar_x(&dl_rtl) > find_add_bar_x(&dl_ltr));
     }
 }

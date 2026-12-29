@@ -748,6 +748,22 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(lines, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Heatmap { title, rows } => {
+            out.push_str(&pad);
+            out.push_str("heatmap(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(rows, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::DiffView { title, lines } => {
+            out.push_str(&pad);
+            out.push_str("diff_view(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(lines, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

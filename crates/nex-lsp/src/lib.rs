@@ -5322,6 +5322,14 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(lines, out);
             }
+            ViewItemKind::Heatmap { title, rows } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(rows, out);
+            }
+            ViewItemKind::DiffView { title, lines } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(lines, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

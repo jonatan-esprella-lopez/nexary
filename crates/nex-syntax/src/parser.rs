@@ -1232,6 +1232,18 @@ impl Parser {
                 let lines = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::LogStream { title, lines }
             }
+            "heatmap" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let rows = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Heatmap { title, rows }
+            }
+            "diff_view" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let lines = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::DiffView { title, lines }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

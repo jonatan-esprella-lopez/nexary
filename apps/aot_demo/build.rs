@@ -207,5 +207,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "slo_observer.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../config_diff_studio.nex",
+        None,
+        "config_diff_studio.rs",
+    )?;
     Ok(())
 }

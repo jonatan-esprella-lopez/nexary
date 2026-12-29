@@ -1,0 +1,146 @@
+// NEXARY 24th Real AOT App — Config Diff Studio (`apps/config_diff_studio.nex`)
+// Exercises Sprint 24: `let Struct { mut x, y: py, .. } = expr;` struct destructuring, 4-way
+// `leading_ones`/`trailing_ones`/`next_multiple_of`, Tier-17 stdlib (`f64_tan`, `f64_asin`,
+// `f64_acos`, `str_common_prefix`, `str_wrap_words`, `list_running_min_i64`, `list_frequencies_str`,
+// `map_keys_sorted_by_val_i64`, `bytes_starts_with_hex`, `bytes_hamming_distance`), and
+// Canvas UI Tier-18 (`heatmap` + `diff_view` with RTL support).
+
+struct ConfigSpec {
+    replicas: i64,
+    stride: i64,
+    env_name: String,
+}
+
+type DeploySpec = ConfigSpec;
+
+fn make_spec(profile_idx: i64, patch_applied: bool) -> ConfigSpec {
+    let base_rep = match profile_idx {
+        0 => 13,
+        1 => 7,
+        _ => 3,
+    };
+    let rep = if patch_applied { base_rep + 4 } else { base_rep };
+    let env_n = match profile_idx {
+        0 => "prod/eu-west",
+        1 => "prod/us-east",
+        _ => "dev/local",
+    };
+    return ConfigSpec {
+        replicas: rep,
+        stride: 8,
+        env_name: env_n,
+    };
+}
+
+fn aligned_capacity(spec: ConfigSpec) -> i64 {
+    let DeploySpec { mut replicas, stride, .. } = spec;
+    replicas = next_multiple_of(replicas, stride);
+    return replicas;
+}
+
+fn heat_rows(profile_idx: i64, patch_applied: bool) -> List<String> {
+    let cap = aligned_capacity(make_spec(profile_idx, patch_applied));
+    let load_hi = if patch_applied { 42 } else { 86 };
+    let rmin = list_running_min_i64([90, load_hi, 65, 30]);
+    return [
+        "eu-west|18," + to_string(load_hi) + "," + to_string(rmin[3]) + "," + to_string(cap),
+        "us-east|24,52,38,16",
+        "ap-south|12,28,22,10"
+    ];
+}
+
+fn diff_lines(profile_idx: i64, patch_applied: bool) -> List<String> {
+    let ConfigSpec { replicas, stride, env_name } = make_spec(profile_idx, patch_applied);
+    let aligned = next_multiple_of(replicas, stride);
+    if patch_applied {
+        return [
+            " env: " + env_name,
+            "-replicas_raw: " + to_string(replicas - 4),
+            "+replicas_raw: " + to_string(replicas),
+            "+aligned_cap: " + to_string(aligned)
+        ];
+    } else {
+        return [
+            " env: " + env_name,
+            "-aligned_cap: " + to_string(aligned),
+            "+aligned_cap: " + to_string(next_multiple_of(replicas + 4, stride))
+        ];
+    }
+}
+
+fn telemetry_summary(profile_idx: i64, patch_applied: bool) -> List<String> {
+    let ConfigSpec { replicas, stride, env_name } = make_spec(profile_idx, patch_applied);
+    let cap = next_multiple_of(replicas, stride);
+    let pref = str_common_prefix(env_name, "prod/eu-central");
+    let wrapped = str_wrap_words("nexary forge canvas shield", 12);
+    let freq = list_frequencies_str(["eu", "us", "eu", "ap", "eu", "us"]);
+    let ranked = join(map_keys_sorted_by_val_i64(freq), ">");
+    let hdr = bytes_from_hex("cafe0024");
+    let magic = if bytes_starts_with_hex(hdr, "cafe") { "OK" } else { "ERR" };
+    let hdist = bytes_hamming_distance(bytes_from_hex("ff00"), bytes_from_hex("f00f"));
+    let trig = f64_to_i64(round(f64_tan(0.0) + f64_to_degrees(f64_asin(0.5)) + f64_to_degrees(f64_acos(0.5))));
+    let ones = leading_ones(-1) + trailing_ones(0x0F);
+    return [
+        "Capacidad|" + to_string(cap) + " (raw=" + to_string(replicas) + ")",
+        "Prefijo|" + pref + " (lineas=" + to_string(len(wrapped)) + ")",
+        "Ranking|" + ranked,
+        "Binario|magic=" + magic + " hamming=" + to_string(hdist) + " trig=" + to_string(trig) + " ones=" + to_string(ones)
+    ];
+}
+
+app ConfigDiffStudio {
+    theme rtl(is_rtl);
+
+    state profile_idx: i64 = 0;
+    state patch_applied: bool = false;
+    state is_rtl: bool = false;
+
+    on "prof_0" {
+        profile_idx = 0;
+    }
+
+    on "prof_1" {
+        profile_idx = 1;
+    }
+
+    on "prof_2" {
+        profile_idx = 2;
+    }
+
+    on "toggle_patch" {
+        patch_applied = !patch_applied;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Config Diff Studio");
+        tag_group("Perfil", ["prod-eu", "prod-us", "dev"], profile_idx, "prof_");
+        heatmap("Mapa de Calor", heat_rows(profile_idx, patch_applied));
+        diff_view("Parche de Configuracion", diff_lines(profile_idx, patch_applied));
+        key_value_list("Resumen Sprint 24", telemetry_summary(profile_idx, patch_applied));
+        row {
+            button("Aplicar Parche", "toggle_patch");
+            checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+        }
+    }
+}
+
+test "config_diff_studio_sprint24_features" {
+    assert_eq(aligned_capacity(make_spec(0, false)), 16);
+    assert_eq(aligned_capacity(make_spec(0, true)), 24);
+    let h0 = heat_rows(0, false);
+    assert_eq(len(h0), 3);
+    assert_eq(h0[0], "eu-west|18,86,30,16");
+    let d0 = diff_lines(0, false);
+    assert_eq(len(d0), 3);
+    assert_eq(d0[2], "+aligned_cap: 24");
+    let s0 = telemetry_summary(0, false);
+    assert_eq(len(s0), 4);
+    assert_eq(s0[0], "Capacidad|16 (raw=13)");
+    assert_eq(s0[1], "Prefijo|prod/eu- (lineas=3)");
+    assert_eq(s0[2], "Ranking|eu>us>ap");
+    assert_eq(s0[3], "Binario|magic=OK hamming=8 trig=90 ones=68");
+}

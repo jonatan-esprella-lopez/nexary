@@ -439,6 +439,14 @@ pub enum HirViewItem {
         title: HirExpr,
         lines: HirExpr,
     },
+    Heatmap {
+        title: HirExpr,
+        rows: HirExpr,
+    },
+    DiffView {
+        title: HirExpr,
+        lines: HirExpr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4354,6 +4362,60 @@ impl<'a> SemaCtx<'a> {
                         ));
                     }
                     HirViewItem::LogStream {
+                        title: htitle,
+                        lines: hlines,
+                    }
+                }
+                ViewItemKind::Heatmap { title, rows } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hrows = self.analyze_expr(rows)?;
+                    for e in [&htitle, &hrows] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("heatmap(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hrows.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            rows.span,
+                            format!(
+                                "heatmap(...) requiere List<String> en formato 'fila|v1,v2,...' (recibido '{}')",
+                                hrows.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Heatmap {
+                        title: htitle,
+                        rows: hrows,
+                    }
+                }
+                ViewItemKind::DiffView { title, lines } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hlines = self.analyze_expr(lines)?;
+                    for e in [&htitle, &hlines] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("diff_view(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hlines.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            lines.span,
+                            format!(
+                                "diff_view(...) requiere List<String> con líneas '+', '-' o contexto (recibido '{}')",
+                                hlines.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::DiffView {
                         title: htitle,
                         lines: hlines,
                     }

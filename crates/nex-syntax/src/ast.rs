@@ -330,6 +330,14 @@ pub enum ViewItemKind {
         title: Expr,
         lines: Expr,
     },
+    Heatmap {
+        title: Expr,
+        rows: Expr,
+    },
+    DiffView {
+        title: Expr,
+        lines: Expr,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
