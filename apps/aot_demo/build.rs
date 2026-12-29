@@ -165,5 +165,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "ci_pipeline.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../metrics_workbench.nex",
+        None,
+        "metrics_workbench.rs",
+    )?;
     Ok(())
 }

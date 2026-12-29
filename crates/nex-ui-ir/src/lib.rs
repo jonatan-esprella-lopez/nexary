@@ -549,6 +549,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible metric gauge (`Role::ProgressIndicator` with unit & threshold color).
+    pub fn gauge(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        value: i64,
+        max: i64,
+        unit: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Gauge {
+                label: label.into(),
+                value,
+                max,
+                unit: unit.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible RTL-aware horizontal two-pane split container (`Role::Group`).
+    pub fn split_pane(
+        key: impl Into<String>,
+        ratio_pct: i64,
+        left: Vec<UiNode>,
+        right: Vec<UiNode>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::SplitPane {
+                ratio_pct,
+                left,
+                right,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -702,6 +738,19 @@ pub enum UiNodeKind {
         nodes: Vec<String>,
         selected: usize,
         action_prefix: String,
+    },
+    /// Accessible threshold-colored metric gauge (`Role::ProgressIndicator`).
+    Gauge {
+        label: String,
+        value: i64,
+        max: i64,
+        unit: String,
+    },
+    /// Accessible RTL-aware two-pane split container (`Role::Group`).
+    SplitPane {
+        ratio_pct: i64,
+        left: Vec<UiNode>,
+        right: Vec<UiNode>,
     },
 }
 
@@ -3379,6 +3428,182 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::Gauge {
+            label,
+            value,
+            max,
+            unit,
+        } => {
+            let h = (54.0 * scale).max(48.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            let denom = (*max).max(1);
+            let cur = (*value).clamp(0, denom);
+            let pct = ((cur * 100) / denom).clamp(0, 100);
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let readout = format!("{cur}/{denom} {unit} ({pct}%)");
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + 8.0,
+                text: format!("{label}: {readout}"),
+                color: theme.text,
+                scale: 0.9 * scale,
+            });
+            let track_y = rect.y + h - 18.0;
+            let track_w = (rect.w - 20.0).max(20.0);
+            let track_rect = Rect {
+                x: rect.x + 10.0,
+                y: track_y,
+                w: track_w,
+                h: 10.0,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track_rect,
+                color: theme.bg,
+            });
+            let fill_w = (track_w * (pct as f32) / 100.0).clamp(0.0, track_w);
+            let bar_color = if theme.high_contrast {
+                theme.text
+            } else if pct >= 90 {
+                Color::rgb(220, 38, 38)
+            } else if pct >= 70 {
+                Color::rgb(217, 119, 6)
+            } else {
+                Color::rgb(22, 163, 74)
+            };
+            if fill_w > 0.0 {
+                let fill_x = if theme.direction == TextDirection::Rtl {
+                    track_rect.x + track_rect.w - fill_w
+                } else {
+                    track_rect.x
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: fill_x,
+                        y: track_rect.y,
+                        w: fill_w,
+                        h: track_rect.h,
+                    },
+                    color: bar_color,
+                });
+            }
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track_rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::ProgressBar,
+                name: label.clone(),
+                value: Some(readout),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::SplitPane {
+            ratio_pct,
+            left,
+            right,
+        } => {
+            let ratio = (*ratio_pct).clamp(20, 80);
+            let est_h = layout::estimate_node_height(node, avail.h, theme.font_scale);
+            let pad = 8.0 * scale;
+            let div_w = 4.0;
+            let gap = 6.0;
+            let inner_w = (avail.w - 2.0 * pad - div_w - 2.0 * gap).max(20.0);
+            let left_w = (inner_w * (ratio as f32) / 100.0).max(10.0);
+            let right_w = (inner_w - left_w).max(10.0);
+            let (left_x, div_x, right_x) = if theme.direction == TextDirection::Rtl {
+                let rx = avail.x + pad;
+                let dx = rx + right_w + gap;
+                let lx = dx + div_w + gap;
+                (lx, dx, rx)
+            } else {
+                let lx = avail.x + pad;
+                let dx = lx + left_w + gap;
+                let rx = dx + div_w + gap;
+                (lx, dx, rx)
+            };
+            let outer_rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: est_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: outer_rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: outer_rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::FillRect {
+                rect: Rect {
+                    x: div_x,
+                    y: avail.y + pad,
+                    w: div_w,
+                    h: (est_h - 2.0 * pad).max(4.0),
+                },
+                color: theme.border,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Group,
+                name: "SplitPane".to_string(),
+                value: Some(format!("{ratio}%")),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: outer_rect,
+                action_id: None,
+            });
+
+            let mut max_bottom = avail.y + pad;
+            for (pane_children, px, pw) in [(left, left_x, left_w), (right, right_x, right_w)] {
+                let heights: Vec<f32> = pane_children
+                    .iter()
+                    .map(|c| layout::estimate_node_height(c, avail.h, theme.font_scale))
+                    .collect();
+                let pane_avail = Rect {
+                    x: px,
+                    y: avail.y + pad,
+                    w: pw,
+                    h: (est_h - 2.0 * pad).max(1.0),
+                };
+                let rects = layout::solve_flex_children(
+                    false,
+                    pane_avail,
+                    6.0,
+                    0.0,
+                    theme.direction,
+                    &heights,
+                );
+                for (child, child_rect) in pane_children.iter().zip(rects) {
+                    let ch = layout_node(child, child_rect, theme, focused_key, dl);
+                    max_bottom = max_bottom.max(child_rect.y + ch);
+                }
+            }
+            ((max_bottom - avail.y) + pad).max(est_h)
+        }
     }
 }
 
@@ -3571,5 +3796,48 @@ mod tests {
                 action_id: "node_1".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn split_pane_rtl_swaps_panes_and_gauge_emits_progress_semantics() {
+        let tree = UiNode::split_pane(
+            "sp",
+            40,
+            vec![UiNode::button("left_btn", "Left", "act_l")],
+            vec![UiNode::gauge("g1", "RPS", 7500, 10000, "req/s")],
+        );
+        let dl_ltr = build_scene(&tree, 800.0, 200.0, &Theme::default(), None);
+        let left_ltr = dl_ltr
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "left_btn")
+            .expect("left ltr");
+        let gauge_ltr = dl_ltr
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "g1")
+            .expect("gauge ltr");
+        assert!(left_ltr.bounds.x < gauge_ltr.bounds.x);
+        assert_eq!(gauge_ltr.role, SemanticRole::ProgressBar);
+        assert_eq!(gauge_ltr.value.as_deref(), Some("7500/10000 req/s (75%)"));
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 800.0, 200.0, &rtl, None);
+        let left_rtl = dl_rtl
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "left_btn")
+            .expect("left rtl");
+        let gauge_rtl = dl_rtl
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "g1")
+            .expect("gauge rtl");
+        assert!(left_rtl.bounds.x > gauge_rtl.bounds.x);
     }
 }

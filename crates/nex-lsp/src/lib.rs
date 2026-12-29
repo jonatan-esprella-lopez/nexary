@@ -3974,6 +3974,26 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(selected, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
+            ViewItemKind::Gauge {
+                label,
+                value,
+                max,
+                unit,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(value, out);
+                collect_call_sites_in_expr(max, out);
+                collect_call_sites_in_expr(unit, out);
+            }
+            ViewItemKind::SplitPane {
+                ratio_pct,
+                left,
+                right,
+            } => {
+                collect_call_sites_in_expr(ratio_pct, out);
+                collect_call_sites_in_view_items(left, out);
+                collect_call_sites_in_view_items(right, out);
+            }
             ViewItemKind::Divider => {}
         }
     }

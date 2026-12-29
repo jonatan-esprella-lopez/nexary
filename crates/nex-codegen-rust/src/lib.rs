@@ -1721,6 +1721,40 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::tree_view(format!(\"tree_{idx}_{{__nex_key_seq}}\"), {lbl}, {xs}, ({sel}).max(0) as usize, {prefix}));\n"
                 ));
             }
+            HirViewItem::Gauge {
+                label,
+                value,
+                max,
+                unit,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let val = emit_expr(value, false, ctx);
+                let mx = emit_expr(max, false, ctx);
+                let u = emit_display_string(unit, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::gauge(format!(\"gauge_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {mx}, {u}));\n"
+                ));
+            }
+            HirViewItem::SplitPane {
+                ratio_pct,
+                left,
+                right,
+            } => {
+                let ratio = emit_expr(ratio_pct, false, ctx);
+                let left_vec = format!("split_l_{idx}");
+                let right_vec = format!("split_r_{idx}");
+                out.push_str(&format!(
+                    "{pad}let mut {left_vec} = Vec::new();\n\
+                     {pad}let mut {right_vec} = Vec::new();\n"
+                ));
+                emit_app_view_items(left, &left_vec, indent, counter, ctx, out);
+                emit_app_view_items(right, &right_vec, indent, counter, ctx, out);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::split_pane(format!(\"split_{idx}_{{__nex_key_seq}}\"), {ratio}, {left_vec}, {right_vec}));\n"
+                ));
+            }
         }
     }
 }

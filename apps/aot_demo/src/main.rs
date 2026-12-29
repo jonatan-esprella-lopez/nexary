@@ -261,6 +261,21 @@ pub mod ci_pipeline {
     include!(concat!(env!("OUT_DIR"), "/ci_pipeline.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod metrics_workbench {
+    include!(concat!(env!("OUT_DIR"), "/metrics_workbench.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1472,5 +1487,109 @@ mod tests {
                 && n.label() == Some("forge-compiler")
                 && nex_ui::a11y::is_selected(n)
         }));
+    }
+
+    #[test]
+    fn aot_metrics_workbench_split_pane_gauge_rtl_consts_and_tier11() {
+        let mut session =
+            HeadlessSession::new(metrics_workbench::MetricsWorkbenchApp::default(), 920, 640);
+
+        // Initial state: consts + Tier-11 stdlib + SplitPane 40% + Gauges (7500/10000 req/s, 64/100 %)
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Metrics Workbench"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Protocolo: 0xa5 (10100101) (mode:493)"));
+        assert!(labels.iter().any(|l| l == "Magic: 57005 (regiones:3)"));
+        assert!(labels.iter().any(|l| l == "Senal: 1025 (offset:1)"));
+
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Group
+                && n.name == "SplitPane"
+                && n.value.as_deref() == Some("40%")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "Throughput"
+                && n.value.as_deref() == Some("7500/10000 req/s (75%)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "CPU"
+                && n.value.as_deref() == Some("64/100 % (64%)")
+        }));
+
+        // Verify AccessKit maps Gauge -> Role::ProgressIndicator and SplitPane -> Role::Group
+        let a11y0 = session.accesskit_tree();
+        assert!(a11y0.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::ProgressBar)
+                && n.label() == Some("Throughput")
+        }));
+        assert!(a11y0.nodes.iter().any(|(_, n)| {
+            n.role() == nex_ui::a11y::map_role(nex_ui_ir::SemanticRole::Group)
+                && n.label() == Some("SplitPane")
+        }));
+
+        // LTR layout: left pane ("Controles") is strictly left of right pane ("Throughput")
+        let left_ltr = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "Controles")
+            .expect("Controles LTR")
+            .bounds
+            .x;
+        let right_ltr = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "Throughput")
+            .expect("Throughput LTR")
+            .bounds
+            .x;
+        assert!(
+            left_ltr < right_ltr,
+            "LTR split_pane left ({left_ltr}) must be < right ({right_ltr})"
+        );
+
+        // Toggle split 40% -> 60% and boost RPS (7500 -> 9000 req/s, 90%)
+        session.app.on_action("toggle_split");
+        session.app.on_action("boost_rps");
+        session.render_frame();
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Group
+                && n.name == "SplitPane"
+                && n.value.as_deref() == Some("60%")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ProgressBar
+                && n.name == "Throughput"
+                && n.value.as_deref() == Some("9000/10000 req/s (90%)")
+        }));
+
+        // Toggle RTL -> right pane moves left of left pane!
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        let left_rtl = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "Controles")
+            .expect("Controles RTL")
+            .bounds
+            .x;
+        let right_rtl = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "Throughput")
+            .expect("Throughput RTL")
+            .bounds
+            .x;
+        assert!(
+            left_rtl > right_rtl,
+            "RTL split_pane left ({left_rtl}) must be > right ({right_rtl})"
+        );
     }
 }

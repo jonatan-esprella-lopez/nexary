@@ -266,6 +266,17 @@ pub enum ViewItemKind {
         selected: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    Gauge {
+        label: Expr,
+        value: Expr,
+        max: Box<Expr>,
+        unit: Box<Expr>,
+    },
+    SplitPane {
+        ratio_pct: Expr,
+        left: Vec<ViewItem>,
+        right: Vec<ViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

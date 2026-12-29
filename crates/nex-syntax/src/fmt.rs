@@ -608,6 +608,43 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Gauge {
+            label,
+            value,
+            max,
+            unit,
+        } => {
+            out.push_str(&pad);
+            out.push_str("gauge(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(value, out);
+            out.push_str(", ");
+            format_expr(max, out);
+            out.push_str(", ");
+            format_expr(unit, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::SplitPane {
+            ratio_pct,
+            left,
+            right,
+        } => {
+            out.push_str(&pad);
+            out.push_str("split_pane(");
+            format_expr(ratio_pct, out);
+            out.push_str(") {\n");
+            for sub in left {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("} {\n");
+            for sub in right {
+                format_view_item(sub, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
     }
 }
 

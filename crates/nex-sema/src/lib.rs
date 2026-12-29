@@ -383,6 +383,17 @@ pub enum HirViewItem {
         selected: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    Gauge {
+        label: HirExpr,
+        value: HirExpr,
+        max: Box<HirExpr>,
+        unit: Box<HirExpr>,
+    },
+    SplitPane {
+        ratio_pct: HirExpr,
+        left: Vec<HirViewItem>,
+        right: Vec<HirViewItem>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3760,6 +3771,97 @@ impl<'a> SemaCtx<'a> {
                         nodes: hnodes,
                         selected: Box::new(hsel),
                         action_prefix: Box::new(hprefix),
+                    }
+                }
+                ViewItemKind::Gauge {
+                    label,
+                    value,
+                    max,
+                    unit,
+                } => {
+                    let hlabel = self.analyze_pure_view_printable(label)?;
+                    let hval = self.analyze_expr(value)?;
+                    if let Some(impure) = self.find_impure_effect(&hval) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            value.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hval.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            value.span,
+                            format!(
+                                "gauge(...) requiere i64 en valor (recibido '{}')",
+                                hval.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hmax = self.analyze_expr(max)?;
+                    if let Some(impure) = self.find_impure_effect(&hmax) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            max.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hmax.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            max.span,
+                            format!(
+                                "gauge(...) requiere i64 en máximo (recibido '{}')",
+                                hmax.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hunit = self.analyze_pure_view_printable(unit)?;
+                    HirViewItem::Gauge {
+                        label: hlabel,
+                        value: hval,
+                        max: Box::new(hmax),
+                        unit: Box::new(hunit),
+                    }
+                }
+                ViewItemKind::SplitPane {
+                    ratio_pct,
+                    left,
+                    right,
+                } => {
+                    let hratio = self.analyze_expr(ratio_pct)?;
+                    if let Some(impure) = self.find_impure_effect(&hratio) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            ratio_pct.span,
+                            format!(
+                                "efecto impuro '{}' no permitido dentro de 'view' (FR-03: render determinista)",
+                                impure.as_str()
+                            ),
+                        ));
+                    }
+                    if hratio.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            ratio_pct.span,
+                            format!(
+                                "split_pane(...) requiere i64 en porcentaje de división (recibido '{}')",
+                                hratio.ty.display_name()
+                            ),
+                        ));
+                    }
+                    let hleft = self.analyze_view_items(left)?;
+                    let hright = self.analyze_view_items(right)?;
+                    HirViewItem::SplitPane {
+                        ratio_pct: hratio,
+                        left: hleft,
+                        right: hright,
                     }
                 }
             };

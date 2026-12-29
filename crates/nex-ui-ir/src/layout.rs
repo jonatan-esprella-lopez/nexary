@@ -184,6 +184,23 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let row_h = (26.0 * scale).max(24.0);
             header_h + (nodes.len().clamp(1, 64) as f32) * row_h + 6.0
         }
+        UiNodeKind::Gauge { .. } => (54.0 * scale).max(48.0),
+        UiNodeKind::SplitPane { left, right, .. } => {
+            let pad = 8.0 * scale;
+            let pane_h = |xs: &[UiNode]| -> f32 {
+                let sum: f32 = xs
+                    .iter()
+                    .map(|c| estimate_node_height(c, avail_h, font_scale))
+                    .sum();
+                let gaps = if xs.len() > 1 {
+                    6.0 * ((xs.len() - 1) as f32)
+                } else {
+                    0.0
+                };
+                sum + gaps
+            };
+            pane_h(left).max(pane_h(right)) + 2.0 * pad
+        }
         UiNodeKind::Card { title, children } => {
             let pad = 12.0 * scale;
             let header_h = if title.is_empty() { 0.0 } else { 24.0 * scale };

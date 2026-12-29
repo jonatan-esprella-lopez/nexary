@@ -3011,6 +3011,33 @@ fn rendered_to_ui_node(
             selected,
             action_prefix,
         } => UiNode::tree_view(key, label, nodes, selected, action_prefix),
+        RenderedViewItem::Gauge {
+            label,
+            value,
+            max,
+            unit,
+        } => UiNode::gauge(key, label, value, max, unit),
+        RenderedViewItem::SplitPane {
+            ratio_pct,
+            left,
+            right,
+        } => {
+            let l_nodes = left
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| {
+                    rendered_to_ui_node(&format!("{key}_l"), j, sub, inputs, scroll_offset)
+                })
+                .collect();
+            let r_nodes = right
+                .into_iter()
+                .enumerate()
+                .map(|(j, sub)| {
+                    rendered_to_ui_node(&format!("{key}_r"), j, sub, inputs, scroll_offset)
+                })
+                .collect();
+            UiNode::split_pane(key, ratio_pct, l_nodes, r_nodes)
+        }
     }
 }
 

@@ -31,6 +31,7 @@ pub fn parse_with_limits(source: &str, limits: ParseLimits) -> Result<Program, D
         tokens,
         idx: 0,
         limits,
+        no_struct_lit: false,
     };
     parser.parse_program()
 }
@@ -39,9 +40,25 @@ struct Parser {
     tokens: Vec<Token>,
     idx: usize,
     limits: ParseLimits,
+    no_struct_lit: bool,
 }
 
 impl Parser {
+    fn parse_expr_no_struct_lit(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let prev = self.no_struct_lit;
+        self.no_struct_lit = true;
+        let res = self.parse_expr(0, depth);
+        self.no_struct_lit = prev;
+        res
+    }
+
+    fn parse_expr_allow_struct_lit(&mut self, depth: usize) -> Result<Expr, Diagnostic> {
+        let prev = self.no_struct_lit;
+        self.no_struct_lit = false;
+        let res = self.parse_expr(0, depth);
+        self.no_struct_lit = prev;
+        res
+    }
     fn peek(&self) -> &Token {
         &self.tokens[self.idx]
     }
@@ -639,7 +656,7 @@ impl Parser {
         }
         if self.peek().kind == TokenKind::If {
             let kw = self.bump();
-            let cond = self.parse_expr(0, depth + 1)?;
+            let cond = self.parse_expr_no_struct_lit(depth + 1)?;
             self.expect(TokenKind::LBrace, "'{'")?;
             let mut then_items = Vec::new();
             while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -668,7 +685,7 @@ impl Parser {
             let kw = self.bump();
             let (var, _) = self.expect_ident("variable de iteración en 'for' de vista")?;
             self.expect(TokenKind::In, "'in'")?;
-            let iter = self.parse_expr(0, depth + 1)?;
+            let iter = self.parse_expr_no_struct_lit(depth + 1)?;
             self.expect(TokenKind::LBrace, "'{'")?;
             let mut items = Vec::new();
             while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -754,6 +771,31 @@ impl Parser {
                     expanded: Box::new(expanded),
                     toggle_action_id: Box::new(toggle_action_id),
                     items,
+                },
+                span: elem_span.merge(close.span),
+            });
+        }
+        if elem == "split_pane" {
+            self.expect(TokenKind::LParen, "'('")?;
+            let ratio_pct = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::RParen, "')'")?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut left = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                left.push(self.parse_view_item(depth + 1)?);
+            }
+            self.expect(TokenKind::RBrace, "'}'")?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let mut right = Vec::new();
+            while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                right.push(self.parse_view_item(depth + 1)?);
+            }
+            let close = self.expect(TokenKind::RBrace, "'}'")?;
+            return Ok(ViewItem {
+                kind: ViewItemKind::SplitPane {
+                    ratio_pct,
+                    left,
+                    right,
                 },
                 span: elem_span.merge(close.span),
             });
@@ -961,6 +1003,21 @@ impl Parser {
                     nodes,
                     selected: Box::new(selected),
                     action_prefix: Box::new(action_prefix),
+                }
+            }
+            "gauge" => {
+                let label = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let value = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let max = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let unit = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Gauge {
+                    label,
+                    value,
+                    max: Box::new(max),
+                    unit: Box::new(unit),
                 }
             }
             "button" => {
@@ -1304,7 +1361,7 @@ impl Parser {
                     self.bump();
                     let (pattern, _) = self.parse_pattern()?;
                     self.expect(TokenKind::Assign, "'='")?;
-                    let expr = self.parse_expr(0, depth + 1)?;
+                    let expr = self.parse_expr_no_struct_lit(depth + 1)?;
                     let then_block = self.parse_block(depth + 1)?;
                     let mut end = then_block.span;
                     let else_block = if self.peek().kind == TokenKind::Else {
@@ -1334,7 +1391,7 @@ impl Parser {
                         span: start.merge(end),
                     });
                 }
-                let cond = self.parse_expr(0, depth + 1)?;
+                let cond = self.parse_expr_no_struct_lit(depth + 1)?;
                 let then_block = self.parse_block(depth + 1)?;
                 let mut end = then_block.span;
                 let else_block = if self.peek().kind == TokenKind::Else {
@@ -1369,7 +1426,7 @@ impl Parser {
                     self.bump();
                     let (pattern, _) = self.parse_pattern()?;
                     self.expect(TokenKind::Assign, "'='")?;
-                    let expr = self.parse_expr(0, depth + 1)?;
+                    let expr = self.parse_expr_no_struct_lit(depth + 1)?;
                     let body = self.parse_block(depth + 1)?;
                     let span = start.merge(body.span);
                     return Ok(Stmt {
@@ -1381,7 +1438,7 @@ impl Parser {
                         span,
                     });
                 }
-                let cond = self.parse_expr(0, depth + 1)?;
+                let cond = self.parse_expr_no_struct_lit(depth + 1)?;
                 let mut invariants = Vec::new();
                 let mut decreases = None;
                 loop {
@@ -1426,10 +1483,10 @@ impl Parser {
                 let start_sp = self.bump().span;
                 let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
                 self.expect(TokenKind::In, "'in'")?;
-                let first = self.parse_expr(0, depth + 1)?;
+                let first = self.parse_expr_no_struct_lit(depth + 1)?;
                 if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
                     let inclusive = self.bump().kind == TokenKind::DotDotEq;
-                    let end_expr = self.parse_expr(0, depth + 1)?;
+                    let end_expr = self.parse_expr_no_struct_lit(depth + 1)?;
                     let body = self.parse_block(depth + 1)?;
                     let span = start_sp.merge(body.span);
                     Ok(Stmt {
@@ -1457,7 +1514,7 @@ impl Parser {
             }
             TokenKind::Match => {
                 let start = self.bump().span;
-                let scrutinee = self.parse_expr(0, depth + 1)?;
+                let scrutinee = self.parse_expr_no_struct_lit(depth + 1)?;
                 self.expect(TokenKind::LBrace, "'{'")?;
                 let mut arms = Vec::new();
                 while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -1716,7 +1773,7 @@ impl Parser {
             }
             TokenKind::Ident(name) => self.parse_ident_expr(name, tok.span, depth)?,
             TokenKind::LParen => {
-                let inner = self.parse_expr(0, depth + 1)?;
+                let inner = self.parse_expr_allow_struct_lit(depth + 1)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
                 Expr {
                     kind: inner.kind,
@@ -1826,7 +1883,7 @@ impl Parser {
 
     #[inline(never)]
     fn parse_if_expr(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
-        let cond = self.parse_expr(0, depth + 1)?;
+        let cond = self.parse_expr_no_struct_lit(depth + 1)?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let then_expr = self.parse_expr(0, depth + 1)?;
         self.expect(TokenKind::RBrace, "'}'")?;
@@ -1854,7 +1911,7 @@ impl Parser {
 
     #[inline(never)]
     fn parse_match_expr(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
-        let scrutinee = self.parse_expr(0, depth + 1)?;
+        let scrutinee = self.parse_expr_no_struct_lit(depth + 1)?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut arms = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
@@ -1993,7 +2050,7 @@ impl Parser {
             let mut args = Vec::new();
             if self.peek().kind != TokenKind::RParen {
                 loop {
-                    args.push(self.parse_expr(0, depth + 1)?);
+                    args.push(self.parse_expr_allow_struct_lit(depth + 1)?);
                     if self.peek().kind == TokenKind::Comma {
                         self.bump();
                     } else {
@@ -2006,7 +2063,8 @@ impl Parser {
                 kind: ExprKind::Call { callee: name, args },
                 span: start.merge(close.span),
             })
-        } else if self.peek().kind == TokenKind::LBrace
+        } else if !self.no_struct_lit
+            && self.peek().kind == TokenKind::LBrace
             && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
         {
             self.bump();

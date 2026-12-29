@@ -1771,6 +1771,57 @@ fn eval_view_items_into(
                     action_prefix: prefix,
                 });
             }
+            HirViewItem::Gauge {
+                label,
+                value,
+                max,
+                unit,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::I64(val) = rt.eval_expr(value, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        value.span,
+                        "gauge(...) requiere i64 en valor",
+                    ));
+                };
+                let Value::I64(mx) = rt.eval_expr(max, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        max.span,
+                        "gauge(...) requiere i64 en máximo",
+                    ));
+                };
+                let u = rt.eval_expr(unit, env)?.format_output();
+                out.push(RenderedViewItem::Gauge {
+                    label: lbl,
+                    value: val,
+                    max: mx,
+                    unit: u,
+                });
+            }
+            HirViewItem::SplitPane {
+                ratio_pct,
+                left,
+                right,
+            } => {
+                let Value::I64(ratio) = rt.eval_expr(ratio_pct, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ratio_pct.span,
+                        "split_pane(...) requiere i64 en porcentaje",
+                    ));
+                };
+                let mut l_out = Vec::new();
+                let mut r_out = Vec::new();
+                eval_view_items_into(rt, left, env, &mut l_out)?;
+                eval_view_items_into(rt, right, env, &mut r_out)?;
+                out.push(RenderedViewItem::SplitPane {
+                    ratio_pct: ratio,
+                    left: l_out,
+                    right: r_out,
+                });
+            }
         }
     }
     Ok(())
@@ -1910,6 +1961,17 @@ pub enum RenderedViewItem {
         nodes: Vec<String>,
         selected: usize,
         action_prefix: String,
+    },
+    Gauge {
+        label: String,
+        value: i64,
+        max: i64,
+        unit: String,
+    },
+    SplitPane {
+        ratio_pct: i64,
+        left: Vec<RenderedViewItem>,
+        right: Vec<RenderedViewItem>,
     },
 }
 

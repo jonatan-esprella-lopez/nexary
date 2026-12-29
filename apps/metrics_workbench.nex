@@ -1,0 +1,99 @@
+// NEXARY 18th Real AOT App — Metrics Workbench (`apps/metrics_workbench.nex`)
+// Exercises module-level `const` declarations + radix/underscore numeric literals
+// (`0x`, `0b`, `0o`, `_`), Tier-11 stdlib (`i64_to_hex`, `i64_to_bin`, `parse_i64_radix`,
+// `list_unique_count`, `bytes_repeat`, `bytes_find`, `pow_f64`, `sin_f64`, `cos_f64`, `ln_f64`),
+// and Canvas UI Tier-12 (`split_pane` RTL-aware layout + `gauge` Role::ProgressIndicator).
+
+const MAX_RPS: i64 = 10_000;
+const MASK_BYTE: i64 = 0x00FF;
+const DEFAULT_SPLIT: i64 = 40;
+const WIDE_SPLIT: i64 = 60;
+const PROTOCOL_BITS: i64 = 0b1010_0101;
+const OCTAL_MODE: i64 = 0o755;
+const MAGIC_HEX: String = "dead";
+
+fn decode_magic() -> i64 {
+    return unwrap_or(parse_i64_radix(MAGIC_HEX, 16), 0);
+}
+
+fn unique_regions() -> i64 {
+    return list_unique_count(["us-east", "eu-west", "us-east", "ap-south"]);
+}
+
+fn packet_match_offset() -> i64 {
+    let frame = bytes_repeat(bytes_from_str("NX"), 3);
+    return unwrap_or(bytes_find(frame, bytes_from_str("XNX")), -1);
+}
+
+fn scaled_signal() -> i64 {
+    return f64_to_i64(pow_f64(2.0, 10.0) + cos_f64(0.0) + sin_f64(0.0) + ln_f64(1.0));
+}
+
+fn protocol_tag() -> String {
+    return "0x" + i64_to_hex(bit_and(PROTOCOL_BITS, MASK_BYTE)) + " (" + i64_to_bin(PROTOCOL_BITS) + ")";
+}
+
+app MetricsWorkbench {
+    theme rtl(is_rtl);
+
+    state split_pct: i64 = DEFAULT_SPLIT;
+    state current_rps: i64 = 7_500;
+    state cpu_pct: i64 = 64;
+    state is_rtl: bool = false;
+    state toast_visible: bool = true;
+    state toast_msg: String = "Workbench listo (0xdead)";
+
+    on "toggle_split" {
+        if split_pct == DEFAULT_SPLIT {
+            split_pct = WIDE_SPLIT;
+            toast_msg = "Split ajustado a 60%";
+        } else {
+            split_pct = DEFAULT_SPLIT;
+            toast_msg = "Split ajustado a 40%";
+        }
+        toast_visible = true;
+    }
+
+    on "boost_rps" {
+        current_rps = min(MAX_RPS, current_rps + 1_500);
+        cpu_pct = min(100, cpu_pct + 20);
+        toast_msg = "Carga incrementada";
+        toast_visible = true;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    on "dismiss_toast" {
+        toast_visible = false;
+    }
+
+    view {
+        heading("NEXARY Metrics Workbench");
+        toast("info", toast_msg, toast_visible, "dismiss_toast");
+        split_pane(split_pct) {
+            heading("Controles");
+            stat("Protocolo", protocol_tag(), "mode:" + to_string(OCTAL_MODE));
+            stat("Magic", to_string(decode_magic()), "regiones:" + to_string(unique_regions()));
+            stat("Senal", to_string(scaled_signal()), "offset:" + to_string(packet_match_offset()));
+            button("Alternar Split 40/60", "toggle_split");
+            button("Incrementar Carga", "boost_rps");
+            checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+        } {
+            heading("Telemetria en Vivo");
+            gauge("Throughput", current_rps, MAX_RPS, "req/s");
+            gauge("CPU", cpu_pct, 100, "%");
+        }
+    }
+}
+
+test "metrics_workbench_consts_tier11_stdlib" {
+    assert_eq(MAX_RPS, 10000);
+    assert_eq(OCTAL_MODE, 493);
+    assert_eq(decode_magic(), 57005);
+    assert_eq(unique_regions(), 3);
+    assert_eq(packet_match_offset(), 1);
+    assert_eq(scaled_signal(), 1025);
+    assert_eq(protocol_tag(), "0xa5 (10100101)");
+}
