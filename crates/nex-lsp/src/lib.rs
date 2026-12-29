@@ -4720,6 +4720,7 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
         match &stmt.kind {
             StmtKind::Let { expr, .. }
             | StmtKind::LetTuple { expr, .. }
+            | StmtKind::LetStruct { expr, .. }
             | StmtKind::Assign { expr, .. }
             | StmtKind::FieldAssign { expr, .. }
             | StmtKind::Print(expr)
@@ -4891,6 +4892,7 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
         match &stmt.kind {
             StmtKind::Let { expr, .. }
             | StmtKind::LetTuple { expr, .. }
+            | StmtKind::LetStruct { expr, .. }
             | StmtKind::Assign { expr, .. }
             | StmtKind::FieldAssign { expr, .. }
             | StmtKind::Print(expr)

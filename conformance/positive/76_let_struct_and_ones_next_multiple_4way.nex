@@ -1,0 +1,48 @@
+// Conformance 76: `let Struct { x, mut y, z: pz, .. } = expr;` destructuring + 4-way
+// `leading_ones`, `trailing_ones`, and `next_multiple_of`.
+
+struct Rect {
+    w: i64,
+    h: i64,
+    label: String,
+}
+
+type BoxRect = Rect;
+
+fn compute_aligned_area(r: Rect, align: i64) -> i64 {
+    let Rect { mut w, h: height, .. } = r;
+    w = next_multiple_of(w, align);
+    return w * height;
+}
+
+let r0 = Rect { w: 13, h: 4, label: "panel" };
+let BoxRect { w, h, label: name } = r0;
+print(name + ":" + to_string(w) + "x" + to_string(h));
+print(compute_aligned_area(Rect { w: 13, h: 4, label: "card" }, 8));
+print(leading_ones(0));
+print(leading_ones(-1));
+print(leading_ones(-9223372036854775807 - 1));
+print(trailing_ones(0));
+print(trailing_ones(0xFF));
+print(trailing_ones(-1));
+print(next_multiple_of(0, 16));
+print(next_multiple_of(17, 16));
+print(next_multiple_of(32, 16));
+
+test "let struct destructuring and 4-way leading_ones trailing_ones next_multiple_of" {
+    let r = Rect { w: 9, h: 5, label: "grid" };
+    let Rect { w: mut width, h: _, label } = r;
+    width += 1;
+    assert_eq(width, 10);
+    assert_eq(label, "grid");
+    assert_eq(compute_aligned_area(Rect { w: 13, h: 4, label: "x" }, 8), 64);
+    assert_eq(leading_ones(0), 0);
+    assert_eq(leading_ones(-1), 64);
+    assert_eq(leading_ones(-9223372036854775807 - 1), 1);
+    assert_eq(trailing_ones(0b1111), 4);
+    assert_eq(trailing_ones(-1), 64);
+    assert_eq(next_multiple_of(0, 8), 0);
+    assert_eq(next_multiple_of(1, 8), 8);
+    assert_eq(next_multiple_of(24, 8), 24);
+    assert_eq(next_multiple_of(25, 8), 32);
+}

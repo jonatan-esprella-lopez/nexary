@@ -4005,6 +4005,21 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let x = emit_expr(&args[0], false, ctx);
             format!("(({x}).saturating_neg())")
         }
+        BuiltinOp::LeadingOnes => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).leading_ones() as i64)")
+        }
+        BuiltinOp::TrailingOnes => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).trailing_ones() as i64)")
+        }
+        BuiltinOp::NextMultipleOf => {
+            let a = emit_expr(&args[0], false, ctx);
+            let m = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __m: i64 = ({m}); assert!(__a >= 0 && __m > 0, \"next_multiple_of domain\"); let __r = __a % __m; if __r == 0 {{ __a }} else {{ __a.checked_add(__m - __r).expect(\"next_multiple_of overflow\") }} }}"
+            )
+        }
         _ => unreachable!(),
     }
 }

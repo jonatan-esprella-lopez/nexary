@@ -1411,6 +1411,36 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let a = self.lower_expr(&args[0])?;
                 Ok(self.builder.ins().ctz(a))
             }
+            BuiltinOp::LeadingOnes => {
+                let a = self.lower_expr(&args[0])?;
+                let inv = self.builder.ins().bnot(a);
+                Ok(self.builder.ins().clz(inv))
+            }
+            BuiltinOp::TrailingOnes => {
+                let a = self.lower_expr(&args[0])?;
+                let inv = self.builder.ins().bnot(a);
+                Ok(self.builder.ins().ctz(inv))
+            }
+            BuiltinOp::NextMultipleOf => {
+                let a = self.lower_expr(&args[0])?;
+                let m = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let a_neg = self.builder.ins().icmp(IntCC::SignedLessThan, a, zero);
+                let m_nonpos = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, m, zero);
+                let bad = self.builder.ins().bor(a_neg, m_nonpos);
+                self.branch_if_overflow(bad);
+                let rem = self.builder.ins().srem(a, m);
+                let rem_zero = self.builder.ins().icmp(IntCC::Equal, rem, zero);
+                let rem_nz = self.builder.ins().icmp(IntCC::NotEqual, rem, zero);
+                let diff = self.builder.ins().isub(m, rem);
+                let (added, ov) = self.builder.ins().sadd_overflow(a, diff);
+                let ov_needed = self.builder.ins().band(ov, rem_nz);
+                self.branch_if_overflow(ov_needed);
+                Ok(self.builder.ins().select(rem_zero, a, added))
+            }
             BuiltinOp::Shl | BuiltinOp::Shr | BuiltinOp::RotateLeft | BuiltinOp::RotateRight => {
                 let a = self.lower_expr(&args[0])?;
                 let s = self.lower_expr(&args[1])?;
@@ -2725,5 +2755,46 @@ fn sneg(x: i64) -> i64 {
         assert_eq!(fn_neg.call(-42), Ok(42));
         assert_eq!(fn_neg.call(i64::MIN), Ok(i64::MAX));
         assert_eq!(fn_neg.call(i64::MAX), Ok(-i64::MAX));
+    }
+
+    #[test]
+    fn cranelift_executes_leading_trailing_ones_and_next_multiple_of() {
+        let src = r#"
+fn lones(x: i64) -> i64 {
+    return leading_ones(x);
+}
+
+fn tones(x: i64) -> i64 {
+    return trailing_ones(x);
+}
+
+fn align_up(a: i64, m: i64) -> i64 {
+    return next_multiple_of(a, m);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fl = compile_unary_i64_fn(&mir, "lones").expect("lones");
+        assert_eq!(fl.call(0), Ok(0));
+        assert_eq!(fl.call(-1), Ok(64));
+        assert_eq!(fl.call(i64::MIN), Ok(1));
+        assert_eq!(fl.call(i64::MAX), Ok(0));
+
+        let ft = compile_unary_i64_fn(&mir, "tones").expect("tones");
+        assert_eq!(ft.call(0), Ok(0));
+        assert_eq!(ft.call(7), Ok(3));
+        assert_eq!(ft.call(0xFF), Ok(8));
+        assert_eq!(ft.call(-1), Ok(64));
+
+        let fa = compile_binary_i64_fn(&mir, "align_up").expect("align_up");
+        assert_eq!(fa.call(0, 8), Ok(0));
+        assert_eq!(fa.call(1, 8), Ok(8));
+        assert_eq!(fa.call(8, 8), Ok(8));
+        assert_eq!(fa.call(13, 5), Ok(15));
+        assert_eq!(fa.call(i64::MAX, 1), Ok(i64::MAX));
+        assert_eq!(fa.call(i64::MAX, 2), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fa.call(-1, 4), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fa.call(5, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fa.call(5, -2), Err(CraneliftError::RuntimeOverflow));
     }
 }

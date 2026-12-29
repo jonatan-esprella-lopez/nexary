@@ -866,6 +866,50 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             format_expr(expr, out);
             out.push_str(";\n");
         }
+        StmtKind::LetStruct {
+            struct_name,
+            fields,
+            has_rest,
+            ty,
+            expr,
+        } => {
+            out.push_str(&pad);
+            out.push_str("let ");
+            out.push_str(struct_name);
+            out.push_str(" { ");
+            for (i, (fname, is_mut, bname)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if fname == bname {
+                    if *is_mut {
+                        out.push_str("mut ");
+                    }
+                    out.push_str(fname);
+                } else {
+                    out.push_str(fname);
+                    out.push_str(": ");
+                    if *is_mut {
+                        out.push_str("mut ");
+                    }
+                    out.push_str(bname);
+                }
+            }
+            if *has_rest {
+                if !fields.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str("..");
+            }
+            out.push_str(" }");
+            if let Some(t) = ty {
+                out.push_str(": ");
+                format_type_ref(t, out);
+            }
+            out.push_str(" = ");
+            format_expr(expr, out);
+            out.push_str(";\n");
+        }
         StmtKind::Assign { name, expr } => {
             out.push_str(&pad);
             out.push_str(name);

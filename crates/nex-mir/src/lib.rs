@@ -4224,7 +4224,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::ReverseBits
             | BuiltinOp::Isqrt
             | BuiltinOp::SaturatingAbs
-            | BuiltinOp::SaturatingNeg => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::SaturatingNeg
+            | BuiltinOp::LeadingOnes
+            | BuiltinOp::TrailingOnes
+            | BuiltinOp::NextMultipleOf => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -7382,6 +7385,50 @@ impl<'a> Runtime<'a> {
                     ));
                 };
                 Ok(Value::I64(x.saturating_neg()))
+            }
+            BuiltinOp::LeadingOnes => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "leading_ones espera i64"));
+                };
+                Ok(Value::I64(x.leading_ones() as i64))
+            }
+            BuiltinOp::TrailingOnes => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "trailing_ones espera i64"));
+                };
+                Ok(Value::I64(x.trailing_ones() as i64))
+            }
+            BuiltinOp::NextMultipleOf => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "next_multiple_of espera i64",
+                    ));
+                };
+                let Value::I64(m) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "next_multiple_of espera múltiplo i64",
+                    ));
+                };
+                if a < 0 || m <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("next_multiple_of requiere a >= 0 y m > 0 (recibido {a}, {m})"),
+                    ));
+                }
+                let r = a % m;
+                let res = if r == 0 {
+                    a
+                } else {
+                    a.checked_add(m - r).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, "desbordamiento i64 en next_multiple_of")
+                    })?
+                };
+                Ok(Value::I64(res))
             }
             _ => unreachable!(),
         }

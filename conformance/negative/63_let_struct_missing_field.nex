@@ -1,0 +1,10 @@
+// Negative 63: Omitting a field in `let Struct { ... }` without `..` must fail with NX300.
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+let p = Point { x: 1, y: 2 };
+let Point { x } = p;
+print(x);

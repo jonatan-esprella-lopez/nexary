@@ -391,6 +391,13 @@ pub enum StmtKind {
         ty: Option<TypeRef>,
         expr: Expr,
     },
+    LetStruct {
+        struct_name: String,
+        fields: Vec<(String, bool, String)>,
+        has_rest: bool,
+        ty: Option<TypeRef>,
+        expr: Expr,
+    },
     Assign {
         name: String,
         expr: Expr,

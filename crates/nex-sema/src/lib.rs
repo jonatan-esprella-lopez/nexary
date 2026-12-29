@@ -870,6 +870,9 @@ pub enum BuiltinOp {
     SaturatingAbs,
     SaturatingNeg,
     CheckedRem,
+    LeadingOnes,
+    TrailingOnes,
+    NextMultipleOf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4705,6 +4708,180 @@ impl<'a> SemaCtx<'a> {
             }
             return Ok(());
         }
+        if let StmtKind::LetStruct {
+            struct_name,
+            fields,
+            has_rest,
+            ty,
+            expr,
+        } = &stmt.kind
+        {
+            let resolved_opt = match ty {
+                Some(t) => Some(self.resolve_type_ref(t)?),
+                None => None,
+            };
+            let mut hir_expr = self.analyze_expr_with_hint(expr, resolved_opt)?;
+            if let Some(resolved) = resolved_opt {
+                coerce_contextual_expr(&mut hir_expr, resolved);
+                if resolved != hir_expr.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "tipo incompatible en desestructuración de struct: se esperaba '{}', se encontró '{}'",
+                            resolved.display_name(),
+                            hir_expr.ty.display_name()
+                        ),
+                    ));
+                }
+            }
+            let TypeId::Struct(sid) = hir_expr.ty else {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    format!(
+                        "desestructuración 'let {struct_name} {{ ... }}' requiere struct, se encontró '{}'",
+                        hir_expr.ty.display_name()
+                    ),
+                ));
+            };
+            let st_info = self.structs[sid.0 as usize].clone();
+            if st_info.name.starts_with("__Tuple") {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    stmt.span,
+                    format!(
+                        "desestructuración de struct '{struct_name}' no es válida para una tupla"
+                    ),
+                ));
+            }
+            let mut name_matches = st_info.name == *struct_name;
+            if !name_matches {
+                if let Some((base_name, _)) = self.struct_instantiation_args.get(&sid) {
+                    if base_name == struct_name {
+                        name_matches = true;
+                    }
+                }
+            }
+            if !name_matches {
+                if let Some(alias_ref) = self.type_aliases.get(struct_name).cloned() {
+                    if let Ok(resolved) = self.resolve_type_ref(&alias_ref) {
+                        if resolved == TypeId::Struct(sid) {
+                            name_matches = true;
+                        }
+                    }
+                }
+            }
+            if !name_matches {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    stmt.span,
+                    format!(
+                        "desestructuración 'let {struct_name} {{ ... }}' incompatible con tipo '{}'",
+                        st_info.name
+                    ),
+                ));
+            }
+            let mut seen_fields: HashSet<String> = HashSet::new();
+            let mut seen_binds: HashSet<String> = HashSet::new();
+            let mut resolved_fields: Vec<(String, bool, String, TypeId)> =
+                Vec::with_capacity(fields.len());
+            for (fname, is_mut, bname) in fields {
+                if !seen_fields.insert(fname.clone()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "campo duplicado '{fname}' en desestructuración de struct '{}'",
+                            st_info.name
+                        ),
+                    ));
+                }
+                let Some((_, fty)) = st_info.fields.iter().find(|(n, _)| n == fname) else {
+                    let diag = Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "campo desconocido '{fname}' en desestructuración de struct '{}'",
+                            st_info.name
+                        ),
+                    );
+                    let cands = st_info.fields.iter().map(|(n, _)| n.as_str());
+                    return Err(match did_you_mean(fname, cands) {
+                        Some(c) => diag.with_help(format!("¿quisiste decir '{c}'?")),
+                        None => diag,
+                    });
+                };
+                if bname != "_" {
+                    if !seen_binds.insert(bname.clone()) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            format!(
+                                "identificador duplicado '{bname}' en desestructuración de struct"
+                            ),
+                        ));
+                    }
+                    if *fty == TypeId::Unit {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            stmt.span,
+                            "no se puede enlazar campo de struct de tipo Unit",
+                        ));
+                    }
+                }
+                resolved_fields.push((fname.clone(), *is_mut, bname.clone(), *fty));
+            }
+            if !has_rest && seen_fields.len() < st_info.fields.len() {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    stmt.span,
+                    format!(
+                        "la desestructuración de struct '{}' omite campos (especifica todos o añade '..')",
+                        st_info.name
+                    ),
+                ));
+            }
+            let tmp_name = format!("__struct_tmp_{}", self.symbols.len());
+            let tmp_sym = self.define_symbol(tmp_name, hir_expr.ty, false, stmt.span)?;
+            out.push(HirStmt {
+                kind: HirStmtKind::Let {
+                    symbol: tmp_sym,
+                    mutable: false,
+                    ty: hir_expr.ty,
+                    expr: hir_expr,
+                },
+                span: stmt.span,
+            });
+            for (fname, is_mut, bname, fty) in resolved_fields {
+                if bname == "_" {
+                    continue;
+                }
+                let bsym = self.define_symbol(bname, fty, is_mut, stmt.span)?;
+                out.push(HirStmt {
+                    kind: HirStmtKind::Let {
+                        symbol: bsym,
+                        mutable: is_mut,
+                        ty: fty,
+                        expr: HirExpr {
+                            kind: HirExprKind::FieldAccess {
+                                target: Box::new(HirExpr {
+                                    kind: HirExprKind::Var(tmp_sym),
+                                    ty: TypeId::Struct(sid),
+                                    span: stmt.span,
+                                }),
+                                struct_id: sid,
+                                field: fname,
+                            },
+                            ty: fty,
+                            span: stmt.span,
+                        },
+                    },
+                    span: stmt.span,
+                });
+            }
+            return Ok(());
+        }
         out.push(self.analyze_stmt(stmt, expected_ret)?);
         Ok(())
     }
@@ -4759,11 +4936,11 @@ impl<'a> SemaCtx<'a> {
                     expr: hir_expr,
                 }
             }
-            StmtKind::LetTuple { .. } => {
+            StmtKind::LetTuple { .. } | StmtKind::LetStruct { .. } => {
                 return Err(Diagnostic::error(
                     "NX300",
                     stmt.span,
-                    "desestructuración de tupla solo permitida dentro de un bloque de sentencias",
+                    "desestructuración solo permitida dentro de un bloque de sentencias",
                 ));
             }
             StmtKind::Assign { name, expr } => {
@@ -12538,9 +12715,9 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
-            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "signum" | "ilog2"
-            | "next_power_of_two" | "swap_bytes" | "reverse_bits" | "isqrt" | "saturating_abs"
-            | "saturating_neg" => {
+            "bit_not" | "count_ones" | "leading_zeros" | "trailing_zeros" | "leading_ones"
+            | "trailing_ones" | "signum" | "ilog2" | "next_power_of_two" | "swap_bytes"
+            | "reverse_bits" | "isqrt" | "saturating_abs" | "saturating_neg" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -12561,6 +12738,8 @@ impl<'a> SemaCtx<'a> {
                     "count_ones" => BuiltinOp::CountOnes,
                     "leading_zeros" => BuiltinOp::LeadingZeros,
                     "trailing_zeros" => BuiltinOp::TrailingZeros,
+                    "leading_ones" => BuiltinOp::LeadingOnes,
+                    "trailing_ones" => BuiltinOp::TrailingOnes,
                     "signum" => BuiltinOp::Signum,
                     "ilog2" => BuiltinOp::Ilog2,
                     "next_power_of_two" => BuiltinOp::NextPowerOfTwo,
@@ -12602,7 +12781,7 @@ impl<'a> SemaCtx<'a> {
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotate_left" | "rotate_right"
             | "saturating_add" | "saturating_sub" | "saturating_mul" | "wrapping_add"
             | "wrapping_sub" | "wrapping_mul" | "pow_i64" | "midpoint" | "div_euclid"
-            | "rem_euclid" | "abs_diff" => {
+            | "rem_euclid" | "abs_diff" | "next_multiple_of" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -12637,7 +12816,8 @@ impl<'a> SemaCtx<'a> {
                     "midpoint" => BuiltinOp::Midpoint,
                     "div_euclid" => BuiltinOp::DivEuclid,
                     "rem_euclid" => BuiltinOp::RemEuclid,
-                    _ => BuiltinOp::AbsDiff,
+                    "abs_diff" => BuiltinOp::AbsDiff,
+                    _ => BuiltinOp::NextMultipleOf,
                 };
                 Ok((
                     HirExprKind::Builtin {
@@ -12739,6 +12919,9 @@ const KNOWN_BUILTINS: &[&str] = &[
     "saturating_abs",
     "saturating_neg",
     "checked_rem",
+    "leading_ones",
+    "trailing_ones",
+    "next_multiple_of",
     "min",
     "max",
     "clamp",

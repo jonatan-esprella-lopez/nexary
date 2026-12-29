@@ -1556,6 +1556,73 @@ impl Parser {
                     false
                 };
                 let (name, _) = self.expect_ident("identificador")?;
+                if !mutable && self.peek().kind == TokenKind::LBrace {
+                    self.bump();
+                    let mut fields = Vec::new();
+                    let mut has_rest = false;
+                    while self.peek().kind != TokenKind::RBrace
+                        && self.peek().kind != TokenKind::Eof
+                    {
+                        if self.peek().kind == TokenKind::DotDot {
+                            self.bump();
+                            has_rest = true;
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                            }
+                            break;
+                        }
+                        let (fname, is_mut, bname) = if self.peek().kind == TokenKind::Mut {
+                            self.bump();
+                            let (id, _) =
+                                self.expect_ident("campo mutable en desestructuración de struct")?;
+                            (id.clone(), true, id)
+                        } else {
+                            let (id, _) =
+                                self.expect_ident("campo en desestructuración de struct")?;
+                            if self.peek().kind == TokenKind::Colon {
+                                self.bump();
+                                let bmut = if self.peek().kind == TokenKind::Mut {
+                                    self.bump();
+                                    true
+                                } else {
+                                    false
+                                };
+                                let (bind, _) = self.expect_ident(
+                                    "identificador de enlace en desestructuración de struct",
+                                )?;
+                                (id, bmut, bind)
+                            } else {
+                                (id.clone(), false, id)
+                            }
+                        };
+                        fields.push((fname, is_mut, bname));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RBrace, "'}'")?;
+                    let ty = if self.peek().kind == TokenKind::Colon {
+                        self.bump();
+                        Some(self.parse_type_ref(depth + 1)?)
+                    } else {
+                        None
+                    };
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let expr = self.parse_expr(0, depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    return Ok(Stmt {
+                        kind: StmtKind::LetStruct {
+                            struct_name: name,
+                            fields,
+                            has_rest,
+                            ty,
+                            expr,
+                        },
+                        span: start.merge(semi.span),
+                    });
+                }
                 let ty = if self.peek().kind == TokenKind::Colon {
                     self.bump();
                     Some(self.parse_type_ref(depth + 1)?)
