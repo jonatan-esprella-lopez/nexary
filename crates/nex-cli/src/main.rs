@@ -3038,6 +3038,17 @@ fn rendered_to_ui_node(
                 .collect();
             UiNode::split_pane(key, ratio_pct, l_nodes, r_nodes)
         }
+        RenderedViewItem::Sparkline {
+            label,
+            samples,
+            unit,
+        } => UiNode::sparkline(key, label, samples, unit),
+        RenderedViewItem::TagGroup {
+            label,
+            tags,
+            active_idx,
+            action_prefix,
+        } => UiNode::tag_group(key, label, tags, active_idx, action_prefix),
     }
 }
 

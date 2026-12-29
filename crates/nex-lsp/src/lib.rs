@@ -4260,6 +4260,26 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(max, out);
                 collect_call_sites_in_expr(unit, out);
             }
+            ViewItemKind::Sparkline {
+                label,
+                samples,
+                unit,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(samples, out);
+                collect_call_sites_in_expr(unit, out);
+            }
+            ViewItemKind::TagGroup {
+                label,
+                tags,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(label, out);
+                collect_call_sites_in_expr(tags, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

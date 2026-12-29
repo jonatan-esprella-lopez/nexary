@@ -625,6 +625,37 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(unit, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Sparkline {
+            label,
+            samples,
+            unit,
+        } => {
+            out.push_str(&pad);
+            out.push_str("sparkline(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(samples, out);
+            out.push_str(", ");
+            format_expr(unit, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::TagGroup {
+            label,
+            tags,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("tag_group(");
+            format_expr(label, out);
+            out.push_str(", ");
+            format_expr(tags, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

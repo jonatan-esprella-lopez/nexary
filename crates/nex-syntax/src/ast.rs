@@ -277,6 +277,17 @@ pub enum ViewItemKind {
         left: Vec<ViewItem>,
         right: Vec<ViewItem>,
     },
+    Sparkline {
+        label: Expr,
+        samples: Expr,
+        unit: Box<Expr>,
+    },
+    TagGroup {
+        label: Expr,
+        tags: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -394,6 +394,17 @@ pub enum HirViewItem {
         left: Vec<HirViewItem>,
         right: Vec<HirViewItem>,
     },
+    Sparkline {
+        label: HirExpr,
+        samples: HirExpr,
+        unit: Box<HirExpr>,
+    },
+    TagGroup {
+        label: HirExpr,
+        tags: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3881,6 +3892,92 @@ impl<'a> SemaCtx<'a> {
                         ratio_pct: hratio,
                         left: hleft,
                         right: hright,
+                    }
+                }
+                ViewItemKind::Sparkline {
+                    label,
+                    samples,
+                    unit,
+                } => {
+                    let hlbl = self.analyze_expr(label)?;
+                    let hsamp = self.analyze_expr(samples)?;
+                    let hunit = self.analyze_expr(unit)?;
+                    for e in [&hlbl, &hsamp, &hunit] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("sparkline(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hsamp.ty != TypeId::ListI64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            samples.span,
+                            format!(
+                                "sparkline(...) requiere List<i64> en muestras (recibido '{}')",
+                                hsamp.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Sparkline {
+                        label: hlbl,
+                        samples: hsamp,
+                        unit: Box::new(hunit),
+                    }
+                }
+                ViewItemKind::TagGroup {
+                    label,
+                    tags,
+                    active_idx,
+                    action_prefix,
+                } => {
+                    let hlbl = self.analyze_expr(label)?;
+                    let htags = self.analyze_expr(tags)?;
+                    let hidx = self.analyze_expr(active_idx)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&hlbl, &htags, &hidx, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("tag_group(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if htags.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            tags.span,
+                            format!(
+                                "tag_group(...) requiere List<String> en etiquetas (recibido '{}')",
+                                htags.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hidx.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            active_idx.span,
+                            format!(
+                                "tag_group(...) requiere i64 en índice activo (recibido '{}')",
+                                hidx.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hpref.ty != TypeId::String {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            action_prefix.span,
+                            "tag_group(...) requiere String en action_prefix",
+                        ));
+                    }
+                    HirViewItem::TagGroup {
+                        label: hlbl,
+                        tags: htags,
+                        active_idx: Box::new(hidx),
+                        action_prefix: Box::new(hpref),
                     }
                 }
             };

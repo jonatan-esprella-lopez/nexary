@@ -1,0 +1,106 @@
+// NEXARY 19th Real AOT App — Network Profiler (`apps/network_profiler.nex`)
+// Exercises typed tuples `(A, B)`, destructuring `let (host, port) = ...;`, 4-way `signum`,
+// `midpoint`, `div_euclid`, `rem_euclid`, Tier-12 stdlib (`str_split_once`, `str_rsplit_once`,
+// `list_window_sum`, `list_chunk`, `map_filter_values`, `bytes_from_hex`, `hypot_f64`,
+// `log10_f64`, `exp_f64`, `atan2_f64`), and Canvas UI Tier-13 (`sparkline` + `tag_group`).
+
+const SLO_MAX_MS: i64 = 100;
+const FRAME_HEX: String = "4e583139";
+
+fn parse_endpoint(raw: String) -> (String, String) {
+    if let Some(parts) = str_split_once(raw, ":") {
+        return parts;
+    }
+    return (raw, "443");
+}
+
+fn region_samples(region_idx: i64) -> List<i64> {
+    return match region_idx {
+        0 => [12, 18, 15, 22, 19, 25],
+        1 => [28, 34, 31, 40, 36, 42],
+        _ => [54, 62, 58, 70, 65, 68],
+    };
+}
+
+fn latency_summary(samples: List<i64>) -> (i64, i64) {
+    let lo = unwrap_or(list_min_i64(samples), 0);
+    let hi = unwrap_or(list_max_i64(samples), 0);
+    return (midpoint(lo, hi), signum(hi - lo));
+}
+
+fn healthy_node_count() -> i64 {
+    let nodes: Map<String, i64> = map {
+        "edge-a": 14,
+        "edge-b": 48,
+        "core-c": 180,
+        "cache-d": 9
+    };
+    let ok = map_filter_values(nodes, 10, SLO_MAX_MS);
+    return len(ok);
+}
+
+fn frame_tag() -> String {
+    let decoded = bytes_from_hex(FRAME_HEX);
+    return unwrap_or(bytes_to_str(decoded), "ERR");
+}
+
+fn rtt_vector_norm() -> i64 {
+    return f64_to_i64(hypot_f64(3.0, 4.0) + log10_f64(100.0) + exp_f64(0.0) + atan2_f64(0.0, 1.0));
+}
+
+app NetworkProfiler {
+    theme rtl(is_rtl);
+
+    state active_region: i64 = 0;
+    state is_rtl: bool = false;
+    state endpoint_raw: String = "edge.nexary.dev:8443";
+
+    on "reg_0" {
+        active_region = 0;
+    }
+
+    on "reg_1" {
+        active_region = 1;
+    }
+
+    on "reg_2" {
+        active_region = 2;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Network Profiler");
+        tag_group("Regiones", ["us-east", "eu-west", "ap-south"], active_region, "reg_");
+        row {
+            stat("Endpoint", parse_endpoint(endpoint_raw).0, "puerto:" + parse_endpoint(endpoint_raw).1);
+            stat("Nodos SLO", to_string(healthy_node_count()), "frame:" + frame_tag());
+            stat("Media/Vector", to_string(latency_summary(region_samples(active_region)).0) + "ms", "norm:" + to_string(rtt_vector_norm()));
+        }
+        sparkline("Latencia RTT", region_samples(active_region), "ms");
+        sparkline("Ventana 3x", list_window_sum(region_samples(active_region), 3), "ms");
+        gauge("Presupuesto SLO", latency_summary(region_samples(active_region)).0, SLO_MAX_MS, "ms");
+        checkbox("Direccion RTL", is_rtl, "toggle_rtl");
+    }
+}
+
+test "network_profiler_tuples_tier12_and_euclid" {
+    let (host, port) = parse_endpoint("edge.nexary.dev:8443");
+    assert_eq(host, "edge.nexary.dev");
+    assert_eq(port, "8443");
+    let (mid, sgn) = latency_summary(region_samples(0));
+    assert_eq(mid, 18);
+    assert_eq(sgn, 1);
+    assert_eq(healthy_node_count(), 2);
+    assert_eq(frame_tag(), "NX19");
+    assert_eq(rtt_vector_norm(), 8);
+    let win = list_window_sum(region_samples(0), 3);
+    assert_eq(len(win), 4);
+    assert_eq(win[0], 45);
+    let chunks = list_chunk(["us", "eu", "ap"], 2, "+");
+    assert_eq(chunks[0], "us+eu");
+    assert_eq(div_euclid(-7, 3), -3);
+    assert_eq(rem_euclid(-7, 3), 2);
+}

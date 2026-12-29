@@ -1828,6 +1828,55 @@ fn eval_view_items_into(
                     right: r_out,
                 });
             }
+            HirViewItem::Sparkline {
+                label,
+                samples,
+                unit,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::ListI64(vals) = rt.eval_expr(samples, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        samples.span,
+                        "sparkline(...) requiere List<i64>",
+                    ));
+                };
+                let u = rt.eval_expr(unit, env)?.format_output();
+                out.push(RenderedViewItem::Sparkline {
+                    label: lbl,
+                    samples: vals,
+                    unit: u,
+                });
+            }
+            HirViewItem::TagGroup {
+                label,
+                tags,
+                active_idx,
+                action_prefix,
+            } => {
+                let lbl = rt.eval_expr(label, env)?.format_output();
+                let Value::ListString(tlist) = rt.eval_expr(tags, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        tags.span,
+                        "tag_group(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(idx) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "tag_group(...) requiere i64",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::TagGroup {
+                    label: lbl,
+                    tags: tlist,
+                    active_idx: idx,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -1978,6 +2027,17 @@ pub enum RenderedViewItem {
         ratio_pct: i64,
         left: Vec<RenderedViewItem>,
         right: Vec<RenderedViewItem>,
+    },
+    Sparkline {
+        label: String,
+        samples: Vec<i64>,
+        unit: String,
+    },
+    TagGroup {
+        label: String,
+        tags: Vec<String>,
+        active_idx: i64,
+        action_prefix: String,
     },
 }
 

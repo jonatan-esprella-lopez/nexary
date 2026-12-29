@@ -276,6 +276,21 @@ pub mod metrics_workbench {
     include!(concat!(env!("OUT_DIR"), "/metrics_workbench.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod network_profiler {
+    include!(concat!(env!("OUT_DIR"), "/network_profiler.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -1591,5 +1606,83 @@ mod tests {
             left_rtl > right_rtl,
             "RTL split_pane left ({left_rtl}) must be > right ({right_rtl})"
         );
+    }
+
+    #[test]
+    fn aot_network_profiler_sparkline_tag_group_arrow_nav_tuples_and_tier12() {
+        let mut session =
+            HeadlessSession::new(network_profiler::NetworkProfilerApp::default(), 920, 660);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Network Profiler"));
+        assert!(labels
+            .iter()
+            .any(|l| l == "Endpoint: edge.nexary.dev (puerto:8443)"));
+        assert!(labels.iter().any(|l| l == "Nodos SLO: 2 (frame:NX19)"));
+        assert!(labels.iter().any(|l| l == "Media/Vector: 18ms (norm:8)"));
+
+        // Verify TagGroup (Role::List + ToggleButton) & Sparkline (Role::Status) semantics
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Regiones"
+                && n.value.as_deref() == Some("us-east")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Latencia RTT"
+                && n.value.as_deref() == Some("min=12 max=25 last=25 ms (n=6)")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Ventana 3x"
+                && n.value.as_deref() == Some("min=45 max=66 last=66 ms (n=4)")
+        }));
+
+        // Verify AccessKit maps TagGroup ToggleButtons -> Role::Button + Toggled
+        let a11y0 = session.accesskit_tree();
+        assert!(a11y0
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("us-east") && nex_ui::a11y::is_toggled_true(n) }));
+        assert!(a11y0
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("eu-west") && nex_ui::a11y::is_toggled_false(n) }));
+
+        // Focus first tag pill via Tab and switch to `eu-west` using ArrowRight!
+        let first_tag = session.focus_next().expect("focus tag 0");
+        assert!(first_tag.ends_with("_tag_0"));
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Regiones"
+                && n.value.as_deref() == Some("eu-west")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Status
+                && n.name == "Latencia RTT"
+                && n.value.as_deref() == Some("min=28 max=42 last=42 ms (n=6)")
+        }));
+
+        // Toggle RTL -> `us-east` tag pill moves right of `eu-west`!
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        let x_us = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "us-east")
+            .expect("us-east rtl")
+            .bounds
+            .x;
+        let x_eu = session
+            .semantics()
+            .nodes
+            .iter()
+            .find(|n| n.name == "eu-west")
+            .expect("eu-west rtl")
+            .bounds
+            .x;
+        assert!(x_us > x_eu, "RTL tag_group must flow right-to-left");
     }
 }

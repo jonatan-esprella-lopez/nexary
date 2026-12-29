@@ -62,9 +62,9 @@ fn struct_derives(st: &HirStruct, structs: &[HirStruct], enums: &[HirEnum]) -> &
         .iter()
         .any(|(_, fty)| type_has_f64(*fty, structs, enums, 0))
     {
-        "#[derive(Debug, Clone, PartialEq)]"
+        "#[allow(non_snake_case)]\n#[derive(Debug, Clone, PartialEq)]"
     } else {
-        "#[derive(Debug, Clone, PartialEq, Eq)]"
+        "#[allow(non_snake_case)]\n#[derive(Debug, Clone, PartialEq, Eq)]"
     }
 }
 
@@ -1734,6 +1734,34 @@ fn emit_app_view_items(
                 out.push_str(&format!(
                     "{pad}__nex_key_seq += 1;\n\
                      {pad}{target_vec}.push(UiNode::gauge(format!(\"gauge_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {mx}, {u}));\n"
+                ));
+            }
+            HirViewItem::Sparkline {
+                label,
+                samples,
+                unit,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let samp = emit_expr(samples, false, ctx);
+                let u = emit_display_string(unit, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::sparkline(format!(\"spark_{idx}_{{__nex_key_seq}}\"), {lbl}, {samp}, {u}));\n"
+                ));
+            }
+            HirViewItem::TagGroup {
+                label,
+                tags,
+                active_idx,
+                action_prefix,
+            } => {
+                let lbl = emit_display_string(label, ctx);
+                let tlist = emit_expr(tags, false, ctx);
+                let aidx = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::tag_group(format!(\"taggrp_{idx}_{{__nex_key_seq}}\"), {lbl}, {tlist}, {aidx}, {pref}));\n"
                 ));
             }
             HirViewItem::SplitPane {

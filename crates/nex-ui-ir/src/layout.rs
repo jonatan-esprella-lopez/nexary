@@ -185,6 +185,8 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             header_h + (nodes.len().clamp(1, 64) as f32) * row_h + 6.0
         }
         UiNodeKind::Gauge { .. } => (54.0 * scale).max(48.0),
+        UiNodeKind::Sparkline { .. } => (68.0 * scale).max(60.0),
+        UiNodeKind::TagGroup { .. } => (56.0 * scale).max(50.0),
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

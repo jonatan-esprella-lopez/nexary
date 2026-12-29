@@ -172,5 +172,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "metrics_workbench.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../network_profiler.nex",
+        None,
+        "network_profiler.rs",
+    )?;
     Ok(())
 }

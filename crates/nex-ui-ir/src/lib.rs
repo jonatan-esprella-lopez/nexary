@@ -585,6 +585,48 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible trend sparkline chart (`Role::Status`) rendered in batched quads.
+    pub fn sparkline(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        samples: Vec<i64>,
+        unit: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Sparkline {
+                label: label.into(),
+                samples,
+                unit: unit.into(),
+            },
+        }
+    }
+
+    /// Builds an accessible selectable tag group (`Role::List` + `Role::ToggleButton` items)
+    /// supporting RTL flow and WAI-ARIA `ArrowLeft`/`ArrowRight` keyboard selection.
+    pub fn tag_group(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        tags: Vec<String>,
+        active_idx: i64,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        let clamped = if tags.is_empty() {
+            0
+        } else {
+            active_idx.clamp(0, (tags.len() - 1) as i64) as usize
+        };
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::TagGroup {
+                label: label.into(),
+                tags,
+                active_idx: clamped,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -752,6 +794,19 @@ pub enum UiNodeKind {
         left: Vec<UiNode>,
         right: Vec<UiNode>,
     },
+    /// Accessible trend sparkline bar chart (`Role::Status`).
+    Sparkline {
+        label: String,
+        samples: Vec<i64>,
+        unit: String,
+    },
+    /// Accessible selectable horizontal tag group (`Role::List` + `Role::ToggleButton` items).
+    TagGroup {
+        label: String,
+        tags: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -911,6 +966,43 @@ pub fn resolve_arrow_key(
                 .iter()
                 .filter(|n| {
                     n.role == SemanticRole::Tab
+                        && n.enabled
+                        && match &prefix {
+                            Some(p) => n.key.starts_with(p),
+                            None => true,
+                        }
+                })
+                .collect();
+            if siblings.is_empty() {
+                return KeyNavOutcome::None;
+            }
+            let cur_idx = siblings.iter().position(|n| n.key == cur_key).unwrap_or(0);
+            let next_idx = if is_right {
+                (cur_idx + 1) % siblings.len()
+            } else if cur_idx == 0 {
+                siblings.len() - 1
+            } else {
+                cur_idx - 1
+            };
+            let target = siblings[next_idx];
+            if let Some(ref aid) = target.action_id {
+                KeyNavOutcome::FocusAndAction {
+                    focus_key: target.key.clone(),
+                    action_id: aid.clone(),
+                }
+            } else {
+                KeyNavOutcome::None
+            }
+        }
+        SemanticRole::ToggleButton if cur_key.contains("_tag_") => {
+            let prefix = cur_key
+                .rsplit_once("_tag_")
+                .map(|(p, _)| format!("{p}_tag_"));
+            let siblings: Vec<&SemanticNode> = semantics
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.role == SemanticRole::ToggleButton
                         && n.enabled
                         && match &prefix {
                             Some(p) => n.key.starts_with(p),
@@ -3604,6 +3696,232 @@ fn layout_node(
             }
             ((max_bottom - avail.y) + pad).max(est_h)
         }
+        UiNodeKind::Sparkline {
+            label,
+            samples,
+            unit,
+        } => {
+            let h = (68.0 * scale).max(60.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let slice = &samples[samples.len().saturating_sub(64)..];
+            let summary = if slice.is_empty() {
+                "sin datos".to_string()
+            } else {
+                let min_v = slice.iter().copied().min().unwrap_or(0);
+                let max_v = slice.iter().copied().max().unwrap_or(0);
+                let last_v = slice.last().copied().unwrap_or(0);
+                format!(
+                    "min={min_v} max={max_v} last={last_v} {unit} (n={})",
+                    samples.len()
+                )
+            };
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + 6.0,
+                text: format!("{label}: {summary}"),
+                color: theme.text,
+                scale: 0.85 * scale,
+            });
+            let chart_x = rect.x + 10.0;
+            let chart_y = rect.y + 26.0 * scale;
+            let chart_w = (rect.w - 20.0).max(20.0);
+            let chart_h = (h - 26.0 * scale - 8.0).max(16.0);
+            let chart_rect = Rect {
+                x: chart_x,
+                y: chart_y,
+                w: chart_w,
+                h: chart_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: chart_rect,
+                color: theme.bg,
+            });
+            if !slice.is_empty() {
+                let min_v = slice.iter().copied().min().unwrap_or(0);
+                let max_v = slice.iter().copied().max().unwrap_or(0);
+                let span = (max_v.saturating_sub(min_v)).max(1) as f32;
+                let n = slice.len();
+                let gap = 2.0f32;
+                let bar_w =
+                    ((chart_w - gap * ((n.saturating_sub(1)) as f32)) / (n as f32)).max(2.0);
+                for (i, &val) in slice.iter().enumerate() {
+                    let norm = if max_v == min_v {
+                        0.65f32
+                    } else {
+                        ((val.saturating_sub(min_v)) as f32 / span).clamp(0.12, 1.0)
+                    };
+                    let bh = (chart_h * norm).max(3.0);
+                    let visual_idx = if theme.direction == TextDirection::Rtl {
+                        n - 1 - i
+                    } else {
+                        i
+                    };
+                    let bx = chart_x + (visual_idx as f32) * (bar_w + gap);
+                    let by = chart_y + chart_h - bh;
+                    let col = if i + 1 == n {
+                        theme.primary
+                    } else if theme.high_contrast {
+                        theme.text
+                    } else {
+                        Color::rgb(59, 130, 246)
+                    };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: Rect {
+                            x: bx,
+                            y: by,
+                            w: bar_w,
+                            h: bh,
+                        },
+                        color: col,
+                    });
+                }
+            }
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: chart_rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::Status,
+                name: label.clone(),
+                value: Some(summary),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            h
+        }
+        UiNodeKind::TagGroup {
+            label,
+            tags,
+            active_idx,
+            action_prefix,
+        } => {
+            let h = (56.0 * scale).max(50.0);
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + 6.0,
+                text: label.clone(),
+                color: theme.muted_text,
+                scale: 0.8 * scale,
+            });
+            let active_name = tags.get(*active_idx).cloned().unwrap_or_default();
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: label.clone(),
+                value: Some(active_name),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = tags.len().min(16);
+            if n > 0 {
+                let pad_x = 10.0;
+                let gap = 6.0;
+                let pill_y = rect.y + 22.0 * scale;
+                let pill_h = (h - 22.0 * scale - 6.0).max(22.0);
+                let inner_w = (rect.w - 2.0 * pad_x - gap * ((n - 1) as f32)).max(24.0);
+                let pill_w = (inner_w / (n as f32)).max(20.0);
+                for (i, tag) in tags.iter().take(n).enumerate() {
+                    let visual_idx = if theme.direction == TextDirection::Rtl {
+                        n - 1 - i
+                    } else {
+                        i
+                    };
+                    let px = rect.x + pad_x + (visual_idx as f32) * (pill_w + gap);
+                    let pill_rect = Rect {
+                        x: px,
+                        y: pill_y,
+                        w: pill_w,
+                        h: pill_h,
+                    };
+                    let tag_key = format!("{}_tag_{i}", node.key);
+                    let is_active = i == *active_idx;
+                    let is_focused = focused_key == Some(tag_key.as_str());
+                    let act = format!("{action_prefix}{i}");
+                    let fill = if is_active { theme.primary } else { theme.bg };
+                    let text_col = if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else {
+                        theme.text
+                    };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: pill_rect,
+                        color: fill,
+                    });
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: pill_rect,
+                        color: if is_focused {
+                            theme.focus_ring
+                        } else {
+                            theme.border
+                        },
+                        thickness: if is_focused { 2.0 } else { 1.0 },
+                    });
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: pill_rect.x + 8.0,
+                        y: pill_rect.y + 5.0,
+                        text: tag.clone(),
+                        color: text_col,
+                        scale: 0.85 * scale,
+                    });
+                    dl.hit_regions.push(HitRegion {
+                        key: tag_key.clone(),
+                        rect: pill_rect,
+                        action_id: Some(act.clone()),
+                        input_id: None,
+                        focusable: true,
+                    });
+                    dl.semantics.nodes.push(SemanticNode {
+                        key: tag_key,
+                        role: SemanticRole::ToggleButton,
+                        name: tag.clone(),
+                        value: Some(if is_active { "true" } else { "false" }.to_string()),
+                        focusable: true,
+                        focused: is_focused,
+                        enabled: true,
+                        bounds: pill_rect,
+                        action_id: Some(act),
+                    });
+                }
+            }
+            h
+        }
     }
 }
 
@@ -3839,5 +4157,74 @@ mod tests {
             .find(|n| n.key == "g1")
             .expect("gauge rtl");
         assert!(left_rtl.bounds.x > gauge_rtl.bounds.x);
+    }
+
+    #[test]
+    fn sparkline_and_tag_group_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::tag_group(
+                    "tg",
+                    "Region",
+                    vec![
+                        "us-east".to_string(),
+                        "eu-west".to_string(),
+                        "ap-south".to_string(),
+                    ],
+                    0,
+                    "reg_",
+                ),
+                UiNode::sparkline("sp", "Latency", vec![12, 18, 15, 24], "ms"),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 240.0, &Theme::default(), None);
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::Status
+                && n.name == "Latency"
+                && n.value.as_deref() == Some("min=12 max=24 last=24 ms (n=4)")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Region"
+                && n.value.as_deref() == Some("us-east")
+        }));
+        let t0_ltr = dl_ltr
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "tg_tag_0")
+            .expect("tag 0 ltr");
+        let t1_ltr = dl_ltr
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "tg_tag_1")
+            .expect("tag 1 ltr");
+        assert!(t0_ltr.bounds.x < t1_ltr.bounds.x);
+        assert_eq!(
+            resolve_arrow_key(&dl_ltr.semantics, Some("tg_tag_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "tg_tag_1".to_string(),
+                action_id: "reg_1".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 240.0, &rtl, None);
+        let t0_rtl = dl_rtl
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "tg_tag_0")
+            .expect("tag 0 rtl");
+        let t1_rtl = dl_rtl
+            .semantics
+            .nodes
+            .iter()
+            .find(|n| n.key == "tg_tag_1")
+            .expect("tag 1 rtl");
+        assert!(t0_rtl.bounds.x > t1_rtl.bounds.x);
     }
 }
