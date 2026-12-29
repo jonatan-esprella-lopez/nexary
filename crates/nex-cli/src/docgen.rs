@@ -17,6 +17,7 @@ pub struct DocReport {
     pub output_path: Option<String>,
     pub capabilities: Vec<String>,
     pub imports: Vec<String>,
+    pub consts: usize,
     pub structs: usize,
     pub enums: usize,
     pub traits: usize,
@@ -239,7 +240,8 @@ pub fn generate_markdown_doc(
     }
     let _ = writeln!(
         md,
-        "- **Summary**: {} structs, {} enums, {} traits, {} functions, {} apps, {} tests{}\n",
+        "- **Summary**: {} consts, {} structs, {} enums, {} traits, {} functions, {} apps, {} tests{}\n",
+        ast.consts.len(),
         ast.structs.len(),
         ast.enums.len(),
         ast.traits.len(),
@@ -252,6 +254,20 @@ pub fn generate_markdown_doc(
             String::new()
         }
     );
+
+    if !ast.consts.is_empty() {
+        let _ = writeln!(md, "## Constants\n");
+        for c in &ast.consts {
+            let _ = writeln!(
+                md,
+                "- `const {}: {} = {};`",
+                c.name,
+                format_type_ref(&c.ty),
+                format_expr_canonical(&c.value)
+            );
+        }
+        md.push('\n');
+    }
 
     if !ast.structs.is_empty() {
         let _ = writeln!(md, "## Structs\n");
@@ -404,6 +420,7 @@ pub fn generate_markdown_doc(
         output_path,
         capabilities: caps,
         imports,
+        consts: ast.consts.len(),
         structs: ast.structs.len(),
         enums: ast.enums.len(),
         traits: ast.traits.len(),
@@ -426,6 +443,8 @@ mod tests {
     #[test]
     fn generates_markdown_api_doc_with_formal_proof_badges() {
         let src = r#"
+const MAX_LIMIT: i64 = 10_000;
+
 struct Account {
     owner: String,
     balance: i64,
@@ -443,6 +462,10 @@ fn safe_debit(balance: i64, amount: i64) -> i64
     return balance - amount;
 }
 
+fn summarize_account(owner: String, balance: i64) -> (String, i64) {
+    return (owner, balance);
+}
+
 test "debit_ok" {
     assert_eq(safe_debit(100, 40), 60);
 }
@@ -451,17 +474,23 @@ test "debit_ok" {
         let hir = analyze(&ast).expect("sema");
         let mir = lower_and_check(&hir).expect("mir");
         let rep = generate_markdown_doc("ledger.nex", &ast, Some(&mir), None);
+        assert_eq!(rep.consts, 1);
         assert_eq!(rep.structs, 1);
         assert_eq!(rep.enums, 1);
-        assert_eq!(rep.functions, 1);
+        assert_eq!(rep.functions, 2);
         assert_eq!(rep.tests, 1);
         assert_eq!(rep.universally_proven_functions, 1);
         assert!(rep.markdown.contains("# API Reference: `ledger.nex`"));
+        assert!(rep.markdown.contains("## Constants"));
+        assert!(rep.markdown.contains("- `const MAX_LIMIT: i64 = 10_000;`"));
         assert!(rep.markdown.contains("### `struct Account`"));
         assert!(rep.markdown.contains("- `Frozen(i64)`"));
         assert!(rep
             .markdown
             .contains("fn safe_debit(balance: i64, amount: i64) -> i64"));
+        assert!(rep
+            .markdown
+            .contains("fn summarize_account(owner: String, balance: i64) -> (String, i64)"));
         assert!(rep.markdown.contains(
             "**formal proof**: `universally_proven` (overflow_free=`true`, termination=`true`)"
         ));

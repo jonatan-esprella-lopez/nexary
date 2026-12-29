@@ -381,5 +381,26 @@
       "}"
     ],
     "description": "Panel dividido dual RTL-aware accesible (Role::Group) dentro de view"
+  },
+  "NEXARY Tuple Destructuring": {
+    "prefix": "tuple",
+    "body": [
+      "let (${1:first}, ${2:second}) = (${3:a}, ${4:b});"
+    ],
+    "description": "Tupla tipada (A, B) con desestructuración let (a, b) = expr;"
+  },
+  "NEXARY Accessible Sparkline Chart": {
+    "prefix": "sparkline",
+    "body": [
+      "sparkline(\"${1:Latencia}\", ${2:samples}, \"${3:ms}\");"
+    ],
+    "description": "Gráfico sparkline accesible (Role::Status) renderizado en 1 draw-call con soporte RTL"
+  },
+  "NEXARY Accessible Tag Group": {
+    "prefix": "taggroup",
+    "body": [
+      "tag_group(\"${1:Regiones}\", [\"${2:us-east}\", \"${3:eu-west}\"], ${4:active_idx}, \"${5:reg_}\");"
+    ],
+    "description": "Grupo horizontal de etiquetas seleccionables (Role::List + ArrowLeft/ArrowRight) con soporte RTL"
   }
 }

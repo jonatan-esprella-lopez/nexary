@@ -921,6 +921,66 @@ impl LspServer {
                 3,
                 "Panel dividido dual RTL-aware (Role::Group) en view",
             ),
+            ("signum", 3, "Signo entero de i64 (-1, 0, 1) en 4 backends"),
+            (
+                "midpoint",
+                3,
+                "Punto medio floor((a + b) / 2) sin overflow en 4 backends",
+            ),
+            (
+                "div_euclid",
+                3,
+                "División euclidiana comprobada i64 en 4 backends",
+            ),
+            (
+                "rem_euclid",
+                3,
+                "Residuo euclidiano no negativo i64 en 4 backends",
+            ),
+            ("exp_f64", 3, "Exponencial natural e^x IEEE-754 -> f64"),
+            ("log10_f64", 3, "Logaritmo base 10 IEEE-754 -> f64"),
+            ("atan2_f64", 3, "Arcotangente de 2 argumentos IEEE-754 -> f64"),
+            ("hypot_f64", 3, "Hipotenusa euclidiana sqrt(x^2+y^2) IEEE-754 -> f64"),
+            (
+                "str_split_once",
+                3,
+                "Divide cadena en la primera aparición -> Option<(String, String)>",
+            ),
+            (
+                "str_rsplit_once",
+                3,
+                "Divide cadena en la última aparición -> Option<(String, String)>",
+            ),
+            (
+                "list_chunk",
+                3,
+                "Agrupa List<String> en bloques unidos por separador -> List<String>",
+            ),
+            (
+                "list_window_sum",
+                3,
+                "Sumas comprobadas en ventana deslizante sobre List<i64> -> List<i64>",
+            ),
+            (
+                "map_filter_values",
+                3,
+                "Filtra entradas de Map<String, i64> por rango [min, max]",
+            ),
+            (
+                "bytes_from_hex",
+                3,
+                "Decodifica cadena hexadecimal par comprobada -> Bytes",
+            ),
+            (
+                "sparkline",
+                3,
+                "Gráfico de barras sparkline accesible (Role::Status) en view",
+            ),
+            (
+                "tag_group",
+                3,
+                "Grupo horizontal de etiquetas seleccionables (Role::List + ArrowLeft/Right) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2040,6 +2100,31 @@ impl LspServer {
                     }
                 }));
             }
+            if d.code == "NX400" {
+                if let Some(after) = d.message.split("inmutable '").nth(1) {
+                    if let Some(var_name) = after.split('\'').next() {
+                        if let Some((decl_line, insert_col)) =
+                            find_immutable_let_insert_pos(src, var_name, d.span.line)
+                        {
+                            actions.push(json!({
+                                "title": format!("Hacer mutable 'let mut {var_name}'"),
+                                "kind": "quickfix",
+                                "edit": {
+                                    "changes": {
+                                        uri: [{
+                                            "range": {
+                                                "start": { "line": decl_line, "character": insert_col },
+                                                "end": { "line": decl_line, "character": insert_col }
+                                            },
+                                            "newText": "mut "
+                                        }]
+                                    }
+                                }
+                            }));
+                        }
+                    }
+                }
+            }
         }
 
         if let Ok(ast) = parse(src) {
@@ -2755,6 +2840,22 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "ln_f64" => Some("```nex\nfn ln_f64(x: f64) -> f64 [pure]\n```\nLogaritmo natural en IEEE-754 binary64."),
         "gauge" => Some("```nex\ngauge(label: String, value: i64, max: i64, unit: String)\n```\nMedidor de telemetría accesible (`Role::ProgressIndicator`) con lectura `value/max unit (pct%)` y soporte RTL en `view`."),
         "split_pane" => Some("```nex\nsplit_pane(ratio_pct: i64) { ... } { ... }\n```\nPanel dividido dual accesible (`Role::Group`, ratio acotado `20..=80%`, intercambio automático en modo RTL) en `view`."),
+        "signum" => Some("```nex\nfn signum(x: i64) -> i64 [pure]\n```\nDevuelve `-1` si `x < 0`, `0` si `x == 0`, o `1` si `x > 0` (paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal Tier-13)."),
+        "midpoint" => Some("```nex\nfn midpoint(a: i64, b: i64) -> i64 [pure]\n```\nCalcula `floor((a + b) / 2)` libre de overflow en todo `i64` (paridad 4-vías MIR/Rust/Cranelift/Wasm + probador formal Tier-13)."),
+        "div_euclid" => Some("```nex\nfn div_euclid(a: i64, b: i64) -> i64 [pure]\n```\nDivisión euclidiana comprobada (trap `NX300` en `/0` o `MIN/-1`; paridad 4-vías + probador formal Tier-13)."),
+        "rem_euclid" => Some("```nex\nfn rem_euclid(a: i64, b: i64) -> i64 [pure]\n```\nResiduo euclidiano siempre no negativo `0 <= r < |b|` (trap `NX300` en `/0` o `MIN/-1`; paridad 4-vías + probador formal Tier-13)."),
+        "exp_f64" => Some("```nex\nfn exp_f64(x: f64) -> f64 [pure]\n```\nExponencial natural `e^x` en IEEE-754 binary64."),
+        "log10_f64" => Some("```nex\nfn log10_f64(x: f64) -> f64 [pure]\n```\nLogaritmo decimal `log10(x)` en IEEE-754 binary64."),
+        "atan2_f64" => Some("```nex\nfn atan2_f64(y: f64, x: f64) -> f64 [pure]\n```\nArcotangente de cuatro cuadrantes en radianes `atan2(y, x)` (IEEE-754 binary64)."),
+        "hypot_f64" => Some("```nex\nfn hypot_f64(x: f64, y: f64) -> f64 [pure]\n```\nNorma euclidiana `sqrt(x^2 + y^2)` sin overflow intermedio (IEEE-754 binary64)."),
+        "str_split_once" => Some("```nex\nfn str_split_once(s: String, sep: String) -> Option<(String, String)> [pure]\n```\nDivide `s` en la primera aparición de `sep`, devolviendo `Some((izq, der))` o `None`."),
+        "str_rsplit_once" => Some("```nex\nfn str_rsplit_once(s: String, sep: String) -> Option<(String, String)> [pure]\n```\nDivide `s` en la última aparición de `sep`, devolviendo `Some((izq, der))` o `None`."),
+        "list_chunk" => Some("```nex\nfn list_chunk(xs: List<String>, size: i64, sep: String) -> List<String> [pure]\n```\nAgrupa elementos consecutivos de `xs` en bloques de tamaño `size >= 1` unidos por `sep`."),
+        "list_window_sum" => Some("```nex\nfn list_window_sum(xs: List<i64>, window: i64) -> List<i64> [pure]\n```\nCalcula sumas comprobadas en ventanas deslizantes de longitud `window >= 1` sobre `xs`."),
+        "map_filter_values" => Some("```nex\nfn map_filter_values(m: Map<String, i64>, min: i64, max: i64) -> Map<String, i64> [pure]\n```\nFiltra el mapa conservando únicamente las entradas con `min <= valor <= max`."),
+        "bytes_from_hex" => Some("```nex\nfn bytes_from_hex(hex: String) -> Bytes [pure]\n```\nDecodifica una cadena hexadecimal de longitud par en `Bytes` (trap `NX300` en longitud impar o dígito inválido)."),
+        "sparkline" => Some("```nex\nsparkline(label: String, samples: List<i64>, unit: String)\n```\nGráfico sparkline accesible (`Role::Status`, hasta 64 muestras normalizadas en 1 draw-call, soporte RTL) en `view`."),
+        "tag_group" => Some("```nex\ntag_group(label: String, tags: List<String>, active_idx: i64, action_prefix: String)\n```\nGrupo horizontal de etiquetas seleccionables accesible (`Role::List` + `Role::ToggleButton`, navegación `ArrowLeft`/`ArrowRight`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm)."),
         _ => None,
@@ -3665,8 +3766,121 @@ fn builtin_signature_info(
             "Panel dividido dual RTL-aware (Role::Group) en view.",
             &["ratio_pct: i64"],
         )),
+        "signum" => Some((
+            "fn signum(x: i64) -> i64",
+            "Signo entero (-1, 0, 1) en los 4 backends.",
+            &["x: i64"],
+        )),
+        "midpoint" => Some((
+            "fn midpoint(a: i64, b: i64) -> i64",
+            "Punto medio floor((a + b) / 2) libre de overflow en los 4 backends.",
+            &["a: i64", "b: i64"],
+        )),
+        "div_euclid" => Some((
+            "fn div_euclid(a: i64, b: i64) -> i64",
+            "División euclidiana comprobada i64 en los 4 backends.",
+            &["a: i64", "b: i64"],
+        )),
+        "rem_euclid" => Some((
+            "fn rem_euclid(a: i64, b: i64) -> i64",
+            "Residuo euclidiano no negativo i64 en los 4 backends.",
+            &["a: i64", "b: i64"],
+        )),
+        "exp_f64" => Some((
+            "fn exp_f64(x: f64) -> f64",
+            "Exponencial natural e^x IEEE-754.",
+            &["x: f64"],
+        )),
+        "log10_f64" => Some((
+            "fn log10_f64(x: f64) -> f64",
+            "Logaritmo base 10 IEEE-754.",
+            &["x: f64"],
+        )),
+        "atan2_f64" => Some((
+            "fn atan2_f64(y: f64, x: f64) -> f64",
+            "Arcotangente de 4 cuadrantes IEEE-754.",
+            &["y: f64", "x: f64"],
+        )),
+        "hypot_f64" => Some((
+            "fn hypot_f64(x: f64, y: f64) -> f64",
+            "Hipotenusa euclidiana IEEE-754.",
+            &["x: f64", "y: f64"],
+        )),
+        "str_split_once" => Some((
+            "fn str_split_once(s: String, sep: String) -> Option<(String, String)>",
+            "Divide s en la primera aparición de sep devolviendo una tupla opcional.",
+            &["s: String", "sep: String"],
+        )),
+        "str_rsplit_once" => Some((
+            "fn str_rsplit_once(s: String, sep: String) -> Option<(String, String)>",
+            "Divide s en la última aparición de sep devolviendo una tupla opcional.",
+            &["s: String", "sep: String"],
+        )),
+        "list_chunk" => Some((
+            "fn list_chunk(xs: List<String>, size: i64, sep: String) -> List<String>",
+            "Agrupa xs en bloques de longitud size unidos con sep.",
+            &["xs: List<String>", "size: i64", "sep: String"],
+        )),
+        "list_window_sum" => Some((
+            "fn list_window_sum(xs: List<i64>, window: i64) -> List<i64>",
+            "Sumas comprobadas en ventanas deslizantes sobre xs.",
+            &["xs: List<i64>", "window: i64"],
+        )),
+        "map_filter_values" => Some((
+            "fn map_filter_values(m: Map<String, i64>, min: i64, max: i64) -> Map<String, i64>",
+            "Filtra m conservando valores en el rango [min, max].",
+            &["m: Map<String, i64>", "min: i64", "max: i64"],
+        )),
+        "bytes_from_hex" => Some((
+            "fn bytes_from_hex(hex: String) -> Bytes",
+            "Decodifica cadena hexadecimal par en Bytes.",
+            &["hex: String"],
+        )),
+        "sparkline" => Some((
+            "sparkline(label: String, samples: List<i64>, unit: String)",
+            "Gráfico sparkline accesible (Role::Status, 1 draw-call) en view.",
+            &["label: String", "samples: List<i64>", "unit: String"],
+        )),
+        "tag_group" => Some((
+            "tag_group(label: String, tags: List<String>, active_idx: i64, action_prefix: String)",
+            "Grupo horizontal de etiquetas seleccionables (Role::List + ArrowLeft/Right) en view.",
+            &[
+                "label: String",
+                "tags: List<String>",
+                "active_idx: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
     }
+}
+
+fn find_immutable_let_insert_pos(
+    src: &str,
+    var_name: &str,
+    err_line_1based: usize,
+) -> Option<(u32, u32)> {
+    let lines: Vec<&str> = src.lines().collect();
+    let max_idx = err_line_1based
+        .saturating_sub(1)
+        .min(lines.len().saturating_sub(1));
+    let needle = format!("let {var_name}");
+    for line_idx in (0..=max_idx).rev() {
+        let line = lines[line_idx];
+        if let Some(pos) = line.find(&needle) {
+            let before_ok = pos == 0
+                || !line.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                    && line.as_bytes()[pos - 1] != b'_';
+            let after_idx = pos + needle.len();
+            let after_ok = after_idx >= line.len()
+                || matches!(line.as_bytes()[after_idx], b' ' | b'\t' | b':' | b'=');
+            if before_ok && after_ok {
+                let insert_col = line[..pos + 4].encode_utf16().count() as u32;
+                return Some((line_idx as u32, insert_col));
+            }
+        }
+    }
+    None
 }
 
 fn byte_offset_to_line(src: &str, offset: usize) -> usize {
@@ -6481,5 +6695,88 @@ app MetricsMini {
             .contains("split_pane("));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lsp_nx400_mut_quickfix_tuples_and_sprint19_docs() {
+        let uri = "file:///sprint19_demo.nex";
+        let src = "\
+fn divmod(a: i64, b: i64) -> (i64, i64) {
+    return (div_euclid(a, b), rem_euclid(a, b));
+}
+
+fn demo() {
+    let count = 0;
+    count = count + 1;
+    let _p = divmod(17, 5);
+    let _m = midpoint(10, 20);
+    let _kv = str_split_once(\"a:b\", \":\");
+    let _bs = bytes_from_hex(\"dead\");
+}
+
+app NetMini {
+    state reg: i64 = 0;
+    view {
+        tag_group(\"Region\", [\"us\", \"eu\"], reg, \"r_\");
+        sparkline(\"RTT\", [10, 20], \"ms\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. NX400 immutable reassignment triggers quick-fix `"Hacer mutable 'let mut count'"`!
+        let acts = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/codeAction",
+            "params":{"textDocument":{"uri":uri},"range":{"start":{"line":6,"character":0},"end":{"line":6,"character":18}},"context":{"diagnostics":[]}}
+        }));
+        let act_arr = acts[0]["result"].as_array().expect("codeAction array");
+        let mut_fix = act_arr
+            .iter()
+            .find(|a| a["title"] == json!("Hacer mutable 'let mut count'"))
+            .expect("expected NX400 let mut quickfix");
+        let edit = &mut_fix["edit"]["changes"][uri][0];
+        assert_eq!(edit["newText"], json!("mut "));
+        assert_eq!(edit["range"]["start"]["line"], json!(5));
+        assert_eq!(edit["range"]["start"]["character"], json!(8));
+
+        // 2. signatureHelp on `divmod(17, 5)` formats tuple return cleanly as `-> (i64, i64)`!
+        let line7 = src.lines().nth(7).expect("line 7");
+        let arg2_col = line7.find('5').expect("arg2 col");
+        let sig_div = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":3,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":arg2_col}}
+        }));
+        assert_eq!(
+            sig_div[0]["result"]["signatures"][0]["label"],
+            json!("fn divmod(a: i64, b: i64) -> (i64, i64)")
+        );
+        assert_eq!(sig_div[0]["result"]["activeParameter"], json!(1));
+
+        // 3. Hover on Sprint 19 builtins & UI widgets (`midpoint`, `str_split_once`, `bytes_from_hex`, `tag_group`, `sparkline`)
+        for (line_idx, needle, expect_sub) in [
+            (8usize, "midpoint", "midpoint(a: i64, b: i64)"),
+            (9, "str_split_once", "Option<(String, String)>"),
+            (10, "bytes_from_hex", "bytes_from_hex(hex: String)"),
+            (16, "tag_group", "tag_group("),
+            (17, "sparkline", "sparkline("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":10 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
     }
 }
