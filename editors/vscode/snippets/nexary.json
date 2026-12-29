@@ -356,5 +356,30 @@
       "tree_view(\"${1:Arbol}\", [\"0|${2:raiz}\", \"1|${3:hijo}\"], ${4:selected_node}, \"${5:node_}\");"
     ],
     "description": "Vista de árbol jerárquica accesible (Role::Tree / Role::TreeItem) con navegación ArrowUp/ArrowDown"
+  },
+  "NEXARY Module Constant": {
+    "prefix": "const",
+    "body": [
+      "const ${1:MAX_ITEMS}: ${2:i64} = ${3:10_000};"
+    ],
+    "description": "Constante tipada de módulo evaluada en tiempo de compilación (soporta 0x, 0b, 0o y _)"
+  },
+  "NEXARY Accessible Telemetry Gauge": {
+    "prefix": "gauge",
+    "body": [
+      "gauge(\"${1:Throughput}\", ${2:current_rps}, ${3:MAX_RPS}, \"${4:req/s}\");"
+    ],
+    "description": "Medidor de telemetría accesible (Role::ProgressIndicator) con lectura value/max unit (pct%) y soporte RTL"
+  },
+  "NEXARY Accessible Split Pane": {
+    "prefix": "splitpane",
+    "body": [
+      "split_pane(${1:40}) {",
+      "    ${2:heading(\"Panel Izquierdo\");}",
+      "} {",
+      "    ${3:heading(\"Panel Derecho\");}",
+      "}"
+    ],
+    "description": "Panel dividido dual RTL-aware accesible (Role::Group) dentro de view"
   }
 }
