@@ -1,0 +1,49 @@
+// Conformance 63: Formal Prover Tier-13 (`bit_and` with const masks, `shr` shift-division axioms,
+// `midpoint` universal bounds over all i64 pairs, `signum`, and signed `div_euclid`/`rem_euclid`).
+
+const MASK_LOW_BYTE: i64 = 0x00FF;
+const BUCKET_MOD: i64 = 16;
+
+fn safe_u16_split_sum(v: i64) -> i64
+    requires(v >= 0 && v <= 65_535)
+    ensures(result >= 0 && result <= 510)
+{
+    let lo = bit_and(v, MASK_LOW_BYTE);
+    let hi = shr(v, 8);
+    assert(hi * 256 <= v);
+    assert(v - hi * 256 <= MASK_LOW_BYTE);
+    return lo + hi;
+}
+
+fn safe_midpoint_and_sign(lo: i64, hi: i64) -> i64
+    requires(lo >= -100_000 && lo <= hi && hi <= 100_000)
+    ensures(result >= lo && result <= hi + 1)
+{
+    let m = midpoint(lo, hi);
+    assert(m >= lo && m <= hi);
+    let s = signum(hi - lo);
+    assert(s >= 0 && s <= 1);
+    return m + s;
+}
+
+fn signed_euclid_slot(x: i64) -> i64
+    requires(x >= -1_000_000 && x <= 1_000_000)
+    ensures(result >= 0 && result < BUCKET_MOD)
+{
+    let q = div_euclid(x, BUCKET_MOD);
+    let diff = x - q * BUCKET_MOD;
+    assert(diff >= 0 && diff < BUCKET_MOD);
+    return rem_euclid(x, BUCKET_MOD);
+}
+
+print(safe_u16_split_sum(0x1234));
+print(safe_midpoint_and_sign(-10, 20));
+print(signed_euclid_slot(-17));
+
+test "prover tier13 bitmask shr midpoint signum and euclid contracts" {
+    assert_eq(safe_u16_split_sum(0x0102), 3);
+    assert_eq(safe_midpoint_and_sign(10, 10), 10);
+    assert_eq(safe_midpoint_and_sign(10, 20), 16);
+    assert_eq(signed_euclid_slot(-1), 15);
+    assert_eq(signed_euclid_slot(16), 0);
+}
