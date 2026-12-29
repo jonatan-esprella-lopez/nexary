@@ -9,8 +9,8 @@
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, HirProgram, TypeId};
 use nex_syntax::{
-    format_program, parse, resolve_import_path, Block, Diagnostic, Expr, ExprKind, FnDecl, Program,
-    Span, Stmt, StmtKind, ViewItem, ViewItemKind,
+    format_program, parse, resolve_import_path, Block, Diagnostic, Expr, ExprKind, FnDecl, Pattern,
+    Program, Span, Stmt, StmtKind, ViewItem, ViewItemKind,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1272,6 +1272,81 @@ impl LspServer {
                 "log_stream",
                 3,
                 "Flujo de logs con severidad cromática accesible (Role::List + ListItem, RTL) en view",
+            ),
+            (
+                "leading_ones",
+                3,
+                "Cuenta los bits 1 iniciales en i64 (paridad 4-vías + probador Tier-18)",
+            ),
+            (
+                "trailing_ones",
+                3,
+                "Cuenta los bits 1 finales en i64 (paridad 4-vías + probador Tier-18)",
+            ),
+            (
+                "next_multiple_of",
+                3,
+                "Menor múltiplo de m >= a para a >= 0, m > 0 (checked, paridad 4-vías + probador Tier-18)",
+            ),
+            (
+                "f64_tan",
+                3,
+                "Tangente trigonométrica IEEE-754 binary64 (en radianes)",
+            ),
+            (
+                "f64_asin",
+                3,
+                "Arcoseno IEEE-754 binary64 (devuelve radianes)",
+            ),
+            (
+                "f64_acos",
+                3,
+                "Arcocoseno IEEE-754 binary64 (devuelve radianes)",
+            ),
+            (
+                "str_common_prefix",
+                3,
+                "Prefijo común Unicode más largo entre dos cadenas String",
+            ),
+            (
+                "str_wrap_words",
+                3,
+                "Ajusta palabras de String en líneas de ancho máximo max_width > 0",
+            ),
+            (
+                "list_running_min_i64",
+                3,
+                "Calcula mínimos prefijos acumulados sobre List<i64>",
+            ),
+            (
+                "list_frequencies_str",
+                3,
+                "Cuenta frecuencias deterministas de List<String> en Map<String, i64>",
+            ),
+            (
+                "map_keys_sorted_by_val_i64",
+                3,
+                "Ordena las claves de Map<String, i64> por valor descendente (desempate alfabético)",
+            ),
+            (
+                "bytes_starts_with_hex",
+                3,
+                "Comprueba si Bytes comienza por el prefijo hexadecimal indicado",
+            ),
+            (
+                "bytes_hamming_distance",
+                3,
+                "Distancia de Hamming en bits entre dos buffers Bytes de igual longitud",
+            ),
+            (
+                "heatmap",
+                3,
+                "Mapa de calor matricial accesible (Role::List + ListItem, 1 draw-call, RTL) en view",
+            ),
+            (
+                "diff_view",
+                3,
+                "Visor de diferencias unificado accesible (Role::List + ListItem, +/- coloreados, RTL) en view",
             ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
@@ -3293,6 +3368,21 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_chunks_hex" => Some("```nex\nfn bytes_chunks_hex(b: Bytes, chunk_size: i64) -> List<String> [pure]\n```\nDivide `b` en bloques de `chunk_size > 0` bytes codificados en hexadecimal minúsculas."),
         "metric_grid" => Some("```nex\nmetric_grid(title: String, items: List<String>)\n```\nCuadrícula KPI de 2 columnas accesible (`Role::List` + `Role::ListItem`, formato `'etiqueta|valor|delta'`, 1 draw-call, soporte RTL) en `view`."),
         "log_stream" => Some("```nex\nlog_stream(title: String, lines: List<String>)\n```\nFlujo de logs estructurado con barras de severidad (`INFO`/`WARN`/`ERROR`/`OK`, `Role::List` + `Role::ListItem`, soporte RTL) en `view`."),
+        "leading_ones" => Some("```nex\nfn leading_ones(x: i64) -> i64 [pure]\n```\nNúmero de bits `1` consecutivos desde el bit más significativo (`0..=64`; paridad 4-vías + probador Tier-18)."),
+        "trailing_ones" => Some("```nex\nfn trailing_ones(x: i64) -> i64 [pure]\n```\nNúmero de bits `1` consecutivos desde el bit menos significativo (`0..=64`; paridad 4-vías + probador Tier-18)."),
+        "next_multiple_of" => Some("```nex\nfn next_multiple_of(a: i64, m: i64) -> i64 [pure]\n```\nMenor múltiplo de `m` mayor o igual que `a` (`a >= 0`, `m > 0`, trap `NX300` en dominio/overflow; paridad 4-vías + divisibilidad exacta `result % m == 0` Tier-18)."),
+        "f64_tan" => Some("```nex\nfn f64_tan(x: f64) -> f64 [pure]\n```\nTangente IEEE-754 `x.tan()` (argumento en radianes)."),
+        "f64_asin" => Some("```nex\nfn f64_asin(x: f64) -> f64 [pure]\n```\nArcoseno IEEE-754 `x.asin()` en radianes."),
+        "f64_acos" => Some("```nex\nfn f64_acos(x: f64) -> f64 [pure]\n```\nArcocoseno IEEE-754 `x.acos()` en radianes."),
+        "str_common_prefix" => Some("```nex\nfn str_common_prefix(a: String, b: String) -> String [pure]\n```\nDevuelve el prefijo común Unicode carácter a carácter más largo entre `a` y `b`."),
+        "str_wrap_words" => Some("```nex\nfn str_wrap_words(s: String, max_width: i64) -> List<String> [pure]\n```\nAjusta palabras separadas por espacio en líneas de longitud `<= max_width` (`max_width > 0`; trap `NX300` si no positivo)."),
+        "list_running_min_i64" => Some("```nex\nfn list_running_min_i64(xs: List<i64>) -> List<i64> [pure]\n```\nDevuelve los mínimos prefijos acumulados de `xs`."),
+        "list_frequencies_str" => Some("```nex\nfn list_frequencies_str(xs: List<String>) -> Map<String, i64> [pure]\n```\nCuenta las apariciones de cada cadena en `xs` devolviendo un mapa ordenado `Map<String, i64>`."),
+        "map_keys_sorted_by_val_i64" => Some("```nex\nfn map_keys_sorted_by_val_i64(m: Map<String, i64>) -> List<String> [pure]\n```\nDevuelve las claves de `m` ordenadas por valor descendente con desempate alfabético ascendente."),
+        "bytes_starts_with_hex" => Some("```nex\nfn bytes_starts_with_hex(b: Bytes, hex_prefix: String) -> bool [pure]\n```\nComprueba si `b` inicia por los bytes decodificados de `hex_prefix` (trap `NX300` si el hex es inválido)."),
+        "bytes_hamming_distance" => Some("```nex\nfn bytes_hamming_distance(a: Bytes, b: Bytes) -> i64 [pure]\n```\nCuenta el número total de bits distintos entre `a` y `b` (trap `NX300` si sus longitudes difieren)."),
+        "heatmap" => Some("```nex\nheatmap(title: String, rows: List<String>)\n```\nMapa de calor matricial accesible (`Role::List` + `Role::ListItem`, formato `'fila|v1,v2,...'`, 1 draw-call, soporte RTL) en `view`."),
+        "diff_view" => Some("```nex\ndiff_view(title: String, lines: List<String>)\n```\nVisor de diferencias unificado accesible (`Role::List` + `Role::ListItem`, líneas `+`/`-`/contexto coloreadas, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -3467,18 +3557,76 @@ fn collect_unannotated_lets_block(block: &Block, out: &mut Vec<(String, Span)>) 
     collect_unannotated_lets_stmts(&block.statements, out);
 }
 
+fn collect_unannotated_pattern_binds(pat: &Pattern, span: Span, out: &mut Vec<(String, Span)>) {
+    match pat {
+        Pattern::Bind(name) if name != "_" => {
+            out.push((name.clone(), span));
+        }
+        Pattern::Tuple(elems) => {
+            for e in elems {
+                collect_unannotated_pattern_binds(e, span, out);
+            }
+        }
+        Pattern::Struct { fields, .. } => {
+            for (_, fpat) in fields {
+                collect_unannotated_pattern_binds(fpat, span, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
+    match &expr.kind {
+        ExprKind::MatchExpr { scrutinee, arms } => {
+            collect_unannotated_lets_expr(scrutinee, out);
+            for arm in arms {
+                if matches!(arm.pattern, Pattern::Struct { .. }) {
+                    collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
+                }
+                collect_unannotated_lets_expr(&arm.body, out);
+            }
+        }
+        ExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_unannotated_lets_expr(cond, out);
+            collect_unannotated_lets_expr(then_expr, out);
+            collect_unannotated_lets_expr(else_expr, out);
+        }
+        _ => {}
+    }
+}
+
 fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::Let { name, ty: None, .. } => {
-                out.push((name.clone(), stmt.span));
+            StmtKind::Let { name, ty, expr, .. } => {
+                if ty.is_none() {
+                    out.push((name.clone(), stmt.span));
+                }
+                collect_unannotated_lets_expr(expr, out);
             }
-            StmtKind::LetTuple { bindings, .. } => {
+            StmtKind::LetTuple { bindings, expr, .. } => {
                 for (_, bname) in bindings {
                     if bname != "_" {
                         out.push((bname.clone(), stmt.span));
                     }
                 }
+                collect_unannotated_lets_expr(expr, out);
+            }
+            StmtKind::LetStruct { fields, expr, .. } => {
+                for (_, _, bname) in fields {
+                    if bname != "_" {
+                        out.push((bname.clone(), stmt.span));
+                    }
+                }
+                collect_unannotated_lets_expr(expr, out);
+            }
+            StmtKind::Return(Some(expr)) | StmtKind::Expr(expr) => {
+                collect_unannotated_lets_expr(expr, out);
             }
             StmtKind::If {
                 then_block,
@@ -3513,6 +3661,9 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             }
             StmtKind::Match { arms, .. } => {
                 for arm in arms {
+                    if matches!(arm.pattern, Pattern::Struct { .. }) {
+                        collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
+                    }
                     collect_unannotated_lets_block(&arm.body, out);
                 }
             }
@@ -3525,17 +3676,32 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
     let bytes = line.as_bytes();
     let is_id_start = |b: u8| b.is_ascii_alphabetic() || b == b'_';
     let is_id_cont = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let next_non_ws = |mut idx: usize| -> Option<u8> {
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        bytes.get(idx).copied()
+    };
     let mut i = search_from;
     let mut saw_let = false;
     let mut in_tuple = false;
+    let mut in_braces = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if saw_let && b == b'(' {
+        if saw_let && !in_braces && b == b'(' {
             in_tuple = true;
             i += 1;
             continue;
         }
+        if !in_tuple && b == b'{' {
+            in_braces = true;
+            i += 1;
+            continue;
+        }
         if in_tuple && (b == b')' || b == b'=') {
+            return None;
+        }
+        if in_braces && (b == b'}' || b == b'=') {
             return None;
         }
         if is_id_start(b) {
@@ -3545,11 +3711,25 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
                 i += 1;
             }
             let tok = &line[start..i];
-            if !saw_let {
+            if in_braces {
+                if tok == "mut" {
+                    continue;
+                }
+                if next_non_ws(i) == Some(b':') {
+                    // Field label in `field: binding`, not the binding identifier itself
+                    continue;
+                }
+                if tok == name {
+                    return Some(line[..i].encode_utf16().count());
+                }
+            } else if !saw_let {
                 if tok == "let" || tok == "for" {
                     saw_let = true;
                 }
             } else if tok == "mut" {
+                continue;
+            } else if next_non_ws(i) == Some(b'{') {
+                // Struct name in `let StructName { ... }`
                 continue;
             } else if tok == name {
                 return Some(line[..i].encode_utf16().count());
@@ -4607,6 +4787,81 @@ fn builtin_signature_info(
         "log_stream" => Some((
             "log_stream(title: String, lines: List<String>)",
             "Flujo de logs con severidad accesible (Role::List + ListItem, RTL) en view.",
+            &["title: String", "lines: List<String>"],
+        )),
+        "leading_ones" => Some((
+            "fn leading_ones(x: i64) -> i64",
+            "Cuenta los bits 1 iniciales en i64 (paridad 4-vías).",
+            &["x: i64"],
+        )),
+        "trailing_ones" => Some((
+            "fn trailing_ones(x: i64) -> i64",
+            "Cuenta los bits 1 finales en i64 (paridad 4-vías).",
+            &["x: i64"],
+        )),
+        "next_multiple_of" => Some((
+            "fn next_multiple_of(a: i64, m: i64) -> i64",
+            "Menor múltiplo de m >= a (a >= 0, m > 0, checked, paridad 4-vías).",
+            &["a: i64", "m: i64"],
+        )),
+        "f64_tan" => Some((
+            "fn f64_tan(x: f64) -> f64",
+            "Tangente trigonométrica IEEE-754 de x (radianes).",
+            &["x: f64"],
+        )),
+        "f64_asin" => Some((
+            "fn f64_asin(x: f64) -> f64",
+            "Arcoseno IEEE-754 de x (radianes).",
+            &["x: f64"],
+        )),
+        "f64_acos" => Some((
+            "fn f64_acos(x: f64) -> f64",
+            "Arcocoseno IEEE-754 de x (radianes).",
+            &["x: f64"],
+        )),
+        "str_common_prefix" => Some((
+            "fn str_common_prefix(a: String, b: String) -> String",
+            "Devuelve el prefijo común Unicode más largo entre a y b.",
+            &["a: String", "b: String"],
+        )),
+        "str_wrap_words" => Some((
+            "fn str_wrap_words(s: String, max_width: i64) -> List<String>",
+            "Ajusta palabras de s en líneas de ancho máximo max_width > 0.",
+            &["s: String", "max_width: i64"],
+        )),
+        "list_running_min_i64" => Some((
+            "fn list_running_min_i64(xs: List<i64>) -> List<i64>",
+            "Calcula los mínimos prefijos acumulados de xs.",
+            &["xs: List<i64>"],
+        )),
+        "list_frequencies_str" => Some((
+            "fn list_frequencies_str(xs: List<String>) -> Map<String, i64>",
+            "Cuenta frecuencias deterministas de cadenas en Map<String, i64>.",
+            &["xs: List<String>"],
+        )),
+        "map_keys_sorted_by_val_i64" => Some((
+            "fn map_keys_sorted_by_val_i64(m: Map<String, i64>) -> List<String>",
+            "Ordena las claves de Map<String, i64> por valor descendente.",
+            &["m: Map<String, i64>"],
+        )),
+        "bytes_starts_with_hex" => Some((
+            "fn bytes_starts_with_hex(b: Bytes, hex_prefix: String) -> bool",
+            "Comprueba si b comienza por el prefijo hexadecimal dado.",
+            &["b: Bytes", "hex_prefix: String"],
+        )),
+        "bytes_hamming_distance" => Some((
+            "fn bytes_hamming_distance(a: Bytes, b: Bytes) -> i64",
+            "Distancia de Hamming en bits entre dos buffers Bytes de igual longitud.",
+            &["a: Bytes", "b: Bytes"],
+        )),
+        "heatmap" => Some((
+            "heatmap(title: String, rows: List<String>)",
+            "Mapa de calor matricial accesible (Role::List + ListItem, RTL) en view.",
+            &["title: String", "rows: List<String>"],
+        )),
+        "diff_view" => Some((
+            "diff_view(title: String, lines: List<String>)",
+            "Visor de diferencias unificado accesible (Role::List + ListItem, RTL) en view.",
             &["title: String", "lines: List<String>"],
         )),
         _ => None,
@@ -8170,5 +8425,131 @@ app SloMini {
             json!("fn map_update_add_i64(m: Map<String, i64>, key: String, delta: i64) -> Map<String, i64>")
         );
         assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+    }
+
+    #[test]
+    fn lsp_struct_destructuring_match_inlay_hints_and_sprint24_docs() {
+        let uri = "file:///sprint24_demo.nex";
+        let src = "\
+struct Rect {
+    w: i64,
+    label: String,
+}
+
+fn demo(r: Rect) -> i64 {
+    let Rect { mut w, label: title } = r;
+    w = next_multiple_of(w, 8);
+    let _p = str_common_prefix(title, \"nex\");
+    let _w = str_wrap_words(\"a b c\", 3);
+    let _m = list_running_min_i64([4, 2, 5]);
+    let freq = list_frequencies_str([\"a\", \"b\", \"a\"]);
+    let _keys = map_keys_sorted_by_val_i64(freq);
+    let _ok = bytes_starts_with_hex(bytes_from_hex(\"cafe\"), \"ca\");
+    let _hd = bytes_hamming_distance(bytes_from_hex(\"ff\"), bytes_from_hex(\"0f\"));
+    let _tr = f64_tan(0.0) + f64_asin(0.0) + f64_acos(1.0);
+    let r2 = Rect { w: w, label: \"ok\" };
+    return match r2 {
+        Rect { w: rw, label: rl } => rw + len(rl) + leading_ones(-1) + trailing_ones(7),
+    };
+}
+
+app DiffMini {
+    view {
+        heatmap(\"Heat\", [\"r1|10,50,90\"]);
+        diff_view(\"Diff\", [\"+new\", \"-old\"]);
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. inlayHint emits `: i64` on `w` & `: String` on `title` in `let Rect { mut w, label: title } = r;`
+        //    AND `: i64` on `rw` & `: String` on `rl` inside `match` struct pattern!
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":5,"character":0},"end":{"line":20,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `w` in let-struct, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": String")),
+            "expected `: String` hint for `title` in let-struct, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(18) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `rw` in match struct pattern, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(18) && h["label"] == json!(": String")),
+            "expected `: String` hint for `rl` in match struct pattern, got {h_arr:?}"
+        );
+
+        // 2. Hover & signatureHelp on Sprint 24 builtins & Canvas UI Tier-18 widgets
+        for (line_idx, needle, expect_sub) in [
+            (
+                7usize,
+                "next_multiple_of",
+                "next_multiple_of(a: i64, m: i64)",
+            ),
+            (8, "str_common_prefix", "str_common_prefix("),
+            (9, "str_wrap_words", "str_wrap_words("),
+            (10, "list_running_min_i64", "list_running_min_i64("),
+            (11, "list_frequencies_str", "Map<String, i64>"),
+            (
+                12,
+                "map_keys_sorted_by_val_i64",
+                "map_keys_sorted_by_val_i64(",
+            ),
+            (13, "bytes_starts_with_hex", "bytes_starts_with_hex("),
+            (14, "bytes_hamming_distance", "bytes_hamming_distance("),
+            (15, "f64_tan", "f64_tan(x: f64)"),
+            (18, "leading_ones", "leading_ones(x: i64)"),
+            (18, "trailing_ones", "trailing_ones(x: i64)"),
+            (24, "heatmap", "heatmap("),
+            (25, "diff_view", "diff_view("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line7 = src.lines().nth(7).expect("line 7");
+        let m_col = line7.find("8);").expect("arg2 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":120,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":m_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("fn next_multiple_of(a: i64, m: i64) -> i64")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(1));
     }
 }

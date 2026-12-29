@@ -495,5 +495,26 @@
       "log_stream(\"${1:Flujo de Eventos}\", [\"${2|INFO,OK,WARN,ERROR|}|${3:Servicio operativo}\"]);"
     ],
     "description": "Flujo de logs con barras de severidad accesible (Role::List + ListItem, soporte RTL) en view"
+  },
+  "NEXARY Let Struct Destructuring": {
+    "prefix": "letstruct",
+    "body": [
+      "let ${1:Point} { ${2:x}, ${3:y}, .. } = ${4:value};"
+    ],
+    "description": "Desestructuración ergonómica de campos de struct en sentencia let (admite mut, renombre y ..)"
+  },
+  "NEXARY Accessible Heatmap": {
+    "prefix": "heatmap",
+    "body": [
+      "heatmap(\"${1:Mapa de Calor}\", [\"${2:eu-west}|${3:20,55,88}\", \"${4:us-east}|${5:15,40,30}\"]);"
+    ],
+    "description": "Mapa de calor matricial accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Diff View": {
+    "prefix": "diffview",
+    "body": [
+      "diff_view(\"${1:Parche}\", [\" ${2:contexto}\", \"-${3:anterior}\", \"+${4:nuevo}\"]);"
+    ],
+    "description": "Visor de diferencias unificado accesible (Role::List + ListItem, soporte RTL) en view"
   }
 }
