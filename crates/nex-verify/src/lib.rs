@@ -1633,6 +1633,197 @@ fn eval_rel_builtin(
         | BuiltinOp::RemEuclid => {
             eval_rel_builtin_tier13(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::Shl | BuiltinOp::BitOr | BuiltinOp::BitXor => {
+            eval_rel_builtin_tier14(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        _ => None,
+    }
+}
+
+fn linear_divisible_pow2_bits(lin: &LinearExpr) -> Option<u32> {
+    let mut acc: u128 = lin.constant.unsigned_abs();
+    for &coeff in lin.coeffs.values() {
+        acc |= coeff.unsigned_abs();
+    }
+    if acc == 0 {
+        return None;
+    }
+    let tz = acc.trailing_zeros().min(62);
+    (tz >= 1).then_some(tz)
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier14(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+        return None;
+    }
+    let (a_iv, a_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    let (b_iv, b_lin) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+    if !a_iv.fits_i64() || !b_iv.fits_i64() {
+        return None;
+    }
+    match op {
+        BuiltinOp::Shl => {
+            // Soundness: shl traps NX300 unless 0 <= shift <= 63
+            if b_iv.lo < 0 || b_iv.hi > 63 {
+                return None;
+            }
+            if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+                let exact = i128::from(((a_iv.lo as i64 as u64) << (b_iv.lo as u32)) as i64);
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            if b_iv.lo == 0 && b_iv.hi == 0 {
+                return Some((a_iv, a_lin));
+            }
+            // Soundness: unsigned shift `a << s` equals `a * 2^s` ONLY when a >= 0, s <= 62,
+            // and `a_hi * 2^s_hi <= i64::MAX` (no bit shifts into sign bit 63 or overflows u64).
+            if a_iv.lo >= 0 && b_iv.hi <= 62 {
+                let lo_mul = a_iv.lo.checked_mul(1i128 << (b_iv.lo as u32));
+                let hi_mul = a_iv.hi.checked_mul(1i128 << (b_iv.hi as u32));
+                if let (Some(lo), Some(hi)) = (lo_mul, hi_mul) {
+                    if hi <= Interval::I64_MAX {
+                        let res_iv = Interval { lo, hi };
+                        if b_iv.lo == b_iv.hi {
+                            let scale = 1i128 << (b_iv.lo as u32);
+                            let scaled_lin = a_lin
+                                .and_then(|al| al.scale(scale))
+                                .or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                            return Some((res_iv, scaled_lin));
+                        }
+                        let rk = state.fresh_key(res_iv);
+                        let rlin = LinearExpr::from_key(rk);
+                        if let Some(al) = a_lin {
+                            if let Some(d) = al.sub(&rlin) {
+                                state.assume_linear_le_zero(&d);
+                            }
+                        }
+                        let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                        return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+                    }
+                }
+            }
+            let full = Interval::full_i64();
+            let rk = state.fresh_key(full);
+            Some((full, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::BitOr | BuiltinOp::BitXor => {
+            if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+                let exact = i128::from(if op == BuiltinOp::BitOr {
+                    (a_iv.lo as i64) | (b_iv.lo as i64)
+                } else {
+                    (a_iv.lo as i64) ^ (b_iv.lo as i64)
+                });
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            if a_iv.lo == 0 && a_iv.hi == 0 {
+                return Some((b_iv, b_lin));
+            }
+            if b_iv.lo == 0 && b_iv.hi == 0 {
+                return Some((a_iv, a_lin));
+            }
+            if let (Some(al), Some(bl)) = (&a_lin, &b_lin) {
+                if al == bl {
+                    return if op == BuiltinOp::BitXor {
+                        Some((Interval::point(0), Some(LinearExpr::from_const(0))))
+                    } else {
+                        Some((a_iv, a_lin))
+                    };
+                }
+            }
+            if a_iv.lo >= 0 && b_iv.lo >= 0 {
+                // Disjoint bit-range exactness: if a >= 0 is divisible by 2^k and 0 <= b < 2^k,
+                // then a & b == 0 identically, so (a | b) == (a ^ b) == a + b!
+                let disjoint_a_hi = a_lin
+                    .as_ref()
+                    .and_then(linear_divisible_pow2_bits)
+                    .is_some_and(|k| b_iv.hi < (1i128 << k));
+                let disjoint_b_hi = b_lin
+                    .as_ref()
+                    .and_then(linear_divisible_pow2_bits)
+                    .is_some_and(|k| a_iv.hi < (1i128 << k));
+                if (disjoint_a_hi || disjoint_b_hi)
+                    && a_iv
+                        .hi
+                        .checked_add(b_iv.hi)
+                        .is_some_and(|s| s <= Interval::I64_MAX)
+                {
+                    let res_iv = Interval {
+                        lo: a_iv.lo + b_iv.lo,
+                        hi: a_iv.hi + b_iv.hi,
+                    };
+                    let sum_lin = match (a_lin, b_lin) {
+                        (Some(al), Some(bl)) => al.add(&bl),
+                        _ => None,
+                    }
+                    .or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+                    return Some((res_iv, sum_lin));
+                }
+
+                // General non-negative upper bound: next_pow2_mask(max(a_hi, b_hi)) capped by a_hi + b_hi
+                let max_u = a_iv.hi.max(b_iv.hi) as u64;
+                let mask_hi = if max_u == 0 {
+                    0i128
+                } else {
+                    i128::from(u64::MAX >> max_u.leading_zeros())
+                };
+                let sum_hi = a_iv.hi.saturating_add(b_iv.hi);
+                let res_hi = mask_hi.min(sum_hi).min(Interval::I64_MAX);
+                let res_lo = if op == BuiltinOp::BitOr {
+                    a_iv.lo.max(b_iv.lo)
+                } else {
+                    0
+                };
+                let res_iv = Interval {
+                    lo: res_lo,
+                    hi: res_hi,
+                };
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if op == BuiltinOp::BitOr {
+                    if let Some(ref al) = a_lin {
+                        if let Some(d) = al.sub(&rlin) {
+                            state.assume_linear_le_zero(&d);
+                        }
+                    }
+                    if let Some(ref bl) = b_lin {
+                        if let Some(d) = bl.sub(&rlin) {
+                            state.assume_linear_le_zero(&d);
+                        }
+                    }
+                }
+                if let (Some(al), Some(bl)) = (a_lin, b_lin) {
+                    if let Some(sum_ab) = al.add(&bl) {
+                        if let Some(d) = rlin.sub(&sum_ab) {
+                            state.assume_linear_le_zero(&d);
+                        }
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            let full = Interval::full_i64();
+            let rk = state.fresh_key(full);
+            Some((full, Some(LinearExpr::from_key(rk))))
+        }
         _ => None,
     }
 }
@@ -1738,6 +1929,44 @@ fn eval_rel_builtin_tier13(
                     lo: a_iv.lo >> (s_iv.hi as u32),
                     hi: a_iv.hi >> (s_iv.lo as u32),
                 };
+                if s_iv.lo == s_iv.hi && (1..=62).contains(&s_iv.lo) {
+                    if let Some(ref al) = a_lin {
+                        let c = 1i128 << (s_iv.lo as u32);
+                        // Exact Euclidean decomposition: al == c * quot_lin + rem_lin.
+                        // If 0 <= rem_lin < c universally, then floor(al / c) == quot_lin identically.
+                        let mut q_coeffs = BTreeMap::new();
+                        let mut r_coeffs = BTreeMap::new();
+                        for (&k, &coeff) in &al.coeffs {
+                            if coeff % c == 0 {
+                                let q = coeff / c;
+                                if q != 0 {
+                                    q_coeffs.insert(k, q);
+                                }
+                            } else {
+                                r_coeffs.insert(k, coeff);
+                            }
+                        }
+                        let quot_lin = LinearExpr {
+                            constant: al.constant.div_euclid(c),
+                            coeffs: q_coeffs,
+                        };
+                        let rem_lin = LinearExpr {
+                            constant: al.constant.rem_euclid(c),
+                            coeffs: r_coeffs,
+                        };
+                        if let Some(rem_iv) = rem_lin.bound_in(state) {
+                            if rem_iv.lo >= 0 && rem_iv.hi < c {
+                                let q_iv = quot_lin
+                                    .bound_in(state)
+                                    .map(|iv| iv.intersect(res_iv))
+                                    .unwrap_or(res_iv);
+                                if !q_iv.is_empty() && q_iv.fits_i64() {
+                                    return Some((q_iv, Some(quot_lin)));
+                                }
+                            }
+                        }
+                    }
+                }
                 let rk = state.fresh_key(res_iv);
                 let rlin = LinearExpr::from_key(rk);
                 if let Some(al) = a_lin {
@@ -3388,11 +3617,21 @@ fn abs_exec_stmts_rel(
             HirStmtKind::AssertEq { left, right }
                 if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
             {
-                let mut st_l = state.clone();
-                let mut st_r = state.clone();
-                eval_rel_expr(left, &mut st_l, fn_map, proved, all_loops_terminating)?;
-                eval_rel_expr(right, &mut st_r, fn_map, proved, all_loops_terminating)?;
-                if !eval_rel_cmp_holds(BinaryOp::Eq, left, right, &state) {
+                let mut st_eq = state.clone();
+                let (l_iv, l_lin) =
+                    eval_rel_expr(left, &mut st_eq, fn_map, proved, all_loops_terminating)?;
+                let (r_iv, r_lin) =
+                    eval_rel_expr(right, &mut st_eq, fn_map, proved, all_loops_terminating)?;
+                let eq_holds = (l_iv.lo == l_iv.hi && r_iv.lo == r_iv.hi && l_iv.lo == r_iv.lo)
+                    || match (&l_lin, &r_lin) {
+                        (Some(ll), Some(rl)) => ll
+                            .sub(rl)
+                            .and_then(|d| d.bound_in(&st_eq))
+                            .is_some_and(|b| b.lo == 0 && b.hi == 0),
+                        _ => false,
+                    }
+                    || eval_rel_cmp_holds(BinaryOp::Eq, left, right, &state);
+                if !eq_holds {
                     return None;
                 }
             }
@@ -4523,18 +4762,28 @@ fn bitmask_shr_and_midpoint_euclid(lo: i64, hi: i64) -> i64
     assert(s >= 0 && s <= 1);
     return low_byte + hi_byte + s;
 }
+
+fn pack_u16_shl_bitor_roundtrip(hi: i64, lo: i64) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255)
+    ensures(result == hi * 256 + lo && result >= 0 && result <= 65_535)
+{
+    let packed = bit_or(shl(hi, 8), lo);
+    assert_eq(shr(packed, 8), hi);
+    assert_eq(bit_xor(packed, packed), 0);
+    return packed;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 15
+    if rep.functions_checked != 16
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 15
-        || rep.termination_proven_functions != 15
+        || rep.universally_proven_functions != 16
+        || rep.termination_proven_functions != 16
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 15 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 16 funciones de referencia"
                 .to_string(),
         );
     }
@@ -4576,7 +4825,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 15);
+        assert_eq!(rep.contracts_universally_proven, 16);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -5807,5 +6056,78 @@ fn bad_rem_e(x: i64, b: i64) -> i64
             !ov2 && !univ2,
             "rem_euclid with b possibly 0 MUST NOT prove"
         );
+    }
+
+    #[test]
+    fn shl_bitor_and_bitxor_prover() {
+        let src = r#"
+fn pack_two_bytes(hi: i64, lo: i64) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255)
+    ensures(result == hi * 256 + lo && result >= 0 && result <= 65_535)
+{
+    let shifted = shl(hi, 8);
+    let packed = bit_or(shifted, lo);
+    assert_eq(shr(packed, 8), hi);
+    return packed;
+}
+
+fn xor_disjoint_and_self(hi: i64, lo: i64) -> i64
+    requires(hi >= 0 && hi <= 15 && lo >= 0 && lo <= 15)
+    ensures(result == hi * 16 + lo)
+{
+    let zero = bit_xor(hi, hi);
+    assert_eq(zero, 0);
+    return bit_xor(shl(hi, 4), lo) + zero;
+}
+
+fn bitor_general_pow2_bound(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 10 && b >= 0 && b <= 12)
+    ensures(result >= a && result >= b && result <= 15 && result <= a + b)
+{
+    return bit_or(a, b);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-14 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness #1: shl(x, 63) for x == 1 wraps to i64::MIN < 0 -> MUST NOT prove result >= 0!
+        let bad_shl_sign = r#"
+fn bad_shl63(x: i64) -> i64
+    requires(x >= 0 && x <= 1)
+    ensures(result >= 0)
+{
+    return shl(x, 63);
+}
+"#;
+        let bad1 =
+            lower_and_check(&analyze(&parse(bad_shl_sign).expect("p")).expect("s")).expect("m");
+        let (_, univ1, _) = prove_fn_intervals_universally(&bad1.hir.functions[0]);
+        assert!(!univ1, "shl(1, 63) == i64::MIN < 0 MUST NOT prove >= 0");
+
+        // Soundness #2: shl with shift possibly >= 64 traps NX300 -> MUST NOT prove!
+        let bad_shl_oob = r#"
+fn bad_shl_oob(x: i64, s: i64) -> i64
+    requires(x >= 0 && x <= 10 && s >= 0 && s <= 64)
+    ensures(result >= 0)
+{
+    return shl(x, s);
+}
+"#;
+        let bad2 =
+            lower_and_check(&analyze(&parse(bad_shl_oob).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&bad2.hir.functions[0]);
+        assert!(!ov2 && !univ2, "shl with s <= 64 MUST NOT prove");
     }
 }

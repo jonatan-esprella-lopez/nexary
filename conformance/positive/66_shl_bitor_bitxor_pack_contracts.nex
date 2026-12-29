@@ -1,0 +1,41 @@
+// Conformance 66: Formal Prover Tier-14 (`shl` exact scaling with sign-bit soundness,
+// disjoint `bit_or`/`bit_xor` packing round-trip `shr(bit_or(shl(hi, 8), lo), 8) == hi`,
+// and general power-of-two `bit_or`/`bit_xor` bounds).
+
+type ByteVal = i64;
+const BYTE_BITS: i64 = 8;
+
+fn pack_u16_exact(hi: ByteVal, lo: ByteVal) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255)
+    ensures(result == hi * 256 + lo && result >= 0 && result <= 65_535)
+{
+    let packed = bit_or(shl(hi, BYTE_BITS), lo);
+    assert_eq(shr(packed, BYTE_BITS), hi);
+    return packed;
+}
+
+fn xor_nibble_pack(hi: i64, lo: i64) -> i64
+    requires(hi >= 0 && hi <= 15 && lo >= 0 && lo <= 15)
+    ensures(result == hi * 16 + lo && result >= 0 && result <= 255)
+{
+    let z = bit_xor(lo, lo);
+    assert_eq(z, 0);
+    return bit_xor(shl(hi, 4), lo) + z;
+}
+
+fn merge_flags_bound(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 10 && b >= 0 && b <= 12)
+    ensures(result >= a && result >= b && result <= 15 && result <= a + b)
+{
+    return bit_or(a, b);
+}
+
+print(pack_u16_exact(0x12, 0x34));
+print(xor_nibble_pack(0xA, 0x5));
+print(merge_flags_bound(9, 6));
+
+test "prover tier14 shl bitor bitxor pack roundtrip contracts" {
+    assert_eq(pack_u16_exact(0x12, 0x34), 0x1234);
+    assert_eq(xor_nibble_pack(0xA, 0x5), 0xA5);
+    assert_eq(merge_flags_bound(9, 6), 15);
+}
