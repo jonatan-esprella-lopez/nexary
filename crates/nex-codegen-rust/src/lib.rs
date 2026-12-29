@@ -2662,6 +2662,10 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::CopysignF64
         | BuiltinOp::IsNanF64
         | BuiltinOp::IsFiniteF64
+        | BuiltinOp::PowF64
+        | BuiltinOp::SinF64
+        | BuiltinOp::CosF64
+        | BuiltinOp::LnF64
         | BuiltinOp::I64ToF64
         | BuiltinOp::F64ToI64
         | BuiltinOp::F64ToI64Checked
@@ -2705,6 +2709,10 @@ fn emit_builtin(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &EmitCtx) 
         | BuiltinOp::ListRange
         | BuiltinOp::ListSortDesc
         | BuiltinOp::ListZipStr
+        | BuiltinOp::ListUniqueCount
+        | BuiltinOp::I64ToHex
+        | BuiltinOp::I64ToBin
+        | BuiltinOp::ParseI64Radix
         | BuiltinOp::StrReverse
         | BuiltinOp::StrIsEmpty
         | BuiltinOp::StrTrimMatches => emit_builtin_part1(op, args, ctx),
@@ -3050,6 +3058,50 @@ fn emit_builtin_part1(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String 
             let m = emit_expr(&args[0], true, ctx);
             format!("({m}).is_empty()")
         }
+        BuiltinOp::PowF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).powf({b}))")
+        }
+        BuiltinOp::SinF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).sin())")
+        }
+        BuiltinOp::CosF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).cos())")
+        }
+        BuiltinOp::LnF64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            format!("(({a}).ln())")
+        }
+        BuiltinOp::I64ToHex => {
+            let n = emit_expr(&args[0], false, ctx);
+            format!("format!(\"{{:x}}\", ({n}) as u64)")
+        }
+        BuiltinOp::I64ToBin => {
+            let n = emit_expr(&args[0], false, ctx);
+            format!("format!(\"{{:b}}\", ({n}) as u64)")
+        }
+        BuiltinOp::ParseI64Radix => {
+            let s = emit_expr(&args[0], true, ctx);
+            let r = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __s = {s}; let __r: i64 = ({r}); if !(2..=36).contains(&__r) {{ Err::<i64, String>(format!(\"radix fuera de rango [2, 36]: {{__r}}\")) }} else {{ i64::from_str_radix(__s.trim(), __r as u32).map_err(|_| format!(\"no se pudo analizar '{{__s}}' en base {{__r}}\")) }} }}"
+            )
+        }
+        BuiltinOp::ListUniqueCount => {
+            let xs = emit_expr(&args[0], true, ctx);
+            if args[0].ty == TypeId::ListF64 {
+                format!(
+                    "{{ let __xs = {xs}; let __set: std::collections::HashSet<u64> = __xs.iter().map(|__f| __f.to_bits()).collect(); __set.len() as i64 }}"
+                )
+            } else {
+                format!(
+                    "{{ let __xs = {xs}; let __set: std::collections::HashSet<_> = __xs.iter().collect(); __set.len() as i64 }}"
+                )
+            }
+        }
         _ => unreachable!(),
     }
 }
@@ -3319,6 +3371,20 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let a = emit_expr(&args[0], true, ctx);
             let b = emit_expr(&args[1], true, ctx);
             format!("(({a}).as_slice() == ({b}).as_slice())")
+        }
+        BuiltinOp::BytesRepeat => {
+            let b = emit_expr(&args[0], true, ctx);
+            let c = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __src = {b}; let __c = usize::try_from({c}).expect(\"bytes_repeat negative count\"); assert!(__src.len().checked_mul(__c).is_some_and(|__n| __n <= 16 * 1024 * 1024), \"bytes_repeat limit exceeded\"); __src.repeat(__c) }}"
+            )
+        }
+        BuiltinOp::BytesFind => {
+            let hay = emit_expr(&args[0], true, ctx);
+            let needle = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __h = {hay}; let __n = {needle}; if __n.is_empty() {{ Some(0i64) }} else {{ __h.windows(__n.len()).position(|__w| __w == __n.as_slice()).map(|__i| __i as i64) }} }}"
+            )
         }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);

@@ -608,6 +608,10 @@ pub enum BuiltinOp {
     CopysignF64,
     IsNanF64,
     IsFiniteF64,
+    PowF64,
+    SinF64,
+    CosF64,
+    LnF64,
     I64ToF64,
     F64ToI64,
     F64ToI64Checked,
@@ -641,6 +645,7 @@ pub enum BuiltinOp {
     ListRange,
     ListSortDesc,
     ListZipStr,
+    ListUniqueCount,
     MapKeys,
     MapValues,
     MapRemove,
@@ -674,6 +679,9 @@ pub enum BuiltinOp {
     ParseI64,
     ParseF64,
     ParseBool,
+    ParseI64Radix,
+    I64ToHex,
+    I64ToBin,
     IsSome,
     IsNone,
     IsOk,
@@ -707,6 +715,8 @@ pub enum BuiltinOp {
     BytesStartsWith,
     BytesEndsWith,
     BytesEq,
+    BytesRepeat,
+    BytesFind,
     Sha256Hex,
     BitAnd,
     BitOr,
@@ -6965,8 +6975,8 @@ impl<'a> SemaCtx<'a> {
     ) -> Result<(HirExprKind, TypeId), Diagnostic> {
         match callee {
             "abs" | "abs_f64" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "copysign_f64"
-            | "is_nan_f64" | "is_finite_f64" | "i64_to_f64" | "f64_to_i64"
-            | "f64_to_i64_checked" | "min" | "max" | "clamp" => {
+            | "is_nan_f64" | "is_finite_f64" | "pow_f64" | "sin_f64" | "cos_f64" | "ln_f64"
+            | "i64_to_f64" | "f64_to_i64" | "f64_to_i64_checked" | "min" | "max" | "clamp" => {
                 self.analyze_builtin_call_math(callee, args, span)
             }
             "contains"
@@ -6999,10 +7009,11 @@ impl<'a> SemaCtx<'a> {
             | "map_contains_key" => self.analyze_builtin_call_collections(callee, args, span),
             "str_strip_prefix" | "str_strip_suffix" | "str_is_ascii" | "str_is_empty"
             | "str_trim_matches" | "list_min_f64" | "list_max_f64" | "list_count"
-            | "list_sort_desc" | "list_zip_str" | "map_get_or" | "map_merge" | "map_is_empty"
-            | "list_index_of" | "list_range" | "str_reverse" | "map_keys" | "map_values"
-            | "map_remove" | "sort" | "reverse" | "starts_with" | "ends_with" | "parse_i64"
-            | "parse_f64" | "parse_bool" | "chars_len" | "str_slice" | "str_index_of"
+            | "list_sort_desc" | "list_zip_str" | "list_unique_count" | "map_get_or"
+            | "map_merge" | "map_is_empty" | "list_index_of" | "list_range" | "str_reverse"
+            | "map_keys" | "map_values" | "map_remove" | "sort" | "reverse" | "starts_with"
+            | "ends_with" | "parse_i64" | "parse_f64" | "parse_bool" | "parse_i64_radix"
+            | "i64_to_hex" | "i64_to_bin" | "chars_len" | "str_slice" | "str_index_of"
             | "str_repeat" | "str_pad_left" | "str_pad_right" => {
                 self.analyze_builtin_call_tier8_and_str(callee, args, span)
             }
@@ -7047,7 +7058,8 @@ impl<'a> SemaCtx<'a> {
                     ty,
                 ))
             }
-            "abs_f64" | "sqrt" | "floor" | "ceil" | "trunc" | "round" => {
+            "abs_f64" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "sin_f64" | "cos_f64"
+            | "ln_f64" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -7072,16 +7084,19 @@ impl<'a> SemaCtx<'a> {
                     "floor" => BuiltinOp::Floor,
                     "ceil" => BuiltinOp::Ceil,
                     "trunc" => BuiltinOp::Trunc,
+                    "sin_f64" => BuiltinOp::SinF64,
+                    "cos_f64" => BuiltinOp::CosF64,
+                    "ln_f64" => BuiltinOp::LnF64,
                     _ => BuiltinOp::Round,
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
             }
-            "copysign_f64" => {
+            "copysign_f64" | "pow_f64" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "copysign_f64 espera 2 argumentos (f64, f64)",
+                        format!("{callee} espera 2 argumentos (f64, f64)"),
                     ));
                 }
                 let a = self.analyze_expr(&args[0])?;
@@ -7090,12 +7105,17 @@ impl<'a> SemaCtx<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        "copysign_f64 requiere dos operandos f64",
+                        format!("{callee} requiere dos operandos f64"),
                     ));
                 }
+                let op = if callee == "copysign_f64" {
+                    BuiltinOp::CopysignF64
+                } else {
+                    BuiltinOp::PowF64
+                };
                 Ok((
                     HirExprKind::Builtin {
-                        op: BuiltinOp::CopysignF64,
+                        op,
                         args: vec![a, b],
                     },
                     TypeId::F64,
@@ -8179,6 +8199,84 @@ impl<'a> SemaCtx<'a> {
                         args: vec![m],
                     },
                     TypeId::Bool,
+                ))
+            }
+            "i64_to_hex" | "i64_to_bin" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento i64"),
+                    ));
+                }
+                let n = self.analyze_expr(&args[0])?;
+                if n.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!("{callee} requiere i64 (recibido '{}')", n.ty.display_name()),
+                    ));
+                }
+                let op = if callee == "i64_to_hex" {
+                    BuiltinOp::I64ToHex
+                } else {
+                    BuiltinOp::I64ToBin
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![n] }, TypeId::String))
+            }
+            "parse_i64_radix" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "parse_i64_radix espera 2 argumentos (String, radix: i64)",
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                let r = self.analyze_expr(&args[1])?;
+                if s.ty != TypeId::String || r.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "parse_i64_radix requiere (String, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ParseI64Radix,
+                        args: vec![s, r],
+                    },
+                    TypeId::ResultI64,
+                ))
+            }
+            "list_unique_count" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_unique_count espera 1 argumento List",
+                    ));
+                }
+                let xs = self.analyze_expr(&args[0])?;
+                if !matches!(
+                    xs.ty,
+                    TypeId::ListI64 | TypeId::ListF64 | TypeId::ListBool | TypeId::ListString
+                ) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "list_unique_count requiere List<i64|f64|bool|String> (recibido '{}')",
+                            xs.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListUniqueCount,
+                        args: vec![xs],
+                    },
+                    TypeId::I64,
                 ))
             }
             "str_is_empty" => {
@@ -9912,6 +10010,56 @@ impl<'a> SemaCtx<'a> {
                         args: vec![a, b],
                     },
                     TypeId::Bool,
+                ))
+            }
+            "bytes_repeat" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_repeat espera 2 argumentos (Bytes, count: i64)",
+                    ));
+                }
+                let b = self.analyze_expr(&args[0])?;
+                let c = self.analyze_expr(&args[1])?;
+                if b.ty != TypeId::Bytes || c.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_repeat requiere (Bytes, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesRepeat,
+                        args: vec![b, c],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
+            "bytes_find" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_find espera 2 argumentos (haystack: Bytes, needle: Bytes)",
+                    ));
+                }
+                let hay = self.analyze_expr(&args[0])?;
+                let needle = self.analyze_expr(&args[1])?;
+                if hay.ty != TypeId::Bytes || needle.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_find requiere (Bytes, Bytes)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesFind,
+                        args: vec![hay, needle],
+                    },
+                    TypeId::OptionI64,
                 ))
             }
             "bytes_push" => {

@@ -1,0 +1,4 @@
+// Negative conformance 52: `parse_i64_radix` requires (String, i64); passing wrong arg types fails with NX300.
+
+let bad = parse_i64_radix("ff", "16");
+print(bad);

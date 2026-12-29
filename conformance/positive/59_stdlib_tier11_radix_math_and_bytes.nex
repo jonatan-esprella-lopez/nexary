@@ -1,0 +1,46 @@
+// Conformance 59: Stdlib Tier-11 (`i64_to_hex`, `i64_to_bin`, `parse_i64_radix`,
+// `list_unique_count`, `bytes_repeat`, `bytes_find`, `pow_f64`, `sin_f64`, `cos_f64`, `ln_f64`).
+
+const MASK: i64 = 0xFF_00;
+
+print(i64_to_hex(MASK));
+print(i64_to_bin(0b1010_0101));
+print(unwrap_or(parse_i64_radix("  ff00 ", 16), -1));
+print(unwrap_or(parse_i64_radix("10100101", 2), -1));
+print(is_err(parse_i64_radix("zz", 16)));
+print(is_err(parse_i64_radix("10", 99)));
+
+print(list_unique_count([1, 2, 2, 3, 1, 4]));
+print(list_unique_count(["eu", "us", "eu", "ap"]));
+print(list_unique_count([true, false, true]));
+print(list_unique_count([1.5, 2.5, 1.5]));
+
+let pat = bytes_from_str("AB");
+let rep = bytes_repeat(pat, 3);
+print(bytes_to_hex(rep));
+print(unwrap_or(bytes_find(rep, bytes_from_str("BAB")), -1));
+print(is_none(bytes_find(rep, bytes_from_str("ZZ"))));
+
+print(pow_f64(2.0, 10.0));
+print(sin_f64(0.0));
+print(cos_f64(0.0));
+print(ln_f64(1.0));
+
+test "stdlib tier11 radix unique bytes_repeat bytes_find and f64 transcendentals" {
+    assert_eq(i64_to_hex(0xDEAD), "dead");
+    assert_eq(i64_to_bin(0b1101), "1101");
+    assert_eq(unwrap_or(parse_i64_radix("dead", 16), -1), 0xDEAD);
+    assert_eq(unwrap_or(parse_i64_radix("755", 8), -1), 0o755);
+    assert(is_err(parse_i64_radix("10", 1)));
+    assert_eq(list_unique_count([10, 20, 10, 30, 20]), 3);
+    assert_eq(list_unique_count(["a", "b", "a"]), 2);
+    let buf = bytes_repeat(bytes_from_str("NX"), 3);
+    assert_eq(len(buf), 6);
+    assert_eq(unwrap_or(bytes_find(buf, bytes_from_str("XNX")), -1), 1);
+    assert_eq(unwrap_or(bytes_find(buf, bytes_new()), -1), 0);
+    assert(is_none(bytes_find(buf, bytes_from_str("ZZ"))));
+    assert_eq(pow_f64(3.0, 4.0), 81.0);
+    assert_eq(sin_f64(0.0), 0.0);
+    assert_eq(cos_f64(0.0), 1.0);
+    assert_eq(ln_f64(1.0), 0.0);
+}
