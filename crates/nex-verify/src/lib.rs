@@ -1636,6 +1636,102 @@ fn eval_rel_builtin(
         BuiltinOp::Shl | BuiltinOp::BitOr | BuiltinOp::BitXor => {
             eval_rel_builtin_tier14(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::Ilog2 | BuiltinOp::NextPowerOfTwo => {
+            eval_rel_builtin_tier15(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier15(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 1 || args[0].ty != TypeId::I64 {
+        return None;
+    }
+    let (a_iv, a_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    if !a_iv.fits_i64() {
+        return None;
+    }
+    match op {
+        BuiltinOp::Ilog2 => {
+            // Soundness: ilog2 traps NX300 unless x >= 1
+            if a_iv.lo <= 0 {
+                return None;
+            }
+            let lo_log = 63i128 - i128::from((a_iv.lo as i64).leading_zeros());
+            let hi_log = 63i128 - i128::from((a_iv.hi as i64).leading_zeros());
+            let res_iv = Interval {
+                lo: lo_log,
+                hi: hi_log,
+            };
+            if lo_log == hi_log {
+                return Some((res_iv, Some(LinearExpr::from_const(lo_log))));
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = a_lin {
+                // For all integer a >= 1: ilog2(a) <= a - 1  (i.e. rlin - al + 1 <= 0)
+                if let Some(d) = rlin
+                    .sub(&al)
+                    .and_then(|e| e.add(&LinearExpr::from_const(1)))
+                {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::NextPowerOfTwo => {
+            // Soundness: next_power_of_two traps NX300 unless x <= 2^62
+            const MAX_POW2: i128 = 1i128 << 62;
+            if a_iv.hi > MAX_POW2 {
+                return None;
+            }
+            let next_p2 = |v: i128| -> i128 {
+                if v <= 1 {
+                    1
+                } else {
+                    1i128 << (64u32 - ((v as i64 - 1) as u64).leading_zeros())
+                }
+            };
+            let lo_p2 = next_p2(a_iv.lo);
+            let hi_p2 = next_p2(a_iv.hi);
+            let res_iv = Interval {
+                lo: lo_p2,
+                hi: hi_p2,
+            };
+            if lo_p2 == hi_p2 {
+                return Some((res_iv, Some(LinearExpr::from_const(lo_p2))));
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = a_lin {
+                // Universal lower bound: next_power_of_two(a) >= a  (al - rlin <= 0)
+                if let Some(d_ge) = al.sub(&rlin) {
+                    state.assume_linear_le_zero(&d_ge);
+                }
+                // For a >= 1: next_power_of_two(a) <= 2*a - 1  (rlin - 2*al + 1 <= 0)
+                if a_iv.lo >= 1 {
+                    if let Some(two_a) = al.scale(2) {
+                        if let Some(d_ub) = rlin
+                            .sub(&two_a)
+                            .and_then(|e| e.add(&LinearExpr::from_const(1)))
+                        {
+                            state.assume_linear_le_zero(&d_ub);
+                        }
+                    }
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
         _ => None,
     }
 }
@@ -1860,14 +1956,61 @@ fn eval_rel_builtin_tier13(
             }
             if b_iv.lo >= 0 && b_iv.lo == b_iv.hi {
                 let m = b_iv.lo;
-                if (m & (m + 1)) == 0 && a_iv.lo >= 0 && a_iv.hi <= m {
-                    return Some((a_iv, a_lin));
+                if (m & (m + 1)) == 0 && a_iv.lo >= 0 {
+                    if a_iv.hi <= m {
+                        return Some((a_iv, a_lin));
+                    }
+                    // Exact Euclidean remainder decomposition for power-of-two mask m = 2^k - 1:
+                    // if a >= 0 and a == c*Q + R with c = m + 1 and 0 <= R < c universally,
+                    // then bit_and(a, m) == R identically!
+                    if (1..(1i128 << 62)).contains(&m) {
+                        if let Some(ref al) = a_lin {
+                            let c = m + 1;
+                            let mut r_coeffs = BTreeMap::new();
+                            for (&k, &coeff) in &al.coeffs {
+                                if coeff % c != 0 {
+                                    r_coeffs.insert(k, coeff);
+                                }
+                            }
+                            let rem_lin = LinearExpr {
+                                constant: al.constant.rem_euclid(c),
+                                coeffs: r_coeffs,
+                            };
+                            if let Some(rem_iv) = rem_lin.bound_in(state) {
+                                if rem_iv.lo >= 0 && rem_iv.hi < c && rem_iv.fits_i64() {
+                                    return Some((rem_iv, Some(rem_lin)));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if a_iv.lo >= 0 && a_iv.lo == a_iv.hi {
                 let m = a_iv.lo;
-                if (m & (m + 1)) == 0 && b_iv.lo >= 0 && b_iv.hi <= m {
-                    return Some((b_iv, b_lin));
+                if (m & (m + 1)) == 0 && b_iv.lo >= 0 {
+                    if b_iv.hi <= m {
+                        return Some((b_iv, b_lin));
+                    }
+                    if (1..(1i128 << 62)).contains(&m) {
+                        if let Some(ref bl) = b_lin {
+                            let c = m + 1;
+                            let mut r_coeffs = BTreeMap::new();
+                            for (&k, &coeff) in &bl.coeffs {
+                                if coeff % c != 0 {
+                                    r_coeffs.insert(k, coeff);
+                                }
+                            }
+                            let rem_lin = LinearExpr {
+                                constant: bl.constant.rem_euclid(c),
+                                coeffs: r_coeffs,
+                            };
+                            if let Some(rem_iv) = rem_lin.bound_in(state) {
+                                if rem_iv.lo >= 0 && rem_iv.hi < c && rem_iv.fits_i64() {
+                                    return Some((rem_iv, Some(rem_lin)));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             let res_iv = if a_iv.lo >= 0 && b_iv.lo >= 0 {
@@ -2643,6 +2786,14 @@ fn eval_rel_pred_safe(
             eval_rel_expr(left, &mut st_l, fn_map, proved, &mut term_dummy).is_some()
                 && eval_rel_expr(right, &mut st_r, fn_map, proved, &mut term_dummy).is_some()
         }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsPowerOfTwo,
+            args,
+        } if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            let mut st_a = state.clone();
+            let mut term_dummy = true;
+            eval_rel_expr(&args[0], &mut st_a, fn_map, proved, &mut term_dummy).is_some()
+        }
         _ => false,
     }
 }
@@ -2711,6 +2862,37 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
                 };
                 if let Some(nop) = negated_op {
                     return eval_rel_cmp_holds(nop, left, right, state);
+                }
+            }
+            if let HirExprKind::Builtin {
+                op: BuiltinOp::IsPowerOfTwo,
+                args,
+            } = &operand.kind
+            {
+                if args.len() == 1 && args[0].ty == TypeId::I64 {
+                    if let Some(iv) =
+                        eval_linear_expr(&args[0], state).and_then(|l| l.bound_in(state))
+                    {
+                        if iv.hi <= 0 {
+                            return true;
+                        }
+                        if iv.lo == iv.hi {
+                            let v = iv.lo;
+                            return !(v > 0 && (v & (v - 1)) == 0);
+                        }
+                    }
+                }
+            }
+            false
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsPowerOfTwo,
+            args,
+        } if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            if let Some(iv) = eval_linear_expr(&args[0], state).and_then(|l| l.bound_in(state)) {
+                if iv.lo == iv.hi {
+                    let v = iv.lo;
+                    return v > 0 && (v & (v - 1)) == 0;
                 }
             }
             false
@@ -2792,6 +2974,44 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
             op: UnaryOp::Not,
             operand,
         } => return refine_rel_state(state, operand, !assume_true),
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsPowerOfTwo,
+            args,
+        } if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            const MAX_POW2: i128 = 1i128 << 62;
+            if assume_true {
+                if let Some(al) = eval_linear_expr(&args[0], &out) {
+                    if let Some(d_ge1) = LinearExpr::from_const(1).sub(&al) {
+                        out.assume_linear_le_zero(&d_ge1);
+                    }
+                    if let Some(d_le_max) = al.sub(&LinearExpr::from_const(MAX_POW2)) {
+                        out.assume_linear_le_zero(&d_le_max);
+                    }
+                    if let Some(iv) = al.bound_in(&out) {
+                        if iv.lo == iv.hi && (iv.lo <= 0 || (iv.lo & (iv.lo - 1)) != 0) {
+                            out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                        }
+                    }
+                }
+                if let HirExprKind::Var(sid) = args[0].kind {
+                    if let Some(&cur) = out.var_iv.get(&sid) {
+                        out.var_iv.insert(
+                            sid,
+                            cur.intersect(Interval {
+                                lo: 1,
+                                hi: MAX_POW2,
+                            }),
+                        );
+                    }
+                }
+            } else if let Some(iv) = eval_linear_expr(&args[0], &out).and_then(|l| l.bound_in(&out))
+            {
+                if iv.lo == iv.hi && iv.lo > 0 && (iv.lo & (iv.lo - 1)) == 0 {
+                    out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            return out;
+        }
         HirExprKind::Binary {
             op: BinaryOp::And,
             left,
@@ -4772,18 +4992,32 @@ fn pack_u16_shl_bitor_roundtrip(hi: i64, lo: i64) -> i64
     assert_eq(bit_xor(packed, packed), 0);
     return packed;
 }
+
+fn pack_unpack_and_ilog2_pow2(hi: i64, lo: i64, cap: i64) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255 && cap >= 1 && cap <= 1024)
+    ensures(result >= cap && result <= 2048 + 10)
+{
+    let packed = bit_or(shl(hi, 8), lo);
+    assert_eq(shr(packed, 8), hi);
+    assert_eq(bit_and(packed, 255), lo);
+    let lg = ilog2(cap);
+    assert(lg >= 0 && lg <= 10);
+    let p2 = next_power_of_two(cap);
+    assert(p2 >= cap && p2 <= 1024);
+    return p2 + lg;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 16
+    if rep.functions_checked != 17
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 16
-        || rep.termination_proven_functions != 16
+        || rep.universally_proven_functions != 17
+        || rep.termination_proven_functions != 17
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 16 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 17 funciones de referencia"
                 .to_string(),
         );
     }
@@ -4825,7 +5059,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 16);
+        assert_eq!(rep.contracts_universally_proven, 17);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -6129,5 +6363,82 @@ fn bad_shl_oob(x: i64, s: i64) -> i64
             lower_and_check(&analyze(&parse(bad_shl_oob).expect("p")).expect("s")).expect("m");
         let (ov2, univ2, _) = prove_fn_intervals_universally(&bad2.hir.functions[0]);
         assert!(!ov2 && !univ2, "shl with s <= 64 MUST NOT prove");
+    }
+
+    #[test]
+    fn pow2_ilog2_and_bitand_unpack_prover() {
+        let src = r#"
+fn pack_unpack_both_bytes(hi: i64, lo: i64) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255)
+    ensures(result == hi + lo && result >= 0 && result <= 510)
+{
+    let packed = bit_or(shl(hi, 8), lo);
+    let u_hi = shr(packed, 8);
+    let u_lo = bit_and(packed, 255);
+    assert_eq(u_hi, hi);
+    assert_eq(u_lo, lo);
+    return u_hi + u_lo;
+}
+
+fn guarded_pow2_log(x: i64) -> i64
+    requires(x >= -100 && x <= 1024)
+    ensures(result >= 0 && result <= 1024)
+{
+    if is_power_of_two(x) {
+        return ilog2(x);
+    }
+    return next_power_of_two(x);
+}
+
+fn capacity_budget(n: i64) -> i64
+    requires(n >= 1 && n <= 500)
+    ensures(result >= n && result <= 2 * n - 1 && result <= 512)
+{
+    return next_power_of_two(n);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-15 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness #1: ilog2(0) traps NX300 -> x >= 0 MUST NOT prove!
+        let bad_ilog = r#"
+fn bad_ilog_zero(x: i64) -> i64
+    requires(x >= 0 && x <= 16)
+    ensures(result >= 0)
+{
+    return ilog2(x);
+}
+"#;
+        let bad1 = lower_and_check(&analyze(&parse(bad_ilog).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&bad1.hir.functions[0]);
+        assert!(!ov1 && !univ1, "ilog2(0) traps and MUST NOT prove");
+
+        // Soundness #2: next_power_of_two(2^62 + 1) traps NX300 -> MUST NOT prove!
+        let bad_p2 = r#"
+fn bad_next_p2_ov(x: i64) -> i64
+    requires(x >= 1 && x <= 4_611_686_018_427_387_905)
+    ensures(result >= 1)
+{
+    return next_power_of_two(x);
+}
+"#;
+        let bad2 = lower_and_check(&analyze(&parse(bad_p2).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&bad2.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "next_power_of_two(2^62 + 1) traps and MUST NOT prove"
+        );
     }
 }

@@ -1,0 +1,55 @@
+// Conformance 69: Formal Prover Tier-15 — complete u16 pack/unpack round-trip
+// (`shr(packed, 8) == hi` AND `bit_and(packed, 255) == lo`), `is_power_of_two`
+// branch refinement unlocking `ilog2(x)`, and `next_power_of_two(n)` universal bounds
+// (`n <= result <= 2*n - 1`). Reproducible across all 3 targets (Rust AOT, Wasm, Cranelift obj).
+
+type Byte = i64;
+const LOW_MASK: i64 = 0xFF;
+
+fn pack_unpack_roundtrip_sum(hi: Byte, lo: Byte) -> i64
+    requires(hi >= 0 && hi <= 255 && lo >= 0 && lo <= 255)
+    ensures(result == hi + lo && result >= 0 && result <= 510)
+{
+    let packed = bit_or(shl(hi, 8), lo);
+    let out_hi = shr(packed, 8);
+    let out_lo = bit_and(packed, LOW_MASK);
+    assert_eq(out_hi, hi);
+    assert_eq(out_lo, lo);
+    return out_hi + out_lo;
+}
+
+fn safe_pow2_or_alloc(x: i64) -> i64
+    requires(x >= -64 && x <= 1024)
+    ensures(result >= 0 && result <= 1024)
+{
+    if is_power_of_two(x) {
+        let lg = ilog2(x);
+        assert(lg >= 0 && lg <= 10);
+        return lg;
+    }
+    return next_power_of_two(x);
+}
+
+fn bounded_pow2_capacity(n: i64) -> i64
+    requires(n >= 1 && n <= 1024)
+    ensures(result >= n && result <= 2 * n - 1 && result <= 1024)
+{
+    let mut cap = next_power_of_two(n);
+    assert(cap >= n);
+    cap /= 1;
+    return cap;
+}
+
+print(pack_unpack_roundtrip_sum(0x3A, 0x14));
+print(safe_pow2_or_alloc(64));
+print(safe_pow2_or_alloc(65));
+print(bounded_pow2_capacity(300));
+
+test "prover tier15 pack unpack both bytes and pow2 ilog2 contracts" {
+    assert_eq(pack_unpack_roundtrip_sum(0x3A, 0x14), 0x3A + 0x14);
+    assert_eq(safe_pow2_or_alloc(64), 6);
+    assert_eq(safe_pow2_or_alloc(65), 128);
+    assert_eq(safe_pow2_or_alloc(-5), 1);
+    assert_eq(bounded_pow2_capacity(300), 512);
+    assert_eq(bounded_pow2_capacity(1024), 1024);
+}
