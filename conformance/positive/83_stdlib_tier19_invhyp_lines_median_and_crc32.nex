@@ -1,0 +1,50 @@
+// Conformance 83: Stdlib Tier-19 (`f64_asinh`, `f64_acosh`, `f64_atanh`, `str_indent_lines`,
+// `str_dedent_lines`, `list_median_i64`, `list_window_max_i64`, `map_filter_max_i64`,
+// `bytes_trim_zero_prefix`, `bytes_crc32`).
+
+print(f64_to_i64(round(f64_asinh(0.0))));
+print(f64_to_i64(round(f64_acosh(1.0))));
+print(f64_to_i64(round(f64_atanh(0.0))));
+print(abs_f64(f64_asinh(f64_sinh(0.75)) - 0.75) < 0.000001);
+print(abs_f64(f64_acosh(f64_cosh(1.25)) - 1.25) < 0.000001);
+print(abs_f64(f64_atanh(f64_tanh(0.5)) - 0.5) < 0.000001);
+
+let indented = str_indent_lines("alpha\n\nbeta", "  ");
+print(replace(indented, "\n", "|"));
+let dedented = str_dedent_lines("    line1\n      line2\n\n    line3");
+print(replace(dedented, "\n", "|"));
+
+print(unwrap_or(list_median_i64([9, 1, 5, 3, 7]), -1));
+print(unwrap_or(list_median_i64([10, 20, 30, 40]), -1));
+print(list_join_i64(list_window_max_i64([4, 2, 7, 1, 5, 3], 3), ","));
+
+let lat = map { "api": 25, "db": 140, "cache": 12, "edge": 85 };
+let fast = map_filter_max_i64(lat, 50);
+print(len(fast));
+print(join(map_keys(fast), ","));
+
+let padded = bytes_from_hex("000000deadbeef");
+print(bytes_to_hex(bytes_trim_zero_prefix(padded)));
+print(bytes_crc32(bytes_from_str("123456789")));
+
+test "stdlib tier19 inv-hyperbolic indent dedent median window-max filter-max crc32" {
+    assert(abs_f64(f64_asinh(f64_sinh(0.75)) - 0.75) < 0.000001);
+    assert(abs_f64(f64_acosh(f64_cosh(1.25)) - 1.25) < 0.000001);
+    assert(abs_f64(f64_atanh(f64_tanh(0.5)) - 0.5) < 0.000001);
+    assert_eq(str_indent_lines("a\n\nb", ">> "), ">> a\n\n>> b");
+    assert_eq(str_dedent_lines("    x\n      y\n\n    z"), "x\n  y\n\nz");
+    let empty_xs: List<i64> = [];
+    assert(is_none(list_median_i64(empty_xs)));
+    assert_eq(unwrap_or(list_median_i64([9, 1, 5, 3, 7]), -1), 5);
+    assert_eq(unwrap_or(list_median_i64([10, 20, 30, 40]), -1), 25);
+    assert_eq(list_join_i64(list_window_max_i64([4, 2, 7, 1, 5, 3], 3), ","), "7,7,7,5");
+    assert_eq(len(list_window_max_i64([1, 2], 5)), 0);
+    let m = map_filter_max_i64(map { "a": 10, "b": 50, "c": 90 }, 50);
+    assert_eq(len(m), 2);
+    assert(map_contains_key(m, "a"));
+    assert(map_contains_key(m, "b"));
+    assert(!map_contains_key(m, "c"));
+    assert_eq(bytes_to_hex(bytes_trim_zero_prefix(bytes_from_hex("0000ab00"))), "ab00");
+    assert_eq(bytes_to_hex(bytes_trim_zero_prefix(bytes_from_hex("0000"))), "");
+    assert_eq(bytes_crc32(bytes_from_str("123456789")), 3421780262);
+}

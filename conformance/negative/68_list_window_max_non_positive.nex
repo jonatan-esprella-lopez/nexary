@@ -1,0 +1,3 @@
+// Negative 68: `list_window_max_i64` with non-positive window size must trap with NX300.
+
+print(list_window_max_i64([1, 2, 3], 0));

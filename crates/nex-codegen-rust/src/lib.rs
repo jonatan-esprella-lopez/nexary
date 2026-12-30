@@ -3907,6 +3907,49 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let hk = emit_expr(&args[1], true, ctx);
             format!("{{ let __bs = {b}; let __hk = {hk}; let __hb = __hk.as_bytes(); assert!(!__hb.is_empty() && __hb.len() % 2 == 0, \"bytes_xor_hex invalid key\"); let mut __key = Vec::with_capacity(__hb.len() / 2); for __p in __hb.as_chunks::<2>().0 {{ let __hi = (__p[0] as char).to_digit(16).expect(\"hex hi\"); let __lo = (__p[1] as char).to_digit(16).expect(\"hex lo\"); __key.push(((__hi << 4) | __lo) as u8); }} __bs.iter().enumerate().map(|(__i, &__x)| __x ^ __key[__i % __key.len()]).collect::<Vec<u8>>() }}")
         }
+        BuiltinOp::F64Asinh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).asinh())")
+        }
+        BuiltinOp::F64Acosh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).acosh())")
+        }
+        BuiltinOp::F64Atanh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).atanh())")
+        }
+        BuiltinOp::StrIndentLines => {
+            let s = emit_expr(&args[0], true, ctx);
+            let p = emit_expr(&args[1], true, ctx);
+            format!("{{ let __s = {s}; let __p = {p}; __s.split('\\n').map(|__l| if __l.is_empty() {{ String::new() }} else {{ format!(\"{{__p}}{{__l}}\") }}).collect::<Vec<String>>().join(\"\\n\") }}")
+        }
+        BuiltinOp::StrDedentLines => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let __ls: Vec<&str> = __s.split('\\n').collect(); let __mi = __ls.iter().filter(|__l| !__l.trim().is_empty()).map(|__l| __l.chars().take_while(|__c| *__c == ' ' || *__c == '\\t').count()).min().unwrap_or(0); __ls.into_iter().map(|__l| if __l.trim().is_empty() {{ String::new() }} else {{ __l.chars().skip(__mi).collect::<String>() }}).collect::<Vec<String>>().join(\"\\n\") }}")
+        }
+        BuiltinOp::ListMedianI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let mut __xs = ({xs}).to_vec(); if __xs.is_empty() {{ None }} else {{ __xs.sort_unstable(); let __n = __xs.len(); if __n % 2 == 1 {{ Some(__xs[__n / 2]) }} else {{ let __a = __xs[__n / 2 - 1]; let __b = __xs[__n / 2]; Some((__a & __b).wrapping_add((__a ^ __b) >> 1)) }} }} }}")
+        }
+        BuiltinOp::ListWindowMaxI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let k = emit_expr(&args[1], false, ctx);
+            format!("{{ let __xs = {xs}; let __k: i64 = ({k}); assert!(__k > 0, \"list_window_max_i64 non-positive window\"); let __w = __k as usize; if __xs.len() < __w {{ Vec::<i64>::new() }} else {{ __xs.windows(__w).filter_map(|__win| __win.iter().copied().max()).collect::<Vec<i64>>() }} }}")
+        }
+        BuiltinOp::MapFilterMaxI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            let mv = emit_expr(&args[1], false, ctx);
+            format!("{{ let __m = {m}; let __mv: i64 = ({mv}); __m.iter().filter(|(_, &__v)| __v <= __mv).map(|(__k, &__v)| (__k.clone(), __v)).collect::<std::collections::BTreeMap<String, i64>>() }}")
+        }
+        BuiltinOp::BytesTrimZeroPrefix => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; let __skip = __bs.iter().take_while(|&&__x| __x == 0).count(); __bs[__skip..].to_vec() }}")
+        }
+        BuiltinOp::BytesCrc32 => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; let mut __crc: u32 = 0xFFFF_FFFF; for &__byte in __bs.iter() {{ __crc ^= u32::from(__byte); for _ in 0..8 {{ let __mask = (__crc & 1).wrapping_neg(); __crc = (__crc >> 1) ^ (0xEDB8_8320 & __mask); }} }} i64::from(!__crc) }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

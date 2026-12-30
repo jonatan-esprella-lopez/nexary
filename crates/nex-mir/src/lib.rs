@@ -762,6 +762,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesHammingDistance
                     | BuiltinOp::BytesEndsWithHex
                     | BuiltinOp::BytesXorHex
+                    | BuiltinOp::BytesTrimZeroPrefix
+                    | BuiltinOp::BytesCrc32
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -776,6 +778,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrWrapWords
                     | BuiltinOp::StrCommonSuffix
                     | BuiltinOp::StrEscapeJson
+                    | BuiltinOp::StrIndentLines
+                    | BuiltinOp::StrDedentLines
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -790,6 +794,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListFrequenciesStr
                     | BuiltinOp::ListArgmaxI64
                     | BuiltinOp::ListArgminI64
+                    | BuiltinOp::ListMedianI64
+                    | BuiltinOp::ListWindowMaxI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -800,6 +806,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapSumValuesI64
                     | BuiltinOp::MapKeysSortedByValI64
                     | BuiltinOp::MapFilterMinI64
+                    | BuiltinOp::MapFilterMaxI64
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -4249,6 +4256,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesHammingDistance
             | BuiltinOp::BytesEndsWithHex
             | BuiltinOp::BytesXorHex
+            | BuiltinOp::BytesTrimZeroPrefix
+            | BuiltinOp::BytesCrc32
             | BuiltinOp::StrSplitOnce
             | BuiltinOp::StrRsplitOnce
             | BuiltinOp::StrLinesCount
@@ -4263,6 +4272,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::StrWrapWords
             | BuiltinOp::StrCommonSuffix
             | BuiltinOp::StrEscapeJson
+            | BuiltinOp::StrIndentLines
+            | BuiltinOp::StrDedentLines
             | BuiltinOp::ListChunk
             | BuiltinOp::ListWindowSum
             | BuiltinOp::ListEnumerate
@@ -4277,6 +4288,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::ListFrequenciesStr
             | BuiltinOp::ListArgmaxI64
             | BuiltinOp::ListArgminI64
+            | BuiltinOp::ListMedianI64
+            | BuiltinOp::ListWindowMaxI64
             | BuiltinOp::MapFilterValues
             | BuiltinOp::MapInvertStr
             | BuiltinOp::MapEntries
@@ -4287,6 +4300,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::MapSumValuesI64
             | BuiltinOp::MapKeysSortedByValI64
             | BuiltinOp::MapFilterMinI64
+            | BuiltinOp::MapFilterMaxI64
             | BuiltinOp::F64Clamp
             | BuiltinOp::LerpF64
             | BuiltinOp::F64Signum
@@ -4303,6 +4317,9 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64Sinh
             | BuiltinOp::F64Cosh
             | BuiltinOp::F64Tanh
+            | BuiltinOp::F64Asinh
+            | BuiltinOp::F64Acosh
+            | BuiltinOp::F64Atanh
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -6777,7 +6794,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64Acos
             | BuiltinOp::F64Sinh
             | BuiltinOp::F64Cosh
-            | BuiltinOp::F64Tanh => {
+            | BuiltinOp::F64Tanh
+            | BuiltinOp::F64Asinh
+            | BuiltinOp::F64Acosh
+            | BuiltinOp::F64Atanh => {
                 let Value::F64(b) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
                 };
@@ -6794,7 +6814,10 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::F64Acos => x.acos(),
                     BuiltinOp::F64Sinh => x.sinh(),
                     BuiltinOp::F64Cosh => x.cosh(),
-                    _ => x.tanh(),
+                    BuiltinOp::F64Tanh => x.tanh(),
+                    BuiltinOp::F64Asinh => x.asinh(),
+                    BuiltinOp::F64Acosh => x.acosh(),
+                    _ => x.atanh(),
                 };
                 Ok(Value::F64(out.to_bits()))
             }
@@ -7483,6 +7506,159 @@ impl<'a> Runtime<'a> {
                     .map(|(i, &b)| b ^ key[i % key.len()])
                     .collect();
                 Ok(Value::Bytes(out))
+            }
+            BuiltinOp::StrIndentLines => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_indent_lines espera String",
+                    ));
+                };
+                let Value::String(prefix) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_indent_lines espera prefijo String",
+                    ));
+                };
+                let out = s
+                    .split('\n')
+                    .map(|line| {
+                        if line.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{prefix}{line}")
+                        }
+                    })
+                    .collect::<Vec<String>>()
+                    .join("\n");
+                Ok(Value::String(out))
+            }
+            BuiltinOp::StrDedentLines => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_dedent_lines espera String",
+                    ));
+                };
+                let lines: Vec<&str> = s.split('\n').collect();
+                let min_indent = lines
+                    .iter()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count())
+                    .min()
+                    .unwrap_or(0);
+                let out = lines
+                    .into_iter()
+                    .map(|l| {
+                        if l.trim().is_empty() {
+                            String::new()
+                        } else {
+                            l.chars().skip(min_indent).collect::<String>()
+                        }
+                    })
+                    .collect::<Vec<String>>()
+                    .join("\n");
+                Ok(Value::String(out))
+            }
+            BuiltinOp::ListMedianI64 => {
+                let Value::ListI64(mut xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_median_i64 espera List<i64>",
+                    ));
+                };
+                if xs.is_empty() {
+                    return Ok(Value::OptionI64(None));
+                }
+                xs.sort_unstable();
+                let n = xs.len();
+                let med = if n % 2 == 1 {
+                    xs[n / 2]
+                } else {
+                    let a = xs[n / 2 - 1];
+                    let b = xs[n / 2];
+                    (a & b).wrapping_add((a ^ b) >> 1)
+                };
+                Ok(Value::OptionI64(Some(med)))
+            }
+            BuiltinOp::ListWindowMaxI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_window_max_i64 espera List<i64>",
+                    ));
+                };
+                let Value::I64(k) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_window_max_i64 espera ventana i64",
+                    ));
+                };
+                if k <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("list_window_max_i64 requiere ventana > 0 (recibido {k})"),
+                    ));
+                }
+                let w = usize::try_from(k).unwrap_or(1);
+                if xs.len() < w {
+                    return Ok(Value::ListI64(Vec::new()));
+                }
+                let out: Vec<i64> = xs
+                    .windows(w)
+                    .filter_map(|win| win.iter().copied().max())
+                    .collect();
+                Ok(Value::ListI64(out))
+            }
+            BuiltinOp::MapFilterMaxI64 => {
+                let Value::MapStringI64(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_max_i64 espera Map<String, i64>",
+                    ));
+                };
+                let Value::I64(mv) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_max_i64 espera techo i64",
+                    ));
+                };
+                let out: BTreeMap<String, i64> = m.into_iter().filter(|(_, v)| *v <= mv).collect();
+                Ok(Value::MapStringI64(out))
+            }
+            BuiltinOp::BytesTrimZeroPrefix => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_trim_zero_prefix espera Bytes",
+                    ));
+                };
+                let skip = bs.iter().take_while(|&&b| b == 0).count();
+                Ok(Value::Bytes(bs[skip..].to_vec()))
+            }
+            BuiltinOp::BytesCrc32 => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bytes_crc32 espera Bytes"));
+                };
+                let mut crc: u32 = 0xFFFF_FFFF;
+                for &byte in &bs {
+                    crc ^= u32::from(byte);
+                    for _ in 0..8 {
+                        let mask = (crc & 1).wrapping_neg();
+                        crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                    }
+                }
+                Ok(Value::I64(i64::from(!crc)))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {
