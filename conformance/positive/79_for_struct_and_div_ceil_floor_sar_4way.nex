@@ -1,0 +1,64 @@
+struct Job {
+    id: String,
+    items: i64,
+    batch: i64,
+    delta: i64,
+}
+
+type Task = Job;
+
+fn main() {
+    let jobs: List<Job> = [
+        Job { id: "a", items: 7, batch: 3, delta: -7 },
+        Job { id: "b", items: 6, batch: 3, delta: -16 },
+        Job { id: "c", items: 13, batch: 4, delta: 24 },
+    ];
+
+    let mut total_pages = 0;
+    for Job { id: _, items, batch, delta: _ } in jobs {
+        total_pages = total_pages + div_ceil(items, batch);
+    }
+    assert_eq(total_pages, 3 + 2 + 4);
+
+    let mut sum_floors = 0;
+    for Task { mut delta, batch: b, .. } in jobs {
+        delta = delta - 1;
+        sum_floors = sum_floors + div_floor(delta, b);
+    }
+    // (-8)/3 -> -3, (-17)/3 -> -6, 23/4 -> 5 => -4
+    assert_eq(sum_floors, -4);
+
+    let mut ids = "";
+    for Job { id, .. } in jobs {
+        ids = ids + id;
+    }
+    assert_eq(ids, "abc");
+
+    // 4-way div_ceil / div_floor across all 4 sign quadrants
+    assert_eq(div_ceil(7, 3), 3);
+    assert_eq(div_ceil(-7, 3), -2);
+    assert_eq(div_ceil(7, -3), -2);
+    assert_eq(div_ceil(-7, -3), 3);
+    assert_eq(div_floor(7, 3), 2);
+    assert_eq(div_floor(-7, 3), -3);
+    assert_eq(div_floor(7, -3), -3);
+    assert_eq(div_floor(-7, -3), 2);
+
+    // 4-way signed arithmetic right shift (sar)
+    assert_eq(sar(24, 2), 6);
+    assert_eq(sar(-16, 2), -4);
+    assert_eq(sar(-7, 1), -4);
+    assert_eq(sar(-1, 63), -1);
+
+    // checked_shl / checked_shr returning Option<i64>
+    assert_eq(checked_shl(3, 4), Some(48));
+    assert_eq(checked_shl(3, -1), None);
+    assert_eq(checked_shl(3, 64), None);
+    assert_eq(checked_shr(48, 4), Some(3));
+    assert_eq(checked_shr(48, -2), None);
+    assert_eq(checked_shr(48, 64), None);
+
+    print(total_pages);
+    print(sum_floors);
+    print(ids);
+}

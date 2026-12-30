@@ -1855,6 +1855,66 @@ impl Parser {
                     });
                 }
                 let (var, _) = self.expect_ident("variable de iteración en 'for'")?;
+                if self.peek().kind == TokenKind::LBrace {
+                    self.bump();
+                    let mut fields = Vec::new();
+                    let mut has_rest = false;
+                    while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                        if self.peek().kind == TokenKind::DotDot {
+                            self.bump();
+                            has_rest = true;
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                            }
+                            break;
+                        }
+                        let (fname, is_mut, bname) = if self.peek().kind == TokenKind::Mut {
+                            self.bump();
+                            let (id, _) =
+                                self.expect_ident("campo mutable en desestructuración de 'for'")?;
+                            (id.clone(), true, id)
+                        } else {
+                            let (id, _) =
+                                self.expect_ident("campo en desestructuración de 'for'")?;
+                            if self.peek().kind == TokenKind::Colon {
+                                self.bump();
+                                let bmut = if self.peek().kind == TokenKind::Mut {
+                                    self.bump();
+                                    true
+                                } else {
+                                    false
+                                };
+                                let (bind, _) = self.expect_ident(
+                                    "identificador de enlace en desestructuración de 'for'",
+                                )?;
+                                (id, bmut, bind)
+                            } else {
+                                (id.clone(), false, id)
+                            }
+                        };
+                        fields.push((fname, is_mut, bname));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RBrace, "'}'")?;
+                    self.expect(TokenKind::In, "'in'")?;
+                    let iter = self.parse_expr_no_struct_lit(depth + 1)?;
+                    let body = self.parse_block(depth + 1)?;
+                    let span = start_sp.merge(body.span);
+                    return Ok(Stmt {
+                        kind: StmtKind::ForStruct {
+                            struct_name: var,
+                            fields,
+                            has_rest,
+                            iter,
+                            body,
+                        },
+                        span,
+                    });
+                }
                 self.expect(TokenKind::In, "'in'")?;
                 let first = self.parse_expr_no_struct_lit(depth + 1)?;
                 if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {

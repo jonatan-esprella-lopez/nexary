@@ -458,6 +458,13 @@ pub enum StmtKind {
         iter: Expr,
         body: Block,
     },
+    ForStruct {
+        struct_name: String,
+        fields: Vec<(String, bool, String)>,
+        has_rest: bool,
+        iter: Expr,
+        body: Block,
+    },
     ForRange {
         var: String,
         start: Box<Expr>,

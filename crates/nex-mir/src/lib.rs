@@ -4277,7 +4277,12 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::SaturatingNeg
             | BuiltinOp::LeadingOnes
             | BuiltinOp::TrailingOnes
-            | BuiltinOp::NextMultipleOf => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::NextMultipleOf
+            | BuiltinOp::DivCeil
+            | BuiltinOp::DivFloor
+            | BuiltinOp::Sar
+            | BuiltinOp::CheckedShl
+            | BuiltinOp::CheckedShr => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -7377,7 +7382,11 @@ impl<'a> Runtime<'a> {
                 };
                 Ok(Value::I64(count))
             }
-            BuiltinOp::Shl | BuiltinOp::Shr | BuiltinOp::RotateLeft | BuiltinOp::RotateRight => {
+            BuiltinOp::Shl
+            | BuiltinOp::Shr
+            | BuiltinOp::Sar
+            | BuiltinOp::RotateLeft
+            | BuiltinOp::RotateRight => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
                 };
@@ -7398,6 +7407,7 @@ impl<'a> Runtime<'a> {
                 let res = match op {
                     BuiltinOp::Shl => ((a as u64) << (s as u32)) as i64,
                     BuiltinOp::Shr => ((a as u64) >> (s as u32)) as i64,
+                    BuiltinOp::Sar => a >> (s as u32),
                     BuiltinOp::RotateLeft => (a as u64).rotate_left(s as u32) as i64,
                     _ => (a as u64).rotate_right(s as u32) as i64,
                 };
@@ -7435,7 +7445,9 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::CheckedSub
             | BuiltinOp::CheckedMul
             | BuiltinOp::CheckedDiv
-            | BuiltinOp::CheckedRem => {
+            | BuiltinOp::CheckedRem
+            | BuiltinOp::CheckedShl
+            | BuiltinOp::CheckedShr => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
                 };
@@ -7447,7 +7459,21 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::CheckedSub => a.checked_sub(b),
                     BuiltinOp::CheckedMul => a.checked_mul(b),
                     BuiltinOp::CheckedDiv => a.checked_div(b),
-                    _ => a.checked_rem(b),
+                    BuiltinOp::CheckedRem => a.checked_rem(b),
+                    BuiltinOp::CheckedShl => {
+                        if (0..=63).contains(&b) {
+                            Some(((a as u64) << (b as u32)) as i64)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => {
+                        if (0..=63).contains(&b) {
+                            Some(((a as u64) >> (b as u32)) as i64)
+                        } else {
+                            None
+                        }
+                    }
                 };
                 Ok(Value::OptionI64(res))
             }
@@ -7667,6 +7693,46 @@ impl<'a> Runtime<'a> {
                     a.checked_add(m - r).ok_or_else(|| {
                         Diagnostic::error("NX300", span, "desbordamiento i64 en next_multiple_of")
                     })?
+                };
+                Ok(Value::I64(res))
+            }
+            BuiltinOp::DivCeil | BuiltinOp::DivFloor => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "divisor i64 requerido"));
+                };
+                if b == 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "división por cero en div_ceil/div_floor",
+                    ));
+                }
+                if a == i64::MIN && b == -1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "desbordamiento entero i64 en div_ceil/div_floor (MIN / -1)",
+                    ));
+                }
+                let q = a / b;
+                let r = a % b;
+                let res = if op == BuiltinOp::DivCeil {
+                    if r != 0 && (r ^ b) >= 0 {
+                        q.checked_add(1).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, "desbordamiento i64 en div_ceil")
+                        })?
+                    } else {
+                        q
+                    }
+                } else if r != 0 && (r ^ b) < 0 {
+                    q.checked_sub(1).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, "desbordamiento i64 en div_floor")
+                    })?
+                } else {
+                    q
                 };
                 Ok(Value::I64(res))
             }

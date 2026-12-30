@@ -1,0 +1,11 @@
+struct Job {
+    id: String,
+    items: i64,
+}
+
+fn main() {
+    let jobs: List<Job> = [Job { id: "a", items: 3 }];
+    for Job { id } in jobs {
+        print(id);
+    }
+}

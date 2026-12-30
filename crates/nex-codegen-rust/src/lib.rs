@@ -3929,6 +3929,13 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let __a = {a}; let __s = {s}; assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); ((__a as u64) >> (__s as u32)) as i64 }}"
             )
         }
+        BuiltinOp::Sar => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); __a >> (__s as u32) }}"
+            )
+        }
         BuiltinOp::RotateLeft => {
             let a = emit_expr(&args[0], false, ctx);
             let s = emit_expr(&args[1], false, ctx);
@@ -3997,6 +4004,20 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let a = emit_expr(&args[0], false, ctx);
             let b = emit_expr(&args[1], false, ctx);
             format!("(({a}).checked_rem({b}))")
+        }
+        BuiltinOp::CheckedShl => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); if (0..=63).contains(&__s) {{ Some(((__a as u64) << (__s as u32)) as i64) }} else {{ None }} }}"
+            )
+        }
+        BuiltinOp::CheckedShr => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); if (0..=63).contains(&__s) {{ Some(((__a as u64) >> (__s as u32)) as i64) }} else {{ None }} }}"
+            )
         }
         BuiltinOp::Signum => {
             let a = emit_expr(&args[0], false, ctx);
@@ -4078,6 +4099,20 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let m = emit_expr(&args[1], false, ctx);
             format!(
                 "{{ let __a: i64 = ({a}); let __m: i64 = ({m}); assert!(__a >= 0 && __m > 0, \"next_multiple_of domain\"); let __r = __a % __m; if __r == 0 {{ __a }} else {{ __a.checked_add(__m - __r).expect(\"next_multiple_of overflow\") }} }}"
+            )
+        }
+        BuiltinOp::DivCeil => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); assert!(__b != 0 && !(__a == i64::MIN && __b == -1), \"div_ceil trap\"); let __q = __a / __b; let __r = __a % __b; if __r != 0 && (__r ^ __b) >= 0 {{ __q.checked_add(1).expect(\"div_ceil overflow\") }} else {{ __q }} }}"
+            )
+        }
+        BuiltinOp::DivFloor => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); assert!(__b != 0 && !(__a == i64::MIN && __b == -1), \"div_floor trap\"); let __q = __a / __b; let __r = __a % __b; if __r != 0 && (__r ^ __b) < 0 {{ __q.checked_sub(1).expect(\"div_floor overflow\") }} else {{ __q }} }}"
             )
         }
         _ => unreachable!(),

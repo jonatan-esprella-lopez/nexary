@@ -3651,6 +3651,14 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 }
                 collect_unannotated_lets_block(body, out);
             }
+            StmtKind::ForStruct { fields, body, .. } => {
+                for (_, _, bname) in fields {
+                    if bname != "_" {
+                        out.push((bname.clone(), stmt.span));
+                    }
+                }
+                collect_unannotated_lets_block(body, out);
+            }
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }
             | StmtKind::For { body, .. }
@@ -5020,7 +5028,9 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
                 collect_calls_in_expr(expr, out);
                 collect_calls_in_stmts(&body.statements, out);
             }
-            StmtKind::For { iter, body, .. } | StmtKind::ForTuple { iter, body, .. } => {
+            StmtKind::For { iter, body, .. }
+            | StmtKind::ForTuple { iter, body, .. }
+            | StmtKind::ForStruct { iter, body, .. } => {
                 collect_calls_in_expr(iter, out);
                 collect_calls_in_stmts(&body.statements, out);
             }
@@ -5192,7 +5202,9 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
                 collect_call_sites_in_expr(expr, out);
                 collect_call_sites_in_stmts(&body.statements, out);
             }
-            StmtKind::For { iter, body, .. } | StmtKind::ForTuple { iter, body, .. } => {
+            StmtKind::For { iter, body, .. }
+            | StmtKind::ForTuple { iter, body, .. }
+            | StmtKind::ForStruct { iter, body, .. } => {
                 collect_call_sites_in_expr(iter, out);
                 collect_call_sites_in_stmts(&body.statements, out);
             }

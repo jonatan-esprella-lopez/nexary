@@ -1441,7 +1441,43 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.branch_if_overflow(ov_needed);
                 Ok(self.builder.ins().select(rem_zero, a, added))
             }
-            BuiltinOp::Shl | BuiltinOp::Shr | BuiltinOp::RotateLeft | BuiltinOp::RotateRight => {
+            BuiltinOp::DivCeil | BuiltinOp::DivFloor => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let imin = self.builder.ins().iconst(types::I64, i64::MIN);
+                let neg1 = self.builder.ins().iconst(types::I64, -1);
+                let b_zero = self.builder.ins().icmp(IntCC::Equal, b, zero);
+                let a_min = self.builder.ins().icmp(IntCC::Equal, a, imin);
+                let b_neg1 = self.builder.ins().icmp(IntCC::Equal, b, neg1);
+                let ov = self.builder.ins().band(a_min, b_neg1);
+                let bad = self.builder.ins().bor(b_zero, ov);
+                self.branch_if_overflow(bad);
+                let q = self.builder.ins().sdiv(a, b);
+                let r = self.builder.ins().srem(a, b);
+                let r_nz = self.builder.ins().icmp(IntCC::NotEqual, r, zero);
+                let rx = self.builder.ins().bxor(r, b);
+                let sign_match = if op == BuiltinOp::DivCeil {
+                    self.builder
+                        .ins()
+                        .icmp(IntCC::SignedGreaterThanOrEqual, rx, zero)
+                } else {
+                    self.builder.ins().icmp(IntCC::SignedLessThan, rx, zero)
+                };
+                let adjust = self.builder.ins().band(r_nz, sign_match);
+                let one = self.builder.ins().iconst(types::I64, 1);
+                let adj_q = if op == BuiltinOp::DivCeil {
+                    self.builder.ins().iadd(q, one)
+                } else {
+                    self.builder.ins().isub(q, one)
+                };
+                Ok(self.builder.ins().select(adjust, adj_q, q))
+            }
+            BuiltinOp::Shl
+            | BuiltinOp::Shr
+            | BuiltinOp::Sar
+            | BuiltinOp::RotateLeft
+            | BuiltinOp::RotateRight => {
                 let a = self.lower_expr(&args[0])?;
                 let s = self.lower_expr(&args[1])?;
                 let zero = self.builder.ins().iconst(types::I64, 0);
@@ -1456,6 +1492,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 match op {
                     BuiltinOp::Shl => Ok(self.builder.ins().ishl(a, s)),
                     BuiltinOp::Shr => Ok(self.builder.ins().ushr(a, s)),
+                    BuiltinOp::Sar => Ok(self.builder.ins().sshr(a, s)),
                     BuiltinOp::RotateLeft => Ok(self.builder.ins().rotl(a, s)),
                     _ => Ok(self.builder.ins().rotr(a, s)),
                 }
@@ -2796,5 +2833,53 @@ fn align_up(a: i64, m: i64) -> i64 {
         assert_eq!(fa.call(-1, 4), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fa.call(5, 0), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fa.call(5, -2), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_executes_div_ceil_div_floor_and_sar() {
+        let src = r#"
+fn dc(a: i64, b: i64) -> i64 {
+    return div_ceil(a, b);
+}
+
+fn df(a: i64, b: i64) -> i64 {
+    return div_floor(a, b);
+}
+
+fn ashr(a: i64, s: i64) -> i64 {
+    return sar(a, s);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fdc = compile_binary_i64_fn(&mir, "dc").expect("dc");
+        assert_eq!(fdc.call(7, 3), Ok(3));
+        assert_eq!(fdc.call(6, 3), Ok(2));
+        assert_eq!(fdc.call(-7, 3), Ok(-2));
+        assert_eq!(fdc.call(7, -3), Ok(-2));
+        assert_eq!(fdc.call(-7, -3), Ok(3));
+        assert_eq!(fdc.call(0, 5), Ok(0));
+        assert_eq!(fdc.call(i64::MAX, 2), Ok(1i64 << 62));
+        assert_eq!(fdc.call(5, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fdc.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
+
+        let fdf = compile_binary_i64_fn(&mir, "df").expect("df");
+        assert_eq!(fdf.call(7, 3), Ok(2));
+        assert_eq!(fdf.call(6, 3), Ok(2));
+        assert_eq!(fdf.call(-7, 3), Ok(-3));
+        assert_eq!(fdf.call(7, -3), Ok(-3));
+        assert_eq!(fdf.call(-7, -3), Ok(2));
+        assert_eq!(fdf.call(i64::MIN, 2), Ok(-(1i64 << 62)));
+        assert_eq!(fdf.call(5, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fdf.call(i64::MIN, -1), Err(CraneliftError::RuntimeOverflow));
+
+        let fs = compile_binary_i64_fn(&mir, "ashr").expect("ashr");
+        assert_eq!(fs.call(16, 2), Ok(4));
+        assert_eq!(fs.call(-16, 2), Ok(-4));
+        assert_eq!(fs.call(-7, 1), Ok(-4));
+        assert_eq!(fs.call(-1, 63), Ok(-1));
+        assert_eq!(fs.call(i64::MIN, 63), Ok(-1));
+        assert_eq!(fs.call(10, -1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fs.call(10, 64), Err(CraneliftError::RuntimeOverflow));
     }
 }

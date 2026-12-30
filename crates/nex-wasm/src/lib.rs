@@ -1449,9 +1449,69 @@ impl<'a> FnEmitter<'a> {
 
                     self.emit_local_get(acc_loc);
                 }
+                (BuiltinOp::DivCeil | BuiltinOp::DivFloor, TypeId::I64) => {
+                    let a = self.alloc_local(WASM_I64);
+                    let b = self.alloc_local(WASM_I64);
+                    let q = self.alloc_local(WASM_I64);
+                    let r = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b);
+                    // Trap if b == 0 || (a == i64::MIN && b == -1)
+                    self.emit_local_get(b);
+                    self.code.push(0x50); // i64.eqz
+                    self.emit_local_get(a);
+                    self.emit_i64_const(i64::MIN);
+                    self.code.push(0x51); // i64.eq
+                    self.emit_local_get(b);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x51); // i64.eq
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x7F); // i64.div_s
+                    self.emit_local_set(q);
+                    self.emit_local_get(a);
+                    self.emit_local_get(b);
+                    self.code.push(0x81); // i64.rem_s
+                    self.emit_local_set(r);
+                    // adjust = (r != 0) && ((r ^ b) >= 0 [ceil] / < 0 [floor])
+                    self.emit_local_get(r);
+                    self.emit_i64_const(0);
+                    self.code.push(0x52); // i64.ne
+                    self.emit_local_get(r);
+                    self.emit_local_get(b);
+                    self.code.push(0x85); // i64.xor
+                    self.emit_i64_const(0);
+                    self.code.push(if *op == BuiltinOp::DivCeil {
+                        0x59 // i64.ge_s
+                    } else {
+                        0x53 // i64.lt_s
+                    });
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x04); // if (result i64)
+                    self.code.push(WASM_I64);
+                    self.emit_local_get(q);
+                    self.emit_i64_const(1);
+                    self.code.push(if *op == BuiltinOp::DivCeil {
+                        0x7C // i64.add
+                    } else {
+                        0x7D // i64.sub
+                    });
+                    self.code.push(0x05); // else
+                    self.emit_local_get(q);
+                    self.code.push(0x0B); // end
+                }
                 (
                     BuiltinOp::Shl
                     | BuiltinOp::Shr
+                    | BuiltinOp::Sar
                     | BuiltinOp::RotateLeft
                     | BuiltinOp::RotateRight,
                     TypeId::I64,
@@ -1477,6 +1537,7 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(match op {
                         BuiltinOp::Shl => 0x86,        // i64.shl
                         BuiltinOp::Shr => 0x88,        // i64.shr_u
+                        BuiltinOp::Sar => 0x87,        // i64.shr_s
                         BuiltinOp::RotateLeft => 0x89, // i64.rotl
                         _ => 0x8A,                     // i64.rotr
                     });
@@ -3534,5 +3595,74 @@ fn align_up(a: i64, m: i64) -> i64 {
         assert!(fa.call(&mut store, (-1, 4)).is_err());
         assert!(fa.call(&mut store, (5, 0)).is_err());
         assert!(fa.call(&mut store, (5, -2)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_div_ceil_div_floor_and_sar() {
+        let src = r#"
+fn dc(a: i64, b: i64) -> i64 {
+    return div_ceil(a, b);
+}
+
+fn df(a: i64, b: i64) -> i64 {
+    return div_floor(a, b);
+}
+
+fn ashr(a: i64, s: i64) -> i64 {
+    return sar(a, s);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fdc = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "dc")
+            .expect("dc");
+        assert_eq!(fdc.call(&mut store, (7, 3)).expect("dc1"), 3);
+        assert_eq!(fdc.call(&mut store, (6, 3)).expect("dc2"), 2);
+        assert_eq!(fdc.call(&mut store, (-7, 3)).expect("dc3"), -2);
+        assert_eq!(fdc.call(&mut store, (7, -3)).expect("dc4"), -2);
+        assert_eq!(fdc.call(&mut store, (-7, -3)).expect("dc5"), 3);
+        assert_eq!(fdc.call(&mut store, (0, 5)).expect("dc6"), 0);
+        assert_eq!(
+            fdc.call(&mut store, (i64::MAX, 2)).expect("dc7"),
+            1i64 << 62
+        );
+        assert!(fdc.call(&mut store, (5, 0)).is_err());
+        assert!(fdc.call(&mut store, (i64::MIN, -1)).is_err());
+
+        let fdf = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "df")
+            .expect("df");
+        assert_eq!(fdf.call(&mut store, (7, 3)).expect("df1"), 2);
+        assert_eq!(fdf.call(&mut store, (6, 3)).expect("df2"), 2);
+        assert_eq!(fdf.call(&mut store, (-7, 3)).expect("df3"), -3);
+        assert_eq!(fdf.call(&mut store, (7, -3)).expect("df4"), -3);
+        assert_eq!(fdf.call(&mut store, (-7, -3)).expect("df5"), 2);
+        assert_eq!(
+            fdf.call(&mut store, (i64::MIN, 2)).expect("df6"),
+            -(1i64 << 62)
+        );
+        assert!(fdf.call(&mut store, (5, 0)).is_err());
+        assert!(fdf.call(&mut store, (i64::MIN, -1)).is_err());
+
+        let fs = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "ashr")
+            .expect("ashr");
+        assert_eq!(fs.call(&mut store, (16, 2)).expect("s1"), 4);
+        assert_eq!(fs.call(&mut store, (-16, 2)).expect("s2"), -4);
+        assert_eq!(fs.call(&mut store, (-7, 1)).expect("s3"), -4);
+        assert_eq!(fs.call(&mut store, (-1, 63)).expect("s4"), -1);
+        assert_eq!(fs.call(&mut store, (i64::MIN, 63)).expect("s5"), -1);
+        assert!(fs.call(&mut store, (10, -1)).is_err());
+        assert!(fs.call(&mut store, (10, 64)).is_err());
     }
 }

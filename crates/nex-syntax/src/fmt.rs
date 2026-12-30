@@ -1091,6 +1091,50 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(&pad);
             out.push_str("}\n");
         }
+        StmtKind::ForStruct {
+            struct_name,
+            fields,
+            has_rest,
+            iter,
+            body,
+        } => {
+            out.push_str(&pad);
+            out.push_str("for ");
+            out.push_str(struct_name);
+            out.push_str(" { ");
+            for (i, (fname, is_mut, bname)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                if fname == bname {
+                    if *is_mut {
+                        out.push_str("mut ");
+                    }
+                    out.push_str(fname);
+                } else {
+                    out.push_str(fname);
+                    out.push_str(": ");
+                    if *is_mut {
+                        out.push_str("mut ");
+                    }
+                    out.push_str(bname);
+                }
+            }
+            if *has_rest {
+                if !fields.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str("..");
+            }
+            out.push_str(" } in ");
+            format_expr(iter, out);
+            out.push_str(" {\n");
+            for s in &body.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("}\n");
+        }
         StmtKind::ForRange {
             var,
             start,
