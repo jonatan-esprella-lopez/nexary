@@ -562,5 +562,29 @@
       "alert_feed(\"${1:Alertas}\", [\"CRIT|${2:Incidente}\", \"WARN|${3:Aviso}\", \"OK|${4:Estable}\"], ${5:alert_idx}, \"${6:alrt_}\");"
     ],
     "description": "Bandeja de alertas interactiva con severidad (ArrowUp/ArrowDown, soporte RTL) en view"
+  },
+  "NEXARY Function Param Tuple Destructuring": {
+    "prefix": "fntuple",
+    "body": [
+      "fn ${1:combine}((${2:a}, mut ${3:b}): (${4:i64}, ${5:i64})) -> ${4:i64} {",
+      "    ${3:b} = ${3:b} + 1;",
+      "    return ${2:a} + ${3:b};",
+      "}"
+    ],
+    "description": "Función con desestructuración ergonómica de tuplas directamente en la firma de parámetros"
+  },
+  "NEXARY Accessible Gantt Chart": {
+    "prefix": "gantt",
+    "body": [
+      "gantt_chart(\"${1:Cronograma}\", [\"${2:Fase 1}|0|30|DONE\", \"${3:Fase 2}|30|40|ACTIVE\", \"${4:Fase 3}|70|30|TODO\"]);"
+    ],
+    "description": "Diagrama Gantt horizontal accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Checklist": {
+    "prefix": "checklist",
+    "body": [
+      "checklist(\"${1:Compuertas}\", [\"DONE|${2:Verificado}\", \"TODO|${3:Pendiente}\"], ${4:sel_idx}, \"${5:chk_}\");"
+    ],
+    "description": "Lista de verificación interactiva accesible (ArrowUp/ArrowDown, soporte RTL) en view"
   }
 }

@@ -1489,6 +1489,74 @@ impl LspServer {
                 3,
                 "Bandeja de alertas interactiva con severidad (ArrowUp/ArrowDown, RTL) en view",
             ),
+            (
+                "bit_toggle",
+                3,
+                "Invierte (XOR) el bit en la posición idx (0..=63; 4-vías + involución Tier-21)",
+            ),
+            (
+                "bit_mask",
+                3,
+                "Máscara con los n bits bajos en 1 (0..=64; 4-vías + probador Tier-21)",
+            ),
+            (
+                "bit_extract",
+                3,
+                "Extrae width bits desde offset en x (0 <= offset, width <= 64, offset+width <= 64; 4-vías + Tier-21)",
+            ),
+            (
+                "saturating_pow",
+                3,
+                "Potencia entera saturada i64 (trap si exp < 0; paridad 4-vías)",
+            ),
+            ("f64_exp_m1", 3, "Calcula e^x - 1 con precisión IEEE-754 cerca de 0"),
+            ("f64_ln_1p", 3, "Calcula ln(1 + x) con precisión IEEE-754 cerca de 0"),
+            ("f64_atan", 3, "Arcotangente IEEE-754 f64 en radianes"),
+            (
+                "str_strip_ansi",
+                3,
+                "Elimina secuencias de escape ANSI CSI (ESC[...m) de una cadena",
+            ),
+            (
+                "str_pad_center",
+                3,
+                "Centra una cadena UTF-8 al ancho width usando el carácter de relleno pad",
+            ),
+            (
+                "list_window_min_i64",
+                3,
+                "Mínimo móvil por ventanas deslizantes de tamaño k > 0 sobre List<i64>",
+            ),
+            (
+                "list_percentile_i64",
+                3,
+                "Percentil entero determinista p (0..=100) sobre List<i64> como Option<i64>",
+            ),
+            (
+                "map_filter_keys_suffix",
+                3,
+                "Filtra entradas de Map<String, String> cuyas claves terminan con suffix",
+            ),
+            (
+                "bytes_trim_zero_suffix",
+                3,
+                "Elimina los bytes 0x00 finales de un buffer Bytes",
+            ),
+            (
+                "bytes_adler32",
+                3,
+                "Calcula la suma de verificación RFC 1950 Adler-32 determinista de Bytes",
+            ),
+            (
+                "gantt_chart",
+                3,
+                "Diagrama Gantt horizontal accesible (Role::List + ListItem, 1 draw-call, RTL) en view",
+            ),
+            (
+                "checklist",
+                3,
+                "Lista de verificación interactiva accesible (ArrowUp/ArrowDown, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2309,6 +2377,13 @@ impl LspServer {
                         }
                     }
                 }
+                if let Some(bindings) = &p.tuple_destructure {
+                    for (_, bname) in bindings {
+                        if bname != "_" {
+                            unannotated.push((bname.clone(), p.span));
+                        }
+                    }
+                }
             }
             collect_unannotated_lets_block(&f.body, &mut unannotated);
         }
@@ -2317,6 +2392,13 @@ impl LspServer {
                 for p in &m.params {
                     if let Some(pat) = &p.destructure {
                         for (_, _, bname) in &pat.fields {
+                            if bname != "_" {
+                                unannotated.push((bname.clone(), p.span));
+                            }
+                        }
+                    }
+                    if let Some(bindings) = &p.tuple_destructure {
+                        for (_, bname) in bindings {
                             if bname != "_" {
                                 unannotated.push((bname.clone(), p.span));
                             }
@@ -2760,6 +2842,30 @@ impl LspServer {
                                 }
                             }
                         }));
+                    }
+                }
+                if let Some(after) = d.message.split("debe retornar '").nth(1) {
+                    if let Some(ret_ty) = after.split('\'').next() {
+                        if let Some((default_val, ins_line, ins_col, insert_text)) =
+                            find_fn_missing_return_insert(src, d.span.line, d.span.col, ret_ty)
+                        {
+                            actions.push(json!({
+                                "title": format!("Añadir 'return {default_val};' a la función"),
+                                "kind": "quickfix",
+                                "isPreferred": true,
+                                "edit": {
+                                    "changes": {
+                                        uri: [{
+                                            "range": {
+                                                "start": { "line": ins_line, "character": ins_col },
+                                                "end": { "line": ins_line, "character": ins_col }
+                                            },
+                                            "newText": insert_text
+                                        }]
+                                    }
+                                }
+                            }));
+                        }
                     }
                 }
             }
@@ -3623,6 +3729,22 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_crc32" => Some("```nex\nfn bytes_crc32(b: Bytes) -> i64 [pure]\n```\nCalcula la suma de verificación IEEE 802.3 CRC-32 (`0xEDB88320`) de `b` como entero `i64` en `0..=0xFFFFFFFF`."),
         "kanban_board" => Some("```nex\nkanban_board(title: String, columns: List<String>)\n```\nTablero Kanban multicolumna accesible (`Role::List` + `Role::ListItem`, formato `'Columna|t1;t2'`, 1 draw-call, soporte RTL) en `view`."),
         "alert_feed" => Some("```nex\nalert_feed(title: String, alerts: List<String>, selected: i64, action_prefix: String)\n```\nBandeja interactiva de alertas con barras de severidad (`CRIT`/`WARN`/`INFO`/`OK`, navegación `ArrowUp`/`ArrowDown`, soporte RTL) en `view`."),
+        "bit_toggle" => Some("```nex\nfn bit_toggle(a: i64, idx: i64) -> i64 [pure]\n```\nInvierte el bit en la posición `idx` (`0..=63`, trap `NX300` fuera de rango; paridad 4-vías + involución y complemento probados en Tier-21)."),
+        "bit_mask" => Some("```nex\nfn bit_mask(n: i64) -> i64 [pure]\n```\nGenera una máscara con los `n` bits inferiores en `1` (`0..=64`, devuelve `-1` para `64`; paridad 4-vías + probador Tier-21)."),
+        "bit_extract" => Some("```nex\nfn bit_extract(x: i64, offset: i64, width: i64) -> i64 [pure]\n```\nExtrae `width` bits de `x` comenzando en `offset` (`0 <= offset, width <= 64`, `offset + width <= 64`; paridad 4-vías + probador Tier-21)."),
+        "saturating_pow" => Some("```nex\nfn saturating_pow(base: i64, exp: i64) -> i64 [pure]\n```\nPotencia entera saturada a `[i64::MIN, i64::MAX]` para `exp >= 0` (trap `NX300` si `exp < 0`; paridad 4-vías)."),
+        "f64_exp_m1" => Some("```nex\nfn f64_exp_m1(x: f64) -> f64 [pure]\n```\nCalcula `e^x - 1` IEEE-754 con precisión extendida cerca de `0`."),
+        "f64_ln_1p" => Some("```nex\nfn f64_ln_1p(x: f64) -> f64 [pure]\n```\nCalcula `ln(1 + x)` IEEE-754 con precisión extendida cerca de `0`."),
+        "f64_atan" => Some("```nex\nfn f64_atan(x: f64) -> f64 [pure]\n```\nArcotangente IEEE-754 `x.atan()` en radianes."),
+        "str_strip_ansi" => Some("```nex\nfn str_strip_ansi(s: String) -> String [pure]\n```\nElimina secuencias de escape ANSI CSI (`ESC[...<@-~>`) de `s` preservando el texto UTF-8."),
+        "str_pad_center" => Some("```nex\nfn str_pad_center(s: String, width: i64, pad: String) -> String [pure]\n```\nCentra `s` al ancho `width >= 0` rellenando con el primer carácter de `pad` (por defecto espacio)."),
+        "list_window_min_i64" => Some("```nex\nfn list_window_min_i64(xs: List<i64>, window: i64) -> List<i64> [pure]\n```\nCalcula el mínimo de cada ventana deslizante contigua de tamaño `window > 0` (trap `NX300` si `window <= 0`)."),
+        "list_percentile_i64" => Some("```nex\nfn list_percentile_i64(xs: List<i64>, p: i64) -> Option<i64> [pure]\n```\nDevuelve el percentil entero determinista `p` (`0..=100`, trap `NX300` fuera de rango) de `xs`, o `None` si está vacía."),
+        "map_filter_keys_suffix" => Some("```nex\nfn map_filter_keys_suffix(m: Map<String, String>, suffix: String) -> Map<String, String> [pure]\n```\nDevuelve un mapa nuevo conservando solo las entradas cuyas claves terminan con `suffix`."),
+        "bytes_trim_zero_suffix" => Some("```nex\nfn bytes_trim_zero_suffix(b: Bytes) -> Bytes [pure]\n```\nElimina todos los bytes `0x00` al final de `b`."),
+        "bytes_adler32" => Some("```nex\nfn bytes_adler32(b: Bytes) -> i64 [pure]\n```\nCalcula la suma de verificación RFC 1950 Adler-32 de `b` como entero `i64`."),
+        "gantt_chart" => Some("```nex\ngantt_chart(title: String, tasks: List<String>)\n```\nDiagrama Gantt horizontal accesible (`Role::List` + `Role::ListItem`, formato `'Etiqueta|inicio|duracion|estado'`, 1 draw-call, soporte RTL) en `view`."),
+        "checklist" => Some("```nex\nchecklist(title: String, items: List<String>, selected: i64, action_prefix: String)\n```\nLista de verificación interactiva accesible (`DONE|...` / `TODO|...`, navegación `ArrowUp`/`ArrowDown`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -3936,7 +4058,8 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
     let mut in_braces = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if saw_let && !in_braces && b == b'(' {
+        if !in_braces && b == b'(' && (saw_let || i == search_from) {
+            saw_let = true;
             in_tuple = true;
             i += 1;
             continue;
@@ -5287,7 +5410,186 @@ fn builtin_signature_info(
                 "action_prefix: String",
             ],
         )),
+        "bit_toggle" => Some((
+            "fn bit_toggle(a: i64, idx: i64) -> i64",
+            "Invierte el bit idx (0..=63) en a (4-vías + Tier-21).",
+            &["a: i64", "idx: i64"],
+        )),
+        "bit_mask" => Some((
+            "fn bit_mask(n: i64) -> i64",
+            "Máscara de n bits bajos en 1 (0..=64; 4-vías + Tier-21).",
+            &["n: i64"],
+        )),
+        "bit_extract" => Some((
+            "fn bit_extract(x: i64, offset: i64, width: i64) -> i64",
+            "Extrae width bits de x desde offset (4-vías + Tier-21).",
+            &["x: i64", "offset: i64", "width: i64"],
+        )),
+        "saturating_pow" => Some((
+            "fn saturating_pow(base: i64, exp: i64) -> i64",
+            "Potencia entera saturada i64 para exp >= 0 (4-vías).",
+            &["base: i64", "exp: i64"],
+        )),
+        "f64_exp_m1" => Some((
+            "fn f64_exp_m1(x: f64) -> f64",
+            "Calcula e^x - 1 con precisión IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_ln_1p" => Some((
+            "fn f64_ln_1p(x: f64) -> f64",
+            "Calcula ln(1 + x) con precisión IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_atan" => Some((
+            "fn f64_atan(x: f64) -> f64",
+            "Arcotangente IEEE-754 en radianes.",
+            &["x: f64"],
+        )),
+        "str_strip_ansi" => Some((
+            "fn str_strip_ansi(s: String) -> String",
+            "Elimina secuencias ANSI CSI de s.",
+            &["s: String"],
+        )),
+        "str_pad_center" => Some((
+            "fn str_pad_center(s: String, width: i64, pad: String) -> String",
+            "Centra s al ancho width usando pad.",
+            &["s: String", "width: i64", "pad: String"],
+        )),
+        "list_window_min_i64" => Some((
+            "fn list_window_min_i64(xs: List<i64>, window: i64) -> List<i64>",
+            "Mínimo móvil por ventanas deslizantes de tamaño window > 0.",
+            &["xs: List<i64>", "window: i64"],
+        )),
+        "list_percentile_i64" => Some((
+            "fn list_percentile_i64(xs: List<i64>, p: i64) -> Option<i64>",
+            "Percentil entero determinista p (0..=100) de xs.",
+            &["xs: List<i64>", "p: i64"],
+        )),
+        "map_filter_keys_suffix" => Some((
+            "fn map_filter_keys_suffix(m: Map<String, String>, suffix: String) -> Map<String, String>",
+            "Filtra entradas cuyas claves terminan con suffix.",
+            &["m: Map<String, String>", "suffix: String"],
+        )),
+        "bytes_trim_zero_suffix" => Some((
+            "fn bytes_trim_zero_suffix(b: Bytes) -> Bytes",
+            "Elimina bytes 0x00 finales de b.",
+            &["b: Bytes"],
+        )),
+        "bytes_adler32" => Some((
+            "fn bytes_adler32(b: Bytes) -> i64",
+            "Suma de verificación RFC 1950 Adler-32 de b.",
+            &["b: Bytes"],
+        )),
+        "gantt_chart" => Some((
+            "gantt_chart(title: String, tasks: List<String>)",
+            "Diagrama Gantt horizontal accesible ('Label|start|dur|status', RTL) en view.",
+            &["title: String", "tasks: List<String>"],
+        )),
+        "checklist" => Some((
+            "checklist(title: String, items: List<String>, selected: i64, action_prefix: String)",
+            "Lista de verificación interactiva accesible (ArrowUp/ArrowDown, RTL) en view.",
+            &[
+                "title: String",
+                "items: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
+    }
+}
+
+fn find_fn_missing_return_insert(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+    ret_ty: &str,
+) -> Option<(&'static str, u32, u32, String)> {
+    let default_val = match ret_ty {
+        "i64" => "0",
+        "f64" => "0.0",
+        "bool" => "false",
+        "String" => "\"\"",
+        "Bytes" => "bytes_new()",
+        t if t.starts_with("Option<") => "None",
+        t if t.starts_with("List<") => "[]",
+        _ => return None,
+    };
+    let target_line = line_1based.saturating_sub(1);
+    let mut line_start = 0usize;
+    let mut cur_line = 0usize;
+    for (idx, b) in src.bytes().enumerate() {
+        if cur_line == target_line {
+            line_start = idx;
+            break;
+        }
+        if b == b'\n' {
+            cur_line += 1;
+            if cur_line == target_line {
+                line_start = idx + 1;
+                break;
+            }
+        }
+    }
+    let col_off = col_1based.saturating_sub(1);
+    let mut start_byte = (line_start + col_off).min(src.len());
+    while start_byte > 0 && !src.is_char_boundary(start_byte) {
+        start_byte -= 1;
+    }
+    let open_rel = src[start_byte..].find('{')?;
+    let open_pos = start_byte + open_rel;
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut close_pos = None;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, &b) in bytes.iter().enumerate().skip(open_pos) {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close_pos = Some(i);
+                break;
+            }
+        }
+    }
+    let close_pos = close_pos?;
+    let close_line_start = src[..close_pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let before_close = &src[close_line_start..close_pos];
+    if before_close.trim().is_empty() {
+        let ins_line = src[..close_line_start]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count() as u32;
+        Some((
+            default_val,
+            ins_line,
+            0,
+            format!("{before_close}    return {default_val};\n"),
+        ))
+    } else {
+        let prefix = &src[..close_pos];
+        let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+        let ins_col = src[close_line_start..close_pos].encode_utf16().count() as u32;
+        Some((
+            default_val,
+            ins_line,
+            ins_col,
+            format!(" return {default_val}; "),
+        ))
     }
 }
 
@@ -9445,6 +9747,140 @@ match x {
         let edit = &match_fix["edit"]["changes"][mf_uri][0];
         assert_eq!(edit["newText"], json!("    _ => {}\n"));
         assert_eq!(edit["range"]["start"]["line"], json!(3));
+        assert_eq!(edit["range"]["start"]["character"], json!(0));
+    }
+
+    #[test]
+    fn lsp_param_tuple_inlay_hints_missing_return_quickfix_and_sprint27_docs() {
+        // 1. Inlay hints on destructured tuple function parameter + Sprint 27 hover & signatureHelp
+        let uri = "file:///sprint27_demo.nex";
+        let src = "\
+fn pair_score((mut count, tag): (i64, String)) -> i64 {
+    count = bit_toggle(count, 2);
+    let m = bit_mask(4);
+    let ex = bit_extract(count, 0, 4);
+    let sp = saturating_pow(2, 10);
+    let _e = f64_exp_m1(0.0) + f64_ln_1p(0.0) + f64_atan(0.0);
+    let _s1 = str_strip_ansi(tag);
+    let _s2 = str_pad_center(\"hi\", 6, \"-\");
+    let _wm = list_window_min_i64([4, 2, 5], 2);
+    let _p = list_percentile_i64([10, 20, 30], 50);
+    let _mf = map_filter_keys_suffix(map { \"a.nex\": \"1\" }, \".nex\");
+    let _bt = bytes_trim_zero_suffix(bytes_from_hex(\"aa00\"));
+    let _ad = bytes_adler32(bytes_from_str(\"Wikipedia\"));
+    return m + ex + sp;
+}
+
+app RoadmapMini {
+    state sel: i64 = 0;
+    view {
+        gantt_chart(\"Plan\", [\"Core|0|40|DONE\"]);
+        checklist(\"Gates\", [\"DONE|Parity\"], sel, \"chk_\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(0) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `count` in param-tuple, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(0) && h["label"] == json!(": String")),
+            "expected `: String` hint for `tag` in param-tuple, got {h_arr:?}"
+        );
+
+        for (line_idx, needle, expect_sub) in [
+            (1usize, "bit_toggle", "bit_toggle(a: i64, idx: i64)"),
+            (2, "bit_mask", "bit_mask(n: i64)"),
+            (
+                3,
+                "bit_extract",
+                "bit_extract(x: i64, offset: i64, width: i64)",
+            ),
+            (4, "saturating_pow", "saturating_pow(base: i64, exp: i64)"),
+            (5, "f64_exp_m1", "f64_exp_m1(x: f64)"),
+            (6, "str_strip_ansi", "str_strip_ansi("),
+            (7, "str_pad_center", "str_pad_center("),
+            (8, "list_window_min_i64", "list_window_min_i64("),
+            (9, "list_percentile_i64", "list_percentile_i64("),
+            (10, "map_filter_keys_suffix", "map_filter_keys_suffix("),
+            (11, "bytes_trim_zero_suffix", "bytes_trim_zero_suffix("),
+            (12, "bytes_adler32", "bytes_adler32("),
+            (19, "gantt_chart", "gantt_chart("),
+            (20, "checklist", "checklist("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line20 = src.lines().nth(20).expect("line 20");
+        let sel_col = line20.find("sel,").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":20,"character":sel_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("checklist(title: String, items: List<String>, selected: i64, action_prefix: String)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+        // 2. Missing-return preferred quick-fix `codeAction` inserting `return 0;`
+        let mr_uri = "file:///sprint27_missing_ret.nex";
+        let mr_src = "\
+fn compute(x: i64) -> i64 {
+    let y = x + 1;
+}
+";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":mr_uri,"languageId":"nexary","version":1,"text":mr_src}}
+        }));
+        let ca = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+            "params":{
+                "textDocument":{"uri":mr_uri},
+                "range":{"start":{"line":0,"character":0},"end":{"line":2,"character":1}},
+                "context":{"diagnostics":[]}
+            }
+        }));
+        let actions = ca[0]["result"].as_array().expect("codeAction array");
+        let ret_fix = actions
+            .iter()
+            .find(|a| a["title"] == json!("Añadir 'return 0;' a la función"))
+            .expect("expected missing return quickfix");
+        assert_eq!(ret_fix["isPreferred"], json!(true));
+        let edit = &ret_fix["edit"]["changes"][mr_uri][0];
+        assert_eq!(edit["newText"], json!("    return 0;\n"));
+        assert_eq!(edit["range"]["start"]["line"], json!(2));
         assert_eq!(edit["range"]["start"]["character"], json!(0));
     }
 }
