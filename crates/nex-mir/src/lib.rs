@@ -4352,7 +4352,11 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::DivFloor
             | BuiltinOp::Sar
             | BuiltinOp::CheckedShl
-            | BuiltinOp::CheckedShr => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::CheckedShr
+            | BuiltinOp::BitGet
+            | BuiltinOp::BitSet
+            | BuiltinOp::BitClear
+            | BuiltinOp::CheckedPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -7637,6 +7641,9 @@ impl<'a> Runtime<'a> {
             BuiltinOp::Shl
             | BuiltinOp::Shr
             | BuiltinOp::Sar
+            | BuiltinOp::BitGet
+            | BuiltinOp::BitSet
+            | BuiltinOp::BitClear
             | BuiltinOp::RotateLeft
             | BuiltinOp::RotateRight => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
@@ -7653,13 +7660,16 @@ impl<'a> Runtime<'a> {
                     return Err(Diagnostic::error(
                         "NX300",
                         span,
-                        format!("desplazamiento/rotación de bits fuera de rango [0, 63]: {s}"),
+                        format!("desplazamiento/índice de bit fuera de rango [0, 63]: {s}"),
                     ));
                 }
                 let res = match op {
                     BuiltinOp::Shl => ((a as u64) << (s as u32)) as i64,
                     BuiltinOp::Shr => ((a as u64) >> (s as u32)) as i64,
                     BuiltinOp::Sar => a >> (s as u32),
+                    BuiltinOp::BitGet => (((a as u64) >> (s as u32)) & 1) as i64,
+                    BuiltinOp::BitSet => ((a as u64) | (1u64 << (s as u32))) as i64,
+                    BuiltinOp::BitClear => ((a as u64) & !(1u64 << (s as u32))) as i64,
                     BuiltinOp::RotateLeft => (a as u64).rotate_left(s as u32) as i64,
                     _ => (a as u64).rotate_right(s as u32) as i64,
                 };
@@ -7699,7 +7709,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::CheckedDiv
             | BuiltinOp::CheckedRem
             | BuiltinOp::CheckedShl
-            | BuiltinOp::CheckedShr => {
+            | BuiltinOp::CheckedShr
+            | BuiltinOp::CheckedPow => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
                 };
@@ -7719,11 +7730,24 @@ impl<'a> Runtime<'a> {
                             None
                         }
                     }
-                    _ => {
+                    BuiltinOp::CheckedShr => {
                         if (0..=63).contains(&b) {
                             Some(((a as u64) >> (b as u32)) as i64)
                         } else {
                             None
+                        }
+                    }
+                    _ => {
+                        if b < 0 {
+                            None
+                        } else if a == 1 {
+                            Some(1)
+                        } else if a == 0 {
+                            Some(if b == 0 { 1 } else { 0 })
+                        } else if a == -1 {
+                            Some(if (b & 1) == 0 { 1 } else { -1 })
+                        } else {
+                            u32::try_from(b).ok().and_then(|e| a.checked_pow(e))
                         }
                     }
                 };

@@ -364,10 +364,18 @@ pub struct TypeRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParamStructPattern {
+    pub struct_name: String,
+    pub fields: Vec<(String, bool, String)>,
+    pub has_rest: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
     pub ty: TypeRef,
     pub is_inout: bool,
+    pub destructure: Option<ParamStructPattern>,
     pub span: Span,
 }
 

@@ -916,6 +916,10 @@ pub enum BuiltinOp {
     Sar,
     CheckedShl,
     CheckedShr,
+    BitGet,
+    BitSet,
+    BitClear,
+    CheckedPow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3137,7 +3141,172 @@ impl<'a> SemaCtx<'a> {
             self.pop_scope();
         }
 
-        let mut body = Vec::with_capacity(f.body.statements.len());
+        let mut body = Vec::with_capacity(f.body.statements.len() + f.params.len());
+        for (p, &(param_sid, pty)) in f.params.iter().zip(params.iter()) {
+            let Some(pat) = &p.destructure else {
+                continue;
+            };
+            let TypeId::Struct(sid) = pty else {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    format!(
+                        "desestructuración de parámetro '{} {{ ... }}' requiere struct (recibido '{}')",
+                        pat.struct_name,
+                        pty.display_name()
+                    ),
+                ));
+            };
+            let st_info = self.structs[sid.0 as usize].clone();
+            if st_info.name.starts_with("__Tuple") {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    format!(
+                        "desestructuración de struct '{}' en parámetro no es válida para tuplas",
+                        pat.struct_name
+                    ),
+                ));
+            }
+            let mut name_matches = st_info.name == pat.struct_name;
+            if !name_matches {
+                if let Some((base_name, _)) = self.struct_instantiation_args.get(&sid) {
+                    if base_name == &pat.struct_name {
+                        name_matches = true;
+                    }
+                }
+            }
+            if !name_matches {
+                if let Some(alias_ref) = self.type_aliases.get(&pat.struct_name).cloned() {
+                    if let Ok(resolved) = self.resolve_type_ref(&alias_ref) {
+                        if resolved == TypeId::Struct(sid) {
+                            name_matches = true;
+                        }
+                    }
+                }
+            }
+            if !name_matches {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    format!(
+                        "desestructuración de parámetro '{} {{ ... }}' incompatible con tipo '{}'",
+                        pat.struct_name, st_info.name
+                    ),
+                ));
+            }
+            let mut seen_fields: HashSet<String> = HashSet::new();
+            let mut seen_binds: HashSet<String> = HashSet::new();
+            let mut resolved_fields: Vec<(String, bool, String, TypeId)> =
+                Vec::with_capacity(pat.fields.len());
+            for (fname, is_mut, bname) in &pat.fields {
+                if !seen_fields.insert(fname.clone()) {
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        p.span,
+                        format!(
+                            "campo duplicado '{fname}' en desestructuración de parámetro de struct '{}'",
+                            st_info.name
+                        ),
+                    ));
+                }
+                let Some((_, fty)) = st_info.fields.iter().find(|(n, _)| n == fname) else {
+                    let diag = Diagnostic::error(
+                        "NX300",
+                        p.span,
+                        format!(
+                            "campo desconocido '{fname}' en desestructuración de parámetro de struct '{}'",
+                            st_info.name
+                        ),
+                    );
+                    let cands = st_info.fields.iter().map(|(n, _)| n.as_str());
+                    let err = match did_you_mean(fname, cands) {
+                        Some(c) => diag.with_help(format!("¿quisiste decir '{c}'?")),
+                        None => diag,
+                    };
+                    self.current_return_type = saved_ret;
+                    self.pop_scope();
+                    return Err(err);
+                };
+                if bname != "_" {
+                    if !seen_binds.insert(bname.clone()) {
+                        self.current_return_type = saved_ret;
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            p.span,
+                            format!(
+                                "identificador duplicado '{bname}' en desestructuración de parámetro"
+                            ),
+                        ));
+                    }
+                    if *fty == TypeId::Unit {
+                        self.current_return_type = saved_ret;
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            p.span,
+                            "no se puede enlazar campo de struct de tipo Unit en parámetro",
+                        ));
+                    }
+                }
+                resolved_fields.push((fname.clone(), *is_mut, bname.clone(), *fty));
+            }
+            if !pat.has_rest && seen_fields.len() < st_info.fields.len() {
+                self.current_return_type = saved_ret;
+                self.pop_scope();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    format!(
+                        "la desestructuración de struct '{}' en parámetro omite campos (especifica todos o añade '..')",
+                        st_info.name
+                    ),
+                ));
+            }
+            for (fname, is_mut, bname, fty) in resolved_fields {
+                if bname == "_" {
+                    continue;
+                }
+                let bsym = match self.define_symbol(bname, fty, is_mut, p.span) {
+                    Ok(s) => s,
+                    Err(d) => {
+                        self.current_return_type = saved_ret;
+                        self.pop_scope();
+                        return Err(d);
+                    }
+                };
+                body.push(HirStmt {
+                    kind: HirStmtKind::Let {
+                        symbol: bsym,
+                        ty: fty,
+                        mutable: is_mut,
+                        expr: HirExpr {
+                            kind: HirExprKind::FieldAccess {
+                                target: Box::new(HirExpr {
+                                    kind: HirExprKind::Var(param_sid),
+                                    ty: TypeId::Struct(sid),
+                                    span: p.span,
+                                }),
+                                struct_id: sid,
+                                field: fname,
+                            },
+                            ty: fty,
+                            span: p.span,
+                        },
+                    },
+                    span: p.span,
+                });
+            }
+        }
         for stmt in &f.body.statements {
             if let Err(d) = self.analyze_stmt_into(stmt, Some(sig.return_type), &mut body) {
                 self.current_return_type = saved_ret;
@@ -13471,11 +13640,11 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool,
                 ))
             }
-            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "sar" | "rotate_left"
-            | "rotate_right" | "saturating_add" | "saturating_sub" | "saturating_mul"
-            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "pow_i64" | "midpoint"
-            | "div_euclid" | "rem_euclid" | "abs_diff" | "next_multiple_of" | "div_ceil"
-            | "div_floor" => {
+            "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "sar" | "bit_get" | "bit_set"
+            | "bit_clear" | "rotate_left" | "rotate_right" | "saturating_add"
+            | "saturating_sub" | "saturating_mul" | "wrapping_add" | "wrapping_sub"
+            | "wrapping_mul" | "pow_i64" | "midpoint" | "div_euclid" | "rem_euclid"
+            | "abs_diff" | "next_multiple_of" | "div_ceil" | "div_floor" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -13499,6 +13668,9 @@ impl<'a> SemaCtx<'a> {
                     "shl" => BuiltinOp::Shl,
                     "shr" => BuiltinOp::Shr,
                     "sar" => BuiltinOp::Sar,
+                    "bit_get" => BuiltinOp::BitGet,
+                    "bit_set" => BuiltinOp::BitSet,
+                    "bit_clear" => BuiltinOp::BitClear,
                     "rotate_left" => BuiltinOp::RotateLeft,
                     "rotate_right" => BuiltinOp::RotateRight,
                     "saturating_add" => BuiltinOp::SaturatingAdd,
@@ -13525,7 +13697,7 @@ impl<'a> SemaCtx<'a> {
                 ))
             }
             "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem"
-            | "checked_shl" | "checked_shr" => {
+            | "checked_shl" | "checked_shr" | "checked_pow" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -13549,7 +13721,8 @@ impl<'a> SemaCtx<'a> {
                     "checked_div" => BuiltinOp::CheckedDiv,
                     "checked_rem" => BuiltinOp::CheckedRem,
                     "checked_shl" => BuiltinOp::CheckedShl,
-                    _ => BuiltinOp::CheckedShr,
+                    "checked_shr" => BuiltinOp::CheckedShr,
+                    _ => BuiltinOp::CheckedPow,
                 };
                 Ok((
                     HirExprKind::Builtin {
@@ -13808,6 +13981,10 @@ const KNOWN_BUILTINS: &[&str] = &[
     "div_floor",
     "checked_shl",
     "checked_shr",
+    "bit_get",
+    "bit_set",
+    "bit_clear",
+    "checked_pow",
     "assert",
     "assert_eq",
     "db_put",

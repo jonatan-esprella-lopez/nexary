@@ -616,6 +616,7 @@ impl Parser {
                         name: pname,
                         ty,
                         is_inout,
+                        destructure: None,
                         span,
                     });
                     if self.peek().kind == TokenKind::Comma {
@@ -1410,32 +1411,102 @@ impl Parser {
                     false
                 };
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
-                let (ty, span) = if params.is_empty()
-                    && pname == "self"
-                    && impl_target.is_some()
-                    && self.peek().kind != TokenKind::Colon
-                {
-                    let (target_name, target_args) = impl_target.unwrap_or(("", &[]));
-                    (
-                        TypeRef {
-                            name: target_name.to_string(),
-                            args: target_args.to_vec(),
-                            span: pspan,
-                        },
-                        pspan,
-                    )
-                } else {
+                if self.peek().kind == TokenKind::LBrace {
+                    if is_inout {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            pspan,
+                            "no se puede combinar 'inout' con desestructuración de struct en parámetro",
+                        ));
+                    }
+                    self.bump();
+                    let mut fields = Vec::new();
+                    let mut has_rest = false;
+                    while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+                        if self.peek().kind == TokenKind::DotDot {
+                            self.bump();
+                            has_rest = true;
+                            if self.peek().kind == TokenKind::Comma {
+                                self.bump();
+                            }
+                            break;
+                        }
+                        let (fname, is_mut, bname) = if self.peek().kind == TokenKind::Mut {
+                            self.bump();
+                            let (id, _) = self
+                                .expect_ident("campo mutable en desestructuración de parámetro")?;
+                            (id.clone(), true, id)
+                        } else {
+                            let (id, _) =
+                                self.expect_ident("campo en desestructuración de parámetro")?;
+                            if self.peek().kind == TokenKind::Colon {
+                                self.bump();
+                                let bmut = if self.peek().kind == TokenKind::Mut {
+                                    self.bump();
+                                    true
+                                } else {
+                                    false
+                                };
+                                let (bind, _) = self.expect_ident(
+                                    "identificador de enlace en desestructuración de parámetro",
+                                )?;
+                                (id, bmut, bind)
+                            } else {
+                                (id.clone(), false, id)
+                            }
+                        };
+                        fields.push((fname, is_mut, bname));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                        } else {
+                            break;
+                        }
+                    }
+                    self.expect(TokenKind::RBrace, "'}'")?;
                     self.expect(TokenKind::Colon, "':'")?;
                     let ty = self.parse_type_ref(depth + 1)?;
                     let span = pspan.merge(ty.span);
-                    (ty, span)
-                };
-                params.push(Param {
-                    name: pname,
-                    ty,
-                    is_inout,
-                    span,
-                });
+                    let synth_name = format!("__param_struct_{}", params.len());
+                    params.push(Param {
+                        name: synth_name,
+                        ty,
+                        is_inout: false,
+                        destructure: Some(ParamStructPattern {
+                            struct_name: pname,
+                            fields,
+                            has_rest,
+                        }),
+                        span,
+                    });
+                } else {
+                    let (ty, span) = if params.is_empty()
+                        && pname == "self"
+                        && impl_target.is_some()
+                        && self.peek().kind != TokenKind::Colon
+                    {
+                        let (target_name, target_args) = impl_target.unwrap_or(("", &[]));
+                        (
+                            TypeRef {
+                                name: target_name.to_string(),
+                                args: target_args.to_vec(),
+                                span: pspan,
+                            },
+                            pspan,
+                        )
+                    } else {
+                        self.expect(TokenKind::Colon, "':'")?;
+                        let ty = self.parse_type_ref(depth + 1)?;
+                        let span = pspan.merge(ty.span);
+                        (ty, span)
+                    };
+                    params.push(Param {
+                        name: pname,
+                        ty,
+                        is_inout,
+                        destructure: None,
+                        span,
+                    });
+                }
                 if self.peek().kind == TokenKind::Comma {
                     self.bump();
                 } else {

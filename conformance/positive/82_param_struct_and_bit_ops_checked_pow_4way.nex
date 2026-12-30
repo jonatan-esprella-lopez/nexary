@@ -1,0 +1,54 @@
+// Conformance 82: Function parameter struct destructuring (`fn f(Rect { w, mut h, .. }: Rect)`)
+// + 4-way `bit_get`, `bit_set`, `bit_clear` (`0..=63`), plus `checked_pow`.
+
+struct Rect {
+    w: i64,
+    h: i64,
+    tag: String,
+}
+
+type BoxRect = Rect;
+
+fn scaled_area(Rect { w, mut h, tag: _ }: Rect, factor: i64) -> i64 {
+    h = h * factor;
+    return w * h;
+}
+
+fn describe_box(BoxRect { w: width, tag, .. }: BoxRect) -> String {
+    return tag + ":" + to_string(width);
+}
+
+print(scaled_area(Rect { w: 5, h: 3, tag: "card" }, 2));
+print(describe_box(Rect { w: 12, h: 4, tag: "panel" }));
+
+let flags0 = bit_set(bit_set(0, 1), 3);
+print(flags0);
+print(bit_get(flags0, 1));
+print(bit_get(flags0, 2));
+let flags1 = bit_clear(flags0, 1);
+print(flags1);
+print(bit_get(bit_set(0, 63), 63));
+print(bit_clear(bit_set(0, 63), 63));
+print(unwrap_or(checked_pow(2, 10), -1));
+print(is_none(checked_pow(2, 63)));
+print(is_none(checked_pow(2, -1)));
+print(unwrap_or(checked_pow(0, 0), -1));
+
+test "param struct destructuring and 4-way bit ops + checked_pow" {
+    assert_eq(scaled_area(Rect { w: 7, h: 4, tag: "a" }, 3), 84);
+    assert_eq(describe_box(Rect { w: 9, h: 2, tag: "grid" }), "grid:9");
+    let f = bit_set(bit_set(0, 0), 5);
+    assert_eq(f, 33);
+    assert_eq(bit_get(f, 0), 1);
+    assert_eq(bit_get(f, 5), 1);
+    assert_eq(bit_get(f, 4), 0);
+    assert_eq(bit_clear(f, 5), 1);
+    assert_eq(bit_clear(f, 4), 33);
+    assert_eq(bit_get(bit_set(0, 63), 63), 1);
+    assert_eq(bit_clear(-1, 63), 9223372036854775807);
+    assert_eq(unwrap_or(checked_pow(3, 5), -1), 243);
+    assert_eq(unwrap_or(checked_pow(-1, 1000000000001), 0), -1);
+    assert_eq(unwrap_or(checked_pow(1, 1000000000000), 0), 1);
+    assert(is_none(checked_pow(2, 63)));
+    assert(is_none(checked_pow(5, -2)));
+}

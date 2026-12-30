@@ -1476,6 +1476,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             BuiltinOp::Shl
             | BuiltinOp::Shr
             | BuiltinOp::Sar
+            | BuiltinOp::BitGet
+            | BuiltinOp::BitSet
+            | BuiltinOp::BitClear
             | BuiltinOp::RotateLeft
             | BuiltinOp::RotateRight => {
                 let a = self.lower_expr(&args[0])?;
@@ -1493,6 +1496,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     BuiltinOp::Shl => Ok(self.builder.ins().ishl(a, s)),
                     BuiltinOp::Shr => Ok(self.builder.ins().ushr(a, s)),
                     BuiltinOp::Sar => Ok(self.builder.ins().sshr(a, s)),
+                    BuiltinOp::BitGet => {
+                        let shifted = self.builder.ins().ushr(a, s);
+                        Ok(self.builder.ins().band_imm(shifted, 1))
+                    }
+                    BuiltinOp::BitSet => {
+                        let one = self.builder.ins().iconst(types::I64, 1);
+                        let mask = self.builder.ins().ishl(one, s);
+                        Ok(self.builder.ins().bor(a, mask))
+                    }
+                    BuiltinOp::BitClear => {
+                        let one = self.builder.ins().iconst(types::I64, 1);
+                        let mask = self.builder.ins().ishl(one, s);
+                        let inv = self.builder.ins().bnot(mask);
+                        Ok(self.builder.ins().band(a, inv))
+                    }
                     BuiltinOp::RotateLeft => Ok(self.builder.ins().rotl(a, s)),
                     _ => Ok(self.builder.ins().rotr(a, s)),
                 }
@@ -2881,5 +2899,45 @@ fn ashr(a: i64, s: i64) -> i64 {
         assert_eq!(fs.call(i64::MIN, 63), Ok(-1));
         assert_eq!(fs.call(10, -1), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fs.call(10, 64), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_executes_bit_get_bit_set_and_bit_clear() {
+        let src = r#"
+fn bg(a: i64, k: i64) -> i64 {
+    return bit_get(a, k);
+}
+
+fn bs(a: i64, k: i64) -> i64 {
+    return bit_set(a, k);
+}
+
+fn bc(a: i64, k: i64) -> i64 {
+    return bit_clear(a, k);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fbg = compile_binary_i64_fn(&mir, "bg").expect("bg");
+        assert_eq!(fbg.call(0b1010, 0), Ok(0));
+        assert_eq!(fbg.call(0b1010, 1), Ok(1));
+        assert_eq!(fbg.call(0b1010, 3), Ok(1));
+        assert_eq!(fbg.call(i64::MIN, 63), Ok(1));
+        assert_eq!(fbg.call(i64::MAX, 63), Ok(0));
+        assert_eq!(fbg.call(1, -1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbg.call(1, 64), Err(CraneliftError::RuntimeOverflow));
+
+        let fbs = compile_binary_i64_fn(&mir, "bs").expect("bs");
+        assert_eq!(fbs.call(0, 0), Ok(1));
+        assert_eq!(fbs.call(0b1000, 1), Ok(0b1010));
+        assert_eq!(fbs.call(0, 63), Ok(i64::MIN));
+        assert_eq!(fbs.call(0, 64), Err(CraneliftError::RuntimeOverflow));
+
+        let fbc = compile_binary_i64_fn(&mir, "bc").expect("bc");
+        assert_eq!(fbc.call(0b1010, 1), Ok(0b1000));
+        assert_eq!(fbc.call(0b1010, 0), Ok(0b1010));
+        assert_eq!(fbc.call(i64::MIN, 63), Ok(0));
+        assert_eq!(fbc.call(-1, 63), Ok(i64::MAX));
+        assert_eq!(fbc.call(0, -1), Err(CraneliftError::RuntimeOverflow));
     }
 }

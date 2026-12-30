@@ -4003,6 +4003,27 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"shift out of range 0..=63\"); __a >> (__s as u32) }}"
             )
         }
+        BuiltinOp::BitGet => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"bit index out of range 0..=63\"); (((__a as u64) >> (__s as u32)) & 1) as i64 }}"
+            )
+        }
+        BuiltinOp::BitSet => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"bit index out of range 0..=63\"); ((__a as u64) | (1u64 << (__s as u32))) as i64 }}"
+            )
+        }
+        BuiltinOp::BitClear => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"bit index out of range 0..=63\"); ((__a as u64) & !(1u64 << (__s as u32))) as i64 }}"
+            )
+        }
         BuiltinOp::RotateLeft => {
             let a = emit_expr(&args[0], false, ctx);
             let s = emit_expr(&args[1], false, ctx);
@@ -4084,6 +4105,13 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let s = emit_expr(&args[1], false, ctx);
             format!(
                 "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); if (0..=63).contains(&__s) {{ Some(((__a as u64) >> (__s as u32)) as i64) }} else {{ None }} }}"
+            )
+        }
+        BuiltinOp::CheckedPow => {
+            let a = emit_expr(&args[0], false, ctx);
+            let e = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __e: i64 = ({e}); if __e < 0 {{ None }} else if __a == 1 {{ Some(1) }} else if __a == 0 {{ Some(if __e == 0 {{ 1 }} else {{ 0 }}) }} else if __a == -1 {{ Some(if (__e & 1) == 0 {{ 1 }} else {{ -1 }}) }} else {{ u32::try_from(__e).ok().and_then(|__u| __a.checked_pow(__u)) }} }}"
             )
         }
         BuiltinOp::Signum => {

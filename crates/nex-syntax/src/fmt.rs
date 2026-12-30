@@ -109,7 +109,11 @@ pub fn format_program(prog: &Program) -> String {
                     if p.is_inout {
                         out.push_str("inout ");
                     }
-                    out.push_str(&p.name);
+                    if let Some(pat) = &p.destructure {
+                        format_param_struct_pattern(pat, &mut out);
+                    } else {
+                        out.push_str(&p.name);
+                    }
                     out.push_str(": ");
                     format_type_ref(&p.ty, &mut out);
                 }
@@ -163,7 +167,11 @@ pub fn format_program(prog: &Program) -> String {
                     if p.is_inout {
                         out.push_str("inout ");
                     }
-                    out.push_str(&p.name);
+                    if let Some(pat) = &p.destructure {
+                        format_param_struct_pattern(pat, &mut out);
+                    } else {
+                        out.push_str(&p.name);
+                    }
                     out.push_str(": ");
                     format_type_ref(&p.ty, &mut out);
                 }
@@ -822,6 +830,36 @@ fn format_view(view: &ViewDecl, out: &mut String) {
     out.push_str("}\n");
 }
 
+fn format_param_struct_pattern(pat: &ParamStructPattern, out: &mut String) {
+    out.push_str(&pat.struct_name);
+    out.push_str(" { ");
+    for (i, (fname, is_mut, bname)) in pat.fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        if fname == bname {
+            if *is_mut {
+                out.push_str("mut ");
+            }
+            out.push_str(fname);
+        } else {
+            out.push_str(fname);
+            out.push_str(": ");
+            if *is_mut {
+                out.push_str("mut ");
+            }
+            out.push_str(bname);
+        }
+    }
+    if pat.has_rest {
+        if !pat.fields.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str("..");
+    }
+    out.push_str(" }");
+}
+
 fn format_fn(func: &FnDecl, out: &mut String) {
     out.push_str("fn ");
     out.push_str(&func.name);
@@ -834,7 +872,11 @@ fn format_fn(func: &FnDecl, out: &mut String) {
         if p.is_inout {
             out.push_str("inout ");
         }
-        out.push_str(&p.name);
+        if let Some(pat) = &p.destructure {
+            format_param_struct_pattern(pat, out);
+        } else {
+            out.push_str(&p.name);
+        }
         out.push_str(": ");
         format_type_ref(&p.ty, out);
     }

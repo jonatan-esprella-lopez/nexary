@@ -1,0 +1,12 @@
+// Negative 67: struct destructuring in function parameter omitting fields without `..` must fail NX300.
+
+struct Rect {
+    w: i64,
+    h: i64,
+}
+
+fn bad_area(Rect { w }: Rect) -> i64 {
+    return w;
+}
+
+print(bad_area(Rect { w: 2, h: 3 }));

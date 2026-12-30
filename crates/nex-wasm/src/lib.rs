@@ -1512,6 +1512,9 @@ impl<'a> FnEmitter<'a> {
                     BuiltinOp::Shl
                     | BuiltinOp::Shr
                     | BuiltinOp::Sar
+                    | BuiltinOp::BitGet
+                    | BuiltinOp::BitSet
+                    | BuiltinOp::BitClear
                     | BuiltinOp::RotateLeft
                     | BuiltinOp::RotateRight,
                     TypeId::I64,
@@ -1520,7 +1523,7 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(&args[1])?;
                     self.emit_local_set(self.tmp_i64_b);
                     self.emit_local_set(self.tmp_i64_a);
-                    // Guard: shift/rotate < 0 || > 63 -> unreachable
+                    // Guard: shift/index < 0 || > 63 -> unreachable
                     self.emit_local_get(self.tmp_i64_b);
                     self.emit_i64_const(0);
                     self.code.push(0x53); // i64.lt_s
@@ -1532,15 +1535,42 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(WASM_EMPTY);
                     self.code.push(0x00); // unreachable
                     self.code.push(0x0B); // end
-                    self.emit_local_get(self.tmp_i64_a);
-                    self.emit_local_get(self.tmp_i64_b);
-                    self.code.push(match op {
-                        BuiltinOp::Shl => 0x86,        // i64.shl
-                        BuiltinOp::Shr => 0x88,        // i64.shr_u
-                        BuiltinOp::Sar => 0x87,        // i64.shr_s
-                        BuiltinOp::RotateLeft => 0x89, // i64.rotl
-                        _ => 0x8A,                     // i64.rotr
-                    });
+                    match op {
+                        BuiltinOp::BitGet => {
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.emit_local_get(self.tmp_i64_b);
+                            self.code.push(0x88); // i64.shr_u
+                            self.emit_i64_const(1);
+                            self.code.push(0x83); // i64.and
+                        }
+                        BuiltinOp::BitSet => {
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.emit_i64_const(1);
+                            self.emit_local_get(self.tmp_i64_b);
+                            self.code.push(0x86); // i64.shl
+                            self.code.push(0x84); // i64.or
+                        }
+                        BuiltinOp::BitClear => {
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.emit_i64_const(1);
+                            self.emit_local_get(self.tmp_i64_b);
+                            self.code.push(0x86); // i64.shl
+                            self.emit_i64_const(-1);
+                            self.code.push(0x85); // i64.xor
+                            self.code.push(0x83); // i64.and
+                        }
+                        _ => {
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.emit_local_get(self.tmp_i64_b);
+                            self.code.push(match op {
+                                BuiltinOp::Shl => 0x86,        // i64.shl
+                                BuiltinOp::Shr => 0x88,        // i64.shr_u
+                                BuiltinOp::Sar => 0x87,        // i64.shr_s
+                                BuiltinOp::RotateLeft => 0x89, // i64.rotl
+                                _ => 0x8A,                     // i64.rotr
+                            });
+                        }
+                    }
                 }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
@@ -3664,5 +3694,58 @@ fn ashr(a: i64, s: i64) -> i64 {
         assert_eq!(fs.call(&mut store, (i64::MIN, 63)).expect("s5"), -1);
         assert!(fs.call(&mut store, (10, -1)).is_err());
         assert!(fs.call(&mut store, (10, 64)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_bit_get_bit_set_and_bit_clear() {
+        let src = r#"
+fn bg(a: i64, k: i64) -> i64 {
+    return bit_get(a, k);
+}
+
+fn bs(a: i64, k: i64) -> i64 {
+    return bit_set(a, k);
+}
+
+fn bc(a: i64, k: i64) -> i64 {
+    return bit_clear(a, k);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fbg = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "bg")
+            .expect("bg");
+        assert_eq!(fbg.call(&mut store, (0b1010, 0)).expect("g0"), 0);
+        assert_eq!(fbg.call(&mut store, (0b1010, 1)).expect("g1"), 1);
+        assert_eq!(fbg.call(&mut store, (i64::MIN, 63)).expect("g63"), 1);
+        assert_eq!(fbg.call(&mut store, (i64::MAX, 63)).expect("gmax"), 0);
+        assert!(fbg.call(&mut store, (1, -1)).is_err());
+        assert!(fbg.call(&mut store, (1, 64)).is_err());
+
+        let fbs = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "bs")
+            .expect("bs");
+        assert_eq!(fbs.call(&mut store, (0, 0)).expect("s0"), 1);
+        assert_eq!(fbs.call(&mut store, (0b1000, 1)).expect("s1"), 0b1010);
+        assert_eq!(fbs.call(&mut store, (0, 63)).expect("s63"), i64::MIN);
+        assert!(fbs.call(&mut store, (0, 64)).is_err());
+
+        let fbc = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "bc")
+            .expect("bc");
+        assert_eq!(fbc.call(&mut store, (0b1010, 1)).expect("c1"), 0b1000);
+        assert_eq!(fbc.call(&mut store, (i64::MIN, 63)).expect("c63"), 0);
+        assert_eq!(fbc.call(&mut store, (-1, 63)).expect("cm1"), i64::MAX);
+        assert!(fbc.call(&mut store, (0, -1)).is_err());
     }
 }
