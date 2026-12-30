@@ -1832,6 +1832,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::diff_view(format!(\"dview_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
                 ));
             }
+            HirViewItem::Flamegraph { title, frames } => {
+                let t = emit_display_string(title, ctx);
+                let fs = emit_expr(frames, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::flamegraph(format!(\"fgraph_{idx}_{{__nex_key_seq}}\"), {t}, {fs}));\n"
+                ));
+            }
+            HirViewItem::CommandPalette {
+                title,
+                items,
+                selected,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let its = emit_expr(items, false, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::command_palette(format!(\"cpal_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

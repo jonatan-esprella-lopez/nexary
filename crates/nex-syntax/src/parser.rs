@@ -1244,6 +1244,27 @@ impl Parser {
                 let lines = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::DiffView { title, lines }
             }
+            "flamegraph" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let frames = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Flamegraph { title, frames }
+            }
+            "command_palette" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let items = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::CommandPalette {
+                    title,
+                    items,
+                    selected: Box::new(selected),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

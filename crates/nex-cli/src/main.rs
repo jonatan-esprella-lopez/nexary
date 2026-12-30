@@ -3067,6 +3067,13 @@ fn rendered_to_ui_node(
         RenderedViewItem::LogStream { title, lines } => UiNode::log_stream(key, title, lines),
         RenderedViewItem::Heatmap { title, rows } => UiNode::heatmap(key, title, rows),
         RenderedViewItem::DiffView { title, lines } => UiNode::diff_view(key, title, lines),
+        RenderedViewItem::Flamegraph { title, frames } => UiNode::flamegraph(key, title, frames),
+        RenderedViewItem::CommandPalette {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => UiNode::command_palette(key, title, items, selected, action_prefix),
     }
 }
 

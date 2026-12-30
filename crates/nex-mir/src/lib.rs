@@ -2037,6 +2037,49 @@ fn eval_view_items_into(
                     lines: ls,
                 });
             }
+            HirViewItem::Flamegraph { title, frames } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(fs) = rt.eval_expr(frames, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        frames.span,
+                        "flamegraph(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::Flamegraph {
+                    title: t,
+                    frames: fs,
+                });
+            }
+            HirViewItem::CommandPalette {
+                title,
+                items,
+                selected,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(its) = rt.eval_expr(items, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        items.span,
+                        "command_palette(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "command_palette(...) requiere i64 en seleccionado",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::CommandPalette {
+                    title: t,
+                    items: its,
+                    selected: sel.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2240,6 +2283,16 @@ pub enum RenderedViewItem {
     DiffView {
         title: String,
         lines: Vec<String>,
+    },
+    Flamegraph {
+        title: String,
+        frames: Vec<String>,
+    },
+    CommandPalette {
+        title: String,
+        items: Vec<String>,
+        selected: usize,
+        action_prefix: String,
     },
 }
 

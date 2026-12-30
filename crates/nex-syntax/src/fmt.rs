@@ -764,6 +764,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(lines, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Flamegraph { title, frames } => {
+            out.push_str(&pad);
+            out.push_str("flamegraph(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(frames, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::CommandPalette {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("command_palette(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(items, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

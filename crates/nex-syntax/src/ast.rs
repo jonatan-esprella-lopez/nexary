@@ -338,6 +338,16 @@ pub enum ViewItemKind {
         title: Expr,
         lines: Expr,
     },
+    Flamegraph {
+        title: Expr,
+        frames: Expr,
+    },
+    CommandPalette {
+        title: Expr,
+        items: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -447,6 +447,16 @@ pub enum HirViewItem {
         title: HirExpr,
         lines: HirExpr,
     },
+    Flamegraph {
+        title: HirExpr,
+        frames: HirExpr,
+    },
+    CommandPalette {
+        title: HirExpr,
+        items: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4433,6 +4443,79 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::DiffView {
                         title: htitle,
                         lines: hlines,
+                    }
+                }
+                ViewItemKind::Flamegraph { title, frames } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hframes = self.analyze_expr(frames)?;
+                    for e in [&htitle, &hframes] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("flamegraph(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hframes.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            frames.span,
+                            format!(
+                                "flamegraph(...) requiere List<String> con formato 'depth|label|pct' (recibido '{}')",
+                                hframes.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Flamegraph {
+                        title: htitle,
+                        frames: hframes,
+                    }
+                }
+                ViewItemKind::CommandPalette {
+                    title,
+                    items,
+                    selected,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hitems = self.analyze_expr(items)?;
+                    let hsel = self.analyze_expr(selected)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &hitems, &hsel, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("command_palette(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hitems.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            items.span,
+                            format!(
+                                "command_palette(...) requiere List<String> en comandos (recibido '{}')",
+                                hitems.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "command_palette(...) requiere i64 en elemento seleccionado (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::CommandPalette {
+                        title: htitle,
+                        items: hitems,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hpref),
                     }
                 }
             };

@@ -772,6 +772,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible stacked flamegraph (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each entry in `frames` uses `"depth|label|pct"` (depth `0..=6`, percentage `0..=100`).
+    pub fn flamegraph(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        frames: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Flamegraph {
+                title: title.into(),
+                frames,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive command palette (`Role::List` + focusable `Role::ListItem`,
+    /// `ArrowUp`/`ArrowDown` navigation, RTL-aware). Each item uses `"label|shortcut"` or `"label"`.
+    pub fn command_palette(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::CommandPalette {
+                title: title.into(),
+                items,
+                selected,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1003,6 +1039,18 @@ pub enum UiNodeKind {
     DiffView {
         title: String,
         lines: Vec<String>,
+    },
+    /// Accessible stacked flamegraph (`Role::List` + `Role::ListItem`, RTL-aware).
+    Flamegraph {
+        title: String,
+        frames: Vec<String>,
+    },
+    /// Accessible interactive command palette (`Role::List` + focusable `Role::ListItem`, RTL-aware).
+    CommandPalette {
+        title: String,
+        items: Vec<String>,
+        selected: usize,
+        action_prefix: String,
     },
 }
 
@@ -1265,15 +1313,22 @@ pub fn resolve_vertical_arrow_key(
     };
     if cur_node.role == SemanticRole::ComboBox {
         resolve_arrow_key(semantics, focused_key, is_down)
-    } else if cur_node.role == SemanticRole::TreeItem {
+    } else if cur_node.role == SemanticRole::TreeItem
+        || (cur_node.role == SemanticRole::ListItem && cur_key.contains("_cmd_"))
+    {
+        let marker = if cur_node.role == SemanticRole::TreeItem {
+            "_item_"
+        } else {
+            "_cmd_"
+        };
         let prefix = cur_key
-            .rsplit_once("_item_")
-            .map(|(p, _)| format!("{p}_item_"));
+            .rsplit_once(marker)
+            .map(|(p, _)| format!("{p}{marker}"));
         let siblings: Vec<&SemanticNode> = semantics
             .nodes
             .iter()
             .filter(|n| {
-                n.role == SemanticRole::TreeItem
+                n.role == cur_node.role
                     && n.enabled
                     && match &prefix {
                         Some(p) => n.key.starts_with(p),
@@ -5136,6 +5191,264 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::Flamegraph { title, frames } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            let shown = frames.len().clamp(1, 24);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} frames", frames.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            for (idx, raw) in frames.iter().take(24).enumerate() {
+                let mut parts = raw.splitn(3, '|');
+                let depth = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(6);
+                let label = parts.next().map(str::trim).unwrap_or(raw.as_str());
+                let pct = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .unwrap_or(50)
+                    .clamp(0, 100);
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                let indent = (depth as f32) * 14.0 * scale;
+                let max_bar_w = (row_rect.w - indent - 4.0).max(16.0);
+                let bar_w = (((pct as f32) / 100.0) * max_bar_w).max(14.0);
+                let bar_x = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - indent - bar_w).max(row_rect.x)
+                } else {
+                    row_rect.x + indent
+                };
+                let bar_color = if theme.high_contrast {
+                    theme.primary
+                } else if pct >= 60 {
+                    Color::rgb(220, 68, 38)
+                } else if pct >= 30 {
+                    Color::rgb(234, 128, 28)
+                } else {
+                    Color::rgb(202, 168, 32)
+                };
+                let bar_rect = Rect {
+                    x: bar_x,
+                    y: row_rect.y + 1.0,
+                    w: bar_w,
+                    h: (row_rect.h - 2.0).max(14.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: bar_rect,
+                    color: bar_color,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: bar_rect.x + 6.0,
+                    y: bar_rect.y + (bar_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("{label} ({pct}%)"),
+                    color: if theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else {
+                        Color::rgb(255, 255, 255)
+                    },
+                    scale: 0.80 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_fg_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!("depth={depth} {pct}%")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: bar_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::CommandPalette {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            let header_h = (30.0 * scale).max(26.0);
+            let row_h = (28.0 * scale).max(24.0);
+            let shown = items.len().clamp(1, 24);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.primary,
+                thickness: 1.5,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("> {title}"),
+                color: theme.primary,
+                scale: 0.92 * scale,
+            });
+            let sel = if items.is_empty() {
+                0
+            } else {
+                (*selected).min(items.len() - 1)
+            };
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(sel.to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let bar_w = 4.0f32;
+            for (idx, raw) in items.iter().take(24).enumerate() {
+                let (label, shortcut) = match raw.split_once('|') {
+                    Some((l, s)) => (l.trim(), Some(s.trim())),
+                    None => (raw.trim(), None),
+                };
+                let item_key = format!("{}_cmd_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_sel = idx == sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if is_sel { theme.primary } else { theme.bg },
+                });
+                if is_focused || is_sel {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: if is_focused {
+                            theme.focus_ring
+                        } else {
+                            theme.primary
+                        },
+                        thickness: if is_focused { 2.5 } else { 1.0 },
+                    });
+                }
+                let (bar_x, label_x, shortcut_x) = if theme.direction == TextDirection::Rtl {
+                    (
+                        row_rect.x + row_rect.w - bar_w - 2.0,
+                        (row_rect.x + row_rect.w - 120.0).max(row_rect.x + 60.0),
+                        row_rect.x + 8.0,
+                    )
+                } else {
+                    (
+                        row_rect.x + 2.0,
+                        row_rect.x + 12.0,
+                        (row_rect.x + row_rect.w - 72.0).max(row_rect.x + 100.0),
+                    )
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: bar_x,
+                        y: row_rect.y + 1.0,
+                        w: bar_w,
+                        h: (row_rect.h - 2.0).max(10.0),
+                    },
+                    color: if is_sel {
+                        Color::rgb(56, 189, 248)
+                    } else {
+                        theme.border
+                    },
+                });
+                let fg = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: fg,
+                    scale: 0.86 * scale,
+                });
+                if let Some(sc) = shortcut {
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: shortcut_x,
+                        y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                        text: format!("[{sc}]"),
+                        color: if is_sel { fg } else { theme.muted_text },
+                        scale: 0.78 * scale,
+                    });
+                }
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: row_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(if is_sel { "selected" } else { "unselected" }.to_string()),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -5785,5 +6098,84 @@ mod tests {
                 .expect("diff add bar")
         };
         assert!(find_add_bar_x(&dl_rtl) > find_add_bar_x(&dl_ltr));
+    }
+
+    #[test]
+    fn flamegraph_and_command_palette_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::flamegraph(
+                    "fg",
+                    "CPU Flamegraph",
+                    vec![
+                        "0|main|100".to_string(),
+                        "1|verify|65".to_string(),
+                        "2|prove|32".to_string(),
+                    ],
+                ),
+                UiNode::command_palette(
+                    "cp",
+                    "Quick Actions",
+                    vec![
+                        "Run Prover|Ctrl+P".to_string(),
+                        "Toggle RTL|Ctrl+R".to_string(),
+                        "Export JSON|Ctrl+E".to_string(),
+                    ],
+                    0,
+                    "cmd_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 640.0, 420.0, &Theme::default(), Some("cp_cmd_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "CPU Flamegraph"
+                && n.value.as_deref() == Some("3 frames")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "verify"
+                && n.value.as_deref() == Some("depth=1 65%")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.key == "cp_cmd_0"
+                && n.name == "Run Prover"
+                && n.focused
+                && n.value.as_deref() == Some("selected")
+        }));
+        assert_eq!(
+            resolve_vertical_arrow_key(&dl_ltr.semantics, Some("cp_cmd_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "cp_cmd_1".to_string(),
+                action_id: "cmd_1".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_vertical_arrow_key(&dl_ltr.semantics, Some("cp_cmd_0"), false),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "cp_cmd_2".to_string(),
+                action_id: "cmd_2".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 640.0, 420.0, &rtl, Some("cp_cmd_0"));
+        let find_cmd_bar_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(56, 189, 248) && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("palette active accent bar")
+        };
+        assert!(find_cmd_bar_x(&dl_rtl) > find_cmd_bar_x(&dl_ltr));
     }
 }

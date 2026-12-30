@@ -227,6 +227,16 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let row_h = (24.0 * scale).max(22.0);
             header_h + (lines.len().clamp(1, 24) as f32) * row_h + 8.0
         }
+        UiNodeKind::Flamegraph { frames, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (24.0 * scale).max(22.0);
+            header_h + (frames.len().clamp(1, 24) as f32) * row_h + 8.0
+        }
+        UiNodeKind::CommandPalette { items, .. } => {
+            let header_h = (30.0 * scale).max(26.0);
+            let row_h = (28.0 * scale).max(24.0);
+            header_h + (items.len().clamp(1, 24) as f32) * row_h + 8.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

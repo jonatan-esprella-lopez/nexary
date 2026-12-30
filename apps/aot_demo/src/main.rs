@@ -366,6 +366,21 @@ pub mod config_diff_studio {
     include!(concat!(env!("OUT_DIR"), "/config_diff_studio.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod trace_profiler {
+    include!(concat!(env!("OUT_DIR"), "/trace_profiler.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2114,5 +2129,70 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_add_bar_x(&session) > x_ltr);
+    }
+
+    #[test]
+    fn aot_trace_profiler_flamegraph_command_palette_rtl_for_struct_and_tier18() {
+        let mut session =
+            HeadlessSession::new(trace_profiler::TraceProfilerApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Trace Profiler"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Paleta de Perfilado"
+                && n.value.as_deref() == Some("0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Flamegraph de Ejecucion"
+                && n.value.as_deref() == Some("4 frames")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "cranelift_jit"
+                && n.value.as_deref() == Some("depth=1 62%")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Paquete"
+                && n.value.as_deref() == Some("tail=OK xor=21ad41ef35fe")
+        }));
+
+        // Focus first command palette item via Tab, then press ArrowDown to switch to Formal Prover profile!
+        session.focus_next();
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Paleta de Perfilado"
+                && n.value.as_deref() == Some("1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "prover_rel"
+                && n.value.as_deref() == Some("depth=1 65%")
+        }));
+
+        // Toggle RTL -> command palette cyan active accent bar moves right!
+        let find_active_bar_x = |s: &HeadlessSession<trace_profiler::TraceProfilerApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(56, 189, 248)
+                            && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("command palette active bar")
+        };
+        let x_ltr = find_active_bar_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_active_bar_x(&session) > x_ltr);
     }
 }

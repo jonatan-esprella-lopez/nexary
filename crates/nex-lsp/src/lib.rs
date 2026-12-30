@@ -5597,6 +5597,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(lines, out);
             }
+            ViewItemKind::Flamegraph { title, frames } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(frames, out);
+            }
+            ViewItemKind::CommandPalette {
+                title,
+                items,
+                selected,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(items, out);
+                collect_call_sites_in_expr(selected, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,
