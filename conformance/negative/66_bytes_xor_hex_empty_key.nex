@@ -1,0 +1,4 @@
+// Negative 66: `bytes_xor_hex` with empty hex key must trap with NX300.
+
+let b = bytes_from_hex("deadbeef");
+print(bytes_xor_hex(b, ""));

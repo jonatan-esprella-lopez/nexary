@@ -1,0 +1,60 @@
+// Conformance 80: Stdlib Tier-18 (`f64_sinh`, `f64_cosh`, `f64_tanh`, `str_common_suffix`,
+// `str_escape_json`, `list_argmax_i64`, `list_argmin_i64`, `map_filter_min_i64`,
+// `bytes_ends_with_hex`, `bytes_xor_hex`).
+
+print(f64_to_i64(round(f64_sinh(0.0))));
+print(f64_to_i64(round(f64_cosh(0.0))));
+print(f64_to_i64(round(f64_tanh(0.0))));
+
+let s1 = f64_sinh(1.0);
+let c1 = f64_cosh(1.0);
+let t1 = f64_tanh(1.0);
+print(abs_f64((c1 * c1 - s1 * s1) - 1.0) < 0.000001);
+print(abs_f64(t1 - (s1 / c1)) < 0.000001);
+
+print(str_common_suffix("service_prod.nex", "worker_prod.nex"));
+let raw = "a\"b\\c\nd\te";
+let esc = str_escape_json(raw);
+print(esc);
+
+let vals: List<i64> = [12, 45, 7, 45, -3, 7, -3];
+print(unwrap_or(list_argmax_i64(vals), -1));
+print(unwrap_or(list_argmin_i64(vals), -1));
+
+let scores = map { "api": 98, "db": 72, "cache": 95, "edge": 64 };
+let top = map_filter_min_i64(scores, 90);
+print(len(top));
+print(join(map_keys(top), ","));
+
+let payload = bytes_from_hex("deadbeefcafe");
+print(bytes_ends_with_hex(payload, "cafe"));
+print(bytes_ends_with_hex(payload, "beef"));
+let masked = bytes_xor_hex(payload, "ff00");
+print(bytes_to_hex(masked));
+let unmasked = bytes_xor_hex(masked, "ff00");
+print(bytes_to_hex(unmasked));
+
+test "stdlib tier18 hyperbolic json escape argmax argmin filter min and xor hex" {
+    assert(abs_f64(f64_sinh(0.0)) < 0.000001);
+    assert(abs_f64(f64_cosh(0.0) - 1.0) < 0.000001);
+    assert(abs_f64(f64_tanh(0.0)) < 0.000001);
+    assert_eq(str_common_suffix("alpha", "beta"), "a");
+    assert_eq(str_common_suffix("café", "olé"), "é");
+    assert_eq(str_escape_json("a\"b\\c\nd\te"), "a\\\"b\\\\c\\nd\\te");
+    let empty_xs: List<i64> = [];
+    assert(is_none(list_argmax_i64(empty_xs)));
+    assert(is_none(list_argmin_i64(empty_xs)));
+    assert_eq(unwrap_or(list_argmax_i64([12, 45, 7, 45, -3]), -1), 1);
+    assert_eq(unwrap_or(list_argmin_i64([12, 45, 7, 45, -3]), -1), 4);
+    let filtered = map_filter_min_i64(map { "a": 10, "b": 30, "c": 20 }, 20);
+    assert_eq(len(filtered), 2);
+    assert_eq(map_get_or(filtered, "b", 0), 30);
+    assert_eq(map_get_or(filtered, "c", 0), 20);
+    assert(!map_contains_key(filtered, "a"));
+    let p = bytes_from_hex("deadbeefcafe");
+    assert(bytes_ends_with_hex(p, "cafe"));
+    assert(!bytes_ends_with_hex(p, "BEEF"));
+    let x = bytes_xor_hex(p, "ff00");
+    assert_eq(bytes_to_hex(x), "21ad41ef35fe");
+    assert_eq(bytes_to_hex(bytes_xor_hex(x, "ff00")), "deadbeefcafe");
+}

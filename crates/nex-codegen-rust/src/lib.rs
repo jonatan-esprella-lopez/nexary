@@ -3840,6 +3840,50 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[1], true, ctx);
             format!("{{ let __a = {a}; let __b = {b}; assert_eq!(__a.len(), __b.len(), \"bytes_hamming_distance length mismatch\"); __a.iter().zip(__b.iter()).map(|(&__x, &__y)| i64::from((__x ^ __y).count_ones())).sum::<i64>() }}")
         }
+        BuiltinOp::F64Sinh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).sinh())")
+        }
+        BuiltinOp::F64Cosh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).cosh())")
+        }
+        BuiltinOp::F64Tanh => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).tanh())")
+        }
+        BuiltinOp::StrCommonSuffix => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; let mut __rev: Vec<char> = __a.chars().rev().zip(__b.chars().rev()).take_while(|(__ca, __cb)| __ca == __cb).map(|(__ca, _)| __ca).collect(); __rev.reverse(); __rev.into_iter().collect::<String>() }}")
+        }
+        BuiltinOp::StrEscapeJson => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); for __c in __s.chars() {{ match __c {{ '\"' => __out.push_str(\"\\\\\\\"\"), '\\\\' => __out.push_str(\"\\\\\\\\\"), '\\n' => __out.push_str(\"\\\\n\"), '\\r' => __out.push_str(\"\\\\r\"), '\\t' => __out.push_str(\"\\\\t\"), '\\u{{08}}' => __out.push_str(\"\\\\b\"), '\\u{{0C}}' => __out.push_str(\"\\\\f\"), _ if (__c as u32) < 0x20 => __out.push_str(&format!(\"\\\\u{{:04x}}\", __c as u32)), _ => __out.push(__c), }} }} __out }}")
+        }
+        BuiltinOp::ListArgmaxI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __best: Option<(usize, i64)> = None; for (__i, &__v) in __xs.iter().enumerate() {{ match __best {{ None => __best = Some((__i, __v)), Some((_, __bv)) if __v > __bv => __best = Some((__i, __v)), _ => {{}} }} }} __best.map(|(__i, _)| __i as i64) }}")
+        }
+        BuiltinOp::ListArgminI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __best: Option<(usize, i64)> = None; for (__i, &__v) in __xs.iter().enumerate() {{ match __best {{ None => __best = Some((__i, __v)), Some((_, __bv)) if __v < __bv => __best = Some((__i, __v)), _ => {{}} }} }} __best.map(|(__i, _)| __i as i64) }}")
+        }
+        BuiltinOp::MapFilterMinI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            let mv = emit_expr(&args[1], false, ctx);
+            format!("{{ let __m = {m}; let __mv: i64 = ({mv}); __m.iter().filter(|(_, &__v)| __v >= __mv).map(|(__k, &__v)| (__k.clone(), __v)).collect::<std::collections::BTreeMap<String, i64>>() }}")
+        }
+        BuiltinOp::BytesEndsWithHex => {
+            let b = emit_expr(&args[0], true, ctx);
+            let hs = emit_expr(&args[1], true, ctx);
+            format!("{{ let __bs = {b}; let __hs = {hs}; let __hb = __hs.as_bytes(); assert!(__hb.len() % 2 == 0, \"bytes_ends_with_hex odd length\"); let mut __suff = Vec::with_capacity(__hb.len() / 2); for __p in __hb.as_chunks::<2>().0 {{ let __hi = (__p[0] as char).to_digit(16).expect(\"hex hi\"); let __lo = (__p[1] as char).to_digit(16).expect(\"hex lo\"); __suff.push(((__hi << 4) | __lo) as u8); }} __bs.ends_with(__suff.as_slice()) }}")
+        }
+        BuiltinOp::BytesXorHex => {
+            let b = emit_expr(&args[0], true, ctx);
+            let hk = emit_expr(&args[1], true, ctx);
+            format!("{{ let __bs = {b}; let __hk = {hk}; let __hb = __hk.as_bytes(); assert!(!__hb.is_empty() && __hb.len() % 2 == 0, \"bytes_xor_hex invalid key\"); let mut __key = Vec::with_capacity(__hb.len() / 2); for __p in __hb.as_chunks::<2>().0 {{ let __hi = (__p[0] as char).to_digit(16).expect(\"hex hi\"); let __lo = (__p[1] as char).to_digit(16).expect(\"hex lo\"); __key.push(((__hi << 4) | __lo) as u8); }} __bs.iter().enumerate().map(|(__i, &__x)| __x ^ __key[__i % __key.len()]).collect::<Vec<u8>>() }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);
