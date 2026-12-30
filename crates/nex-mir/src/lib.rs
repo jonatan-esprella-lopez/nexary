@@ -766,6 +766,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesCrc32
                     | BuiltinOp::BytesTrimZeroSuffix
                     | BuiltinOp::BytesAdler32
+                    | BuiltinOp::BytesIsUtf8
+                    | BuiltinOp::BytesFnv1a64
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -784,6 +786,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrDedentLines
                     | BuiltinOp::StrStripAnsi
                     | BuiltinOp::StrPadCenter
+                    | BuiltinOp::StrSlugify
+                    | BuiltinOp::StrLevenshtein
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -802,6 +806,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListWindowMaxI64
                     | BuiltinOp::ListWindowMinI64
                     | BuiltinOp::ListPercentileI64
+                    | BuiltinOp::ListRotateLeftI64
+                    | BuiltinOp::ListDotI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -814,6 +820,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapFilterMinI64
                     | BuiltinOp::MapFilterMaxI64
                     | BuiltinOp::MapFilterKeysSuffix
+                    | BuiltinOp::MapPickKeysStr
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -4389,6 +4396,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::StrDedentLines
             | BuiltinOp::StrStripAnsi
             | BuiltinOp::StrPadCenter
+            | BuiltinOp::StrSlugify
+            | BuiltinOp::StrLevenshtein
             | BuiltinOp::ListChunk
             | BuiltinOp::ListWindowSum
             | BuiltinOp::ListEnumerate
@@ -4407,6 +4416,8 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::ListWindowMaxI64
             | BuiltinOp::ListWindowMinI64
             | BuiltinOp::ListPercentileI64
+            | BuiltinOp::ListRotateLeftI64
+            | BuiltinOp::ListDotI64
             | BuiltinOp::MapFilterValues
             | BuiltinOp::MapInvertStr
             | BuiltinOp::MapEntries
@@ -4419,6 +4430,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::MapFilterMinI64
             | BuiltinOp::MapFilterMaxI64
             | BuiltinOp::MapFilterKeysSuffix
+            | BuiltinOp::MapPickKeysStr
             | BuiltinOp::F64Clamp
             | BuiltinOp::LerpF64
             | BuiltinOp::F64Signum
@@ -4441,8 +4453,13 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64ExpM1
             | BuiltinOp::F64Ln1p
             | BuiltinOp::F64Atan
+            | BuiltinOp::F64MulAdd
+            | BuiltinOp::F64IsSignPositive
+            | BuiltinOp::F64IsSignNegative
             | BuiltinOp::BytesTrimZeroSuffix
             | BuiltinOp::BytesAdler32
+            | BuiltinOp::BytesIsUtf8
+            | BuiltinOp::BytesFnv1a64
             | BuiltinOp::BytesPush
             | BuiltinOp::BytesGet
             | BuiltinOp::BytesSlice
@@ -7978,6 +7995,206 @@ impl<'a> Runtime<'a> {
                     s2 = (s2 + s1) % MOD;
                 }
                 Ok(Value::I64(i64::from((s2 << 16) | s1)))
+            }
+            BuiltinOp::F64MulAdd => {
+                let Value::F64(ab) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_mul_add espera f64"));
+                };
+                let Value::F64(bb) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_mul_add espera f64"));
+                };
+                let Value::F64(cb) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_mul_add espera f64"));
+                };
+                let out = f64::from_bits(ab).mul_add(f64::from_bits(bb), f64::from_bits(cb));
+                Ok(Value::F64(out.to_bits()))
+            }
+            BuiltinOp::F64IsSignPositive | BuiltinOp::F64IsSignNegative => {
+                let Value::F64(b) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
+                };
+                let x = f64::from_bits(b);
+                let out = if op == BuiltinOp::F64IsSignPositive {
+                    x.is_sign_positive()
+                } else {
+                    x.is_sign_negative()
+                };
+                Ok(Value::Bool(out))
+            }
+            BuiltinOp::StrSlugify => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_slugify espera String",
+                    ));
+                };
+                let mut out = String::with_capacity(s.len());
+                let mut prev_dash = true;
+                for c in s.chars() {
+                    if c.is_ascii_alphanumeric() {
+                        out.push(c.to_ascii_lowercase());
+                        prev_dash = false;
+                    } else if !prev_dash {
+                        out.push('-');
+                        prev_dash = true;
+                    }
+                }
+                if out.ends_with('-') {
+                    out.pop();
+                }
+                Ok(Value::String(out))
+            }
+            BuiltinOp::StrLevenshtein => {
+                let Value::String(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_levenshtein espera String",
+                    ));
+                };
+                let Value::String(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_levenshtein espera String",
+                    ));
+                };
+                let av: Vec<char> = a.chars().collect();
+                let bv: Vec<char> = b.chars().collect();
+                let m = av.len();
+                let n = bv.len();
+                let dist = if m == 0 {
+                    n
+                } else if n == 0 {
+                    m
+                } else {
+                    let mut prev: Vec<usize> = (0..=n).collect();
+                    let mut curr = vec![0usize; n + 1];
+                    for (i, &ac) in av.iter().enumerate() {
+                        curr[0] = i + 1;
+                        for (j, &bc) in bv.iter().enumerate() {
+                            let cost = usize::from(ac != bc);
+                            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+                        }
+                        std::mem::swap(&mut prev, &mut curr);
+                    }
+                    prev[n]
+                };
+                Ok(Value::I64(dist as i64))
+            }
+            BuiltinOp::ListRotateLeftI64 => {
+                let Value::ListI64(mut xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_rotate_left_i64 espera List<i64>",
+                    ));
+                };
+                let Value::I64(k) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_rotate_left_i64 espera desplazamiento i64",
+                    ));
+                };
+                if k < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("list_rotate_left_i64 requiere desplazamiento >= 0 (recibido {k})"),
+                    ));
+                }
+                if !xs.is_empty() {
+                    let shift = (k as usize) % xs.len();
+                    xs.rotate_left(shift);
+                }
+                Ok(Value::ListI64(xs))
+            }
+            BuiltinOp::ListDotI64 => {
+                let Value::ListI64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_dot_i64 espera List<i64>",
+                    ));
+                };
+                let Value::ListI64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_dot_i64 espera List<i64>",
+                    ));
+                };
+                if a.len() != b.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "list_dot_i64 requiere longitudes iguales ({} != {})",
+                            a.len(),
+                            b.len()
+                        ),
+                    ));
+                }
+                let mut acc: i64 = 0;
+                for (&x, &y) in a.iter().zip(b.iter()) {
+                    let prod = x.checked_mul(y).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, "overflow en list_dot_i64")
+                    })?;
+                    acc = acc.checked_add(prod).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, "overflow en list_dot_i64")
+                    })?;
+                }
+                Ok(Value::I64(acc))
+            }
+            BuiltinOp::MapPickKeysStr => {
+                let Value::MapStringString(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_pick_keys_str espera Map<String, String>",
+                    ));
+                };
+                let Value::ListString(keys) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_pick_keys_str espera List<String>",
+                    ));
+                };
+                let mut out = BTreeMap::new();
+                for k in keys {
+                    if let Some(v) = m.get(&k) {
+                        out.insert(k, v.clone());
+                    }
+                }
+                Ok(Value::MapStringString(out))
+            }
+            BuiltinOp::BytesIsUtf8 => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_is_utf8 espera Bytes",
+                    ));
+                };
+                Ok(Value::Bool(std::str::from_utf8(&bs).is_ok()))
+            }
+            BuiltinOp::BytesFnv1a64 => {
+                let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_fnv1a_64 espera Bytes",
+                    ));
+                };
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for &byte in &bs {
+                    h ^= u64::from(byte);
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                Ok(Value::I64(h as i64))
             }
             BuiltinOp::BytesPush => {
                 let Value::Bytes(mut bs) = self.eval_expr(&args[0], env)? else {

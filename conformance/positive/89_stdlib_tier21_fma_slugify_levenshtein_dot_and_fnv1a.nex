@@ -1,0 +1,55 @@
+let fma = f64_to_i64(round(f64_mul_add(2.5, 4.0, 1.5) * 10.0));
+let sp = f64_is_sign_positive(0.0);
+let sn = f64_is_sign_negative(-0.0);
+let sn_pos = f64_is_sign_negative(3.5);
+
+let slug = str_slugify("  Hello, NEXARY v2.8!  ");
+let slug_empty = str_slugify("---");
+let lev1 = str_levenshtein("kitten", "sitting");
+let lev0 = str_levenshtein("nexary", "nexary");
+
+let rot = list_rotate_left_i64([10, 20, 30, 40, 50], 2);
+let rot_wrap = list_rotate_left_i64([1, 2, 3], 7);
+let dot = list_dot_i64([1, 2, 3], [4, 5, 6]);
+let empty_a: List<i64> = [];
+let empty_b: List<i64> = [];
+let dot0 = list_dot_i64(empty_a, empty_b);
+
+let cfg = map { "host": "localhost", "port": "8080", "secret": "hidden" };
+let picked = map_pick_keys_str(cfg, ["host", "port", "missing"]);
+
+let ok_utf8 = bytes_is_utf8(bytes_from_str("NEXARY"));
+let bad_utf8 = bytes_is_utf8(bytes_from_hex("fffe"));
+let fnv_empty = bytes_fnv1a_64(bytes_new());
+let fnv_foobar = bytes_fnv1a_64(bytes_from_str("foobar"));
+
+print(fma);
+print(sp);
+print(sn);
+print(sn_pos);
+print(slug);
+print(len(slug_empty));
+print(lev1);
+print(lev0);
+print(list_join_i64(rot, ","));
+print(list_join_i64(rot_wrap, ","));
+print(dot);
+print(dot0);
+print(len(picked));
+print(ok_utf8);
+print(bad_utf8);
+print(fnv_empty);
+print(fnv_foobar);
+
+test "stdlib tier21 fma slugify levenshtein rotate dot and fnv1a" {
+    assert_eq(f64_to_i64(round(f64_mul_add(2.5, 4.0, 1.5) * 10.0)), 115);
+    assert(f64_is_sign_positive(0.0));
+    assert(f64_is_sign_negative(-0.0));
+    assert_eq(str_slugify("  Hello, NEXARY v2.8!  "), "hello-nexary-v2-8");
+    assert_eq(str_levenshtein("kitten", "sitting"), 3);
+    assert_eq(list_join_i64(list_rotate_left_i64([10, 20, 30, 40, 50], 2), ","), "30,40,50,10,20");
+    assert_eq(list_dot_i64([1, 2, 3], [4, 5, 6]), 32);
+    assert(bytes_is_utf8(bytes_from_str("ok")));
+    assert(!bytes_is_utf8(bytes_from_hex("fffe")));
+    assert_eq(bytes_fnv1a_64(bytes_from_str("foobar")), -8821353812377114648);
+}

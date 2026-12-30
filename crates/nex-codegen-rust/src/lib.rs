@@ -4041,6 +4041,52 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[0], true, ctx);
             format!("{{ let __bs = {b}; const __MOD: u32 = 65521; let mut __s1: u32 = 1; let mut __s2: u32 = 0; for &__byte in __bs.iter() {{ __s1 = (__s1 + u32::from(__byte)) % __MOD; __s2 = (__s2 + __s1) % __MOD; }} i64::from((__s2 << 16) | __s1) }}")
         }
+        BuiltinOp::F64MulAdd => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            let c = emit_expr(&args[2], false, ctx);
+            format!("(({a}).mul_add({b}, {c}))")
+        }
+        BuiltinOp::F64IsSignPositive => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_sign_positive())")
+        }
+        BuiltinOp::F64IsSignNegative => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_sign_negative())")
+        }
+        BuiltinOp::StrSlugify => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); let mut __pd = true; for __c in __s.chars() {{ if __c.is_ascii_alphanumeric() {{ __out.push(__c.to_ascii_lowercase()); __pd = false; }} else if !__pd {{ __out.push('-'); __pd = true; }} }} if __out.ends_with('-') {{ __out.pop(); }} __out }}")
+        }
+        BuiltinOp::StrLevenshtein => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; let __av: Vec<char> = __a.chars().collect(); let __bv: Vec<char> = __b.chars().collect(); let __m = __av.len(); let __n = __bv.len(); let __d = if __m == 0 {{ __n }} else if __n == 0 {{ __m }} else {{ let mut __prev: Vec<usize> = (0..=__n).collect(); let mut __curr = vec![0usize; __n + 1]; for (__i, &__ac) in __av.iter().enumerate() {{ __curr[0] = __i + 1; for (__j, &__bc) in __bv.iter().enumerate() {{ let __cost = usize::from(__ac != __bc); __curr[__j + 1] = (__prev[__j + 1] + 1).min(__curr[__j] + 1).min(__prev[__j] + __cost); }} std::mem::swap(&mut __prev, &mut __curr); }} __prev[__n] }}; __d as i64 }}")
+        }
+        BuiltinOp::ListRotateLeftI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let k = emit_expr(&args[1], false, ctx);
+            format!("{{ let mut __xs = ({xs}).to_vec(); let __k: i64 = ({k}); assert!(__k >= 0, \"list_rotate_left_i64 negative shift\"); if !__xs.is_empty() {{ let __sh = (__k as usize) % __xs.len(); __xs.rotate_left(__sh); }} __xs }}")
+        }
+        BuiltinOp::ListDotI64 => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!("{{ let __a = {a}; let __b = {b}; assert_eq!(__a.len(), __b.len(), \"list_dot_i64 length mismatch\"); let mut __acc: i64 = 0; for (&__x, &__y) in __a.iter().zip(__b.iter()) {{ __acc = __acc.checked_add(__x.checked_mul(__y).expect(\"list_dot_i64 overflow\")).expect(\"list_dot_i64 overflow\"); }} __acc }}")
+        }
+        BuiltinOp::MapPickKeysStr => {
+            let m = emit_expr(&args[0], true, ctx);
+            let ks = emit_expr(&args[1], true, ctx);
+            format!("{{ let __m = {m}; let __ks = {ks}; let mut __out = std::collections::BTreeMap::<String, String>::new(); for __k in __ks.iter() {{ if let Some(__v) = __m.get(__k) {{ __out.insert(__k.clone(), __v.clone()); }} }} __out }}")
+        }
+        BuiltinOp::BytesIsUtf8 => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("std::str::from_utf8(&({b})).is_ok()")
+        }
+        BuiltinOp::BytesFnv1a64 => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; let mut __h: u64 = 0xcbf2_9ce4_8422_2325; for &__byte in __bs.iter() {{ __h ^= u64::from(__byte); __h = __h.wrapping_mul(0x0000_0100_0000_01b3); }} __h as i64 }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);
