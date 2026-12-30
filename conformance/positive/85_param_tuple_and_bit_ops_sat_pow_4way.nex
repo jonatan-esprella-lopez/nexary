@@ -1,0 +1,82 @@
+struct Meter {
+    base: i64,
+}
+
+impl Meter {
+    fn weighted(self, (dx, mut dy): (i64, i64)) -> i64 {
+        dy = dy * 2;
+        return (self.base + dx) + dy;
+    }
+}
+
+fn swap_inc((a, mut b): (i64, i64)) -> (i64, i64) {
+    b = b + 10;
+    return (b, a);
+}
+
+fn edges_sum((lo, _, hi): (i64, String, i64)) -> i64 {
+    return lo + hi;
+}
+
+fn second_val<T>((_, v): (i64, T)) -> T {
+    return v;
+}
+
+test "param tuple and bit/sat_pow 4way" {
+    let (x, y) = swap_inc((3, 9));
+    assert_eq(x, 19);
+    assert_eq(y, 3);
+    assert_eq(edges_sum((4, "mid", 6)), 10);
+    assert_eq(bit_toggle(bit_toggle(42, 5), 5), 42);
+    assert_eq(bit_mask(4), 15);
+    assert_eq(bit_mask(64), -1);
+    assert_eq(bit_extract(43981, 4, 8), 188);
+    assert_eq(saturating_pow(-2, 63), bit_set(0, 63));
+    assert_eq(saturating_pow(-2, 64), bit_mask(63));
+}
+
+let (s1, s2) = swap_inc((7, 5));
+let m = Meter { base: 100 };
+let w = m.weighted((4, 3));
+let es = edges_sum((12, "skip", 30));
+let gv = second_val((1, "ok"));
+let t1 = bit_toggle(10, 0);
+let t2 = bit_toggle(t1, 0);
+let t63 = bit_toggle(0, 63);
+let t63_back = bit_toggle(t63, 63);
+let m0 = bit_mask(0);
+let m8 = bit_mask(8);
+let m63 = bit_mask(63);
+let m64 = bit_mask(64);
+let ex1 = bit_extract(43981, 4, 8);
+let ex2 = bit_extract(t63, 63, 1);
+let ex0 = bit_extract(43981, 64, 0);
+let ex_all = bit_extract(-1, 0, 64);
+let sp1 = saturating_pow(2, 10);
+let sp2 = saturating_pow(2, 63);
+let sp3 = saturating_pow(-2, 63);
+let sp4 = saturating_pow(-2, 64);
+let sp5 = saturating_pow(-2, 65);
+let sp0 = saturating_pow(0, 0);
+print(s1);
+print(s2);
+print(w);
+print(es);
+print(gv);
+print(t1);
+print(t2);
+print(t63_back);
+print(m0);
+print(m8);
+print(m63);
+print(m64);
+print(ex1);
+print(ex2);
+print(ex0);
+print(ex_all);
+print(sp1);
+print(sp2);
+print(sp3);
+print(sp4);
+print(sp5);
+print(sp0);

@@ -4426,7 +4426,11 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BitGet
             | BuiltinOp::BitSet
             | BuiltinOp::BitClear
-            | BuiltinOp::CheckedPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::BitToggle
+            | BuiltinOp::BitMask
+            | BuiltinOp::BitExtract
+            | BuiltinOp::CheckedPow
+            | BuiltinOp::SaturatingPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -7873,6 +7877,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BitGet
             | BuiltinOp::BitSet
             | BuiltinOp::BitClear
+            | BuiltinOp::BitToggle
             | BuiltinOp::RotateLeft
             | BuiltinOp::RotateRight => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
@@ -7899,10 +7904,101 @@ impl<'a> Runtime<'a> {
                     BuiltinOp::BitGet => (((a as u64) >> (s as u32)) & 1) as i64,
                     BuiltinOp::BitSet => ((a as u64) | (1u64 << (s as u32))) as i64,
                     BuiltinOp::BitClear => ((a as u64) & !(1u64 << (s as u32))) as i64,
+                    BuiltinOp::BitToggle => ((a as u64) ^ (1u64 << (s as u32))) as i64,
                     BuiltinOp::RotateLeft => (a as u64).rotate_left(s as u32) as i64,
                     _ => (a as u64).rotate_right(s as u32) as i64,
                 };
                 Ok(Value::I64(res))
+            }
+            BuiltinOp::BitMask => {
+                let Value::I64(n) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bit_mask espera i64"));
+                };
+                if !(0..=64).contains(&n) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("bit_mask longitud fuera de rango [0, 64]: {n}"),
+                    ));
+                }
+                let res = if n == 64 {
+                    -1i64
+                } else {
+                    ((1u64 << (n as u32)) - 1) as i64
+                };
+                Ok(Value::I64(res))
+            }
+            BuiltinOp::BitExtract => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bit_extract espera i64"));
+                };
+                let Value::I64(off) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_extract espera offset i64",
+                    ));
+                };
+                let Value::I64(len) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_extract espera longitud i64",
+                    ));
+                };
+                if !(0..=64).contains(&off) || !(0..=64).contains(&len) || off + len > 64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bit_extract rango inválido: offset={off}, len={len} (requiere 0 <= offset, len <= 64 y offset + len <= 64)"
+                        ),
+                    ));
+                }
+                let res = if len == 0 {
+                    0i64
+                } else if len == 64 {
+                    a
+                } else {
+                    (((a as u64) >> (off as u32)) & ((1u64 << (len as u32)) - 1)) as i64
+                };
+                Ok(Value::I64(res))
+            }
+            BuiltinOp::SaturatingPow => {
+                let Value::I64(base) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "saturating_pow espera base i64",
+                    ));
+                };
+                let Value::I64(exp) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "saturating_pow espera exponente i64",
+                    ));
+                };
+                if exp < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("saturating_pow no admite exponente negativo: {exp}"),
+                    ));
+                }
+                let mut acc: i64 = 1;
+                let mut b: i64 = base;
+                let mut e: i64 = exp;
+                while e > 0 {
+                    if (e & 1) != 0 {
+                        acc = acc.saturating_mul(b);
+                    }
+                    e >>= 1;
+                    if e > 0 {
+                        b = b.saturating_mul(b);
+                    }
+                }
+                Ok(Value::I64(acc))
             }
             BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {

@@ -4090,6 +4090,34 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"bit index out of range 0..=63\"); ((__a as u64) & !(1u64 << (__s as u32))) as i64 }}"
             )
         }
+        BuiltinOp::BitToggle => {
+            let a = emit_expr(&args[0], false, ctx);
+            let s = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __s: i64 = ({s}); assert!((0..=63).contains(&__s), \"bit index out of range 0..=63\"); ((__a as u64) ^ (1u64 << (__s as u32))) as i64 }}"
+            )
+        }
+        BuiltinOp::BitMask => {
+            let n = emit_expr(&args[0], false, ctx);
+            format!(
+                "{{ let __n: i64 = ({n}); assert!((0..=64).contains(&__n), \"bit_mask length out of range 0..=64\"); if __n == 64 {{ -1i64 }} else {{ ((1u64 << (__n as u32)) - 1) as i64 }} }}"
+            )
+        }
+        BuiltinOp::BitExtract => {
+            let a = emit_expr(&args[0], false, ctx);
+            let off = emit_expr(&args[1], false, ctx);
+            let len = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __off: i64 = ({off}); let __len: i64 = ({len}); assert!((0..=64).contains(&__off) && (0..=64).contains(&__len) && __off + __len <= 64, \"bit_extract range out of bounds\"); if __len == 0 {{ 0i64 }} else if __len == 64 {{ __a }} else {{ (((__a as u64) >> (__off as u32)) & ((1u64 << (__len as u32)) - 1)) as i64 }} }}"
+            )
+        }
+        BuiltinOp::SaturatingPow => {
+            let base = emit_expr(&args[0], false, ctx);
+            let exp = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"saturating_pow negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.saturating_mul(__b); }} __e >>= 1; if __e > 0 {{ __b = __b.saturating_mul(__b); }} }} __acc }}"
+            )
+        }
         BuiltinOp::RotateLeft => {
             let a = emit_expr(&args[0], false, ctx);
             let s = emit_expr(&args[1], false, ctx);

@@ -617,6 +617,7 @@ impl Parser {
                         ty,
                         is_inout,
                         destructure: None,
+                        tuple_destructure: None,
                         span,
                     });
                     if self.peek().kind == TokenKind::Comma {
@@ -1431,6 +1432,62 @@ impl Parser {
                 } else {
                     false
                 };
+                if self.peek().kind == TokenKind::LParen {
+                    let lp = self.bump();
+                    if is_inout {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            lp.span,
+                            "no se puede combinar 'inout' con desestructuración de tupla en parámetro",
+                        ));
+                    }
+                    let mut bindings = Vec::new();
+                    loop {
+                        let is_mut = if self.peek().kind == TokenKind::Mut {
+                            self.bump();
+                            true
+                        } else {
+                            false
+                        };
+                        let (bname, _) =
+                            self.expect_ident("identificador en tupla de parámetro")?;
+                        bindings.push((is_mut, bname));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.bump();
+                            if self.peek().kind == TokenKind::RParen {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let close = self.expect(TokenKind::RParen, "')'")?;
+                    if bindings.len() < 2 || bindings.len() > 4 {
+                        return Err(Diagnostic::error(
+                            "NX200",
+                            lp.span.merge(close.span),
+                            "la desestructuración de tuplas en parámetro admite entre 2 y 4 enlaces",
+                        ));
+                    }
+                    self.expect(TokenKind::Colon, "':'")?;
+                    let ty = self.parse_type_ref(depth + 1)?;
+                    let span = lp.span.merge(ty.span);
+                    let synth_name = format!("__param_tuple_{}", params.len());
+                    params.push(Param {
+                        name: synth_name,
+                        ty,
+                        is_inout: false,
+                        destructure: None,
+                        tuple_destructure: Some(bindings),
+                        span,
+                    });
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
                 if self.peek().kind == TokenKind::LBrace {
                     if is_inout {
@@ -1497,6 +1554,7 @@ impl Parser {
                             fields,
                             has_rest,
                         }),
+                        tuple_destructure: None,
                         span,
                     });
                 } else {
@@ -1525,6 +1583,7 @@ impl Parser {
                         ty,
                         is_inout,
                         destructure: None,
+                        tuple_destructure: None,
                         span,
                     });
                 }

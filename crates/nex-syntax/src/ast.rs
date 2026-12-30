@@ -386,6 +386,8 @@ pub struct Param {
     pub ty: TypeRef,
     pub is_inout: bool,
     pub destructure: Option<ParamStructPattern>,
+    #[serde(default)]
+    pub tuple_destructure: Option<Vec<(bool, String)>>,
     pub span: Span,
 }
 

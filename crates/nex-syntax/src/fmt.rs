@@ -111,6 +111,8 @@ pub fn format_program(prog: &Program) -> String {
                     }
                     if let Some(pat) = &p.destructure {
                         format_param_struct_pattern(pat, &mut out);
+                    } else if let Some(tpat) = &p.tuple_destructure {
+                        format_param_tuple_pattern(tpat, &mut out);
                     } else {
                         out.push_str(&p.name);
                     }
@@ -169,6 +171,8 @@ pub fn format_program(prog: &Program) -> String {
                     }
                     if let Some(pat) = &p.destructure {
                         format_param_struct_pattern(pat, &mut out);
+                    } else if let Some(tpat) = &p.tuple_destructure {
+                        format_param_tuple_pattern(tpat, &mut out);
                     } else {
                         out.push_str(&p.name);
                     }
@@ -855,6 +859,20 @@ fn format_view(view: &ViewDecl, out: &mut String) {
     out.push_str("}\n");
 }
 
+fn format_param_tuple_pattern(bindings: &[(bool, String)], out: &mut String) {
+    out.push('(');
+    for (i, (is_mut, name)) in bindings.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        if *is_mut {
+            out.push_str("mut ");
+        }
+        out.push_str(name);
+    }
+    out.push(')');
+}
+
 fn format_param_struct_pattern(pat: &ParamStructPattern, out: &mut String) {
     out.push_str(&pat.struct_name);
     out.push_str(" { ");
@@ -899,6 +917,8 @@ fn format_fn(func: &FnDecl, out: &mut String) {
         }
         if let Some(pat) = &p.destructure {
             format_param_struct_pattern(pat, out);
+        } else if let Some(tpat) = &p.tuple_destructure {
+            format_param_tuple_pattern(tpat, out);
         } else {
             out.push_str(&p.name);
         }

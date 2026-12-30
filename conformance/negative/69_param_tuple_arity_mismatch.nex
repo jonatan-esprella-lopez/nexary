@@ -1,0 +1,5 @@
+fn bad_arity((a, b, c): (i64, i64)) -> i64 {
+    return a + b + c;
+}
+
+print(bad_arity((1, 2)));
