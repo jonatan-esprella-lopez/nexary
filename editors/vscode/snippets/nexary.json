@@ -539,5 +539,28 @@
       "command_palette(\"${1:Comandos}\", [\"${2:Ejecutar}|Ctrl+1\", \"${3:Verificar}|Ctrl+2\"], ${4:cmd_idx}, \"${5:cmd_}\");"
     ],
     "description": "Paleta de comandos interactiva accesible (ArrowUp/ArrowDown, soporte RTL) en view"
+  },
+  "NEXARY Function Param Struct Destructuring": {
+    "prefix": "fnstruct",
+    "body": [
+      "fn ${1:compute}(${2:Point} { ${3:x}, ${4:y}, .. }: ${2:Point}) -> ${5:i64} {",
+      "    return ${3:x} + ${4:y};",
+      "}"
+    ],
+    "description": "Función con desestructuración ergonómica de campos de struct directamente en la firma de parámetros"
+  },
+  "NEXARY Accessible Kanban Board": {
+    "prefix": "kanban",
+    "body": [
+      "kanban_board(\"${1:Tablero}\", [\"TODO|${2:A};${3:B}\", \"DOING|${4:C}\", \"DONE|${5:D}\"]);"
+    ],
+    "description": "Tablero Kanban multicolumna accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Alert Feed": {
+    "prefix": "alertfeed",
+    "body": [
+      "alert_feed(\"${1:Alertas}\", [\"CRIT|${2:Incidente}\", \"WARN|${3:Aviso}\", \"OK|${4:Estable}\"], ${5:alert_idx}, \"${6:alrt_}\");"
+    ],
+    "description": "Bandeja de alertas interactiva con severidad (ArrowUp/ArrowDown, soporte RTL) en view"
   }
 }

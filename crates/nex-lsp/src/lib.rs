@@ -1421,6 +1421,74 @@ impl LspServer {
                 3,
                 "Paleta de comandos interactiva accesible (ArrowUp/ArrowDown, 'label|atajo', RTL) en view",
             ),
+            (
+                "bit_get",
+                3,
+                "Lee el bit en la posición idx (0..=63) devolviendo 0 o 1 (4-vías + probador Tier-20)",
+            ),
+            (
+                "bit_set",
+                3,
+                "Activa (pone a 1) el bit en la posición idx (0..=63; 4-vías + probador Tier-20)",
+            ),
+            (
+                "bit_clear",
+                3,
+                "Limpia (pone a 0) el bit en la posición idx (0..=63; 4-vías + probador Tier-20)",
+            ),
+            (
+                "checked_pow",
+                3,
+                "Potencia entera segura devolviendo Option<i64> (None si exp < 0 u overflow)",
+            ),
+            ("f64_asinh", 3, "Seno hiperbólico inverso IEEE-754 f64"),
+            ("f64_acosh", 3, "Coseno hiperbólico inverso IEEE-754 f64"),
+            ("f64_atanh", 3, "Tangente hiperbólica inversa IEEE-754 f64"),
+            (
+                "str_indent_lines",
+                3,
+                "Indenta cada línea no vacía de una cadena multilínea con el prefijo dado",
+            ),
+            (
+                "str_dedent_lines",
+                3,
+                "Elimina la sangría común mínima de espacios/tabs en cadenas multilínea",
+            ),
+            (
+                "list_median_i64",
+                3,
+                "Mediana ordenada segura sin overflow de List<i64> como Option<i64>",
+            ),
+            (
+                "list_window_max_i64",
+                3,
+                "Máximo móvil por ventanas deslizantes de tamaño k > 0 sobre List<i64>",
+            ),
+            (
+                "map_filter_max_i64",
+                3,
+                "Filtra entradas de Map<String, i64> con valor <= max_val",
+            ),
+            (
+                "bytes_trim_zero_prefix",
+                3,
+                "Elimina los bytes 0x00 iniciales de un buffer Bytes",
+            ),
+            (
+                "bytes_crc32",
+                3,
+                "Calcula la suma de verificación IEEE 802.3 CRC-32 determinista de Bytes",
+            ),
+            (
+                "kanban_board",
+                3,
+                "Tablero Kanban multicolumna accesible (Role::List + ListItem, 1 draw-call, RTL) en view",
+            ),
+            (
+                "alert_feed",
+                3,
+                "Bandeja de alertas interactiva con severidad (ArrowUp/ArrowDown, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2233,10 +2301,28 @@ impl LspServer {
         let mut unannotated = Vec::new();
         collect_unannotated_lets_stmts(&ast.statements, &mut unannotated);
         for f in &ast.functions {
+            for p in &f.params {
+                if let Some(pat) = &p.destructure {
+                    for (_, _, bname) in &pat.fields {
+                        if bname != "_" {
+                            unannotated.push((bname.clone(), p.span));
+                        }
+                    }
+                }
+            }
             collect_unannotated_lets_block(&f.body, &mut unannotated);
         }
         for imp in &ast.impls {
             for m in &imp.methods {
+                for p in &m.params {
+                    if let Some(pat) = &p.destructure {
+                        for (_, _, bname) in &pat.fields {
+                            if bname != "_" {
+                                unannotated.push((bname.clone(), p.span));
+                            }
+                        }
+                    }
+                }
                 collect_unannotated_lets_block(&m.body, &mut unannotated);
             }
         }
@@ -2636,6 +2722,30 @@ impl LspServer {
                     {
                         actions.push(json!({
                             "title": "Añadir '..' al patrón de struct",
+                            "kind": "quickfix",
+                            "isPreferred": true,
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": {
+                                            "start": { "line": ins_line, "character": ins_col },
+                                            "end": { "line": ins_line, "character": ins_col }
+                                        },
+                                        "newText": insert_text
+                                    }]
+                                }
+                            }
+                        }));
+                    }
+                }
+                if d.message.contains("match no exhaustivo sobre")
+                    && d.message.contains("o añade '_'")
+                {
+                    if let Some((ins_line, ins_col, insert_text)) =
+                        find_match_wildcard_insert(src, d.span.line, d.span.col)
+                    {
+                        actions.push(json!({
+                            "title": "Añadir brazo '_ => {}' al match",
                             "kind": "quickfix",
                             "isPreferred": true,
                             "edit": {
@@ -3497,6 +3607,22 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_xor_hex" => Some("```nex\nfn bytes_xor_hex(b: Bytes, hex_key: String) -> Bytes [pure]\n```\nAplica XOR cíclico byte a byte entre `b` y la clave decodificada de `hex_key` (trap `NX300` si la clave está vacía o es inválida)."),
         "flamegraph" => Some("```nex\nflamegraph(title: String, frames: List<String>)\n```\nFlamegraph apilado accesible (`Role::List` + `Role::ListItem`, formato `'depth|label|pct'`, 1 draw-call, soporte RTL) en `view`."),
         "command_palette" => Some("```nex\ncommand_palette(title: String, items: List<String>, selected: i64, action_prefix: String)\n```\nPaleta de comandos interactiva accesible (`Role::List` + `Role::ListItem` enfocables, formato `'etiqueta|atajo'`, navegación `ArrowUp`/`ArrowDown` y soporte RTL) en `view`."),
+        "bit_get" => Some("```nex\nfn bit_get(a: i64, idx: i64) -> i64 [pure]\n```\nLee el bit en la posición `idx` (`0..=63`, trap `NX300` fuera de rango) devolviendo `0` o `1` (paridad 4-vías + probador SSA known-bits Tier-20)."),
+        "bit_set" => Some("```nex\nfn bit_set(a: i64, idx: i64) -> i64 [pure]\n```\nActiva (pone a `1`) el bit en la posición `idx` (`0..=63`; paridad 4-vías + idempotencia y cotas probadas en Tier-20)."),
+        "bit_clear" => Some("```nex\nfn bit_clear(a: i64, idx: i64) -> i64 [pure]\n```\nLimpia (pone a `0`) el bit en la posición `idx` (`0..=63`; paridad 4-vías + bit de signo y cotas probadas en Tier-20)."),
+        "checked_pow" => Some("```nex\nfn checked_pow(base: i64, exp: i64) -> Option<i64> [pure]\n```\nPotencia entera segura: devuelve `Some(base^exp)` o `None` si `exp < 0` o hay desbordamiento `i64`."),
+        "f64_asinh" => Some("```nex\nfn f64_asinh(x: f64) -> f64 [pure]\n```\nSeno hiperbólico inverso IEEE-754 `x.asinh()`."),
+        "f64_acosh" => Some("```nex\nfn f64_acosh(x: f64) -> f64 [pure]\n```\nCoseno hiperbólico inverso IEEE-754 `x.acosh()`."),
+        "f64_atanh" => Some("```nex\nfn f64_atanh(x: f64) -> f64 [pure]\n```\nTangente hiperbólica inversa IEEE-754 `x.atanh()`."),
+        "str_indent_lines" => Some("```nex\nfn str_indent_lines(s: String, prefix: String) -> String [pure]\n```\nAnteponer `prefix` a cada línea no vacía de `s` preservando líneas en blanco."),
+        "str_dedent_lines" => Some("```nex\nfn str_dedent_lines(s: String) -> String [pure]\n```\nElimina la sangría inicial común mínima (espacios/tabs) de todas las líneas no vacías de `s`."),
+        "list_median_i64" => Some("```nex\nfn list_median_i64(xs: List<i64>) -> Option<i64> [pure]\n```\nDevuelve la mediana ordenada sin overflow de `xs` (o `None` si está vacía)."),
+        "list_window_max_i64" => Some("```nex\nfn list_window_max_i64(xs: List<i64>, window: i64) -> List<i64> [pure]\n```\nCalcula el máximo de cada ventana deslizante contigua de tamaño `window > 0` (trap `NX300` si `window <= 0`)."),
+        "map_filter_max_i64" => Some("```nex\nfn map_filter_max_i64(m: Map<String, i64>, max_val: i64) -> Map<String, i64> [pure]\n```\nDevuelve un mapa nuevo conservando solo las entradas con valor `<= max_val`."),
+        "bytes_trim_zero_prefix" => Some("```nex\nfn bytes_trim_zero_prefix(b: Bytes) -> Bytes [pure]\n```\nElimina todos los bytes `0x00` al inicio de `b`."),
+        "bytes_crc32" => Some("```nex\nfn bytes_crc32(b: Bytes) -> i64 [pure]\n```\nCalcula la suma de verificación IEEE 802.3 CRC-32 (`0xEDB88320`) de `b` como entero `i64` en `0..=0xFFFFFFFF`."),
+        "kanban_board" => Some("```nex\nkanban_board(title: String, columns: List<String>)\n```\nTablero Kanban multicolumna accesible (`Role::List` + `Role::ListItem`, formato `'Columna|t1;t2'`, 1 draw-call, soporte RTL) en `view`."),
+        "alert_feed" => Some("```nex\nalert_feed(title: String, alerts: List<String>, selected: i64, action_prefix: String)\n```\nBandeja interactiva de alertas con barras de severidad (`CRIT`/`WARN`/`INFO`/`OK`, navegación `ArrowUp`/`ArrowDown`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -5076,7 +5202,165 @@ fn builtin_signature_info(
                 "action_prefix: String",
             ],
         )),
+        "bit_get" => Some((
+            "fn bit_get(a: i64, idx: i64) -> i64",
+            "Lee el bit en posición idx (0..=63) devolviendo 0 o 1.",
+            &["a: i64", "idx: i64"],
+        )),
+        "bit_set" => Some((
+            "fn bit_set(a: i64, idx: i64) -> i64",
+            "Activa (pone a 1) el bit en posición idx (0..=63).",
+            &["a: i64", "idx: i64"],
+        )),
+        "bit_clear" => Some((
+            "fn bit_clear(a: i64, idx: i64) -> i64",
+            "Limpia (pone a 0) el bit en posición idx (0..=63).",
+            &["a: i64", "idx: i64"],
+        )),
+        "checked_pow" => Some((
+            "fn checked_pow(base: i64, exp: i64) -> Option<i64>",
+            "Potencia entera segura devolviendo Option<i64>.",
+            &["base: i64", "exp: i64"],
+        )),
+        "f64_asinh" => Some((
+            "fn f64_asinh(x: f64) -> f64",
+            "Seno hiperbólico inverso IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_acosh" => Some((
+            "fn f64_acosh(x: f64) -> f64",
+            "Coseno hiperbólico inverso IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_atanh" => Some((
+            "fn f64_atanh(x: f64) -> f64",
+            "Tangente hiperbólica inversa IEEE-754.",
+            &["x: f64"],
+        )),
+        "str_indent_lines" => Some((
+            "fn str_indent_lines(s: String, prefix: String) -> String",
+            "Indenta cada línea no vacía de s con prefix.",
+            &["s: String", "prefix: String"],
+        )),
+        "str_dedent_lines" => Some((
+            "fn str_dedent_lines(s: String) -> String",
+            "Elimina la sangría común mínima de las líneas no vacías.",
+            &["s: String"],
+        )),
+        "list_median_i64" => Some((
+            "fn list_median_i64(xs: List<i64>) -> Option<i64>",
+            "Mediana ordenada segura sin overflow de List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "list_window_max_i64" => Some((
+            "fn list_window_max_i64(xs: List<i64>, window: i64) -> List<i64>",
+            "Máximo por ventanas deslizantes de tamaño window > 0.",
+            &["xs: List<i64>", "window: i64"],
+        )),
+        "map_filter_max_i64" => Some((
+            "fn map_filter_max_i64(m: Map<String, i64>, max_val: i64) -> Map<String, i64>",
+            "Filtra entradas de Map<String, i64> con valor <= max_val.",
+            &["m: Map<String, i64>", "max_val: i64"],
+        )),
+        "bytes_trim_zero_prefix" => Some((
+            "fn bytes_trim_zero_prefix(b: Bytes) -> Bytes",
+            "Elimina bytes 0x00 iniciales de b.",
+            &["b: Bytes"],
+        )),
+        "bytes_crc32" => Some((
+            "fn bytes_crc32(b: Bytes) -> i64",
+            "Suma de verificación IEEE 802.3 CRC-32 de b.",
+            &["b: Bytes"],
+        )),
+        "kanban_board" => Some((
+            "kanban_board(title: String, columns: List<String>)",
+            "Tablero Kanban multicolumna accesible ('Col|a;b', RTL) en view.",
+            &["title: String", "columns: List<String>"],
+        )),
+        "alert_feed" => Some((
+            "alert_feed(title: String, alerts: List<String>, selected: i64, action_prefix: String)",
+            "Bandeja interactiva de alertas con severidad (ArrowUp/ArrowDown, RTL) en view.",
+            &[
+                "title: String",
+                "alerts: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
+    }
+}
+
+fn find_match_wildcard_insert(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+) -> Option<(u32, u32, String)> {
+    let target_line = line_1based.saturating_sub(1);
+    let mut line_start = 0usize;
+    let mut cur_line = 0usize;
+    for (idx, b) in src.bytes().enumerate() {
+        if cur_line == target_line {
+            line_start = idx;
+            break;
+        }
+        if b == b'\n' {
+            cur_line += 1;
+            if cur_line == target_line {
+                line_start = idx + 1;
+                break;
+            }
+        }
+    }
+    let col_off = col_1based.saturating_sub(1);
+    let mut start_byte = (line_start + col_off).min(src.len());
+    while start_byte > 0 && !src.is_char_boundary(start_byte) {
+        start_byte -= 1;
+    }
+    let open_rel = src[start_byte..].find('{')?;
+    let open_pos = start_byte + open_rel;
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut close_pos = None;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, &b) in bytes.iter().enumerate().skip(open_pos) {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close_pos = Some(i);
+                break;
+            }
+        }
+    }
+    let close_pos = close_pos?;
+    let close_line_start = src[..close_pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let before_close = &src[close_line_start..close_pos];
+    if before_close.trim().is_empty() {
+        let ins_line = src[..close_line_start]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count() as u32;
+        Some((ins_line, 0, format!("{before_close}    _ => {{}}\n")))
+    } else {
+        let prefix = &src[..close_pos];
+        let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+        let ins_col = src[close_line_start..close_pos].encode_utf16().count() as u32;
+        Some((ins_line, ins_col, " _ => {} ".to_string()))
     }
 }
 
@@ -9010,5 +9294,142 @@ for Job { items } in jobs {
         assert_eq!(edit["range"]["start"]["line"], json!(5));
         let expected_col = "for Job { items".len() as u64;
         assert_eq!(edit["range"]["start"]["character"], json!(expected_col));
+    }
+
+    #[test]
+    fn lsp_param_struct_inlay_hints_match_wildcard_quickfix_and_sprint26_docs() {
+        // 1. Inlay hints on destructured struct function parameter `fn score(Item { mut flags, name: tag, .. }: Item)`
+        let uri = "file:///sprint26_demo.nex";
+        let src = "\
+struct Item {
+    flags: i64,
+    name: String,
+    cost: i64,
+}
+
+fn score(Item { mut flags, name: tag, .. }: Item) -> i64 {
+    flags = bit_set(flags, 2);
+    let b = bit_get(flags, 2);
+    let c = bit_clear(flags, 0);
+    let _p = checked_pow(2, 8);
+    let _h = f64_asinh(0.0) + f64_acosh(1.0) + f64_atanh(0.0);
+    let _in = str_indent_lines(tag, \"  \");
+    let _de = str_dedent_lines(\"  ok\");
+    let _md = list_median_i64([3, 1, 2]);
+    let _wm = list_window_max_i64([1, 4, 2], 2);
+    let _mf = map_filter_max_i64(map { \"a\": 10 }, 20);
+    let _tz = bytes_trim_zero_prefix(bytes_from_hex(\"00ab\"));
+    let _cr = bytes_crc32(bytes_from_str(\"123456789\"));
+    return b + c;
+}
+
+app BoardMini {
+    state sel: i64 = 0;
+    view {
+        kanban_board(\"Board\", [\"TODO|A;B\"]);
+        alert_feed(\"Alerts\", [\"CRIT|Down\"], sel, \"alrt_\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":5,"character":0},"end":{"line":9,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `flags` in param-struct, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": String")),
+            "expected `: String` hint for `tag` in param-struct, got {h_arr:?}"
+        );
+
+        for (line_idx, needle, expect_sub) in [
+            (7usize, "bit_set", "bit_set(a: i64, idx: i64)"),
+            (8, "bit_get", "bit_get(a: i64, idx: i64)"),
+            (9, "bit_clear", "bit_clear(a: i64, idx: i64)"),
+            (10, "checked_pow", "checked_pow(base: i64, exp: i64)"),
+            (11, "f64_asinh", "f64_asinh(x: f64)"),
+            (12, "str_indent_lines", "str_indent_lines("),
+            (13, "str_dedent_lines", "str_dedent_lines("),
+            (14, "list_median_i64", "list_median_i64("),
+            (15, "list_window_max_i64", "list_window_max_i64("),
+            (16, "map_filter_max_i64", "map_filter_max_i64("),
+            (17, "bytes_trim_zero_prefix", "bytes_trim_zero_prefix("),
+            (18, "bytes_crc32", "bytes_crc32("),
+            (25, "kanban_board", "kanban_board("),
+            (26, "alert_feed", "alert_feed("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line26 = src.lines().nth(26).expect("line 26");
+        let sel_col = line26.find("sel,").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":26,"character":sel_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("alert_feed(title: String, alerts: List<String>, selected: i64, action_prefix: String)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+        // 2. Non-exhaustive match quick-fix `codeAction` inserting `_ => {}`
+        let mf_uri = "file:///sprint26_match_qf.nex";
+        let mf_src = "\
+let x = 2;
+match x {
+    1 => { print(1); }
+}
+";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":mf_uri,"languageId":"nexary","version":1,"text":mf_src}}
+        }));
+        let ca = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+            "params":{
+                "textDocument":{"uri":mf_uri},
+                "range":{"start":{"line":1,"character":0},"end":{"line":3,"character":1}},
+                "context":{"diagnostics":[]}
+            }
+        }));
+        let actions = ca[0]["result"].as_array().expect("codeAction array");
+        let match_fix = actions
+            .iter()
+            .find(|a| a["title"] == json!("Añadir brazo '_ => {}' al match"))
+            .expect("expected non-exhaustive match wildcard quickfix");
+        assert_eq!(match_fix["isPreferred"], json!(true));
+        let edit = &match_fix["edit"]["changes"][mf_uri][0];
+        assert_eq!(edit["newText"], json!("    _ => {}\n"));
+        assert_eq!(edit["range"]["start"]["line"], json!(3));
+        assert_eq!(edit["range"]["start"]["character"], json!(0));
     }
 }
