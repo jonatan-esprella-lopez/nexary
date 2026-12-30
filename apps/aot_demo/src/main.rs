@@ -396,6 +396,21 @@ pub mod release_board {
     include!(concat!(env!("OUT_DIR"), "/release_board.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod roadmap_planner {
+    include!(concat!(env!("OUT_DIR"), "/roadmap_planner.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2284,5 +2299,82 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_todo_x(&session) > todo_ltr);
         assert!(find_crit_bar_x(&session) > crit_ltr);
+    }
+
+    #[test]
+    fn aot_roadmap_planner_gantt_checklist_rtl_param_tuple_and_tier20() {
+        let mut session =
+            HeadlessSession::new(roadmap_planner::RoadmapPlannerApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Roadmap Planner"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Cronograma Sprint 27"
+                && n.value.as_deref() == Some("3 tasks")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Sintaxis"
+                && n.value.as_deref() == Some("0%+25%:DONE")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Compuertas de Entrega"
+                && n.value.as_deref() == Some("1/3 sel=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Integridad"
+                && n.value.as_deref() == Some("trim=cafe adler32=300286872")
+        }));
+
+        // Focus first checklist item via Tab, press ArrowDown -> selects item 1 & toggles bit 1!
+        session.focus_next();
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Compuertas de Entrega"
+                && n.value.as_deref() == Some("2/3 sel=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Prover T21"
+                && n.value.as_deref() == Some("25%+45%:DONE")
+        }));
+
+        // Toggle RTL -> Gantt bar & checklist green indicator box flip right!
+        let find_task_x = |s: &HeadlessSession<roadmap_planner::RoadmapPlannerApp>| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.name == "Sintaxis")
+                .expect("gantt Sintaxis bar")
+                .bounds
+                .x
+        };
+        let find_chk_box_x = |s: &HeadlessSession<roadmap_planner::RoadmapPlannerApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(22, 163, 74)
+                            && (rect.w - 12.0).abs() < 0.5
+                            && (rect.h - 12.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("checklist green box")
+        };
+        let task_ltr = find_task_x(&session);
+        let box_ltr = find_chk_box_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_task_x(&session) > task_ltr);
+        assert!(find_chk_box_x(&session) > box_ltr);
     }
 }

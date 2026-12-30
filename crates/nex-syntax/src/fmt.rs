@@ -826,6 +826,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::GanttChart { title, tasks } => {
+            out.push_str(&pad);
+            out.push_str("gantt_chart(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(tasks, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::Checklist {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("checklist(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(items, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

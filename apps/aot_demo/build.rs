@@ -228,5 +228,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "release_board.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../roadmap_planner.nex",
+        None,
+        "roadmap_planner.rs",
+    )?;
     Ok(())
 }

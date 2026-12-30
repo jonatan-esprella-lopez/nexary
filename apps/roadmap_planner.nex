@@ -1,0 +1,120 @@
+// NEXARY 27th Real AOT App — Roadmap Planner (`apps/roadmap_planner.nex`)
+// Exercises Sprint 27: function parameter tuple destructuring (`fn pack_span((start, mut dur): (i64, i64))`),
+// 4-way `bit_toggle`, `bit_mask`, `bit_extract`, `saturating_pow`, Tier-20 stdlib (`f64_exp_m1`,
+// `f64_ln_1p`, `f64_atan`, `str_strip_ansi`, `str_pad_center`, `list_window_min_i64`,
+// `list_percentile_i64`, `map_filter_keys_suffix`, `bytes_trim_zero_suffix`, `bytes_adler32`),
+// and Canvas UI Tier-21 (`gantt_chart` + interactive `checklist` with ArrowUp/ArrowDown & RTL).
+
+fn pack_span((start, mut dur): (i64, i64)) -> String {
+    if dur < 5 {
+        dur = 5;
+    }
+    return to_string(start) + "|" + to_string(dur);
+}
+
+fn completion_pct((mask, total): (i64, i64)) -> i64 {
+    let valid_mask = bit_and(mask, bit_mask(total));
+    let done = count_ones(valid_mask);
+    if total <= 0 {
+        return 0;
+    }
+    return (done * 100) / total;
+}
+
+fn build_gantt_tasks(mask: i64) -> List<String> {
+    let s0 = if bit_extract(mask, 0, 1) == 1 { "DONE" } else { "ACTIVE" };
+    let s1 = if bit_extract(mask, 1, 1) == 1 { "DONE" } else { "ACTIVE" };
+    let s2 = if bit_extract(mask, 2, 1) == 1 { "DONE" } else { "TODO" };
+    return [
+        "Sintaxis|" + pack_span((0, 25)) + "|" + s0,
+        "Prover T21|" + pack_span((25, 45)) + "|" + s1,
+        "Release|" + pack_span((70, 30)) + "|" + s2
+    ];
+}
+
+fn build_checklist_items(mask: i64) -> List<String> {
+    let p0 = if bit_extract(mask, 0, 1) == 1 { "DONE" } else { "TODO" };
+    let p1 = if bit_extract(mask, 1, 1) == 1 { "DONE" } else { "TODO" };
+    let p2 = if bit_extract(mask, 2, 1) == 1 { "DONE" } else { "TODO" };
+    return [
+        p0 + "|Paridad 4-way bit_toggle/mask/extract",
+        p1 + "|Contratos Tier-21 en stack 1 MB",
+        p2 + "|Binarios release reproducibles"
+    ];
+}
+
+fn build_telemetry_rows(mask: i64, sel_idx: i64) -> List<String> {
+    let pct = completion_pct((mask, 3));
+    let sat_hi = saturating_pow(2, 10);
+    let m3 = bit_mask(3);
+
+    let p50 = unwrap_or(list_percentile_i64([45, 12, 30, 18, 60], 50), -1);
+    let wmin = list_join_i64(list_window_min_i64([22, 14, 30, 11, 28], 3), ",");
+    let m_check = f64_to_i64(round((f64_ln_1p(f64_exp_m1(1.0)) + f64_atan(0.0)) * 100.0));
+
+    let ansi = unwrap_or(bytes_to_str(bytes_from_hex("1b5b33326d475245454e1b5b306d")), "");
+    let clean = str_strip_ansi(ansi);
+    let badge_lbl = str_pad_center(clean, 9, "-");
+
+    let specs = map { "ui.nex": "ok", "core.rs": "ok", "app.nex": "ok" };
+    let nex_files = map_filter_keys_suffix(specs, ".nex");
+
+    let trim_hex = bytes_to_hex(bytes_trim_zero_suffix(bytes_from_hex("cafe0000")));
+    let adler = bytes_adler32(bytes_from_str("Wikipedia"));
+
+    return [
+        "Avance|pct=" + to_string(pct) + "% sel=" + to_string(sel_idx) + " mask=" + to_string(m3) + " pow=" + to_string(sat_hi),
+        "Estadistica|p50=" + to_string(p50) + " wmin=" + wmin + " math=" + to_string(m_check),
+        "Texto|tag=" + badge_lbl + " nex=" + to_string(len(nex_files)),
+        "Integridad|trim=" + trim_hex + " adler32=" + to_string(adler)
+    ];
+}
+
+app RoadmapPlanner {
+    theme rtl(is_rtl);
+
+    state done_mask: i64 = 1;
+    state selected_idx: i64 = 0;
+    state is_rtl: bool = false;
+
+    on "chk_0" {
+        selected_idx = 0;
+        done_mask = bit_toggle(done_mask, 0);
+    }
+
+    on "chk_1" {
+        selected_idx = 1;
+        done_mask = bit_toggle(done_mask, 1);
+    }
+
+    on "chk_2" {
+        selected_idx = 2;
+        done_mask = bit_toggle(done_mask, 2);
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Roadmap Planner");
+        gantt_chart("Cronograma Sprint 27", build_gantt_tasks(done_mask));
+        checklist("Compuertas de Entrega", build_checklist_items(done_mask), selected_idx, "chk_");
+        key_value_list("Telemetria Tier-20", build_telemetry_rows(done_mask, selected_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "roadmap planner param-tuple bit ops and tier20 helpers" {
+    assert_eq(pack_span((0, 25)), "0|25");
+    assert_eq(completion_pct((3, 3)), 66);
+    assert_eq(completion_pct((7, 3)), 100);
+    let tasks = build_gantt_tasks(1);
+    assert_eq(len(tasks), 3);
+    assert_eq(tasks[0], "Sintaxis|0|25|DONE");
+    let rows = build_telemetry_rows(1, 0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[1], "Estadistica|p50=30 wmin=14,11,11 math=100");
+    assert_eq(rows[2], "Texto|tag=--GREEN-- nex=2");
+    assert_eq(rows[3], "Integridad|trim=cafe adler32=300286872");
+}

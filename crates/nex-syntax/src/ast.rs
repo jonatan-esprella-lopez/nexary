@@ -358,6 +358,16 @@ pub enum ViewItemKind {
         selected: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    GanttChart {
+        title: Expr,
+        tasks: Expr,
+    },
+    Checklist {
+        title: Expr,
+        items: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

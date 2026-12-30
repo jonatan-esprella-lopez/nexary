@@ -469,6 +469,16 @@ pub enum HirViewItem {
         selected: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    GanttChart {
+        title: HirExpr,
+        tasks: HirExpr,
+    },
+    Checklist {
+        title: HirExpr,
+        items: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4897,6 +4907,79 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::AlertFeed {
                         title: htitle,
                         alerts: halerts,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hpref),
+                    }
+                }
+                ViewItemKind::GanttChart { title, tasks } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let htasks = self.analyze_expr(tasks)?;
+                    for e in [&htitle, &htasks] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("gantt_chart(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if htasks.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            tasks.span,
+                            format!(
+                                "gantt_chart(...) requiere List<String> con formato 'Etiqueta|inicio|duracion|estado' (recibido '{}')",
+                                htasks.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::GanttChart {
+                        title: htitle,
+                        tasks: htasks,
+                    }
+                }
+                ViewItemKind::Checklist {
+                    title,
+                    items,
+                    selected,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hitems = self.analyze_expr(items)?;
+                    let hsel = self.analyze_expr(selected)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &hitems, &hsel, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("checklist(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hitems.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            items.span,
+                            format!(
+                                "checklist(...) requiere List<String> con formato 'DONE|tarea' o 'TODO|tarea' (recibido '{}')",
+                                hitems.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "checklist(...) requiere i64 en elemento seleccionado (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::Checklist {
+                        title: htitle,
+                        items: hitems,
                         selected: Box::new(hsel),
                         action_prefix: Box::new(hpref),
                     }

@@ -2137,6 +2137,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::GanttChart { title, tasks } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(ts) = rt.eval_expr(tasks, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        tasks.span,
+                        "gantt_chart(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::GanttChart {
+                    title: t,
+                    tasks: ts,
+                });
+            }
+            HirViewItem::Checklist {
+                title,
+                items,
+                selected,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(its) = rt.eval_expr(items, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        items.span,
+                        "checklist(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "checklist(...) requiere i64 en elemento seleccionado",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::Checklist {
+                    title: t,
+                    items: its,
+                    selected: sel.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2358,6 +2401,16 @@ pub enum RenderedViewItem {
     AlertFeed {
         title: String,
         alerts: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    GanttChart {
+        title: String,
+        tasks: Vec<String>,
+    },
+    Checklist {
+        title: String,
+        items: Vec<String>,
         selected: usize,
         action_prefix: String,
     },

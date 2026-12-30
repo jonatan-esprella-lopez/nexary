@@ -844,6 +844,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible horizontal Gantt schedule chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each task uses `"Label|start_pct|dur_pct|status"`.
+    pub fn gantt_chart(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        tasks: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::GanttChart {
+                title: title.into(),
+                tasks,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive checklist (`Role::List` + focusable `Role::ListItem`,
+    /// `ArrowUp`/`ArrowDown` navigation, RTL-aware). Each item uses `"DONE|label"` / `"[x] label"` or `"TODO|label"` / `"[ ] label"`.
+    pub fn checklist(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Checklist {
+                title: title.into(),
+                items,
+                selected,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1097,6 +1133,18 @@ pub enum UiNodeKind {
     AlertFeed {
         title: String,
         alerts: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    /// Accessible horizontal Gantt schedule chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    GanttChart {
+        title: String,
+        tasks: Vec<String>,
+    },
+    /// Accessible interactive checklist (`Role::List` + focusable `Role::ListItem`, RTL-aware).
+    Checklist {
+        title: String,
+        items: Vec<String>,
         selected: usize,
         action_prefix: String,
     },
@@ -1363,12 +1411,16 @@ pub fn resolve_vertical_arrow_key(
         resolve_arrow_key(semantics, focused_key, is_down)
     } else if cur_node.role == SemanticRole::TreeItem
         || (cur_node.role == SemanticRole::ListItem
-            && (cur_key.contains("_cmd_") || cur_key.contains("_alrt_")))
+            && (cur_key.contains("_cmd_")
+                || cur_key.contains("_alrt_")
+                || cur_key.contains("_chk_")))
     {
         let marker = if cur_node.role == SemanticRole::TreeItem {
             "_item_"
         } else if cur_key.contains("_alrt_") {
             "_alrt_"
+        } else if cur_key.contains("_chk_") {
+            "_chk_"
         } else {
             "_cmd_"
         };
@@ -5791,6 +5843,289 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::GanttChart { title, tasks } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible = tasks.len().min(24);
+            let total_h = header_h + (visible.max(1) as f32) * row_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} tasks", tasks.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(80.0);
+            let label_w = (inner_w * 0.30).clamp(80.0, 200.0);
+            let gap = 8.0;
+            let track_w = (inner_w - label_w - gap).max(40.0);
+            for (idx, raw) in tasks.iter().take(24).enumerate() {
+                let mut parts = raw.split('|');
+                let label = parts.next().unwrap_or(raw).trim();
+                let start_pct: u32 = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+                    .min(99);
+                let dur_pct: u32 = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(20)
+                    .clamp(1, 100 - start_pct);
+                let status = parts.next().unwrap_or("TODO").trim();
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let (label_x, track_x) = if theme.direction == TextDirection::Rtl {
+                    (inner_x + track_w + gap, inner_x)
+                } else {
+                    (inner_x, inner_x + label_w + gap)
+                };
+                let track_rect = Rect {
+                    x: track_x,
+                    y: row_y + 3.0,
+                    w: track_w,
+                    h: (row_h - 8.0).max(12.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: track_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: track_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                let bar_w = (track_w * (dur_pct as f32 / 100.0)).max(6.0);
+                let bar_offset = track_w * (start_pct as f32 / 100.0);
+                let bar_x = if theme.direction == TextDirection::Rtl {
+                    (track_x + track_w - bar_offset - bar_w).max(track_x)
+                } else {
+                    (track_x + bar_offset).min(track_x + track_w - bar_w)
+                };
+                let bar_rect = Rect {
+                    x: bar_x,
+                    y: track_rect.y + 1.0,
+                    w: bar_w,
+                    h: (track_rect.h - 2.0).max(8.0),
+                };
+                let bar_color = match status {
+                    "DONE" | "OK" => Color::rgb(22, 163, 74),
+                    "ACTIVE" | "WIP" => Color::rgb(37, 99, 235),
+                    "RISK" | "BLOCKED" => Color::rgb(220, 38, 38),
+                    _ => Color::rgb(100, 116, 139),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: bar_rect,
+                    color: if theme.high_contrast {
+                        theme.primary
+                    } else {
+                        bar_color
+                    },
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_task_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!("{start_pct}%+{dur_pct}%:{status}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: bar_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::Checklist {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible = items.len().min(24);
+            let total_h = header_h + (visible.max(1) as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let sel = if items.is_empty() {
+                0
+            } else {
+                (*selected).min(items.len() - 1)
+            };
+            fn parse_chk(raw: &str) -> (bool, &str) {
+                let t = raw.trim();
+                if let Some((tag, rest)) = t.split_once('|') {
+                    let is_done = matches!(tag.trim(), "DONE" | "OK" | "1" | "X" | "x");
+                    (is_done, rest.trim())
+                } else if let Some(rest) = t.strip_prefix("[x] ").or_else(|| t.strip_prefix("[X] "))
+                {
+                    (true, rest.trim())
+                } else if let Some(rest) = t.strip_prefix("[ ] ") {
+                    (false, rest.trim())
+                } else {
+                    (false, t)
+                }
+            }
+            let done_count = items.iter().filter(|s| parse_chk(s).0).count();
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({done_count}/{})", items.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{done_count}/{} sel={sel}", items.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            for (idx, raw) in items.iter().take(24).enumerate() {
+                let (checked, label) = parse_chk(raw);
+                let item_key = format!("{}_chk_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_sel = idx == sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if is_sel { theme.primary } else { theme.bg },
+                });
+                if is_focused || is_sel {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: if is_focused {
+                            theme.focus_ring
+                        } else {
+                            Color::rgb(22, 163, 74)
+                        },
+                        thickness: if is_focused { 2.5 } else { 1.2 },
+                    });
+                }
+                let box_sz = 12.0;
+                let (box_x, text_x) = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - box_sz - 6.0, row_rect.x + 8.0)
+                } else {
+                    (row_rect.x + 6.0, row_rect.x + box_sz + 14.0)
+                };
+                let box_rect = Rect {
+                    x: box_x,
+                    y: row_rect.y + (row_rect.h - box_sz) * 0.5,
+                    w: box_sz,
+                    h: box_sz,
+                };
+                if checked {
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: box_rect,
+                        color: if theme.high_contrast {
+                            theme.text
+                        } else {
+                            Color::rgb(22, 163, 74)
+                        },
+                    });
+                } else {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: box_rect,
+                        color: theme.border,
+                        thickness: 1.5,
+                    });
+                }
+                let fg = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                let mark = if checked { "[x]" } else { "[ ]" };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("{mark} {label}"),
+                    color: fg,
+                    scale: 0.84 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: row_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!(
+                        "{}:{}",
+                        if checked { "checked" } else { "unchecked" },
+                        if is_sel { "selected" } else { "unselected" }
+                    )),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -6602,5 +6937,95 @@ mod tests {
                 .expect("alert crit bar")
         };
         assert!(find_crit_bar_x(&dl_rtl) > find_crit_bar_x(&dl_ltr));
+    }
+
+    #[test]
+    fn gantt_chart_and_checklist_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::gantt_chart(
+                    "gt",
+                    "Sprint Roadmap",
+                    vec![
+                        "Parser|0|25|DONE".to_string(),
+                        "Prover|25|45|ACTIVE".to_string(),
+                        "Release|70|30|TODO".to_string(),
+                    ],
+                ),
+                UiNode::checklist(
+                    "cl",
+                    "Launch Gates",
+                    vec![
+                        "DONE|4-way parity".to_string(),
+                        "TODO|Sign artifacts".to_string(),
+                        "DONE|GPU 1 draw call".to_string(),
+                    ],
+                    0,
+                    "chk_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 680.0, 460.0, &Theme::default(), Some("cl_chk_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Sprint Roadmap"
+                && n.value.as_deref() == Some("3 tasks")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "Parser"
+                && n.value.as_deref() == Some("0%+25%:DONE")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Launch Gates"
+                && n.value.as_deref() == Some("2/3 sel=0")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.key == "cl_chk_0"
+                && n.name == "4-way parity"
+                && n.focused
+                && n.value.as_deref() == Some("checked:selected")
+        }));
+        assert_eq!(
+            resolve_vertical_arrow_key(&dl_ltr.semantics, Some("cl_chk_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "cl_chk_1".to_string(),
+                action_id: "chk_1".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 680.0, 460.0, &rtl, Some("cl_chk_0"));
+        let find_task_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.name == label)
+                .expect("gantt task")
+                .bounds
+                .x
+        };
+        assert!(find_task_x(&dl_rtl, "Parser") > find_task_x(&dl_ltr, "Parser"));
+
+        let find_chk_box_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(22, 163, 74)
+                            && (rect.w - 12.0).abs() < 0.5
+                            && (rect.h - 12.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("checklist green box")
+        };
+        assert!(find_chk_box_x(&dl_rtl) > find_chk_box_x(&dl_ltr));
     }
 }

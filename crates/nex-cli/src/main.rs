@@ -3083,6 +3083,13 @@ fn rendered_to_ui_node(
             selected,
             action_prefix,
         } => UiNode::alert_feed(key, title, alerts, selected, action_prefix),
+        RenderedViewItem::GanttChart { title, tasks } => UiNode::gantt_chart(key, title, tasks),
+        RenderedViewItem::Checklist {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => UiNode::checklist(key, title, items, selected, action_prefix),
     }
 }
 
