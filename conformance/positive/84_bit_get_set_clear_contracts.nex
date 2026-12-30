@@ -1,0 +1,48 @@
+// Conformance 84: Formal Prover Tier-20 (`bit_get`, `bit_set`, `bit_clear`
+// SSA known-bits tracking, idempotence, sign-bit proofs + 3-target reproducible).
+
+fn flag_enable_and_verify(mask: i64) -> i64
+    requires(mask >= 0 && mask <= 100_000)
+    ensures(result >= mask && result <= mask + 16)
+{
+    let enabled = bit_set(mask, 4);
+    assert_eq(bit_get(enabled, 4), 1);
+    assert_eq(bit_set(enabled, 4), enabled);
+    let cleared = bit_clear(enabled, 4);
+    assert_eq(bit_get(cleared, 4), 0);
+    assert_eq(bit_clear(cleared, 4), cleared);
+    assert_eq(bit_set(cleared, 4), enabled);
+    return enabled;
+}
+
+fn mask_sign_bit(x: i64) -> i64
+    ensures(result >= 0)
+{
+    let pos = bit_clear(x, 63);
+    assert_eq(bit_get(pos, 63), 0);
+    let neg = bit_set(pos, 63);
+    assert(neg < 0);
+    assert_eq(bit_get(neg, 63), 1);
+    return pos;
+}
+
+fn probe_bit(x: i64, idx: i64) -> i64
+    requires(idx >= 0 && idx <= 63)
+    ensures(result >= 0 && result <= 1)
+{
+    return bit_get(x, idx);
+}
+
+print(flag_enable_and_verify(3));
+print(flag_enable_and_verify(19));
+print(mask_sign_bit(-1));
+print(probe_bit(42, 3));
+
+test "prover tier20 bit_get bit_set and bit_clear universal laws" {
+    assert_eq(flag_enable_and_verify(3), 19);
+    assert_eq(flag_enable_and_verify(19), 19);
+    assert_eq(mask_sign_bit(-1), 9223372036854775807);
+    assert_eq(mask_sign_bit(42), 42);
+    assert_eq(probe_bit(42, 1), 1);
+    assert_eq(probe_bit(42, 2), 0);
+}
