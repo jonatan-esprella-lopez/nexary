@@ -6695,6 +6695,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(selected, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
+            ViewItemKind::HexDump { title, rows } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(rows, out);
+            }
+            ViewItemKind::FilterBar {
+                title,
+                filters,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(filters, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

@@ -876,6 +876,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::HexDump { title, rows } => {
+            out.push_str(&pad);
+            out.push_str("hex_dump(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(rows, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::FilterBar {
+            title,
+            filters,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("filter_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(filters, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

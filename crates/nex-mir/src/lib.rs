@@ -2226,6 +2226,46 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::HexDump { title, rows } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rs) = rt.eval_expr(rows, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        rows.span,
+                        "hex_dump(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::HexDump { title: t, rows: rs });
+            }
+            HirViewItem::FilterBar {
+                title,
+                filters,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(flts) = rt.eval_expr(filters, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        filters.span,
+                        "filter_bar(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "filter_bar(...) requiere i64 en filtro activo",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::FilterBar {
+                    title: t,
+                    filters: flts,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2468,6 +2508,16 @@ pub enum RenderedViewItem {
         title: String,
         steps: Vec<String>,
         selected: usize,
+        action_prefix: String,
+    },
+    HexDump {
+        title: String,
+        rows: Vec<String>,
+    },
+    FilterBar {
+        title: String,
+        filters: Vec<String>,
+        active_idx: usize,
         action_prefix: String,
     },
 }

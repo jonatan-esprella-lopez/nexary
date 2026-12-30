@@ -378,6 +378,16 @@ pub enum ViewItemKind {
         selected: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    HexDump {
+        title: Expr,
+        rows: Expr,
+    },
+    FilterBar {
+        title: Expr,
+        filters: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

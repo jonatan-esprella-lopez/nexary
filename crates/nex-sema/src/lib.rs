@@ -489,6 +489,16 @@ pub enum HirViewItem {
         selected: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    HexDump {
+        title: HirExpr,
+        rows: HirExpr,
+    },
+    FilterBar {
+        title: HirExpr,
+        filters: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5089,6 +5099,79 @@ impl<'a> SemaCtx<'a> {
                         title: htitle,
                         steps: hsteps,
                         selected: Box::new(hsel),
+                        action_prefix: Box::new(hpref),
+                    }
+                }
+                ViewItemKind::HexDump { title, rows } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hrows = self.analyze_expr(rows)?;
+                    for e in [&htitle, &hrows] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("hex_dump(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hrows.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            rows.span,
+                            format!(
+                                "hex_dump(...) requiere List<String> con formato 'OFFSET|HEX|ASCII' (recibido '{}')",
+                                hrows.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::HexDump {
+                        title: htitle,
+                        rows: hrows,
+                    }
+                }
+                ViewItemKind::FilterBar {
+                    title,
+                    filters,
+                    active_idx,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hfilters = self.analyze_expr(filters)?;
+                    let hactive = self.analyze_expr(active_idx)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &hfilters, &hactive, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("filter_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hfilters.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            filters.span,
+                            format!(
+                                "filter_bar(...) requiere List<String> con formato 'Etiqueta|conteo' (recibido '{}')",
+                                hfilters.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hactive.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            active_idx.span,
+                            format!(
+                                "filter_bar(...) requiere i64 en filtro activo (recibido '{}')",
+                                hactive.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::FilterBar {
+                        title: htitle,
+                        filters: hfilters,
+                        active_idx: Box::new(hactive),
                         action_prefix: Box::new(hpref),
                     }
                 }

@@ -3097,6 +3097,13 @@ fn rendered_to_ui_node(
             selected,
             action_prefix,
         } => UiNode::step_log(key, title, steps, selected, action_prefix),
+        RenderedViewItem::HexDump { title, rows } => UiNode::hex_dump(key, title, rows),
+        RenderedViewItem::FilterBar {
+            title,
+            filters,
+            active_idx,
+            action_prefix,
+        } => UiNode::filter_bar(key, title, filters, active_idx, action_prefix),
     }
 }
 

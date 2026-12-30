@@ -426,6 +426,21 @@ pub mod packet_lab {
     include!(concat!(env!("OUT_DIR"), "/packet_lab.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod codec_inspector {
+    include!(concat!(env!("OUT_DIR"), "/codec_inspector.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2466,5 +2481,81 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_hdr_x(&session) > hdr_ltr);
         assert!(find_fail_bar_x(&session) > fail_ltr);
+    }
+
+    #[test]
+    fn aot_codec_inspector_hex_dump_filter_bar_rtl_nested_tuples_and_tier22() {
+        let mut session =
+            HeadlessSession::new(codec_inspector::CodecInspectorApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Codec Inspector"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Capas del Codec"
+                && n.value.as_deref() == Some("3 filters active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Volcado Hexadecimal"
+                && n.value.as_deref() == Some("3 rows")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Codec"
+                && n.value.as_deref()
+                    == Some("b64=Zm9vYmFy snk=codec_frame_v29 rot=40,10,20,30")
+        }));
+
+        // Focus first filter_bar pill via Tab, press ArrowRight -> switches to Base64 filter & updates hex_dump!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Capas del Codec"
+                && n.value.as_deref() == Some("3 filters active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Volcado Hexadecimal"
+                && n.value.as_deref() == Some("2 rows")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Frame"
+                && n.value.as_deref() == Some("tag=base64Payload:16 sum=64")
+        }));
+
+        // Toggle RTL -> filter_bar All pill flips right AND hex_dump indigo offset gutter moves right!
+        let find_all_pill_x = |s: &HeadlessSession<codec_inspector::CodecInspectorApp>| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ToggleButton && n.name == "All")
+                .expect("filter_bar All pill")
+                .bounds
+                .x
+        };
+        let find_offset_pill_x = |s: &HeadlessSession<codec_inspector::CodecInspectorApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(79, 70, 229) =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("hex_dump offset pill")
+        };
+        let pill_ltr = find_all_pill_x(&session);
+        let off_ltr = find_offset_pill_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_all_pill_x(&session) > pill_ltr);
+        assert!(find_offset_pill_x(&session) > off_ltr);
     }
 }

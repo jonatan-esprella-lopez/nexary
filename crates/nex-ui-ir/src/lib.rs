@@ -912,6 +912,38 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible hex + ASCII frame dump viewer (`Role::List` + `Role::ListItem`, RTL-aware, 1 GPU draw call).
+    /// Each row uses `"OFFSET|HEX_BYTES|ASCII"`.
+    pub fn hex_dump(key: impl Into<String>, title: impl Into<String>, rows: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::HexDump {
+                title: title.into(),
+                rows,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive horizontal filter pill bar (`Role::List` + focusable `Role::ToggleButton`,
+    /// `ArrowLeft`/`ArrowRight` navigation via `resolve_arrow_key`, RTL-aware). Each item uses `"Label|count"`.
+    pub fn filter_bar(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        filters: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::FilterBar {
+                title: title.into(),
+                filters,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1192,6 +1224,18 @@ pub enum UiNodeKind {
         selected: usize,
         action_prefix: String,
     },
+    /// Accessible hex + ASCII binary frame dump (`Role::List` + `Role::ListItem`, RTL-aware).
+    HexDump {
+        title: String,
+        rows: Vec<String>,
+    },
+    /// Accessible interactive horizontal filter bar (`Role::List` + focusable `Role::ToggleButton`, RTL-aware).
+    FilterBar {
+        title: String,
+        filters: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1379,10 +1423,15 @@ pub fn resolve_arrow_key(
                 KeyNavOutcome::None
             }
         }
-        SemanticRole::ToggleButton if cur_key.contains("_tag_") => {
+        SemanticRole::ToggleButton if cur_key.contains("_tag_") || cur_key.contains("_flt_") => {
+            let marker = if cur_key.contains("_flt_") {
+                "_flt_"
+            } else {
+                "_tag_"
+            };
             let prefix = cur_key
-                .rsplit_once("_tag_")
-                .map(|(p, _)| format!("{p}_tag_"));
+                .rsplit_once(marker)
+                .map(|(p, _)| format!("{p}{marker}"));
             let siblings: Vec<&SemanticNode> = semantics
                 .nodes
                 .iter()
@@ -6433,6 +6482,263 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::HexDump { title, rows } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (22.0 * scale).max(20.0);
+            let visible = rows.len().clamp(1, 16);
+            let total_h = header_h + (visible as f32) * row_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({} rows)", rows.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} rows", rows.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_x = rect.x + 6.0;
+            let inner_w = (rect.w - 12.0).max(60.0);
+            let off_w = (58.0 * scale).min(inner_w * 0.28);
+            let rem_w = (inner_w - off_w - 8.0).max(24.0);
+            let hex_w = rem_w * 0.62;
+            let asc_w = (rem_w - hex_w - 4.0).max(16.0);
+            for (idx, raw) in rows.iter().take(16).enumerate() {
+                let mut parts = raw.split('|');
+                let offset = parts.next().unwrap_or("0000").trim();
+                let hex_bytes = parts.next().unwrap_or("").trim();
+                let ascii = parts.next().unwrap_or("").trim();
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: inner_x,
+                    y: row_y,
+                    w: inner_w,
+                    h: (row_h - 2.0).max(16.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if idx % 2 == 0 {
+                        theme.bg
+                    } else {
+                        theme.surface
+                    },
+                });
+                let (off_x, hex_x, asc_x) = if theme.direction == TextDirection::Rtl {
+                    (
+                        inner_x + asc_w + hex_w + 8.0,
+                        inner_x + asc_w + 4.0,
+                        inner_x,
+                    )
+                } else {
+                    (
+                        inner_x,
+                        inner_x + off_w + 4.0,
+                        inner_x + off_w + hex_w + 8.0,
+                    )
+                };
+                let off_rect = Rect {
+                    x: off_x,
+                    y: row_rect.y + 1.0,
+                    w: off_w,
+                    h: (row_rect.h - 2.0).max(12.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: off_rect,
+                    color: if theme.high_contrast {
+                        theme.primary
+                    } else {
+                        Color::rgb(79, 70, 229)
+                    },
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: off_x + 4.0,
+                    y: row_rect.y + (row_rect.h - 7.5 * scale) * 0.5,
+                    text: offset.to_string(),
+                    color: Color::rgb(255, 255, 255),
+                    scale: 0.78 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: hex_x + 4.0,
+                    y: row_rect.y + (row_rect.h - 7.5 * scale) * 0.5,
+                    text: hex_bytes.to_string(),
+                    color: theme.text,
+                    scale: 0.8 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: asc_x + 4.0,
+                    y: row_rect.y + (row_rect.h - 7.5 * scale) * 0.5,
+                    text: ascii.to_string(),
+                    color: theme.muted_text,
+                    scale: 0.78 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_hex_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: offset.to_string(),
+                    value: Some(format!("{hex_bytes}|{ascii}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::FilterBar {
+            title,
+            filters,
+            active_idx,
+            action_prefix,
+        } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (34.0 * scale).max(30.0);
+            let total_h = header_h + bar_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let act_sel = if filters.is_empty() {
+                0
+            } else {
+                (*active_idx).min(filters.len() - 1)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} filters active={act_sel}", filters.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = filters.len().clamp(1, 8);
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(40.0);
+            let gap = 6.0;
+            let pill_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+            let pill_y = rect.y + header_h + 3.0;
+            let pill_h = (bar_h - 6.0).max(20.0);
+            for (idx, raw) in filters.iter().take(8).enumerate() {
+                let mut parts = raw.split('|');
+                let label = parts.next().unwrap_or(raw).trim();
+                let count = parts.next().map(str::trim).unwrap_or("");
+                let item_key = format!("{}_flt_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_active = idx == act_sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let pill_rect = Rect {
+                    x: inner_x + (vis_idx as f32) * (pill_w + gap),
+                    y: pill_y,
+                    w: pill_w,
+                    h: pill_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: pill_rect,
+                    color: if is_active { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: pill_rect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else if is_active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                let pill_text = if count.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} ({count})")
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: pill_rect.x + 8.0,
+                    y: pill_rect.y + (pill_rect.h - 8.0 * scale) * 0.5,
+                    text: pill_text,
+                    color: if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if is_active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        theme.text
+                    },
+                    scale: 0.82 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: pill_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ToggleButton,
+                    name: label.to_string(),
+                    value: Some(format!(
+                        "{}:{}",
+                        if count.is_empty() { "0" } else { count },
+                        if is_active { "active" } else { "inactive" }
+                    )),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: pill_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -7422,5 +7728,97 @@ mod tests {
                 .expect("step_log fail bar")
         };
         assert!(find_fail_bar_x(&dl_rtl) > find_fail_bar_x(&dl_ltr));
+    }
+
+    #[test]
+    fn hex_dump_and_filter_bar_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::hex_dump(
+                    "hd",
+                    "Frame Dump",
+                    vec![
+                        "0000|66 6F 6F 62 61 72|foobar".to_string(),
+                        "0008|4E 45 58 31 00 2A|NEX1.*".to_string(),
+                    ],
+                ),
+                UiNode::filter_bar(
+                    "fb",
+                    "Codec Filter",
+                    vec![
+                        "All|4".to_string(),
+                        "Base64|2".to_string(),
+                        "IEEE|2".to_string(),
+                    ],
+                    0,
+                    "flt_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 680.0, 420.0, &Theme::default(), Some("fb_flt_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Frame Dump"
+                && n.value.as_deref() == Some("2 rows")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "0000"
+                && n.value.as_deref() == Some("66 6F 6F 62 61 72|foobar")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Codec Filter"
+                && n.value.as_deref() == Some("3 filters active=0")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ToggleButton
+                && n.key == "fb_flt_0"
+                && n.name == "All"
+                && n.focused
+                && n.value.as_deref() == Some("4:active")
+        }));
+        assert_eq!(
+            resolve_arrow_key(&dl_ltr.semantics, Some("fb_flt_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "fb_flt_1".to_string(),
+                action_id: "flt_1".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_arrow_key(&dl_ltr.semantics, Some("fb_flt_0"), false),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "fb_flt_2".to_string(),
+                action_id: "flt_2".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 680.0, 420.0, &rtl, Some("fb_flt_0"));
+        let find_offset_pill_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color } if *color == Color::rgb(79, 70, 229) => {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("hex_dump offset pill")
+        };
+        assert!(find_offset_pill_x(&dl_rtl) > find_offset_pill_x(&dl_ltr));
+
+        let find_pill_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.role == SemanticRole::ToggleButton && n.name == label)
+                .expect("filter pill")
+                .bounds
+                .x
+        };
+        assert!(find_pill_x(&dl_rtl, "All") > find_pill_x(&dl_ltr, "All"));
     }
 }

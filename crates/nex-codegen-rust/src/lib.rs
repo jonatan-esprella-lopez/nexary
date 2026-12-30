@@ -1924,6 +1924,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::step_log(format!(\"slog_{idx}_{{__nex_key_seq}}\"), {t}, {st}, ({sel}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::HexDump { title, rows } => {
+                let t = emit_display_string(title, ctx);
+                let rs = emit_expr(rows, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::hex_dump(format!(\"hexd_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
+                ));
+            }
+            HirViewItem::FilterBar {
+                title,
+                filters,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let flts = emit_expr(filters, false, ctx);
+                let act = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::filter_bar(format!(\"fbar_{idx}_{{__nex_key_seq}}\"), {t}, {flts}, ({act}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,
@@ -4146,7 +4169,7 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
         }
         BuiltinOp::BytesToBase64 => {
             let b = emit_expr(&args[0], true, ctx);
-            format!("{{ let __bs = {b}; const __B64: &[u8; 64] = b\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; let mut __out = String::with_capacity(__bs.len().div_ceil(3) * 4); for __c in __bs.chunks(3) {{ let __b0 = u32::from(__c[0]); let __b1 = if __c.len() > 1 {{ u32::from(__c[1]) }} else {{ 0 }}; let __b2 = if __c.len() > 2 {{ u32::from(__c[2]) }} else {{ 0 }}; let __t = (__b0 << 16) | (__b1 << 8) | __b2; __out.push(__B64[((__t >> 18) & 0x3F) as usize] as char); __out.push(__B64[((__t >> 12) & 0x3F) as usize] as char); if __c.len() > 1 {{ __out.push(__B64[((__t >> 6) & 0x3F) as usize] as char); }} else {{ __out.push('='); }} if __c.len() > 2 {{ __out.push(__B64[(__t & 0x3F) as usize] as char); }} else {{ __out.push('='); }} }} __out }}")
+            format!("{{ let __bs = {b}; const __B64: &[u8; 64] = b\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; let mut __out = String::with_capacity(__bs.len().div_ceil(3) * 4); for __c in __bs.chunks(3) {{ let __b0 = u32::from(__c[0]); let __b1 = if __c.len() > 1 {{ u32::from(__c[1]) }} else {{ 0 }}; let __b2 = if __c.len() > 2 {{ u32::from(__c[2]) }} else {{ 0 }}; let __t = (__b0 << 16) | (__b1 << 8) | __b2; __out.push(__B64[((__t >> 18) & 0x3F) as usize] as char); __out.push(__B64[((__t >> 12) & 0x3F) as usize] as char); __out.push(if __c.len() > 1 {{ __B64[((__t >> 6) & 0x3F) as usize] as char }} else {{ '=' }}); __out.push(if __c.len() > 2 {{ __B64[(__t & 0x3F) as usize] as char }} else {{ '=' }}); }} __out }}")
         }
         BuiltinOp::BytesFromBase64 => {
             let s = emit_expr(&args[0], true, ctx);

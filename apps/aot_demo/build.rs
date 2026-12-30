@@ -242,5 +242,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "packet_lab.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../codec_inspector.nex",
+        None,
+        "codec_inspector.rs",
+    )?;
     Ok(())
 }
