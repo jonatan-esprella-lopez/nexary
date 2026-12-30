@@ -457,6 +457,16 @@ pub enum HirViewItem {
         selected: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    KanbanBoard {
+        title: HirExpr,
+        columns: HirExpr,
+    },
+    AlertFeed {
+        title: HirExpr,
+        alerts: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4693,6 +4703,79 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::CommandPalette {
                         title: htitle,
                         items: hitems,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hpref),
+                    }
+                }
+                ViewItemKind::KanbanBoard { title, columns } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hcols = self.analyze_expr(columns)?;
+                    for e in [&htitle, &hcols] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("kanban_board(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hcols.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            columns.span,
+                            format!(
+                                "kanban_board(...) requiere List<String> con formato 'Columna|tarjeta1;tarjeta2' (recibido '{}')",
+                                hcols.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::KanbanBoard {
+                        title: htitle,
+                        columns: hcols,
+                    }
+                }
+                ViewItemKind::AlertFeed {
+                    title,
+                    alerts,
+                    selected,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let halerts = self.analyze_expr(alerts)?;
+                    let hsel = self.analyze_expr(selected)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &halerts, &hsel, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("alert_feed(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if halerts.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            alerts.span,
+                            format!(
+                                "alert_feed(...) requiere List<String> con formato 'SEVERIDAD|mensaje' (recibido '{}')",
+                                halerts.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "alert_feed(...) requiere i64 en alerta seleccionada (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::AlertFeed {
+                        title: htitle,
+                        alerts: halerts,
                         selected: Box::new(hsel),
                         action_prefix: Box::new(hpref),
                     }

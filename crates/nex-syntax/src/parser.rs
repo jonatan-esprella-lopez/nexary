@@ -1266,6 +1266,27 @@ impl Parser {
                     action_prefix: Box::new(action_prefix),
                 }
             }
+            "kanban_board" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let columns = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::KanbanBoard { title, columns }
+            }
+            "alert_feed" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let alerts = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::AlertFeed {
+                    title,
+                    alerts,
+                    selected: Box::new(selected),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

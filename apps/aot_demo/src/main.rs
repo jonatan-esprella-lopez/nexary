@@ -381,6 +381,21 @@ pub mod trace_profiler {
     include!(concat!(env!("OUT_DIR"), "/trace_profiler.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod release_board {
+    include!(concat!(env!("OUT_DIR"), "/release_board.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2194,5 +2209,80 @@ mod tests {
         session.render_frame();
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_active_bar_x(&session) > x_ltr);
+    }
+
+    #[test]
+    fn aot_release_board_kanban_alert_feed_rtl_param_struct_and_tier19() {
+        let mut session = HeadlessSession::new(release_board::ReleaseBoardApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Release Board"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Tablero de Liberacion"
+                && n.value.as_deref() == Some("3 columns")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "TODO"
+                && n.value.as_deref() == Some("Audit (14ms);Sign")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Alertas de Compuerta"
+                && n.value.as_deref() == Some("0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Integridad"
+                && n.value.as_deref() == Some("trim=cafe crc32=3421780262")
+        }));
+
+        // Focus first alert item via Tab, press ArrowDown -> switches to alert 1 and updates Kanban board!
+        session.focus_next();
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Alertas de Compuerta"
+                && n.value.as_deref() == Some("1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "EN_PROGRESO"
+                && n.value.as_deref() == Some("Prover (28ms);Sign")
+        }));
+
+        // Toggle RTL -> Kanban TODO column flips right AND alert CRIT bar moves right!
+        let find_todo_x = |s: &HeadlessSession<release_board::ReleaseBoardApp>| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.name == "TODO")
+                .expect("kanban TODO col")
+                .bounds
+                .x
+        };
+        let find_crit_bar_x = |s: &HeadlessSession<release_board::ReleaseBoardApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(220, 38, 38)
+                            && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("alert CRIT bar")
+        };
+        let todo_ltr = find_todo_x(&session);
+        let crit_ltr = find_crit_bar_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_todo_x(&session) > todo_ltr);
+        assert!(find_crit_bar_x(&session) > crit_ltr);
     }
 }

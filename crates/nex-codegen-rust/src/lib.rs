@@ -1855,6 +1855,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::command_palette(format!(\"cpal_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::KanbanBoard { title, columns } => {
+                let t = emit_display_string(title, ctx);
+                let cols = emit_expr(columns, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::kanban_board(format!(\"kban_{idx}_{{__nex_key_seq}}\"), {t}, {cols}));\n"
+                ));
+            }
+            HirViewItem::AlertFeed {
+                title,
+                alerts,
+                selected,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let als = emit_expr(alerts, false, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::alert_feed(format!(\"afeed_{idx}_{{__nex_key_seq}}\"), {t}, {als}, ({sel}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

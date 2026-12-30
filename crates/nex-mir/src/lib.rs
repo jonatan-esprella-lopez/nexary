@@ -2087,6 +2087,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::KanbanBoard { title, columns } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(cols) = rt.eval_expr(columns, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        columns.span,
+                        "kanban_board(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::KanbanBoard {
+                    title: t,
+                    columns: cols,
+                });
+            }
+            HirViewItem::AlertFeed {
+                title,
+                alerts,
+                selected,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(als) = rt.eval_expr(alerts, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        alerts.span,
+                        "alert_feed(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "alert_feed(...) requiere i64 en alerta seleccionada",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::AlertFeed {
+                    title: t,
+                    alerts: als,
+                    selected: sel.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2298,6 +2341,16 @@ pub enum RenderedViewItem {
     CommandPalette {
         title: String,
         items: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    KanbanBoard {
+        title: String,
+        columns: Vec<String>,
+    },
+    AlertFeed {
+        title: String,
+        alerts: Vec<String>,
         selected: usize,
         action_prefix: String,
     },

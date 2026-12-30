@@ -797,6 +797,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::KanbanBoard { title, columns } => {
+            out.push_str(&pad);
+            out.push_str("kanban_board(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(columns, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::AlertFeed {
+            title,
+            alerts,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("alert_feed(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(alerts, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

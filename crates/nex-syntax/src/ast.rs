@@ -348,6 +348,16 @@ pub enum ViewItemKind {
         selected: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    KanbanBoard {
+        title: Expr,
+        columns: Expr,
+    },
+    AlertFeed {
+        title: Expr,
+        alerts: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

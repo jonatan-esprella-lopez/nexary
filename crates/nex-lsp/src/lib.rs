@@ -5883,6 +5883,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
                 collect_call_sites_in_expr(selected, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
+            ViewItemKind::KanbanBoard { title, columns } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(columns, out);
+            }
+            ViewItemKind::AlertFeed {
+                title,
+                alerts,
+                selected,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(alerts, out);
+                collect_call_sites_in_expr(selected, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
             ViewItemKind::SplitPane {
                 ratio_pct,
                 left,

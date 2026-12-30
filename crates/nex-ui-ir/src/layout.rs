@@ -237,6 +237,28 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let row_h = (28.0 * scale).max(24.0);
             header_h + (items.len().clamp(1, 24) as f32) * row_h + 8.0
         }
+        UiNodeKind::KanbanBoard { columns, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let col_hdr_h = (24.0 * scale).max(22.0);
+            let card_h = (24.0 * scale).max(22.0);
+            let max_cards = columns
+                .iter()
+                .take(6)
+                .map(|c| {
+                    c.split_once('|')
+                        .map(|(_, cards)| cards.split(';').filter(|s| !s.trim().is_empty()).count())
+                        .unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 8);
+            header_h + col_hdr_h + (max_cards as f32) * (card_h + 4.0) + 12.0
+        }
+        UiNodeKind::AlertFeed { alerts, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            header_h + (alerts.len().clamp(1, 24) as f32) * row_h + 8.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

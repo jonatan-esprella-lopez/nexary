@@ -808,6 +808,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible multi-column Kanban board (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each entry in `columns` uses `"ColumnTitle|card1;card2;card3"`.
+    pub fn kanban_board(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        columns: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::KanbanBoard {
+                title: title.into(),
+                columns,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive severity-coded alert feed (`Role::List` + focusable `Role::ListItem`,
+    /// `ArrowUp`/`ArrowDown` navigation, RTL-aware). Each alert uses `"CRIT|msg"`, `"WARN|msg"`, `"INFO|msg"`, or `"OK|msg"`.
+    pub fn alert_feed(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        alerts: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::AlertFeed {
+                title: title.into(),
+                alerts,
+                selected,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1049,6 +1085,18 @@ pub enum UiNodeKind {
     CommandPalette {
         title: String,
         items: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    /// Accessible multi-column Kanban board (`Role::List` + `Role::ListItem`, RTL-aware).
+    KanbanBoard {
+        title: String,
+        columns: Vec<String>,
+    },
+    /// Accessible interactive severity-coded alert feed (`Role::List` + focusable `Role::ListItem`, RTL-aware).
+    AlertFeed {
+        title: String,
+        alerts: Vec<String>,
         selected: usize,
         action_prefix: String,
     },
@@ -1314,10 +1362,13 @@ pub fn resolve_vertical_arrow_key(
     if cur_node.role == SemanticRole::ComboBox {
         resolve_arrow_key(semantics, focused_key, is_down)
     } else if cur_node.role == SemanticRole::TreeItem
-        || (cur_node.role == SemanticRole::ListItem && cur_key.contains("_cmd_"))
+        || (cur_node.role == SemanticRole::ListItem
+            && (cur_key.contains("_cmd_") || cur_key.contains("_alrt_")))
     {
         let marker = if cur_node.role == SemanticRole::TreeItem {
             "_item_"
+        } else if cur_key.contains("_alrt_") {
+            "_alrt_"
         } else {
             "_cmd_"
         };
@@ -5449,6 +5500,297 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::KanbanBoard { title, columns } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let col_hdr_h = (24.0 * scale).max(22.0);
+            let card_h = (24.0 * scale).max(22.0);
+            let col_count = columns.len().clamp(1, 6);
+            let max_cards = columns
+                .iter()
+                .take(6)
+                .map(|c| {
+                    c.split_once('|')
+                        .map(|(_, cards)| cards.split(';').filter(|s| !s.trim().is_empty()).count())
+                        .unwrap_or(0)
+                })
+                .max()
+                .unwrap_or(1)
+                .clamp(1, 8);
+            let total_h = header_h + col_hdr_h + (max_cards as f32) * (card_h + 4.0) + 12.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} columns", columns.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let gap = 6.0f32;
+            let inner_w = (rect.w - 12.0 - gap * ((col_count.saturating_sub(1)) as f32)).max(40.0);
+            let col_w = inner_w / (col_count as f32);
+            for (idx, raw) in columns.iter().take(6).enumerate() {
+                let (col_hdr, cards_raw) = match raw.split_once('|') {
+                    Some((h, cs)) => (h.trim(), cs.trim()),
+                    None => (raw.trim(), ""),
+                };
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    col_count - 1 - idx
+                } else {
+                    idx
+                };
+                let col_x = rect.x + 6.0 + (vis_idx as f32) * (col_w + gap);
+                let col_y = rect.y + header_h + 2.0;
+                let col_rect = Rect {
+                    x: col_x,
+                    y: col_y,
+                    w: col_w,
+                    h: (total_h - header_h - 8.0).max(40.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: col_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: col_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                let hdr_color = if theme.high_contrast {
+                    theme.primary
+                } else if idx == 0 {
+                    Color::rgb(37, 99, 235)
+                } else if idx == 1 {
+                    Color::rgb(217, 119, 6)
+                } else {
+                    Color::rgb(22, 163, 74)
+                };
+                let hdr_rect = Rect {
+                    x: col_rect.x,
+                    y: col_rect.y,
+                    w: col_rect.w,
+                    h: col_hdr_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: hdr_rect,
+                    color: hdr_color,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: hdr_rect.x + 6.0,
+                    y: hdr_rect.y + (col_hdr_h - 8.0 * scale) * 0.5,
+                    text: col_hdr.to_string(),
+                    color: if theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else {
+                        Color::rgb(255, 255, 255)
+                    },
+                    scale: 0.82 * scale,
+                });
+                for (cidx, card) in cards_raw
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .take(8)
+                    .enumerate()
+                {
+                    let cy = col_rect.y + col_hdr_h + 4.0 + (cidx as f32) * (card_h + 4.0);
+                    let card_rect = Rect {
+                        x: col_rect.x + 4.0,
+                        y: cy,
+                        w: (col_rect.w - 8.0).max(16.0),
+                        h: card_h,
+                    };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: card_rect,
+                        color: theme.surface,
+                    });
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: card_rect,
+                        color: theme.border,
+                        thickness: 1.0,
+                    });
+                    dl.commands.push(DrawCmd::DrawText {
+                        x: card_rect.x + 6.0,
+                        y: card_rect.y + (card_h - 8.0 * scale) * 0.5,
+                        text: card.to_string(),
+                        color: theme.text,
+                        scale: 0.78 * scale,
+                    });
+                }
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_kb_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: col_hdr.to_string(),
+                    value: Some(cards_raw.to_string()),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: col_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::AlertFeed {
+            title,
+            alerts,
+            selected,
+            action_prefix,
+        } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let shown = alerts.len().clamp(1, 24);
+            let total_h = header_h + (shown as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            let sel = if alerts.is_empty() {
+                0
+            } else {
+                (*selected).min(alerts.len() - 1)
+            };
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(sel.to_string()),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let bar_w = 4.0f32;
+            for (idx, raw) in alerts.iter().take(24).enumerate() {
+                let (sev, msg) = match raw.split_once('|') {
+                    Some((s, m)) => (s.trim(), m.trim()),
+                    None => ("INFO", raw.trim()),
+                };
+                let item_key = format!("{}_alrt_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_sel = idx == sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                let accent = match sev {
+                    "CRIT" | "ERROR" => Color::rgb(220, 38, 38),
+                    "WARN" => Color::rgb(217, 119, 6),
+                    "OK" => Color::rgb(22, 163, 74),
+                    _ => Color::rgb(37, 99, 235),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if is_sel { theme.primary } else { theme.bg },
+                });
+                if is_focused || is_sel {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: if is_focused { theme.focus_ring } else { accent },
+                        thickness: if is_focused { 2.5 } else { 1.2 },
+                    });
+                }
+                let (bar_x, text_x) = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - bar_w - 2.0, row_rect.x + 8.0)
+                } else {
+                    (row_rect.x + 2.0, row_rect.x + 12.0)
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: bar_x,
+                        y: row_rect.y + 1.0,
+                        w: bar_w,
+                        h: (row_rect.h - 2.0).max(10.0),
+                    },
+                    color: if theme.high_contrast {
+                        theme.text
+                    } else {
+                        accent
+                    },
+                });
+                let fg = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("[{sev}] {msg}"),
+                    color: fg,
+                    scale: 0.84 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: row_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ListItem,
+                    name: msg.to_string(),
+                    value: Some(format!(
+                        "{sev}:{}",
+                        if is_sel { "selected" } else { "unselected" }
+                    )),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -6177,5 +6519,88 @@ mod tests {
                 .expect("palette active accent bar")
         };
         assert!(find_cmd_bar_x(&dl_rtl) > find_cmd_bar_x(&dl_ltr));
+    }
+
+    #[test]
+    fn kanban_board_and_alert_feed_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::kanban_board(
+                    "kb",
+                    "Release Board",
+                    vec![
+                        "TODO|Audit;Sign".to_string(),
+                        "DOING|Prover".to_string(),
+                        "DONE|Wasm;GPU".to_string(),
+                    ],
+                ),
+                UiNode::alert_feed(
+                    "af",
+                    "Alerts",
+                    vec![
+                        "CRIT|CRC mismatch".to_string(),
+                        "WARN|P99 rising".to_string(),
+                        "OK|All gates green".to_string(),
+                    ],
+                    0,
+                    "alrt_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 680.0, 460.0, &Theme::default(), Some("af_alrt_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Release Board"
+                && n.value.as_deref() == Some("3 columns")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "TODO"
+                && n.value.as_deref() == Some("Audit;Sign")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.key == "af_alrt_0"
+                && n.name == "CRC mismatch"
+                && n.focused
+                && n.value.as_deref() == Some("CRIT:selected")
+        }));
+        assert_eq!(
+            resolve_vertical_arrow_key(&dl_ltr.semantics, Some("af_alrt_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "af_alrt_1".to_string(),
+                action_id: "alrt_1".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 680.0, 460.0, &rtl, Some("af_alrt_0"));
+        let find_col_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.name == label)
+                .expect("kanban col")
+                .bounds
+                .x
+        };
+        assert!(find_col_x(&dl_rtl, "TODO") > find_col_x(&dl_ltr, "TODO"));
+
+        let find_crit_bar_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(220, 38, 38) && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("alert crit bar")
+        };
+        assert!(find_crit_bar_x(&dl_rtl) > find_crit_bar_x(&dl_ltr));
     }
 }

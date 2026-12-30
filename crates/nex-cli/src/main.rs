@@ -3074,6 +3074,15 @@ fn rendered_to_ui_node(
             selected,
             action_prefix,
         } => UiNode::command_palette(key, title, items, selected, action_prefix),
+        RenderedViewItem::KanbanBoard { title, columns } => {
+            UiNode::kanban_board(key, title, columns)
+        }
+        RenderedViewItem::AlertFeed {
+            title,
+            alerts,
+            selected,
+            action_prefix,
+        } => UiNode::alert_feed(key, title, alerts, selected, action_prefix),
     }
 }
 

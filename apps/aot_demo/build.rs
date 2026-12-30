@@ -221,5 +221,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "trace_profiler.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../release_board.nex",
+        None,
+        "release_board.rs",
+    )?;
     Ok(())
 }
