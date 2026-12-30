@@ -388,6 +388,16 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    MatrixGrid {
+        title: Expr,
+        cells: Expr,
+    },
+    ActionBar {
+        title: Expr,
+        actions: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,7 +583,7 @@ pub enum Pattern {
     EnumVariant {
         enum_name: String,
         variant: String,
-        bind: Option<String>,
+        bind: Option<Box<Pattern>>,
     },
     Bind(String),
     Tuple(Vec<Pattern>),

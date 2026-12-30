@@ -1,0 +1,118 @@
+enum MathOp {
+    Scale((i64, i64)),
+    Shift((i64, i64)),
+    Unit,
+}
+
+fn eval_op(op: MathOp) -> i64 {
+    return match op { MathOp::Scale((a, b)) => lcm_i64(a, b), MathOp::Shift((a, b)) => a + b, MathOp::Unit => 1 };
+}
+
+fn build_actions() -> List<String> {
+    return ["Algebra|A", "IEEE|I", "Codec|C"];
+}
+
+fn build_matrix_cells(mode: i64) -> List<String> {
+    let lcm_val = eval_op(MathOp::Scale((12, 18)));
+    let mult_ok = is_multiple_of(lcm_val, 12);
+    let lg10 = ilog10(1000);
+    let list_lcm = list_lcm_i64([4, 6, 10]);
+    let sorted_ok = list_is_sorted_i64([2, 4, 6, 10]);
+    let recip_ok = f64_recip(4.0) == 0.25;
+    let up_ok = f64_next_up(1.0) > 1.0;
+    let dn_ok = f64_next_down(1.0) < 1.0;
+    let num_ok = str_is_numeric("42");
+    let b64u = bytes_to_base64url(bytes_from_str("subjects?_d"));
+    let mult_lbl = if mult_ok { "yes" } else { "no" };
+    if mode == 1 {
+        let recip_lbl = if recip_ok { "0.25" } else { "bad" };
+        let up_lbl = if up_ok { "gt1" } else { "bad" };
+        let dn_lbl = if dn_ok { "lt1" } else { "bad" };
+        let num_lbl = if num_ok { "yes" } else { "no" };
+        return [("Recip|" + recip_lbl) + "|ok", ("NextUp|" + up_lbl) + "|ok", ("NextDn|" + dn_lbl) + "|info", ("Num|" + num_lbl) + "|warn"];
+    } else {
+        if mode == 2 {
+            let sorted_lbl = if sorted_ok { "yes" } else { "no" };
+            return [("B64Url|" + b64u) + "|ok", ("Sorted|" + sorted_lbl) + "|ok", ("Log10|" + to_string(lg10)) + "|info", ("Mult|" + mult_lbl) + "|warn"];
+        } else {
+            return [("LCM|" + to_string(lcm_val)) + "|ok", ("ListLCM|" + to_string(list_lcm)) + "|info", ("Log10|" + to_string(lg10)) + "|warn", ("Mult|" + mult_lbl) + "|ok"];
+        }
+    }
+}
+
+fn build_diag_rows(mode: i64) -> List<String> {
+    let sc = eval_op(MathOp::Scale((12, 18)));
+    let sh = eval_op(MathOp::Shift((7, 5)));
+    let un = eval_op(MathOp::Unit);
+    let sorted_ok = list_is_sorted_i64([2, 4, 6, 10]);
+    let unsorted_ok = list_is_sorted_i64([2, 10, 4]);
+    let merged = map_merge_sum_i64(map { "a": 2, "b": 3 }, map { "b": 7, "c": 5 });
+    let renamed = map_rename_key_str(map { "old": "v30", "kind": "math" }, "old", "ver");
+    let b64u = bytes_to_base64url(bytes_from_str("subjects?_d"));
+    let dec = unwrap_or(bytes_to_str(bytes_from_base64url(b64u)), "err");
+    let mode_tag = if mode == 1 { "ieee" } else if mode == 2 { "codec" } else { "algebra" };
+    let ieee_ok = if ((f64_recip(4.0) == 0.25) && (f64_next_up(1.0) > 1.0)) && (f64_next_down(1.0) < 1.0) { "OK" } else { "BAD" };
+    let num_tag = if str_is_numeric("42") && !str_is_numeric("42x") { "OK" } else { "BAD" };
+    let sort_tag = if sorted_ok && !unsorted_ok { "OK" } else { "BAD" };
+    let mult_tag = if is_multiple_of(36, 12) { "true" } else { "false" };
+    return [(((("Enum|mode=" + mode_tag) + " sc=") + to_string(sc)) + (" sh=" + to_string(sh))) + (" u=" + to_string(un)), (("Math|list_lcm=" + to_string(list_lcm_i64([4, 6, 10]))) + (" log10=" + to_string(ilog10(1000)))) + (" mult=" + mult_tag), (("Tier23|ieee=" + ieee_ok) + (" num=" + num_tag)) + (" sort=" + sort_tag), (("Data|sum_b=" + to_string(map_get_or(merged, "b", 0))) + (" ver=" + map_get_or(renamed, "ver", "missing"))) + (" b64u=" + dec)];
+}
+app MathStudio {
+    theme rtl(is_rtl);
+    state action_idx: i64 = 0;
+    state is_rtl: bool = false;
+    on "act_0" {
+        action_idx = 0;
+    }
+    on "act_1" {
+        action_idx = 1;
+    }
+    on "act_2" {
+        action_idx = 2;
+    }
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+    view {
+        heading("NEXARY Math Studio");
+        action_bar("Acciones del Estudio", build_actions(), action_idx, "act_");
+        matrix_grid("Matriz de Estado", build_matrix_cells(action_idx));
+        key_value_list("Telemetria Tier-23", build_diag_rows(action_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "math studio nested enum tuple patterns and tier23 helpers" {
+    assert_eq(eval_op(MathOp::Scale((12, 18))), 36);
+    assert_eq(eval_op(MathOp::Shift((7, 5))), 12);
+    assert_eq(eval_op(MathOp::Unit), 1);
+    assert_eq(lcm_i64(12, 18), 36);
+    assert(is_multiple_of(36, 12));
+    assert(!is_multiple_of(36, 5));
+    assert_eq(ilog10(1000), 3);
+    assert_eq(f64_recip(4.0), 0.25);
+    assert(f64_next_up(1.0) > 1.0);
+    assert(f64_next_down(1.0) < 1.0);
+    assert(str_is_numeric("42"));
+    assert(!str_is_numeric("42x"));
+    assert_eq(list_lcm_i64([4, 6, 10]), 60);
+    assert(list_is_sorted_i64([2, 4, 6, 10]));
+    assert(!list_is_sorted_i64([2, 10, 4]));
+    let merged = map_merge_sum_i64(map { "a": 2, "b": 3 }, map { "b": 7, "c": 5 });
+    assert_eq(len(merged), 3);
+    assert_eq(map_get_or(merged, "b", 0), 10);
+    let renamed = map_rename_key_str(map { "old": "v30", "kind": "math" }, "old", "ver");
+    assert_eq(len(renamed), 2);
+    assert_eq(map_get_or(renamed, "ver", "missing"), "v30");
+    assert(!map_contains_key(renamed, "old"));
+    let b64u = bytes_to_base64url(bytes_from_str("subjects?_d"));
+    assert_eq(b64u, "c3ViamVjdHM_X2Q");
+    assert_eq(unwrap_or(bytes_to_str(bytes_from_base64url(b64u)), "err"), "subjects?_d");
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "Enum|mode=algebra sc=36 sh=12 u=1");
+    assert_eq(rows[1], "Math|list_lcm=60 log10=3 mult=true");
+    assert_eq(rows[2], "Tier23|ieee=OK num=OK sort=OK");
+    assert_eq(rows[3], "Data|sum_b=10 ver=v30 b64u=subjects?_d");
+}
+

@@ -1702,6 +1702,81 @@ impl LspServer {
                 3,
                 "Barra horizontal interactiva de filtros accesible (ArrowLeft/ArrowRight, RTL) en view",
             ),
+            (
+                "lcm_i64",
+                3,
+                "Mínimo común múltiplo checked de dos i64 (0 si alguno es 0; trap NX300 en overflow)",
+            ),
+            (
+                "is_multiple_of",
+                3,
+                "Comprueba si a es múltiplo entero exacto de b (paridad 4-vías + probador Tier-24)",
+            ),
+            (
+                "ilog10",
+                3,
+                "Logaritmo decimal entero floor(log10(x)) para x > 0 (trap NX300 si x <= 0)",
+            ),
+            (
+                "f64_recip",
+                3,
+                "Recíproco IEEE-754 binary64 1.0 / x",
+            ),
+            (
+                "f64_next_up",
+                3,
+                "Siguiente flotante IEEE-754 representable hacia +Inf",
+            ),
+            (
+                "f64_next_down",
+                3,
+                "Siguiente flotante IEEE-754 representable hacia -Inf",
+            ),
+            (
+                "str_is_numeric",
+                3,
+                "Comprueba si s no está vacía y todos sus caracteres son dígitos numéricos",
+            ),
+            (
+                "list_lcm_i64",
+                3,
+                "Mínimo común múltiplo checked de todos los elementos de List<i64> (1 si está vacía)",
+            ),
+            (
+                "list_is_sorted_i64",
+                3,
+                "Comprueba si List<i64> está ordenada de forma no decreciente",
+            ),
+            (
+                "map_merge_sum_i64",
+                3,
+                "Fusiona dos Map<String, i64> sumando valores con aritmética checked",
+            ),
+            (
+                "map_rename_key_str",
+                3,
+                "Renombra una clave existente old_key -> new_key en Map<String, String>",
+            ),
+            (
+                "bytes_to_base64url",
+                3,
+                "Codifica un buffer Bytes en Base64URL sin padding '=' (RFC 4648 §5)",
+            ),
+            (
+                "bytes_from_base64url",
+                3,
+                "Decodifica una cadena Base64URL RFC 4648 §5 estricta en Bytes (trap NX300 si es inválida)",
+            ),
+            (
+                "matrix_grid",
+                3,
+                "Cuadrícula matricial de estado de hasta 4 columnas accesible ('Etiqueta|valor|tono', 1 draw-call, RTL) en view",
+            ),
+            (
+                "action_bar",
+                3,
+                "Barra horizontal interactiva de acciones accesible ('Etiqueta|atajo', ArrowLeft/ArrowRight, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -3061,6 +3136,38 @@ impl LspServer {
                         }
                     }
                 }
+                if d.message.contains("espera enlace de datos") {
+                    if let Some(ev_name) = d.message.split('\'').nth(1) {
+                        if let Some((_, var_name)) = ev_name.split_once("::") {
+                            if !var_name.is_empty() {
+                                if let Some((ins_line, ins_col)) = find_enum_variant_end_col(
+                                    src,
+                                    d.span.line,
+                                    d.span.col,
+                                    ev_name,
+                                    var_name,
+                                ) {
+                                    actions.push(json!({
+                                        "title": format!("Añadir enlace '(_)' a la variante '{ev_name}'"),
+                                        "kind": "quickfix",
+                                        "isPreferred": true,
+                                        "edit": {
+                                            "changes": {
+                                                uri: [{
+                                                    "range": {
+                                                        "start": { "line": ins_line, "character": ins_col },
+                                                        "end": { "line": ins_line, "character": ins_col }
+                                                    },
+                                                    "newText": "(_)"
+                                                }]
+                                            }
+                                        }
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -3967,6 +4074,21 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_from_base64" => Some("```nex\nfn bytes_from_base64(s: String) -> Bytes [pure]\n```\nDecodifica Base64 estándar RFC 4648 estricto (validando longitud múltiplo de 4, alfabeto y padding; trap `NX300` si es inválido)."),
         "hex_dump" => Some("```nex\nhex_dump(title: String, rows: List<String>)\n```\nVisor accesible de volcado hexadecimal y ASCII (`Role::List` + `Role::ListItem`, formato `'OFFSET|HEX|ASCII'`, 1 draw-call, soporte RTL) en `view`."),
         "filter_bar" => Some("```nex\nfilter_bar(title: String, filters: List<String>, active_idx: i64, action_prefix: String)\n```\nBarra horizontal interactiva de filtros (`'Etiqueta|conteo'`, `Role::List` + `Role::ToggleButton`, navegación `ArrowLeft`/`ArrowRight`, soporte RTL) en `view`."),
+        "lcm_i64" => Some("```nex\nfn lcm_i64(a: i64, b: i64) -> i64 [pure]\n```\nMínimo común múltiplo checked de `a` y `b` (`0` si alguno es `0`; trap `NX300` en overflow; paridad 4-vías + leyes algebraicas y cotas Tier-24)."),
+        "is_multiple_of" => Some("```nex\nfn is_multiple_of(a: i64, b: i64) -> bool [pure]\n```\nComprueba si `a` es múltiplo entero exacto de `b` (`true` para `(0, 0)`, `false` si `b == 0 && a != 0`; paridad 4-vías + probador Tier-24)."),
+        "ilog10" => Some("```nex\nfn ilog10(x: i64) -> i64 [pure]\n```\nLogaritmo decimal entero `floor(log10(x))` para `x > 0` (trap `NX300` si `x <= 0`; paridad 4-vías + probador Tier-24)."),
+        "f64_recip" => Some("```nex\nfn f64_recip(x: f64) -> f64 [pure]\n```\nCalcula el recíproco IEEE-754 `1.0 / x` (`x.recip()`) en binary64."),
+        "f64_next_up" => Some("```nex\nfn f64_next_up(x: f64) -> f64 [pure]\n```\nDevuelve el siguiente flotante IEEE-754 representable estrictamente mayor (`x.next_up()`)."),
+        "f64_next_down" => Some("```nex\nfn f64_next_down(x: f64) -> f64 [pure]\n```\nDevuelve el siguiente flotante IEEE-754 representable estrictamente menor (`x.next_down()`)."),
+        "str_is_numeric" => Some("```nex\nfn str_is_numeric(s: String) -> bool [pure]\n```\nDevuelve `true` si `s` no está vacía y todos sus caracteres son dígitos numéricos."),
+        "list_lcm_i64" => Some("```nex\nfn list_lcm_i64(xs: List<i64>) -> i64 [pure]\n```\nCalcula el mínimo común múltiplo checked sobre todos los elementos de `xs` (`1` para lista vacía; trap `NX300` en overflow)."),
+        "list_is_sorted_i64" => Some("```nex\nfn list_is_sorted_i64(xs: List<i64>) -> bool [pure]\n```\nDevuelve `true` si `xs` está ordenada en orden no decreciente (`xs[i] <= xs[i + 1]`)."),
+        "map_merge_sum_i64" => Some("```nex\nfn map_merge_sum_i64(a: Map<String, i64>, b: Map<String, i64>) -> Map<String, i64> [pure]\n```\nFusiona dos mapas `Map<String, i64>` sumando con aritmética checked los valores de claves repetidas."),
+        "map_rename_key_str" => Some("```nex\nfn map_rename_key_str(m: Map<String, String>, old_key: String, new_key: String) -> Map<String, String> [pure]\n```\nDevuelve un mapa nuevo renombrando `old_key` a `new_key` si existe en `m`."),
+        "bytes_to_base64url" => Some("```nex\nfn bytes_to_base64url(b: Bytes) -> String [pure]\n```\nCodifica `b` a Base64URL sin padding `=` conforme a RFC 4648 §5."),
+        "bytes_from_base64url" => Some("```nex\nfn bytes_from_base64url(s: String) -> Bytes [pure]\n```\nDecodifica Base64URL estricto RFC 4648 §5 sin padding (trap `NX300` si es inválido)."),
+        "matrix_grid" => Some("```nex\nmatrix_grid(title: String, cells: List<String>)\n```\nCuadrícula matricial de estado accesible de hasta 4 columnas (`Role::List` + `Role::ListItem`, formato `'Etiqueta|valor|tono'`, 1 draw-call, soporte RTL) en `view`."),
+        "action_bar" => Some("```nex\naction_bar(title: String, actions: List<String>, active_idx: i64, action_prefix: String)\n```\nBarra horizontal interactiva de acciones accesible (`'Etiqueta|atajo'`, `Role::List` + `Role::ToggleButton`, navegación `ArrowLeft`/`ArrowRight`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -4141,9 +4263,25 @@ fn collect_unannotated_lets_block(block: &Block, out: &mut Vec<(String, Span)>) 
     collect_unannotated_lets_stmts(&block.statements, out);
 }
 
+fn should_collect_match_arm_pattern(pat: &Pattern) -> bool {
+    matches!(pat, Pattern::Struct { .. })
+        || matches!(
+            pat,
+            Pattern::EnumVariant {
+                bind: Some(inner),
+                ..
+            } if matches!(inner.as_ref(), Pattern::Tuple(_) | Pattern::Struct { .. })
+        )
+}
+
 fn collect_unannotated_pattern_binds(pat: &Pattern, span: Span, out: &mut Vec<(String, Span)>) {
     match pat {
-        Pattern::Some(inner) | Pattern::Ok(inner) | Pattern::Err(inner) => {
+        Pattern::Some(inner)
+        | Pattern::Ok(inner)
+        | Pattern::Err(inner)
+        | Pattern::EnumVariant {
+            bind: Some(inner), ..
+        } => {
             collect_unannotated_pattern_binds(inner, span, out);
         }
         Pattern::Bind(name) if name != "_" => {
@@ -4168,7 +4306,7 @@ fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
         ExprKind::MatchExpr { scrutinee, arms } => {
             collect_unannotated_lets_expr(scrutinee, out);
             for arm in arms {
-                if matches!(arm.pattern, Pattern::Struct { .. }) {
+                if should_collect_match_arm_pattern(&arm.pattern) {
                     collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
                 }
                 collect_unannotated_lets_expr(&arm.body, out);
@@ -4266,7 +4404,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             }
             StmtKind::Match { arms, .. } => {
                 for arm in arms {
-                    if matches!(arm.pattern, Pattern::Struct { .. }) {
+                    if should_collect_match_arm_pattern(&arm.pattern) {
                         collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
                     }
                     collect_unannotated_lets_block(&arm.body, out);
@@ -4330,6 +4468,22 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
                 i += 1;
             }
             let tok = &line[start..i];
+            if !in_braces && line[i..].trim_start().starts_with("::") {
+                let ws = line[i..].len() - line[i..].trim_start().len();
+                i += ws + 2;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < bytes.len() && is_id_start(bytes[i]) {
+                    while i < bytes.len() && is_id_cont(bytes[i]) {
+                        i += 1;
+                    }
+                }
+                if next_non_ws(i) == Some(b'(') {
+                    saw_let = true;
+                }
+                continue;
+            }
             if in_braces {
                 if tok == "mut" {
                     continue;
@@ -5949,6 +6103,86 @@ fn builtin_signature_info(
                 "action_prefix: String",
             ],
         )),
+        "lcm_i64" => Some((
+            "fn lcm_i64(a: i64, b: i64) -> i64",
+            "Mínimo común múltiplo checked de a y b (4-vías + Tier-24).",
+            &["a: i64", "b: i64"],
+        )),
+        "is_multiple_of" => Some((
+            "fn is_multiple_of(a: i64, b: i64) -> bool",
+            "Comprueba si a es múltiplo entero exacto de b (4-vías + Tier-24).",
+            &["a: i64", "b: i64"],
+        )),
+        "ilog10" => Some((
+            "fn ilog10(x: i64) -> i64",
+            "Logaritmo decimal entero floor(log10(x)) para x > 0 (4-vías + Tier-24).",
+            &["x: i64"],
+        )),
+        "f64_recip" => Some((
+            "fn f64_recip(x: f64) -> f64",
+            "Recíproco IEEE-754 1.0 / x.",
+            &["x: f64"],
+        )),
+        "f64_next_up" => Some((
+            "fn f64_next_up(x: f64) -> f64",
+            "Siguiente flotante IEEE-754 representable hacia +Inf.",
+            &["x: f64"],
+        )),
+        "f64_next_down" => Some((
+            "fn f64_next_down(x: f64) -> f64",
+            "Siguiente flotante IEEE-754 representable hacia -Inf.",
+            &["x: f64"],
+        )),
+        "str_is_numeric" => Some((
+            "fn str_is_numeric(s: String) -> bool",
+            "Comprueba si s no está vacía y contiene solo dígitos numéricos.",
+            &["s: String"],
+        )),
+        "list_lcm_i64" => Some((
+            "fn list_lcm_i64(xs: List<i64>) -> i64",
+            "Mínimo común múltiplo checked sobre todos los elementos de xs.",
+            &["xs: List<i64>"],
+        )),
+        "list_is_sorted_i64" => Some((
+            "fn list_is_sorted_i64(xs: List<i64>) -> bool",
+            "Comprueba si xs está ordenada de forma no decreciente.",
+            &["xs: List<i64>"],
+        )),
+        "map_merge_sum_i64" => Some((
+            "fn map_merge_sum_i64(a: Map<String, i64>, b: Map<String, i64>) -> Map<String, i64>",
+            "Fusiona dos mapas sumando valores i64 con aritmética checked.",
+            &["a: Map<String, i64>", "b: Map<String, i64>"],
+        )),
+        "map_rename_key_str" => Some((
+            "fn map_rename_key_str(m: Map<String, String>, old_key: String, new_key: String) -> Map<String, String>",
+            "Renombra old_key a new_key si existe en m.",
+            &["m: Map<String, String>", "old_key: String", "new_key: String"],
+        )),
+        "bytes_to_base64url" => Some((
+            "fn bytes_to_base64url(b: Bytes) -> String",
+            "Codifica b en Base64URL sin padding '=' (RFC 4648 §5).",
+            &["b: Bytes"],
+        )),
+        "bytes_from_base64url" => Some((
+            "fn bytes_from_base64url(s: String) -> Bytes",
+            "Decodifica Base64URL RFC 4648 §5 estricto en Bytes.",
+            &["s: String"],
+        )),
+        "matrix_grid" => Some((
+            "matrix_grid(title: String, cells: List<String>)",
+            "Cuadrícula matricial de estado accesible ('Etiqueta|valor|tono', RTL) en view.",
+            &["title: String", "cells: List<String>"],
+        )),
+        "action_bar" => Some((
+            "action_bar(title: String, actions: List<String>, active_idx: i64, action_prefix: String)",
+            "Barra horizontal interactiva de acciones ('Etiqueta|atajo', ArrowLeft/ArrowRight, RTL) en view.",
+            &[
+                "title: String",
+                "actions: List<String>",
+                "active_idx: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
     }
 }
@@ -6185,6 +6419,41 @@ fn find_struct_pattern_rest_insert(
     let last_nl = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
     let ins_col = src[last_nl..insert_byte].encode_utf16().count() as u32;
     Some((ins_line, ins_col, text))
+}
+
+fn find_enum_variant_end_col(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+    ev_name: &str,
+    var_name: &str,
+) -> Option<(u32, u32)> {
+    let line_idx = line_1based.saturating_sub(1);
+    if let Some(line) = src.lines().nth(line_idx) {
+        let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let bytes = line.as_bytes();
+        let find_ev_from = |start_byte: usize| -> Option<(u32, u32)> {
+            let mut search = start_byte.min(line.len());
+            while let Some(rel) = line[search..].find(ev_name) {
+                let pos = search + rel;
+                let end = pos + ev_name.len();
+                let before_ok = pos == 0 || !is_id(bytes[pos - 1]);
+                let after_ok = end >= bytes.len() || !is_id(bytes[end]);
+                if before_ok && after_ok {
+                    let e_utf16 = line[..end].encode_utf16().count() as u32;
+                    return Some((line_idx as u32, e_utf16));
+                }
+                search = pos + 1;
+            }
+            None
+        };
+        let hint_col = col_1based.saturating_sub(1);
+        if let Some(res) = find_ev_from(hint_col).or_else(|| find_ev_from(0)) {
+            return Some(res);
+        }
+    }
+    find_ident_token_range(src, line_1based, col_1based, var_name)
+        .map(|(line, _start, end)| (line, end))
 }
 
 fn find_ident_token_range(
@@ -6980,6 +7249,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
             } => {
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(filters, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::MatrixGrid { title, cells } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(cells, out);
+            }
+            ViewItemKind::ActionBar {
+                title,
+                actions,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(actions, out);
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }

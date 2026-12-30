@@ -901,6 +901,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::MatrixGrid { title, cells } => {
+            out.push_str(&pad);
+            out.push_str("matrix_grid(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(cells, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::ActionBar {
+            title,
+            actions,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("action_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(actions, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,
@@ -1728,8 +1753,10 @@ fn format_pattern(pat: &Pattern, out: &mut String) {
             bind,
         } => {
             out.push_str(&format!("{enum_name}::{variant}"));
-            if let Some(b) = bind {
-                out.push_str(&format!("({b})"));
+            if let Some(inner) = bind {
+                out.push('(');
+                format_pattern(inner, out);
+                out.push(')');
             }
         }
         Pattern::Bind(name) => out.push_str(name),

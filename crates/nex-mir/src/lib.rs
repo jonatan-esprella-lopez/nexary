@@ -282,16 +282,12 @@ impl<'a> MoveState<'a> {
             HirPattern::EnumVariant {
                 enum_id,
                 variant_idx,
-                bind: Some(sid),
+                bind: Some(inner),
             } => {
                 let pty = self.hir.enums[enum_id.0 as usize].variants[*variant_idx as usize]
                     .payload
                     .unwrap_or(TypeId::Unit);
-                self.initialized.insert(*sid);
-                self.push_op(MirOp::Init {
-                    symbol: *sid,
-                    ty: pty,
-                });
+                self.init_pattern_bindings(inner, pty);
             }
             HirPattern::Bind(sid) => {
                 self.initialized.insert(*sid);
@@ -763,6 +759,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesFnv1a64
                     | BuiltinOp::BytesToBase64
                     | BuiltinOp::BytesFromBase64
+                    | BuiltinOp::BytesToBase64Url
+                    | BuiltinOp::BytesFromBase64Url
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -785,6 +783,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrLevenshtein
                     | BuiltinOp::StrCamelToSnake
                     | BuiltinOp::StrSnakeToCamel
+                    | BuiltinOp::StrIsNumeric
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -807,6 +806,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListDotI64
                     | BuiltinOp::ListRotateRightI64
                     | BuiltinOp::ListGcdI64
+                    | BuiltinOp::ListLcmI64
+                    | BuiltinOp::ListIsSortedI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -821,6 +822,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapFilterKeysSuffix
                     | BuiltinOp::MapPickKeysStr
                     | BuiltinOp::MapOmitKeysStr
+                    | BuiltinOp::MapMergeSumI64
+                    | BuiltinOp::MapRenameKeyStr
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -2267,6 +2270,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::MatrixGrid { title, cells } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(cs) = rt.eval_expr(cells, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        cells.span,
+                        "matrix_grid(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::MatrixGrid {
+                    title: t,
+                    cells: cs,
+                });
+            }
+            HirViewItem::ActionBar {
+                title,
+                actions,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(acts) = rt.eval_expr(actions, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        actions.span,
+                        "action_bar(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "action_bar(...) requiere i64 en acción activa",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::ActionBar {
+                    title: t,
+                    actions: acts,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2518,6 +2564,16 @@ pub enum RenderedViewItem {
     FilterBar {
         title: String,
         filters: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
+    MatrixGrid {
+        title: String,
+        cells: Vec<String>,
+    },
+    ActionBar {
+        title: String,
+        actions: Vec<String>,
         active_idx: usize,
         action_prefix: String,
     },
@@ -4550,13 +4606,15 @@ fn coerce_try_return_value(val: Value, ret_ty: TypeId) -> Value {
 
 fn collect_pattern_bindings(pattern: &HirPattern, out: &mut Vec<SymbolId>) {
     match pattern {
-        HirPattern::Some(inner) | HirPattern::Ok(inner) | HirPattern::Err(inner) => {
+        HirPattern::Some(inner)
+        | HirPattern::Ok(inner)
+        | HirPattern::Err(inner)
+        | HirPattern::EnumVariant {
+            bind: Some(inner), ..
+        } => {
             collect_pattern_bindings(inner, out);
         }
-        HirPattern::Bind(sid)
-        | HirPattern::EnumVariant {
-            bind: Some(sid), ..
-        } => out.push(*sid),
+        HirPattern::Bind(sid) => out.push(*sid),
         HirPattern::Tuple { elems, .. } => {
             for e in elems {
                 collect_pattern_bindings(e, out);
@@ -4650,13 +4708,20 @@ fn bind_match_pattern(
                 bind,
             },
         ) => {
-            if vid == pid && vv == pv {
-                if let (Some(sid), Some(pv_val)) = (bind, payload) {
-                    env.insert(*sid, (**pv_val).clone());
+            if vid != pid || vv != pv {
+                return false;
+            }
+            match (bind, payload) {
+                (Some(inner), Some(pv_val)) => {
+                    let mut local_binds = HashMap::new();
+                    if !bind_match_pattern(pv_val, inner, &mut local_binds) {
+                        return false;
+                    }
+                    env.extend(local_binds);
+                    true
                 }
-                true
-            } else {
-                false
+                (None, None) => true,
+                _ => false,
             }
         }
         (v, HirPattern::Bind(sid)) => {

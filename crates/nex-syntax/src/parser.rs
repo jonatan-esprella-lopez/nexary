@@ -278,10 +278,10 @@ impl Parser {
                 let (variant, mut end_span) = self.expect_ident("variante de enum en patrón")?;
                 let bind = if self.peek().kind == TokenKind::LParen {
                     self.bump();
-                    let (bname, _) = self.expect_ident("variable de enlace en variante de enum")?;
+                    let (inner, _) = self.parse_pattern_inner(true)?;
                     let close = self.expect(TokenKind::RParen, "')'")?;
                     end_span = close.span;
-                    Some(bname)
+                    Some(Box::new(inner))
                 } else {
                     None
                 };
@@ -1347,6 +1347,27 @@ impl Parser {
                 ViewItemKind::FilterBar {
                     title,
                     filters,
+                    active_idx: Box::new(active_idx),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
+            "matrix_grid" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let cells = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::MatrixGrid { title, cells }
+            }
+            "action_bar" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let actions = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_idx = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::ActionBar {
+                    title,
+                    actions,
                     active_idx: Box::new(active_idx),
                     action_prefix: Box::new(action_prefix),
                 }

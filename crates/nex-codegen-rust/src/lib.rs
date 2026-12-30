@@ -1949,6 +1949,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::filter_bar(format!(\"fbar_{idx}_{{__nex_key_seq}}\"), {t}, {flts}, ({act}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::MatrixGrid { title, cells } => {
+                let t = emit_display_string(title, ctx);
+                let cs = emit_expr(cells, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::matrix_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {cs}));\n"
+                ));
+            }
+            HirViewItem::ActionBar {
+                title,
+                actions,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let acts = emit_expr(actions, false, ctx);
+                let act = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::action_bar(format!(\"abar_{idx}_{{__nex_key_seq}}\"), {t}, {acts}, ({act}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,
@@ -2907,10 +2930,15 @@ fn emit_i64_lit_pat(v: i64) -> String {
 
 fn collect_pattern_defs(pattern: &HirPattern, defs: &mut HashSet<SymbolId>) {
     match pattern {
-        HirPattern::Some(inner) | HirPattern::Ok(inner) | HirPattern::Err(inner) => {
+        HirPattern::Some(inner)
+        | HirPattern::Ok(inner)
+        | HirPattern::Err(inner)
+        | HirPattern::EnumVariant {
+            bind: Some(inner), ..
+        } => {
             collect_pattern_defs(inner, defs);
         }
-        HirPattern::Bind(s) | HirPattern::EnumVariant { bind: Some(s), .. } => {
+        HirPattern::Bind(s) => {
             defs.insert(*s);
         }
         HirPattern::Tuple { elems, .. } => {
@@ -2953,7 +2981,11 @@ fn emit_pattern(pattern: &HirPattern) -> String {
             variant_idx,
             bind,
         } => match bind {
-            Some(sid) => format!("NexEnum{}::V{variant_idx}(v{})", enum_id.0, sid.0),
+            Some(inner) => format!(
+                "NexEnum{}::V{variant_idx}({})",
+                enum_id.0,
+                emit_pattern(inner)
+            ),
             None => format!("NexEnum{}::V{variant_idx}", enum_id.0),
         },
         HirPattern::Bind(sid) => format!("v{}", sid.0),

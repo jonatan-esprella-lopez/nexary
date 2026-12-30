@@ -2081,6 +2081,164 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end
                     self.emit_local_get(u_loc);
                 }
+                (BuiltinOp::LcmI64, TypeId::I64) => {
+                    let u_orig = self.alloc_local(WASM_I64);
+                    let v_orig = self.alloc_local(WASM_I64);
+                    let u_loc = self.alloc_local(WASM_I64);
+                    let v_loc = self.alloc_local(WASM_I64);
+                    let r_loc = self.alloc_local(WASM_I64);
+                    let q_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(u_orig);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(v_orig);
+                    // if a == 0 || b == 0 { 0 } else { ... }
+                    self.emit_local_get(u_orig);
+                    self.code.push(0x50); // i64.eqz
+                    self.emit_local_get(v_orig);
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if -> i64
+                    self.code.push(WASM_I64);
+                    self.emit_i64_const(0);
+                    self.code.push(0x05); // else
+                                          // u_orig = u_orig.unsigned_abs()
+                    self.emit_local_get(u_orig);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if void
+                    self.code.push(WASM_EMPTY);
+                    self.emit_i64_const(0);
+                    self.emit_local_get(u_orig);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(u_orig);
+                    self.code.push(0x0B); // end if
+                                          // v_orig = v_orig.unsigned_abs()
+                    self.emit_local_get(v_orig);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if void
+                    self.code.push(WASM_EMPTY);
+                    self.emit_i64_const(0);
+                    self.emit_local_get(v_orig);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(v_orig);
+                    self.code.push(0x0B); // end if
+                                          // Euclidean loop: u_loc = u_orig; v_loc = v_orig
+                    self.emit_local_get(u_orig);
+                    self.emit_local_set(u_loc);
+                    self.emit_local_get(v_orig);
+                    self.emit_local_set(v_loc);
+                    self.code.push(0x02); // block (exit)
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x03); // loop
+                    self.code.push(WASM_EMPTY);
+                    self.emit_local_get(v_loc);
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x0D); // br_if 1
+                    write_uleb128(&mut self.code, 1);
+                    self.emit_local_get(u_loc);
+                    self.emit_local_get(v_loc);
+                    self.code.push(0x82); // i64.rem_u
+                    self.emit_local_set(r_loc);
+                    self.emit_local_get(v_loc);
+                    self.emit_local_set(u_loc);
+                    self.emit_local_get(r_loc);
+                    self.emit_local_set(v_loc);
+                    self.code.push(0x0C); // br 0
+                    write_uleb128(&mut self.code, 0);
+                    self.code.push(0x0B); // end loop
+                    self.code.push(0x0B); // end block
+                                          // q = u_orig /u g (where g = u_loc)
+                    self.emit_local_get(u_orig);
+                    self.emit_local_get(u_loc);
+                    self.code.push(0x80); // i64.div_u
+                    self.emit_local_set(q_loc);
+                    // if q >u (i64::MAX /u v_orig) { unreachable }
+                    self.emit_local_get(q_loc);
+                    self.emit_i64_const(i64::MAX);
+                    self.emit_local_get(v_orig);
+                    self.code.push(0x80); // i64.div_u
+                    self.code.push(0x56); // i64.gt_u
+                    self.code.push(0x04); // if void
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end if
+                                          // return q * v_orig
+                    self.emit_local_get(q_loc);
+                    self.emit_local_get(v_orig);
+                    self.code.push(0x7E); // i64.mul
+                    self.code.push(0x0B); // end outer if
+                }
+                (BuiltinOp::IsMultipleOf, TypeId::I64) => {
+                    let a_loc = self.alloc_local(WASM_I64);
+                    let b_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b_loc);
+                    // if b == 0 { a == 0 } else if b == -1 { true } else { (a % b) == 0 }
+                    self.emit_local_get(b_loc);
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x04); // if -> i32
+                    self.code.push(WASM_I32);
+                    self.emit_local_get(a_loc);
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x05); // else
+                    self.emit_local_get(b_loc);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x51); // i64.eq
+                    self.code.push(0x04); // if -> i32
+                    self.code.push(WASM_I32);
+                    self.code.push(0x41); // i32.const 1
+                    self.code.push(0x01);
+                    self.code.push(0x05); // else
+                    self.emit_local_get(a_loc);
+                    self.emit_local_get(b_loc);
+                    self.code.push(0x81); // i64.rem_s
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x0B); // end inner if
+                    self.code.push(0x0B); // end outer if
+                }
+                (BuiltinOp::Ilog10, TypeId::I64) => {
+                    let n_loc = self.alloc_local(WASM_I64);
+                    let k_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(n_loc);
+                    // if x <= 0 { trap }
+                    self.emit_local_get(n_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x57); // i64.le_s
+                    self.code.push(0x04); // if void
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end if
+                                          // k = 0; while n >= 10 { n = n / 10; k = k + 1; }
+                    self.emit_i64_const(0);
+                    self.emit_local_set(k_loc);
+                    self.code.push(0x02); // block (exit)
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x03); // loop
+                    self.code.push(WASM_EMPTY);
+                    self.emit_local_get(n_loc);
+                    self.emit_i64_const(10);
+                    self.code.push(0x53); // i64.lt_s (exit if n < 10)
+                    self.code.push(0x0D); // br_if 1
+                    write_uleb128(&mut self.code, 1);
+                    self.emit_local_get(n_loc);
+                    self.emit_i64_const(10);
+                    self.code.push(0x80); // i64.div_u
+                    self.emit_local_set(n_loc);
+                    self.emit_local_get(k_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7C); // i64.add
+                    self.emit_local_set(k_loc);
+                    self.code.push(0x0C); // br 0
+                    write_uleb128(&mut self.code, 0);
+                    self.code.push(0x0B); // end loop
+                    self.code.push(0x0B); // end block
+                    self.emit_local_get(k_loc);
+                }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
                     let b_loc = self.alloc_local(WASM_I64);
@@ -4485,5 +4643,88 @@ fn g(a: i64, b: i64) -> i64 {
         assert!(fg.call(&mut store, (i64::MIN, 0)).is_err());
         assert!(fg.call(&mut store, (0, i64::MIN)).is_err());
         assert!(fg.call(&mut store, (i64::MIN, i64::MIN)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_lcm_is_multiple_of_and_ilog10() {
+        let src = r#"
+fn l(a: i64, b: i64) -> i64 {
+    return lcm_i64(a, b);
+}
+
+fn m(a: i64, b: i64) -> bool {
+    return is_multiple_of(a, b);
+}
+
+fn d(x: i64) -> i64 {
+    return ilog10(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fl = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "l")
+            .expect("l");
+        assert_eq!(fl.call(&mut store, (4, 6)).expect("l1"), 12);
+        assert_eq!(fl.call(&mut store, (-4, 6)).expect("l2"), 12);
+        assert_eq!(fl.call(&mut store, (4, -6)).expect("l3"), 12);
+        assert_eq!(fl.call(&mut store, (-4, -6)).expect("l4"), 12);
+        assert_eq!(fl.call(&mut store, (0, 0)).expect("l5"), 0);
+        assert_eq!(fl.call(&mut store, (0, 7)).expect("l6"), 0);
+        assert_eq!(fl.call(&mut store, (7, 0)).expect("l7"), 0);
+        assert_eq!(fl.call(&mut store, (0, i64::MIN)).expect("l8"), 0);
+        assert_eq!(fl.call(&mut store, (i64::MIN, 0)).expect("l9"), 0);
+        assert_eq!(fl.call(&mut store, (i64::MAX, 1)).expect("l10"), i64::MAX);
+        assert_eq!(
+            fl.call(&mut store, (1i64 << 40, 1i64 << 40)).expect("l11"),
+            1i64 << 40
+        );
+        assert!(fl.call(&mut store, (i64::MIN, 1)).is_err());
+        assert!(fl.call(&mut store, (i64::MIN, 2)).is_err());
+        assert!(fl.call(&mut store, (i64::MIN, i64::MIN)).is_err());
+        assert!(fl.call(&mut store, (1i64 << 40, (1i64 << 40) + 1)).is_err());
+
+        let fm = instance
+            .get_typed_func::<(i64, i64), i32>(&store, "m")
+            .expect("m");
+        assert_eq!(fm.call(&mut store, (0, 0)).expect("m1"), 1);
+        assert_eq!(fm.call(&mut store, (5, 0)).expect("m2"), 0);
+        assert_eq!(fm.call(&mut store, (-5, 0)).expect("m3"), 0);
+        assert_eq!(fm.call(&mut store, (i64::MIN, -1)).expect("m4"), 1);
+        assert_eq!(fm.call(&mut store, (i64::MAX, -1)).expect("m5"), 1);
+        assert_eq!(fm.call(&mut store, (12, 4)).expect("m6"), 1);
+        assert_eq!(fm.call(&mut store, (13, 4)).expect("m7"), 0);
+        assert_eq!(fm.call(&mut store, (-12, 4)).expect("m8"), 1);
+        assert_eq!(fm.call(&mut store, (12, -4)).expect("m9"), 1);
+        assert_eq!(fm.call(&mut store, (-12, -4)).expect("m10"), 1);
+        assert_eq!(fm.call(&mut store, (i64::MIN, i64::MIN)).expect("m11"), 1);
+        assert_eq!(fm.call(&mut store, (0, 7)).expect("m12"), 1);
+        assert_eq!(fm.call(&mut store, (1, i64::MIN)).expect("m13"), 0);
+
+        let fd = instance.get_typed_func::<i64, i64>(&store, "d").expect("d");
+        assert_eq!(fd.call(&mut store, 1).expect("d1"), 0);
+        assert_eq!(fd.call(&mut store, 9).expect("d2"), 0);
+        assert_eq!(fd.call(&mut store, 10).expect("d3"), 1);
+        assert_eq!(fd.call(&mut store, 99).expect("d4"), 1);
+        assert_eq!(fd.call(&mut store, 100).expect("d5"), 2);
+        assert_eq!(fd.call(&mut store, 999).expect("d6"), 2);
+        assert_eq!(fd.call(&mut store, 1000).expect("d7"), 3);
+        assert_eq!(
+            fd.call(&mut store, 1_000_000_000_000_000_000).expect("d8"),
+            18
+        );
+        assert_eq!(fd.call(&mut store, i64::MAX).expect("d9"), 18);
+        assert!(fd.call(&mut store, 0).is_err());
+        assert!(fd.call(&mut store, -5).is_err());
+        assert!(fd.call(&mut store, i64::MIN).is_err());
     }
 }

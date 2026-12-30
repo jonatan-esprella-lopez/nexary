@@ -795,6 +795,7 @@ struct RelState {
     sym_replace: HashMap<SymKey, ReplaceRecord>,
     sym_bit_extract: HashMap<(SymKey, u32, u32), SymKey>,
     sym_gcd: HashMap<(SymKey, SymKey), SymKey>,
+    sym_lcm: HashMap<(SymKey, SymKey), SymKey>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
@@ -814,6 +815,7 @@ impl RelState {
             sym_replace: HashMap::new(),
             sym_bit_extract: HashMap::new(),
             sym_gcd: HashMap::new(),
+            sym_lcm: HashMap::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
             feasible: true,
@@ -1133,6 +1135,12 @@ impl RelState {
                 sym_gcd.insert(k, va);
             }
         }
+        let mut sym_lcm = HashMap::new();
+        for (&k, &va) in &self.sym_lcm {
+            if other.sym_lcm.get(&k) == Some(&va) {
+                sym_lcm.insert(k, va);
+            }
+        }
         Self {
             next_key: self.next_key.max(other.next_key),
             sym_intervals,
@@ -1145,6 +1153,7 @@ impl RelState {
             sym_replace,
             sym_bit_extract,
             sym_gcd,
+            sym_lcm,
             var_iv,
             var_lin,
             feasible: true,
@@ -1739,6 +1748,9 @@ fn eval_rel_builtin(
         }
         BuiltinOp::SignExtend | BuiltinOp::ZeroExtend | BuiltinOp::GcdI64 => {
             eval_rel_builtin_tier23(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        BuiltinOp::LcmI64 | BuiltinOp::Ilog10 => {
+            eval_rel_builtin_tier24(op, args, state, fn_map, proved, all_loops_terminating)
         }
         _ => None,
     }
@@ -2849,6 +2861,272 @@ fn eval_rel_builtin_tier23(
         }
         _ => None,
     }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier24(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::LcmI64 => {
+            if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+                return None;
+            }
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness gate: both operands must fit in i64.
+            if !a_iv.fits_i64() || !b_iv.fits_i64() {
+                return None;
+            }
+            // Constant fold with exact checked lcm (returns None on overflow).
+            if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+                let ua = (a_iv.lo as i64).unsigned_abs();
+                let ub = (b_iv.lo as i64).unsigned_abs();
+                if ua == 0 || ub == 0 {
+                    return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+                }
+                let mut u = ua;
+                let mut v = ub;
+                while v != 0 {
+                    let r = u % v;
+                    u = v;
+                    v = r;
+                }
+                let lcm_u128 = u128::from(ua / u).checked_mul(u128::from(ub))?;
+                let exact = i64::try_from(lcm_u128).ok()?;
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            // lcm(a, 0) == 0 and lcm(0, b) == 0 (total even when the other operand is i64::MIN).
+            if (b_iv.lo == 0 && b_iv.hi == 0) || (a_iv.lo == 0 && a_iv.hi == 0) {
+                return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+            }
+            let a_is_unit = (a_iv.lo == 1 && a_iv.hi == 1) || (a_iv.lo == -1 && a_iv.hi == -1);
+            let b_is_unit = (b_iv.lo == 1 && b_iv.hi == 1) || (b_iv.lo == -1 && b_iv.hi == -1);
+            let same_lin = a_lin.is_some() && a_lin == b_lin;
+            let unit_a_safe = a_is_unit && b_iv.lo > Interval::I64_MIN;
+            let unit_b_safe = b_is_unit && a_iv.lo > Interval::I64_MIN;
+            let self_safe = same_lin && a_iv.lo > Interval::I64_MIN;
+
+            // Exact algebraic special cases when |result| <= i64::MAX is guaranteed.
+            if unit_a_safe {
+                if b_iv.lo >= 0 {
+                    return Some((b_iv, b_lin));
+                }
+                if b_iv.hi <= 0 {
+                    return Some((
+                        Interval {
+                            lo: -b_iv.hi,
+                            hi: -b_iv.lo,
+                        },
+                        b_lin.and_then(|l| l.neg()),
+                    ));
+                }
+            }
+            if unit_b_safe {
+                if a_iv.lo >= 0 {
+                    return Some((a_iv, a_lin));
+                }
+                if a_iv.hi <= 0 {
+                    return Some((
+                        Interval {
+                            lo: -a_iv.hi,
+                            hi: -a_iv.lo,
+                        },
+                        a_lin.and_then(|l| l.neg()),
+                    ));
+                }
+            }
+            if self_safe {
+                if a_iv.lo >= 0 {
+                    return Some((a_iv, a_lin));
+                }
+                if a_iv.hi <= 0 {
+                    return Some((
+                        Interval {
+                            lo: -a_iv.hi,
+                            hi: -a_iv.lo,
+                        },
+                        a_lin.and_then(|l| l.neg()),
+                    ));
+                }
+            }
+
+            // Compute |lo|, |hi| safely in i128 (i64::MIN.abs() == 1i128 << 63).
+            let abs_lo = |iv: Interval| -> i128 {
+                if iv.lo >= 0 {
+                    iv.lo
+                } else if iv.hi <= 0 {
+                    -iv.hi
+                } else {
+                    0
+                }
+            };
+            let abs_hi = |iv: Interval| -> i128 { iv.lo.abs().max(iv.hi.abs()) };
+            let ahi = abs_hi(a_iv);
+            let bhi = abs_hi(b_iv);
+
+            // Sound overflow gate for non-constant cases.
+            let prod_opt = ahi.checked_mul(bhi);
+            let prod_safe = prod_opt.is_some_and(|p| p <= Interval::I64_MAX);
+            if !prod_safe && !unit_a_safe && !unit_b_safe && !self_safe {
+                return None;
+            }
+
+            // Commutativity canonicalization via sym_lcm on sorted (ka, kb).
+            let sym_pair = match (
+                single_sym_key(a_lin.as_ref()),
+                single_sym_key(b_lin.as_ref()),
+            ) {
+                (Some(ka), Some(kb)) => {
+                    let pair = if ka.0 <= kb.0 { (ka, kb) } else { (kb, ka) };
+                    if let Some(&lk) = state.sym_lcm.get(&pair) {
+                        let liv = state.sym_intervals.get(&lk).copied().unwrap_or(Interval {
+                            lo: 0,
+                            hi: Interval::I64_MAX,
+                        });
+                        return Some((liv, Some(LinearExpr::from_key(lk))));
+                    }
+                    Some(pair)
+                }
+                _ => None,
+            };
+
+            let alo = abs_lo(a_iv);
+            let blo = abs_lo(b_iv);
+            let both_nonzero = alo > 0 && blo > 0;
+            let lo = if both_nonzero { alo.max(blo).max(1) } else { 0 };
+            let hi = if unit_a_safe {
+                bhi
+            } else if unit_b_safe || self_safe {
+                ahi
+            } else {
+                prod_opt.map_or(Interval::I64_MAX, |p| p.min(Interval::I64_MAX))
+            };
+            if lo == hi {
+                return Some((Interval::point(lo as i64), Some(LinearExpr::from_const(lo))));
+            }
+            let res_iv = Interval { lo, hi };
+            let rk = state.fresh_key(res_iv);
+            if let Some(pair) = sym_pair {
+                state.sym_lcm.insert(pair, rk);
+            }
+            // Relational lower bounds when both operands are definitely non-zero: lcm(a, b) >= |a| and >= |b|.
+            if both_nonzero {
+                let rlin = LinearExpr::from_key(rk);
+                if a_iv.lo >= 1 {
+                    if let Some(diff) = a_lin.as_ref().and_then(|al| al.sub(&rlin)) {
+                        state.assume_linear_le_zero(&diff);
+                    }
+                } else if a_iv.hi <= -1 && a_iv.lo > Interval::I64_MIN {
+                    if let Some(diff) = a_lin
+                        .as_ref()
+                        .and_then(|al| al.neg())
+                        .and_then(|na| na.sub(&rlin))
+                    {
+                        state.assume_linear_le_zero(&diff);
+                    }
+                }
+                if b_iv.lo >= 1 {
+                    if let Some(diff) = b_lin.as_ref().and_then(|bl| bl.sub(&rlin)) {
+                        state.assume_linear_le_zero(&diff);
+                    }
+                } else if b_iv.hi <= -1 && b_iv.lo > Interval::I64_MIN {
+                    if let Some(diff) = b_lin
+                        .as_ref()
+                        .and_then(|bl| bl.neg())
+                        .and_then(|nb| nb.sub(&rlin))
+                    {
+                        state.assume_linear_le_zero(&diff);
+                    }
+                }
+            }
+            let tightened = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            Some((tightened, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::Ilog10 => {
+            if args.len() != 1 || args[0].ty != TypeId::I64 {
+                return None;
+            }
+            let (x_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness trap gate: ilog10 traps unless x >= 1.
+            if !x_iv.fits_i64() || x_iv.lo < 1 {
+                return None;
+            }
+            let lo = i128::from((x_iv.lo as u64).ilog10());
+            let hi = i128::from((x_iv.hi as u64).ilog10());
+            if lo == hi {
+                return Some((Interval::point(lo as i64), Some(LinearExpr::from_const(lo))));
+            }
+            let res_iv = Interval { lo, hi };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_is_multiple_of(a_expr: &HirExpr, b_expr: &HirExpr, state: &RelState) -> Option<bool> {
+    let eval_arg = |expr: &HirExpr| -> Option<(Interval, Option<LinearExpr>)> {
+        if let Some(lin) = eval_linear_expr(expr, state) {
+            if let Some(iv) = lin.bound_in(state) {
+                return Some((iv, Some(lin)));
+            }
+        }
+        let empty_fns = HashMap::new();
+        let empty_proved = HashMap::new();
+        let mut st = state.clone();
+        let mut term_dummy = true;
+        eval_rel_expr(expr, &mut st, &empty_fns, &empty_proved, &mut term_dummy)
+    };
+    let (a_iv, a_lin) = eval_arg(a_expr)?;
+    let (b_iv, _) = eval_arg(b_expr)?;
+    // Constant fold (a, b) using exact total formula.
+    if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+        let a = a_iv.lo;
+        let b = b_iv.lo;
+        let holds = if b == 0 {
+            a == 0
+        } else if b == 1 || b == -1 {
+            true
+        } else {
+            a.rem_euclid(b) == 0
+        };
+        return Some(holds);
+    }
+    // b == 1 || b == -1 => true (even for a == i64::MIN).
+    if (b_iv.lo == 1 && b_iv.hi == 1) || (b_iv.lo == -1 && b_iv.hi == -1) {
+        return Some(true);
+    }
+    // a == 0 => true (including is_multiple_of(0, 0)).
+    if a_iv.lo == 0 && a_iv.hi == 0 {
+        return Some(true);
+    }
+    // b == 0 && a != 0 => false.
+    if b_iv.lo == 0 && b_iv.hi == 0 && (a_iv.lo > 0 || a_iv.hi < 0) {
+        return Some(false);
+    }
+    // Linear divisibility: for constant non-zero b, if constant and every coeff are multiples of b => true.
+    if b_iv.lo == b_iv.hi && b_iv.lo != 0 {
+        let b = b_iv.lo;
+        if let Some(ref lin) = a_lin {
+            if lin.constant.rem_euclid(b) == 0 && lin.coeffs.values().all(|c| c.rem_euclid(b) == 0)
+            {
+                return Some(true);
+            }
+        }
+    }
+    None
 }
 
 #[inline(never)]
@@ -4630,6 +4908,16 @@ fn eval_rel_pred_safe(
             let mut term_dummy = true;
             eval_rel_expr(&args[0], &mut st_a, fn_map, proved, &mut term_dummy).is_some()
         }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsMultipleOf,
+            args,
+        } if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 => {
+            let mut st_a = state.clone();
+            let mut st_b = state.clone();
+            let mut term_dummy = true;
+            eval_rel_expr(&args[0], &mut st_a, fn_map, proved, &mut term_dummy).is_some()
+                && eval_rel_expr(&args[1], &mut st_b, fn_map, proved, &mut term_dummy).is_some()
+        }
         _ => false,
     }
 }
@@ -4719,6 +5007,15 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
                     }
                 }
             }
+            if let HirExprKind::Builtin {
+                op: BuiltinOp::IsMultipleOf,
+                args,
+            } = &operand.kind
+            {
+                if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 {
+                    return eval_rel_is_multiple_of(&args[0], &args[1], state) == Some(false);
+                }
+            }
             false
         }
         HirExprKind::Builtin {
@@ -4732,6 +5029,12 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
                 }
             }
             false
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsMultipleOf,
+            args,
+        } if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 => {
+            eval_rel_is_multiple_of(&args[0], &args[1], state) == Some(true)
         }
         HirExprKind::Binary {
             op: BinaryOp::And,
@@ -4843,6 +5146,17 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
             } else if let Some(iv) = eval_linear_expr(&args[0], &out).and_then(|l| l.bound_in(&out))
             {
                 if iv.lo == iv.hi && iv.lo > 0 && (iv.lo & (iv.lo - 1)) == 0 {
+                    out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            return out;
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsMultipleOf,
+            args,
+        } if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 => {
+            if let Some(known) = eval_rel_is_multiple_of(&args[0], &args[1], &out) {
+                if known != assume_true {
                     out.assume_linear_le_zero(&LinearExpr::from_const(1));
                 }
             }
@@ -6966,18 +7280,40 @@ fn sign_zero_extend_and_gcd_laws(x: i64, a: i64, b: i64) -> i64
     assert_eq(gcd_i64(a, 1), 1);
     return g;
 }
+
+fn lcm_multiple_and_ilog10_laws(x: i64, a: i64, b: i64) -> i64
+    requires(x >= 1 && x <= 1000000 && a >= 1 && a <= 1000 && b >= 1 && b <= 1000)
+    ensures(result >= a && result >= b && result <= 1000000)
+{
+    let l = lcm_i64(a, b);
+    assert_eq(l, lcm_i64(b, a));
+    assert_eq(lcm_i64(a, 0), 0);
+    assert_eq(lcm_i64(0, b), 0);
+    assert_eq(lcm_i64(a, 1), a);
+    assert_eq(lcm_i64(a, a), a);
+    assert(is_multiple_of(a * 6, 3));
+    assert(is_multiple_of(next_multiple_of(x, 8), 8));
+    assert(is_multiple_of(0, a));
+    assert(is_multiple_of(x, 1));
+    assert(is_multiple_of(x, -1));
+    assert(!is_multiple_of(a, 0));
+    let d = ilog10(x);
+    assert(d >= 0 && d <= 6);
+    assert_eq(ilog10(1000), 3);
+    return l;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 25
+    if rep.functions_checked != 26
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 25
-        || rep.termination_proven_functions != 25
+        || rep.universally_proven_functions != 26
+        || rep.termination_proven_functions != 26
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 25 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 26 funciones de referencia"
                 .to_string(),
         );
     }
@@ -7019,7 +7355,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 25);
+        assert_eq!(rep.contracts_universally_proven, 26);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -9070,6 +9406,124 @@ fn bad_gcd2(a: i64, b: i64) -> i64
         assert!(
             !ov4 && !univ4,
             "gcd_i64(i64::MIN, i64::MIN) traps and MUST NOT prove"
+        );
+    }
+
+    #[test]
+    fn lcm_multiple_and_ilog10_prover() {
+        let src = r#"
+fn lcm_algebraic_and_relational_bounds(a: i64, b: i64) -> i64
+    requires(a >= 1 && a <= 1000000 && b >= 1 && b <= 1000000)
+    ensures(result >= a && result >= b && result <= 1000000000000)
+{
+    let l = lcm_i64(a, b);
+    assert_eq(l, lcm_i64(b, a));
+    assert_eq(lcm_i64(a, 0), 0);
+    assert_eq(lcm_i64(0, b), 0);
+    assert_eq(lcm_i64(a, a), a);
+    assert_eq(lcm_i64(a, 1), a);
+    assert_eq(lcm_i64(a, -1), a);
+    assert_eq(lcm_i64(-a, 0), 0);
+    assert_eq(lcm_i64(12, 18), 36);
+    return l;
+}
+
+fn lcm_negative_relational_bounds(a: i64, b: i64) -> i64
+    requires(a >= -1000 && a <= -1 && b >= 1 && b <= 1000)
+    ensures(result >= -a && result >= b && result <= 1000000)
+{
+    let l = lcm_i64(a, b);
+    assert_eq(l, lcm_i64(b, a));
+    assert_eq(lcm_i64(a, -1), -a);
+    assert_eq(lcm_i64(a, a), -a);
+    return l;
+}
+
+fn is_multiple_of_divisibility_laws(x: i64, a: i64) -> i64
+    requires(x >= 0 && x <= 100000 && a >= 1 && a <= 100000)
+    ensures(result == 1)
+{
+    assert(is_multiple_of(x * 6, 3));
+    assert(is_multiple_of(next_multiple_of(x, 8), 8));
+    assert(is_multiple_of(x, 1));
+    assert(is_multiple_of(x, -1));
+    assert(is_multiple_of(0, x));
+    assert(!is_multiple_of(a, 0));
+    assert(is_multiple_of(18, 6));
+    assert(!is_multiple_of(19, 6));
+    assert(is_multiple_of(0, 0));
+    return 1;
+}
+
+fn ilog10_monotonic_and_exact(x: i64) -> i64
+    requires(x >= 1 && x <= 1000000)
+    ensures(result >= 0 && result <= 6)
+{
+    assert_eq(ilog10(1), 0);
+    assert_eq(ilog10(999), 2);
+    assert_eq(ilog10(1000), 3);
+    let y = ilog10(x);
+    assert(y >= 0 && y <= 6);
+    return y;
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 4 Tier-24 contracts must verify");
+        assert_eq!(rep.functions_checked, 4);
+        assert_eq!(rep.universally_proven_functions, 4);
+        assert_eq!(rep.termination_proven_functions, 4);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: ilog10(0) traps -> x >= 0 MUST NOT prove!
+        let bad_ilog10 = r#"
+fn bad_ilog10(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0)
+{
+    return ilog10(x);
+}
+"#;
+        let b1 = lower_and_check(&analyze(&parse(bad_ilog10).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+        assert!(!ov1 && !univ1, "ilog10(0) traps and MUST NOT prove");
+
+        // Soundness: lcm_i64(i64::MIN, 1) overflows i64::MAX -> unconstrained a MUST NOT prove!
+        let bad_lcm_min = r#"
+fn bad_lcm_min(a: i64) -> i64
+    ensures(result >= 0)
+{
+    return lcm_i64(a, 1);
+}
+"#;
+        let b2 = lower_and_check(&analyze(&parse(bad_lcm_min).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "lcm_i64(i64::MIN, 1) overflows and MUST NOT prove"
+        );
+
+        // Soundness: unconstrained lcm_i64(a, b) overflows -> MUST NOT prove!
+        let bad_lcm_unconstrained = r#"
+fn bad_lcm_pair(a: i64, b: i64) -> i64
+    ensures(result >= 0)
+{
+    return lcm_i64(a, b);
+}
+"#;
+        let b3 = lower_and_check(&analyze(&parse(bad_lcm_unconstrained).expect("p")).expect("s"))
+            .expect("m");
+        let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+        assert!(
+            !ov3 && !univ3,
+            "unconstrained lcm_i64(a, b) overflows and MUST NOT prove"
         );
     }
 }

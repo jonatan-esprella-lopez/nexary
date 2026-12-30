@@ -1,0 +1,136 @@
+struct Hdr {
+    id: i64,
+    active: bool,
+}
+
+enum Inner {
+    Zero,
+    Val(i64),
+}
+
+enum Packet {
+    Empty,
+    Pair((i64, i64)),
+    MaybeCode(Option<i64>),
+    Wrapped(Inner),
+    Header(Hdr),
+}
+
+fn score_packet(pkt: Packet) -> i64 {
+    return match pkt { Packet::Empty => 0, Packet::Pair((0, second)) => second + 100, Packet::Pair((first, second)) => (first * 10) + second, Packet::MaybeCode(Some(code)) => code * 2, Packet::MaybeCode(None) => -1, Packet::Wrapped(Inner::Zero) => 7, Packet::Wrapped(Inner::Val(num)) => num + 50, Packet::Header(Hdr { id, active: true }) => id + 1000, Packet::Header(Hdr { id, active: false }) => id, _ => -1 };
+}
+
+fn classify_inner(item: Inner) -> i64 {
+    let mut res = 0;
+    match item {
+        Inner::Zero => {
+            res = 10;
+        }
+        Inner::Val(0) => {
+            res = 20;
+        }
+        Inner::Val(num) => {
+            res = num;
+        }
+    }
+    return res;
+}
+
+fn unwrap_nested_opt(opt: Option<Packet>) -> i64 {
+    return match opt { Some(Packet::Pair((a, b))) => a + b, Some(Packet::Wrapped(Inner::Val(v))) => v, Some(_) => -2, None => -1 };
+}
+
+fn extract_pair_if_let(pkt: Packet) -> i64 {
+    if let Packet::Pair((a, b)) = pkt {
+        return a * b;
+    }
+    return -1;
+}
+
+fn check_lcm_pair(a: i64, b: i64) -> i64 {
+    return lcm_i64(a, b);
+}
+
+fn check_ilog10_val(x: i64) -> i64 {
+    return ilog10(x);
+}
+
+test "nested enum patterns and lcm_i64 is_multiple_of ilog10" {
+    assert_eq(score_packet(Packet::Empty), 0);
+    assert_eq(score_packet(Packet::Pair((0, 9))), 109);
+    assert_eq(score_packet(Packet::Pair((3, 4))), 34);
+    assert_eq(score_packet(Packet::MaybeCode(Some(6))), 12);
+    assert_eq(score_packet(Packet::MaybeCode(None)), -1);
+    assert_eq(score_packet(Packet::Wrapped(Inner::Zero)), 7);
+    assert_eq(score_packet(Packet::Wrapped(Inner::Val(5))), 55);
+    assert_eq(score_packet(Packet::Header(Hdr { id: 42, active: true })), 1042);
+    assert_eq(score_packet(Packet::Header(Hdr { id: 42, active: false })), 42);
+    assert_eq(classify_inner(Inner::Zero), 10);
+    assert_eq(classify_inner(Inner::Val(0)), 20);
+    assert_eq(classify_inner(Inner::Val(99)), 99);
+    assert_eq(unwrap_nested_opt(Some(Packet::Pair((4, 8)))), 12);
+    assert_eq(unwrap_nested_opt(Some(Packet::Wrapped(Inner::Val(33)))), 33);
+    assert_eq(unwrap_nested_opt(Some(Packet::Empty)), -2);
+    assert_eq(unwrap_nested_opt(None), -1);
+    assert_eq(extract_pair_if_let(Packet::Pair((6, 7))), 42);
+    assert_eq(extract_pair_if_let(Packet::Empty), -1);
+    assert_eq(lcm_i64(4, 6), 12);
+    assert_eq(lcm_i64(-6, 4), 12);
+    assert_eq(lcm_i64(0, 99), 0);
+    assert_eq(lcm_i64(bit_set(0, 63), 0), 0);
+    assert(is_multiple_of(12, 4));
+    assert(!is_multiple_of(13, 4));
+    assert(is_multiple_of(0, 0));
+    assert(!is_multiple_of(5, 0));
+    assert(is_multiple_of(bit_set(0, 63), -1));
+    assert_eq(ilog10(1), 0);
+    assert_eq(ilog10(9), 0);
+    assert_eq(ilog10(10), 1);
+    assert_eq(ilog10(999), 2);
+    assert_eq(ilog10(1000), 3);
+}
+
+let s0 = score_packet(Packet::Empty);
+let s1 = score_packet(Packet::Pair((0, 9)));
+let s2 = score_packet(Packet::Pair((3, 4)));
+let s3 = score_packet(Packet::MaybeCode(Some(6)));
+let s4 = score_packet(Packet::MaybeCode(None));
+let s5 = score_packet(Packet::Wrapped(Inner::Zero));
+let s6 = score_packet(Packet::Wrapped(Inner::Val(5)));
+let s7 = score_packet(Packet::Header(Hdr { id: 42, active: true }));
+let s8 = score_packet(Packet::Header(Hdr { id: 42, active: false }));
+let ci0 = classify_inner(Inner::Zero);
+let ci1 = classify_inner(Inner::Val(0));
+let ci2 = classify_inner(Inner::Val(99));
+let u0 = unwrap_nested_opt(Some(Packet::Pair((4, 8))));
+let u1 = unwrap_nested_opt(Some(Packet::Wrapped(Inner::Val(33))));
+let u2 = extract_pair_if_let(Packet::Pair((6, 7)));
+let l1 = check_lcm_pair(12, 18);
+let l2 = check_lcm_pair(0, -15);
+let m1 = is_multiple_of(21, 7);
+let m2 = is_multiple_of(bit_set(0, 63), -1);
+let m3 = is_multiple_of(5, 0);
+let ig1 = check_ilog10_val(1);
+let ig2 = check_ilog10_val(1000);
+print(s0);
+print(s1);
+print(s2);
+print(s3);
+print(s4);
+print(s5);
+print(s6);
+print(s7);
+print(s8);
+print(ci0);
+print(ci1);
+print(ci2);
+print(u0);
+print(u1);
+print(u2);
+print(l1);
+print(l2);
+print(m1);
+print(m2);
+print(m3);
+print(ig1);
+print(ig2);

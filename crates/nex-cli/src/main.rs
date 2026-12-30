@@ -3104,6 +3104,13 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::filter_bar(key, title, filters, active_idx, action_prefix),
+        RenderedViewItem::MatrixGrid { title, cells } => UiNode::matrix_grid(key, title, cells),
+        RenderedViewItem::ActionBar {
+            title,
+            actions,
+            active_idx,
+            action_prefix,
+        } => UiNode::action_bar(key, title, actions, active_idx, action_prefix),
     }
 }
 

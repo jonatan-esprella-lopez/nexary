@@ -1,0 +1,2 @@
+let bad = bytes_from_base64url("Zm8=");
+print(len(bad));

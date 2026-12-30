@@ -1,0 +1,54 @@
+fn safe_lcm_bounds(a: i64, b: i64) -> i64 requires(((a >= 1) && (a <= 1000)) && ((b >= 1) && (b <= 1000))) ensures(((result >= a) && (result >= b)) && (result <= 1000000)) {
+    let l = lcm_i64(a, b);
+    assert_eq(l, lcm_i64(b, a));
+    assert_eq(lcm_i64(a, 0), 0);
+    assert_eq(lcm_i64(0, b), 0);
+    assert_eq(lcm_i64(a, 1), a);
+    assert_eq(lcm_i64(a, a), a);
+    return l;
+}
+
+fn verify_multiples(x: i64, factor: i64) -> i64 requires(((x >= 0) && (x <= 10000)) && ((factor >= 1) && (factor <= 1000))) ensures(result == 1) {
+    assert(is_multiple_of(x * 6, 3));
+    assert(is_multiple_of(next_multiple_of(x, 8), 8));
+    assert(is_multiple_of(0, factor));
+    assert(is_multiple_of(x, 1));
+    assert(is_multiple_of(x, -1));
+    assert(!is_multiple_of(factor, 0));
+    return 1;
+}
+
+fn decimal_magnitude(n: i64) -> i64 requires((n >= 1) && (n <= 1000000)) ensures((result >= 0) && (result <= 6)) {
+    let d = ilog10(n);
+    assert((d >= 0) && (d <= 6));
+    assert_eq(ilog10(1000), 3);
+    return d;
+}
+
+test "lcm_i64 is_multiple_of and ilog10 contracts" {
+    assert_eq(safe_lcm_bounds(12, 18), 36);
+    assert_eq(safe_lcm_bounds(7, 5), 35);
+    assert_eq(lcm_i64(0, 15), 0);
+    assert_eq(verify_multiples(13, 9), 1);
+    assert(is_multiple_of(24, 6));
+    assert(!is_multiple_of(25, 6));
+    assert(is_multiple_of(0, 0));
+    assert(!is_multiple_of(7, 0));
+    assert(is_multiple_of(13, -1));
+    assert_eq(decimal_magnitude(1), 0);
+    assert_eq(decimal_magnitude(9), 0);
+    assert_eq(decimal_magnitude(10), 1);
+    assert_eq(decimal_magnitude(999), 2);
+    assert_eq(decimal_magnitude(1000000), 6);
+}
+
+let l1 = safe_lcm_bounds(12, 18);
+let l2 = safe_lcm_bounds(7, 5);
+let m1 = verify_multiples(13, 9);
+let d1 = decimal_magnitude(1000);
+let d2 = decimal_magnitude(999);
+print(l1);
+print(l2);
+print(m1);
+print(d1);
+print(d2);

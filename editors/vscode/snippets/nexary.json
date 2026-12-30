@@ -630,5 +630,29 @@
       "filter_bar(\"${1:Filtros}\", [\"${2:All}|3\", \"${3:Base64}|2\"], ${4:filter_idx}, \"${5:flt_}\");"
     ],
     "description": "Barra horizontal interactiva de filtros accesible (ArrowLeft/ArrowRight, soporte RTL) en view"
+  },
+  "NEXARY Nested Enum Match": {
+    "prefix": "enumnested",
+    "body": [
+      "match ${1:op} {",
+      "    ${2:Event}::${3:Click}((${4:x}, ${5:y})) => ${6:x + y},",
+      "    ${2:Event}::${7:Unit} => ${8:0},",
+      "}"
+    ],
+    "description": "Emparejamiento exhaustivo con patrón anidado Enum::Variant((a, b)) en match o if let"
+  },
+  "NEXARY Accessible Matrix Grid": {
+    "prefix": "matrixgrid",
+    "body": [
+      "matrix_grid(\"${1:Matriz de Estado}\", [\"${2:Core}|${3:OK}|ok\", \"${4:Edge}|${5:WARN}|warn\"]);"
+    ],
+    "description": "Cuadrícula matricial de estado accesible de hasta 4 columnas (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Action Bar": {
+    "prefix": "actionbar",
+    "body": [
+      "action_bar(\"${1:Acciones}\", [\"${2:Ejecutar}|Ctrl+1\", \"${3:Verificar}|Ctrl+2\"], ${4:action_idx}, \"${5:act_}\");"
+    ],
+    "description": "Barra horizontal interactiva de acciones accesible (ArrowLeft/ArrowRight, soporte RTL) en view"
   }
 }

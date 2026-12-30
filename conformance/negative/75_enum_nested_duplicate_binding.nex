@@ -1,0 +1,14 @@
+enum Packet {
+    Empty,
+    Pair((i64, i64)),
+}
+
+let pkt = Packet::Pair((1, 2));
+match pkt {
+    Packet::Empty => {
+        print(0);
+    }
+    Packet::Pair((a, a)) => {
+        print(a);
+    }
+}

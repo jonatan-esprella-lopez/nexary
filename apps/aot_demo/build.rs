@@ -249,5 +249,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "codec_inspector.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../math_studio.nex",
+        None,
+        "math_studio.rs",
+    )?;
     Ok(())
 }

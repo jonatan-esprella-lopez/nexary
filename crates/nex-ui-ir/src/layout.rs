@@ -290,6 +290,18 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let bar_h = (34.0 * scale).max(30.0);
             header_h + bar_h + 10.0
         }
+        UiNodeKind::MatrixGrid { cells, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let cell_h = (48.0 * scale).max(42.0);
+            let gap = 6.0f32;
+            let rows = cells.len().clamp(1, 16).div_ceil(4);
+            header_h + (rows as f32) * cell_h + (rows.saturating_sub(1) as f32) * gap + 12.0
+        }
+        UiNodeKind::ActionBar { .. } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            header_h + bar_h + 10.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

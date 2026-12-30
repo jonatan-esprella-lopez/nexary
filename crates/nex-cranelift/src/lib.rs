@@ -2117,6 +2117,163 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.branch_if_overflow(ovf);
                 Ok(res)
             }
+            BuiltinOp::LcmI64 => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let a_zero = self.builder.ins().icmp(IntCC::Equal, a, zero);
+                let b_zero = self.builder.ins().icmp(IntCC::Equal, b, zero);
+                let either_zero = self.builder.ins().bor(a_zero, b_zero);
+
+                let nz_bb = self.builder.create_block();
+                let zero_bb = self.builder.create_block();
+                let done_bb = self.builder.create_block();
+                self.builder.append_block_param(done_bb, types::I64);
+
+                self.builder
+                    .ins()
+                    .brif(either_zero, zero_bb, &[], nz_bb, &[]);
+
+                self.builder.switch_to_block(zero_bb);
+                self.builder.seal_block(zero_bb);
+                self.builder.ins().jump(done_bb, &[zero]);
+
+                self.builder.switch_to_block(nz_bb);
+                self.builder.seal_block(nz_bb);
+                let a_neg = self.builder.ins().icmp(IntCC::SignedLessThan, a, zero);
+                let neg_a = self.builder.ins().isub(zero, a);
+                let u_orig = self.builder.ins().select(a_neg, neg_a, a);
+                let b_neg = self.builder.ins().icmp(IntCC::SignedLessThan, b, zero);
+                let neg_b = self.builder.ins().isub(zero, b);
+                let v_orig = self.builder.ins().select(b_neg, neg_b, b);
+
+                let u_var = self.declare_tmp_i64();
+                let v_var = self.declare_tmp_i64();
+                self.builder.def_var(u_var, u_orig);
+                self.builder.def_var(v_var, v_orig);
+
+                let hdr_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(hdr_bb, &[]);
+                self.builder.switch_to_block(hdr_bb);
+                let v_cur = self.builder.use_var(v_var);
+                let v_nz = self.builder.ins().icmp_imm(IntCC::NotEqual, v_cur, 0);
+                self.builder.ins().brif(v_nz, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                self.builder.seal_block(body_bb);
+                let u_b = self.builder.use_var(u_var);
+                let v_b = self.builder.use_var(v_var);
+                let rem = self.builder.ins().urem(u_b, v_b);
+                self.builder.def_var(u_var, v_b);
+                self.builder.def_var(v_var, rem);
+                self.builder.ins().jump(hdr_bb, &[]);
+
+                self.builder.seal_block(hdr_bb);
+                self.builder.switch_to_block(exit_bb);
+                self.builder.seal_block(exit_bb);
+                let g = self.builder.use_var(u_var);
+                let q = self.builder.ins().udiv(u_orig, g);
+                let max_i64 = self.builder.ins().iconst(types::I64, i64::MAX);
+                let limit = self.builder.ins().udiv(max_i64, v_orig);
+                let ovf = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThan, q, limit);
+                self.branch_if_overflow(ovf);
+                let prod = self.builder.ins().imul(q, v_orig);
+                self.builder.ins().jump(done_bb, &[prod]);
+
+                self.builder.switch_to_block(done_bb);
+                self.builder.seal_block(done_bb);
+                Ok(self.builder.block_params(done_bb)[0])
+            }
+            BuiltinOp::IsMultipleOf => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let neg1 = self.builder.ins().iconst(types::I64, -1);
+                let b_zero = self.builder.ins().icmp(IntCC::Equal, b, zero);
+
+                let z_bb = self.builder.create_block();
+                let nz_bb = self.builder.create_block();
+                let neg1_bb = self.builder.create_block();
+                let rem_bb = self.builder.create_block();
+                let done_bb = self.builder.create_block();
+                self.builder.append_block_param(done_bb, types::I8);
+
+                self.builder.ins().brif(b_zero, z_bb, &[], nz_bb, &[]);
+
+                self.builder.switch_to_block(z_bb);
+                self.builder.seal_block(z_bb);
+                let a_zero = self.builder.ins().icmp(IntCC::Equal, a, zero);
+                self.builder.ins().jump(done_bb, &[a_zero]);
+
+                self.builder.switch_to_block(nz_bb);
+                self.builder.seal_block(nz_bb);
+                let b_neg1 = self.builder.ins().icmp(IntCC::Equal, b, neg1);
+                self.builder.ins().brif(b_neg1, neg1_bb, &[], rem_bb, &[]);
+
+                self.builder.switch_to_block(neg1_bb);
+                self.builder.seal_block(neg1_bb);
+                let t = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().jump(done_bb, &[t]);
+
+                self.builder.switch_to_block(rem_bb);
+                self.builder.seal_block(rem_bb);
+                let rem = self.builder.ins().srem(a, b);
+                let rem_zero = self.builder.ins().icmp(IntCC::Equal, rem, zero);
+                self.builder.ins().jump(done_bb, &[rem_zero]);
+
+                self.builder.switch_to_block(done_bb);
+                self.builder.seal_block(done_bb);
+                Ok(self.builder.block_params(done_bb)[0])
+            }
+            BuiltinOp::Ilog10 => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let non_pos = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, x, zero);
+                self.branch_if_overflow(non_pos);
+
+                let n_var = self.declare_tmp_i64();
+                let k_var = self.declare_tmp_i64();
+                self.builder.def_var(n_var, x);
+                self.builder.def_var(k_var, zero);
+
+                let ten = self.builder.ins().iconst(types::I64, 10);
+                let hdr_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(hdr_bb, &[]);
+                self.builder.switch_to_block(hdr_bb);
+                let n_cur = self.builder.use_var(n_var);
+                let ge10 = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, n_cur, ten);
+                self.builder.ins().brif(ge10, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                self.builder.seal_block(body_bb);
+                let n_b = self.builder.use_var(n_var);
+                let next_n = self.builder.ins().sdiv(n_b, ten);
+                self.builder.def_var(n_var, next_n);
+                let k_b = self.builder.use_var(k_var);
+                let next_k = self.builder.ins().iadd_imm(k_b, 1);
+                self.builder.def_var(k_var, next_k);
+                self.builder.ins().jump(hdr_bb, &[]);
+
+                self.builder.seal_block(hdr_bb);
+                self.builder.switch_to_block(exit_bb);
+                self.builder.seal_block(exit_bb);
+                Ok(self.builder.use_var(k_var))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
             ))),
@@ -3402,5 +3559,78 @@ fn g(a: i64, b: i64) -> i64 {
             fg.call(i64::MIN, i64::MIN),
             Err(CraneliftError::RuntimeOverflow)
         );
+    }
+
+    #[test]
+    fn cranelift_executes_lcm_is_multiple_of_and_ilog10() {
+        let src = r#"
+fn l(a: i64, b: i64) -> i64 {
+    return lcm_i64(a, b);
+}
+
+fn m(a: i64, b: i64) -> i64 {
+    if is_multiple_of(a, b) {
+        return 1;
+    }
+    return 0;
+}
+
+fn d(x: i64) -> i64 {
+    return ilog10(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let fl = compile_binary_i64_fn(&mir, "l").expect("l");
+        assert_eq!(fl.call(4, 6), Ok(12));
+        assert_eq!(fl.call(-4, 6), Ok(12));
+        assert_eq!(fl.call(4, -6), Ok(12));
+        assert_eq!(fl.call(-4, -6), Ok(12));
+        assert_eq!(fl.call(0, 0), Ok(0));
+        assert_eq!(fl.call(0, 7), Ok(0));
+        assert_eq!(fl.call(7, 0), Ok(0));
+        assert_eq!(fl.call(0, i64::MIN), Ok(0));
+        assert_eq!(fl.call(i64::MIN, 0), Ok(0));
+        assert_eq!(fl.call(i64::MAX, 1), Ok(i64::MAX));
+        assert_eq!(fl.call(1i64 << 40, 1i64 << 40), Ok(1i64 << 40));
+        assert_eq!(fl.call(i64::MIN, 1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fl.call(i64::MIN, 2), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(
+            fl.call(i64::MIN, i64::MIN),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fl.call(1i64 << 40, (1i64 << 40) + 1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+
+        let fm = compile_binary_i64_fn(&mir, "m").expect("m");
+        assert_eq!(fm.call(0, 0), Ok(1));
+        assert_eq!(fm.call(5, 0), Ok(0));
+        assert_eq!(fm.call(-5, 0), Ok(0));
+        assert_eq!(fm.call(i64::MIN, -1), Ok(1));
+        assert_eq!(fm.call(i64::MAX, -1), Ok(1));
+        assert_eq!(fm.call(12, 4), Ok(1));
+        assert_eq!(fm.call(13, 4), Ok(0));
+        assert_eq!(fm.call(-12, 4), Ok(1));
+        assert_eq!(fm.call(12, -4), Ok(1));
+        assert_eq!(fm.call(-12, -4), Ok(1));
+        assert_eq!(fm.call(i64::MIN, i64::MIN), Ok(1));
+        assert_eq!(fm.call(0, 7), Ok(1));
+        assert_eq!(fm.call(1, i64::MIN), Ok(0));
+
+        let fd = compile_unary_i64_fn(&mir, "d").expect("d");
+        assert_eq!(fd.call(1), Ok(0));
+        assert_eq!(fd.call(9), Ok(0));
+        assert_eq!(fd.call(10), Ok(1));
+        assert_eq!(fd.call(99), Ok(1));
+        assert_eq!(fd.call(100), Ok(2));
+        assert_eq!(fd.call(999), Ok(2));
+        assert_eq!(fd.call(1000), Ok(3));
+        assert_eq!(fd.call(1_000_000_000_000_000_000), Ok(18));
+        assert_eq!(fd.call(i64::MAX), Ok(18));
+        assert_eq!(fd.call(0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fd.call(-5), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fd.call(i64::MIN), Err(CraneliftError::RuntimeOverflow));
     }
 }

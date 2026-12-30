@@ -2871,3 +2871,213 @@ if let Some((a, a)) = opt {
     assert_eq!(edit["range"]["start"]["character"], json!(16));
     assert_eq!(edit["range"]["end"]["character"], json!(17));
 }
+
+#[test]
+fn lsp_enum_nested_inlay_hints_missing_payload_quickfix_and_sprint30_docs() {
+    let uri = "file:///sprint30_demo.nex";
+    let src = "\
+enum Event {
+    Click((i64, String)),
+    Idle,
+}
+
+fn demo(ev: Event) -> i64 {
+    let mut acc = 0;
+    match ev {
+        Event::Click((px, tag)) => {
+            acc += px + len(tag);
+        }
+        Event::Idle => {}
+    }
+    if let Event::Click((ax, label)) = ev {
+        acc += ax + len(label);
+    }
+    let _lcm = lcm_i64(12, 18);
+    let _mult = is_multiple_of(36, 12);
+    let _l10 = ilog10(1000);
+    let _rcp = f64_recip(4.0);
+    let _up = f64_next_up(1.0);
+    let _dn = f64_next_down(1.0);
+    let _num = str_is_numeric(\"42\");
+    let _ll = list_lcm_i64([4, 6, 10]);
+    let _ls = list_is_sorted_i64([2, 4, 6]);
+    let _ms = map_merge_sum_i64(map { \"a\": 1 }, map { \"a\": 2 });
+    let _mr = map_rename_key_str(map { \"old\": \"v30\" }, \"old\", \"ver\");
+    let _bu = bytes_to_base64url(bytes_from_str(\"subjects?_d\"));
+    let _bd = bytes_from_base64url(_bu);
+    return acc;
+}
+
+app MathMini {
+    state active: i64 = 0;
+    view {
+        matrix_grid(\"Estado\", [\"Core|OK|ok\"]);
+        action_bar(\"Acciones\", [\"Run|A\", \"Check|B\"], active, \"act_\");
+    }
+}
+";
+    let mut server = LspServer::new();
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+
+    // 1. inlayHint emits `: i64` and `: String` for nested Enum::Variant((a, b)) in `match` & `if let`
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":7,"character":0},"end":{"line":16,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(8) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `px` in match Enum::Variant tuple, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(8) && h["label"] == json!(": String")),
+        "expected `: String` hint for `tag` in match Enum::Variant tuple, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(13) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `ax` in if-let Enum::Variant tuple, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(13) && h["label"] == json!(": String")),
+        "expected `: String` hint for `label` in if-let Enum::Variant tuple, got {h_arr:?}"
+    );
+
+    // 2. Hover docs on all 15 Sprint 30 symbols
+    for (line_idx, needle, expect_sub) in [
+        (16usize, "lcm_i64", "lcm_i64(a: i64, b: i64)"),
+        (17, "is_multiple_of", "is_multiple_of(a: i64, b: i64)"),
+        (18, "ilog10", "ilog10(x: i64)"),
+        (19, "f64_recip", "f64_recip(x: f64)"),
+        (20, "f64_next_up", "f64_next_up(x: f64)"),
+        (21, "f64_next_down", "f64_next_down(x: f64)"),
+        (22, "str_is_numeric", "str_is_numeric(s: String)"),
+        (23, "list_lcm_i64", "list_lcm_i64(xs: List<i64>)"),
+        (24, "list_is_sorted_i64", "list_is_sorted_i64(xs: List<i64>)"),
+        (25, "map_merge_sum_i64", "map_merge_sum_i64("),
+        (26, "map_rename_key_str", "map_rename_key_str("),
+        (27, "bytes_to_base64url", "bytes_to_base64url(b: Bytes)"),
+        (28, "bytes_from_base64url", "bytes_from_base64url(s: String)"),
+        (35, "matrix_grid", "matrix_grid(title: String, cells: List<String>)"),
+        (36, "action_bar", "action_bar(title: String, actions: List<String>, active_idx: i64, action_prefix: String)"),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}"
+        );
+    }
+
+    // 3. signatureHelp on `action_bar` and `matrix_grid`
+    let line36 = src.lines().nth(36).expect("line 36");
+    let act_col = line36.find("active,").expect("arg3 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":36,"character":act_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!("action_bar(title: String, actions: List<String>, active_idx: i64, action_prefix: String)")
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+    let line35 = src.lines().nth(35).expect("line 35");
+    let cells_col = line35.find("[\"Core").expect("arg2 col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":35,"character":cells_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("matrix_grid(title: String, cells: List<String>)")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    // 4. Completion includes Sprint 30 symbols
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":16,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "lcm_i64",
+        "is_multiple_of",
+        "ilog10",
+        "f64_recip",
+        "f64_next_up",
+        "f64_next_down",
+        "str_is_numeric",
+        "list_lcm_i64",
+        "list_is_sorted_i64",
+        "map_merge_sum_i64",
+        "map_rename_key_str",
+        "bytes_to_base64url",
+        "bytes_from_base64url",
+        "matrix_grid",
+        "action_bar",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 5. Missing-payload preferred quick-fix `codeAction` inserting `(_)` after `<Var>`
+    let mp_uri = "file:///sprint30_missing_payload_qf.nex";
+    let mp_src = "\
+enum Event {
+    Click((i64, i64)),
+    Idle,
+}
+fn handle(ev: Event) -> i64 {
+    match ev {
+        Event::Click => { return 1; }
+        Event::Idle => { return 0; }
+    }
+}
+";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":mp_uri,"languageId":"nexary","version":1,"text":mp_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":mp_uri},
+            "range":{"start":{"line":6,"character":8},"end":{"line":6,"character":20}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    let mp_fix = actions
+        .iter()
+        .find(|a| a["title"] == json!("Añadir enlace '(_)' a la variante 'Event::Click'"))
+        .expect("expected missing payload quickfix");
+    assert_eq!(mp_fix["isPreferred"], json!(true));
+    let edit = &mp_fix["edit"]["changes"][mp_uri][0];
+    assert_eq!(edit["newText"], json!("(_)"));
+    assert_eq!(edit["range"]["start"]["line"], json!(6));
+    assert_eq!(edit["range"]["start"]["character"], json!(20));
+    assert_eq!(edit["range"]["end"]["character"], json!(20));
+}

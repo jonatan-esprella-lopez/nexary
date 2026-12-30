@@ -499,6 +499,16 @@ pub enum HirViewItem {
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    MatrixGrid {
+        title: HirExpr,
+        cells: HirExpr,
+    },
+    ActionBar {
+        title: HirExpr,
+        actions: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,7 +711,7 @@ pub enum HirPattern {
     EnumVariant {
         enum_id: EnumId,
         variant_idx: u32,
-        bind: Option<SymbolId>,
+        bind: Option<Box<HirPattern>>,
     },
     Bind(SymbolId),
     Tuple {
@@ -1011,6 +1021,19 @@ pub enum BuiltinOp {
     SignExtend,
     ZeroExtend,
     GcdI64,
+    LcmI64,
+    IsMultipleOf,
+    Ilog10,
+    F64Recip,
+    F64NextUp,
+    F64NextDown,
+    StrIsNumeric,
+    ListLcmI64,
+    ListIsSortedI64,
+    MapMergeSumI64,
+    MapRenameKeyStr,
+    BytesToBase64Url,
+    BytesFromBase64Url,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5175,6 +5198,79 @@ impl<'a> SemaCtx<'a> {
                         action_prefix: Box::new(hpref),
                     }
                 }
+                ViewItemKind::MatrixGrid { title, cells } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hcells = self.analyze_expr(cells)?;
+                    for e in [&htitle, &hcells] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("matrix_grid(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hcells.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            cells.span,
+                            format!(
+                                "matrix_grid(...) requiere List<String> (recibido '{}')",
+                                hcells.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::MatrixGrid {
+                        title: htitle,
+                        cells: hcells,
+                    }
+                }
+                ViewItemKind::ActionBar {
+                    title,
+                    actions,
+                    active_idx,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hactions = self.analyze_expr(actions)?;
+                    let hactive = self.analyze_expr(active_idx)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &hactions, &hactive, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("action_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hactions.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            actions.span,
+                            format!(
+                                "action_bar(...) requiere List<String> (recibido '{}')",
+                                hactions.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hactive.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            active_idx.span,
+                            format!(
+                                "action_bar(...) requiere i64 en acción activa (recibido '{}')",
+                                hactive.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::ActionBar {
+                        title: htitle,
+                        actions: hactions,
+                        active_idx: Box::new(hactive),
+                        action_prefix: Box::new(hpref),
+                    }
+                }
             };
             out.push(hir_item);
         }
@@ -6860,19 +6956,24 @@ impl<'a> SemaCtx<'a> {
                                     format!("variante desconocida '{variant}' en enum '{en_name}'"),
                                 ));
                             };
-                            if !has_guard && !seen_enum_variants.insert(vidx) {
-                                self.pop_scope();
-                                return Err(Diagnostic::error(
-                                    "NX300",
-                                    arm.span,
-                                    format!("rama duplicada '{enum_name}::{variant}' en match"),
-                                ));
-                            }
-                            let bound_sid = match (expected_payload, bind) {
-                                (Some(pty), Some(bname)) => {
-                                    Some(self.define_symbol(bname.clone(), pty, false, arm.span)?)
+                            let (hir_bind, inner_irref) = match (expected_payload, bind) {
+                                (Some(pty), Some(inner)) => {
+                                    let mut bound_names = HashSet::new();
+                                    let (hinner, irref) = match self.analyze_subpattern(
+                                        inner,
+                                        pty,
+                                        arm.span,
+                                        &mut bound_names,
+                                    ) {
+                                        Ok(v) => v,
+                                        Err(d) => {
+                                            self.pop_scope();
+                                            return Err(d);
+                                        }
+                                    };
+                                    (Some(Box::new(hinner)), irref)
                                 }
-                                (None, None) => None,
+                                (None, None) => (None, true),
                                 (Some(_), None) => {
                                     self.pop_scope();
                                     return Err(Diagnostic::error(
@@ -6894,10 +6995,18 @@ impl<'a> SemaCtx<'a> {
                                     ));
                                 }
                             };
+                            if !has_guard && inner_irref && !seen_enum_variants.insert(vidx) {
+                                self.pop_scope();
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    arm.span,
+                                    format!("rama duplicada '{enum_name}::{variant}' en match"),
+                                ));
+                            }
                             HirPattern::EnumVariant {
                                 enum_id: *eid,
                                 variant_idx: vidx,
-                                bind: bound_sid,
+                                bind: hir_bind,
                             }
                         }
                         (TypeId::Struct(sid), Pattern::Tuple(elems)) => {
@@ -8836,16 +8945,10 @@ impl<'a> SemaCtx<'a> {
                     };
                     (en.name.clone(), idx as u32, v.payload)
                 };
-                let bound_sid = match (payload_ty, bind) {
-                    (Some(pty), Some(bname)) => {
-                        if !bound_names.insert(bname.clone()) {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                span,
-                                format!("identificador duplicado '{bname}' en patrón de tupla"),
-                            ));
-                        }
-                        Some(self.define_symbol(bname.clone(), pty, false, span)?)
+                let hir_bind = match (payload_ty, bind) {
+                    (Some(pty), Some(inner)) => {
+                        let (hinner, _) = self.analyze_subpattern(inner, pty, span, bound_names)?;
+                        Some(Box::new(hinner))
                     }
                     (None, None) => None,
                     (Some(_), None) => {
@@ -8867,7 +8970,7 @@ impl<'a> SemaCtx<'a> {
                     HirPattern::EnumVariant {
                         enum_id: eid,
                         variant_idx: vidx,
-                        bind: bound_sid,
+                        bind: hir_bind,
                     },
                     false,
                 ))
@@ -9378,19 +9481,24 @@ impl<'a> SemaCtx<'a> {
                             format!("variante desconocida '{variant}' en enum '{en_name}'"),
                         ));
                     };
-                    if !has_guard && !seen_enum_variants.insert(vidx) {
-                        self.pop_scope();
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            arm.span,
-                            format!("rama duplicada '{enum_name}::{variant}' en match"),
-                        ));
-                    }
-                    let bound_sid = match (expected_payload, bind) {
-                        (Some(pty), Some(bname)) => {
-                            Some(self.define_symbol(bname.clone(), pty, false, arm.span)?)
+                    let (hir_bind, inner_irref) = match (expected_payload, bind) {
+                        (Some(pty), Some(inner)) => {
+                            let mut bound_names = HashSet::new();
+                            let (hinner, irref) = match self.analyze_subpattern(
+                                inner,
+                                pty,
+                                arm.span,
+                                &mut bound_names,
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
+                            (Some(Box::new(hinner)), irref)
                         }
-                        (None, None) => None,
+                        (None, None) => (None, true),
                         (Some(_), None) => {
                             self.pop_scope();
                             return Err(Diagnostic::error(
@@ -9412,10 +9520,18 @@ impl<'a> SemaCtx<'a> {
                             ));
                         }
                     };
+                    if !has_guard && inner_irref && !seen_enum_variants.insert(vidx) {
+                        self.pop_scope();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            arm.span,
+                            format!("rama duplicada '{enum_name}::{variant}' en match"),
+                        ));
+                    }
                     HirPattern::EnumVariant {
                         enum_id: *eid,
                         variant_idx: vidx,
-                        bind: bound_sid,
+                        bind: hir_bind,
                     }
                 }
                 (TypeId::Struct(sid), Pattern::Tuple(elems)) => {

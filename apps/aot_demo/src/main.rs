@@ -441,6 +441,21 @@ pub mod codec_inspector {
     include!(concat!(env!("OUT_DIR"), "/codec_inspector.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod math_studio {
+    include!(concat!(env!("OUT_DIR"), "/math_studio.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2556,5 +2571,80 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_all_pill_x(&session) > pill_ltr);
         assert!(find_offset_pill_x(&session) > off_ltr);
+    }
+
+    #[test]
+    fn aot_math_studio_matrix_grid_action_bar_rtl_enum_nested_and_tier23() {
+        let mut session = HeadlessSession::new(math_studio::MathStudioApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Math Studio"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Acciones del Estudio"
+                && n.value.as_deref() == Some("3 actions active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Matriz de Estado"
+                && n.value.as_deref() == Some("4 cells")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "LCM"
+                && n.value.as_deref() == Some("36:ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Data"
+                && n.value.as_deref() == Some("sum_b=10 ver=v30 b64u=subjects?_d")
+        }));
+
+        // Focus first action_bar pill via Tab, press ArrowRight -> switches to IEEE action & updates matrix_grid!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Acciones del Estudio"
+                && n.value.as_deref() == Some("3 actions active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Recip"
+                && n.value.as_deref() == Some("0.25:ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Enum"
+                && n.value.as_deref() == Some("mode=ieee sc=36 sh=12 u=1")
+        }));
+
+        // Toggle RTL -> action_bar Algebra pill flips right AND matrix_grid first cell (Recip) flips right!
+        let find_action_pill_x =
+            |s: &HeadlessSession<math_studio::MathStudioApp>, label: &str| -> f32 {
+                s.semantics()
+                    .nodes
+                    .iter()
+                    .find(|n| n.role == nex_ui_ir::SemanticRole::ToggleButton && n.name == label)
+                    .expect("action_bar pill")
+                    .bounds
+                    .x
+            };
+        let find_cell_x = |s: &HeadlessSession<math_studio::MathStudioApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                .expect("matrix_grid cell")
+                .bounds
+                .x
+        };
+        let pill_ltr = find_action_pill_x(&session, "Algebra");
+        let cell_ltr = find_cell_x(&session, "Recip");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_action_pill_x(&session, "Algebra") > pill_ltr);
+        assert!(find_cell_x(&session, "Recip") > cell_ltr);
     }
 }

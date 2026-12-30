@@ -944,6 +944,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible compact status matrix grid (up to 4 columns per row, `Role::List` + `Role::ListItem`,
+    /// RTL-aware, single-pass DrawCmds for 1 GPU draw call). Each cell uses `"Label|value|tone"` (`ok`/`warn`/`crit`/`info`).
+    pub fn matrix_grid(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        cells: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::MatrixGrid {
+                title: title.into(),
+                cells,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive horizontal action pill bar (`Role::List` + focusable `Role::ToggleButton`,
+    /// `ArrowLeft`/`ArrowRight` navigation via `resolve_arrow_key`, RTL-aware). Each item uses `"Label|shortcut"`.
+    pub fn action_bar(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        actions: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::ActionBar {
+                title: title.into(),
+                actions,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1236,6 +1272,18 @@ pub enum UiNodeKind {
         active_idx: usize,
         action_prefix: String,
     },
+    /// Accessible compact 4-column status matrix grid (`Role::List` + `Role::ListItem`, RTL-aware).
+    MatrixGrid {
+        title: String,
+        cells: Vec<String>,
+    },
+    /// Accessible interactive horizontal action pill bar (`Role::List` + focusable `Role::ToggleButton`, RTL-aware).
+    ActionBar {
+        title: String,
+        actions: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1423,8 +1471,14 @@ pub fn resolve_arrow_key(
                 KeyNavOutcome::None
             }
         }
-        SemanticRole::ToggleButton if cur_key.contains("_tag_") || cur_key.contains("_flt_") => {
-            let marker = if cur_key.contains("_flt_") {
+        SemanticRole::ToggleButton
+            if cur_key.contains("_tag_")
+                || cur_key.contains("_flt_")
+                || cur_key.contains("_act_") =>
+        {
+            let marker = if cur_key.contains("_act_") {
+                "_act_"
+            } else if cur_key.contains("_flt_") {
                 "_flt_"
             } else {
                 "_tag_"
@@ -6739,6 +6793,256 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::MatrixGrid { title, cells } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let cell_h = (48.0 * scale).max(42.0);
+            let gap = 6.0f32;
+            let cols = 4usize;
+            let shown = cells.len().clamp(1, 16);
+            let rows = shown.div_ceil(cols);
+            let total_h =
+                header_h + (rows as f32) * cell_h + (rows.saturating_sub(1) as f32) * gap + 12.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({} cells)", cells.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} cells", cells.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let cell_w = ((rect.w - 20.0 - gap * ((cols - 1) as f32)) / (cols as f32)).max(36.0);
+            for (idx, raw) in cells.iter().take(16).enumerate() {
+                let mut parts = raw.splitn(3, '|');
+                let lbl = parts.next().unwrap_or("").trim();
+                let val = parts.next().unwrap_or("").trim();
+                let tone = parts.next().unwrap_or("info").trim().to_ascii_lowercase();
+                let row_idx = idx / cols;
+                let col_idx = idx % cols;
+                let vis_col = if theme.direction == TextDirection::Rtl {
+                    cols - 1 - col_idx
+                } else {
+                    col_idx
+                };
+                let cx = rect.x + 10.0 + (vis_col as f32) * (cell_w + gap);
+                let cy = rect.y + header_h + 4.0 + (row_idx as f32) * (cell_h + gap);
+                let cell_rect = Rect {
+                    x: cx,
+                    y: cy,
+                    w: cell_w,
+                    h: cell_h,
+                };
+                let tone_color = if theme.high_contrast {
+                    theme.primary
+                } else {
+                    match tone.as_str() {
+                        "ok" => Color::rgb(22, 163, 74),
+                        "warn" => Color::rgb(217, 119, 6),
+                        "crit" => Color::rgb(220, 38, 38),
+                        _ => Color::rgb(14, 165, 233),
+                    }
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: cell_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: cell_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: cell_rect.x,
+                        y: cell_rect.y,
+                        w: cell_rect.w,
+                        h: 4.0,
+                    },
+                    color: tone_color,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: cell_rect.x + 8.0,
+                    y: cell_rect.y + 10.0,
+                    text: lbl.to_string(),
+                    color: theme.muted_text,
+                    scale: 0.76 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: cell_rect.x + 8.0,
+                    y: cell_rect.y + 25.0 * scale,
+                    text: val.to_string(),
+                    color: theme.text,
+                    scale: 0.92 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_mx_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: lbl.to_string(),
+                    value: Some(format!("{val}:{tone}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: cell_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::ActionBar {
+            title,
+            actions,
+            active_idx,
+            action_prefix,
+        } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            let total_h = header_h + bar_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let act_sel = if actions.is_empty() {
+                0
+            } else {
+                (*active_idx).min(actions.len() - 1)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} actions active={act_sel}", actions.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = actions.len().clamp(1, 8);
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(40.0);
+            let gap = 6.0;
+            let pill_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+            let pill_y = rect.y + header_h + 3.0;
+            let pill_h = (bar_h - 6.0).max(20.0);
+            for (idx, raw) in actions.iter().take(8).enumerate() {
+                let mut parts = raw.split('|');
+                let label = parts.next().unwrap_or(raw).trim();
+                let shortcut = parts.next().map(str::trim).unwrap_or("");
+                let item_key = format!("{}_act_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_active = idx == act_sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let pill_rect = Rect {
+                    x: inner_x + (vis_idx as f32) * (pill_w + gap),
+                    y: pill_y,
+                    w: pill_w,
+                    h: pill_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: pill_rect,
+                    color: if is_active { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: pill_rect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else if is_active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                let pill_text = if shortcut.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} [{shortcut}]")
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: pill_rect.x + 8.0,
+                    y: pill_rect.y + (pill_rect.h - 8.0 * scale) * 0.5,
+                    text: pill_text,
+                    color: if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if is_active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        theme.text
+                    },
+                    scale: 0.82 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: pill_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ToggleButton,
+                    name: label.to_string(),
+                    value: Some(format!(
+                        "{}:{}",
+                        if shortcut.is_empty() { "-" } else { shortcut },
+                        if is_active { "active" } else { "inactive" }
+                    )),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: pill_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -7820,5 +8124,105 @@ mod tests {
                 .x
         };
         assert!(find_pill_x(&dl_rtl, "All") > find_pill_x(&dl_ltr, "All"));
+    }
+
+    #[test]
+    fn matrix_grid_and_action_bar_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::matrix_grid(
+                    "mx",
+                    "Status Matrix",
+                    vec![
+                        "LCM|60|ok".to_string(),
+                        "Mult|true|info".to_string(),
+                        "Log10|3|warn".to_string(),
+                        "Err|0|crit".to_string(),
+                    ],
+                ),
+                UiNode::action_bar(
+                    "ab",
+                    "Studio Actions",
+                    vec![
+                        "Algebra|A".to_string(),
+                        "IEEE|I".to_string(),
+                        "Codec|C".to_string(),
+                    ],
+                    0,
+                    "act_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 680.0, 420.0, &Theme::default(), Some("ab_act_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Status Matrix"
+                && n.value.as_deref() == Some("4 cells")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "LCM"
+                && n.value.as_deref() == Some("60:ok")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "Err"
+                && n.value.as_deref() == Some("0:crit")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Studio Actions"
+                && n.value.as_deref() == Some("3 actions active=0")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ToggleButton
+                && n.key == "ab_act_0"
+                && n.name == "Algebra"
+                && n.focused
+                && n.value.as_deref() == Some("A:active")
+        }));
+        assert_eq!(
+            resolve_arrow_key(&dl_ltr.semantics, Some("ab_act_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "ab_act_1".to_string(),
+                action_id: "act_1".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_arrow_key(&dl_ltr.semantics, Some("ab_act_0"), false),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "ab_act_2".to_string(),
+                action_id: "act_2".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 680.0, 420.0, &rtl, Some("ab_act_0"));
+
+        let find_cell_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.role == SemanticRole::ListItem && n.name == label)
+                .expect("matrix cell")
+                .bounds
+                .x
+        };
+        assert!(find_cell_x(&dl_rtl, "LCM") > find_cell_x(&dl_ltr, "LCM"));
+        assert!(find_cell_x(&dl_rtl, "Err") < find_cell_x(&dl_ltr, "Err"));
+
+        let find_pill_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.role == SemanticRole::ToggleButton && n.name == label)
+                .expect("action pill")
+                .bounds
+                .x
+        };
+        assert!(find_pill_x(&dl_rtl, "Algebra") > find_pill_x(&dl_ltr, "Algebra"));
+        assert!(find_pill_x(&dl_rtl, "Codec") < find_pill_x(&dl_ltr, "Codec"));
     }
 }
