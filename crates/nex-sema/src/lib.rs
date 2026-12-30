@@ -6602,14 +6602,18 @@ impl<'a> SemaCtx<'a> {
                                 _ => TypeId::I64,
                             };
                             let mut bound_names = HashSet::new();
-                            let (hir_inner, inner_irref) =
-                                match self.analyze_subpattern(inner, inner_ty, arm.span, &mut bound_names) {
-                                    Ok(v) => v,
-                                    Err(d) => {
-                                        self.pop_scope();
-                                        return Err(d);
-                                    }
-                                };
+                            let (hir_inner, inner_irref) = match self.analyze_subpattern(
+                                inner,
+                                inner_ty,
+                                arm.span,
+                                &mut bound_names,
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
                             if !has_guard && inner_irref {
                                 if seen_some {
                                     self.pop_scope();
@@ -6663,14 +6667,18 @@ impl<'a> SemaCtx<'a> {
                                 _ => TypeId::I64,
                             };
                             let mut bound_names = HashSet::new();
-                            let (hir_inner, inner_irref) =
-                                match self.analyze_subpattern(inner, ok_ty, arm.span, &mut bound_names) {
-                                    Ok(v) => v,
-                                    Err(d) => {
-                                        self.pop_scope();
-                                        return Err(d);
-                                    }
-                                };
+                            let (hir_inner, inner_irref) = match self.analyze_subpattern(
+                                inner,
+                                ok_ty,
+                                arm.span,
+                                &mut bound_names,
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
                             if !has_guard && inner_irref {
                                 if seen_ok {
                                     self.pop_scope();
@@ -9118,14 +9126,18 @@ impl<'a> SemaCtx<'a> {
                         _ => TypeId::I64,
                     };
                     let mut bound_names = HashSet::new();
-                    let (hir_inner, inner_irref) =
-                        match self.analyze_subpattern(inner, inner_ty, arm.span, &mut bound_names) {
-                            Ok(v) => v,
-                            Err(d) => {
-                                self.pop_scope();
-                                return Err(d);
-                            }
-                        };
+                    let (hir_inner, inner_irref) = match self.analyze_subpattern(
+                        inner,
+                        inner_ty,
+                        arm.span,
+                        &mut bound_names,
+                    ) {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
                     if !has_guard && inner_irref {
                         if seen_some {
                             self.pop_scope();

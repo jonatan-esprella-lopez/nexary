@@ -2039,7 +2039,7 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x7D); // i64.sub
                     self.emit_local_set(u_loc);
                     self.code.push(0x0B); // end
-                    // v = v.unsigned_abs()
+                                          // v = v.unsigned_abs()
                     self.emit_local_get(v_loc);
                     self.emit_i64_const(0);
                     self.code.push(0x53); // i64.lt_s
@@ -2050,7 +2050,7 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x7D); // i64.sub
                     self.emit_local_set(v_loc);
                     self.code.push(0x0B); // end
-                    // Euclidean loop
+                                          // Euclidean loop
                     self.code.push(0x02); // block (exit)
                     self.code.push(WASM_EMPTY);
                     self.code.push(0x03); // loop
@@ -2071,7 +2071,7 @@ impl<'a> FnEmitter<'a> {
                     write_uleb128(&mut self.code, 0);
                     self.code.push(0x0B); // end loop
                     self.code.push(0x0B); // end block
-                    // Trap if result == 2^63 (signed < 0)
+                                          // Trap if result == 2^63 (signed < 0)
                     self.emit_local_get(u_loc);
                     self.emit_i64_const(0);
                     self.code.push(0x53); // i64.lt_s
@@ -4453,10 +4453,7 @@ fn g(a: i64, b: i64) -> i64 {
         assert_eq!(fsx.call(&mut store, (0xFF, 8)).expect("s3"), -1);
         assert_eq!(fsx.call(&mut store, (1, 1)).expect("s4"), -1);
         assert_eq!(fsx.call(&mut store, (2, 1)).expect("s5"), 0);
-        assert_eq!(
-            fsx.call(&mut store, (i64::MIN, 64)).expect("s6"),
-            i64::MIN
-        );
+        assert_eq!(fsx.call(&mut store, (i64::MIN, 64)).expect("s6"), i64::MIN);
         assert!(fsx.call(&mut store, (42, 0)).is_err());
         assert!(fsx.call(&mut store, (42, 65)).is_err());
 

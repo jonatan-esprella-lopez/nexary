@@ -8976,11 +8976,7 @@ impl<'a> Runtime<'a> {
             }
             BuiltinOp::SignExtend => {
                 let Value::I64(x) = self.eval_expr(&args[0], env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        "sign_extend espera i64",
-                    ));
+                    return Err(Diagnostic::error("NX300", span, "sign_extend espera i64"));
                 };
                 let Value::I64(bits) = self.eval_expr(&args[1], env)? else {
                     return Err(Diagnostic::error(
@@ -9001,11 +8997,7 @@ impl<'a> Runtime<'a> {
             }
             BuiltinOp::ZeroExtend => {
                 let Value::I64(x) = self.eval_expr(&args[0], env)? else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        "zero_extend espera i64",
-                    ));
+                    return Err(Diagnostic::error("NX300", span, "zero_extend espera i64"));
                 };
                 let Value::I64(bits) = self.eval_expr(&args[1], env)? else {
                     return Err(Diagnostic::error(

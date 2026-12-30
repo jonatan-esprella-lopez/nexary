@@ -607,5 +607,28 @@
       "step_log(\"${1:Pipeline}\", [\"PASS|${2:Paso 1}|2ms\", \"RUN|${3:Paso 2}|4ms\"], ${4:step_idx}, \"${5:stp_}\");"
     ],
     "description": "Bitácora interactiva de pasos de ejecución accesible (ArrowUp/ArrowDown, soporte RTL) en view"
+  },
+  "NEXARY Nested If-Let Tuple": {
+    "prefix": "iflettuple",
+    "body": [
+      "if let Some((${1:k}, ${2:v})) = ${3:opt_pair} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Patrón anidado de tupla en if let Some((k, v)) / Ok((k, v))"
+  },
+  "NEXARY Accessible Hex Dump": {
+    "prefix": "hexdump",
+    "body": [
+      "hex_dump(\"${1:Volcado Hex}\", [\"0000|${2:66 6F 6F 62 61 72}|${3:foobar}\"]);"
+    ],
+    "description": "Visor accesible de volcado hexadecimal + ASCII (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Filter Bar": {
+    "prefix": "filterbar",
+    "body": [
+      "filter_bar(\"${1:Filtros}\", [\"${2:All}|3\", \"${3:Base64}|2\"], ${4:filter_idx}, \"${5:flt_}\");"
+    ],
+    "description": "Barra horizontal interactiva de filtros accesible (ArrowLeft/ArrowRight, soporte RTL) en view"
   }
 }

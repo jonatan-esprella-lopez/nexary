@@ -2396,10 +2396,7 @@ fn eval_rel_bit_extract_core(
             let lo = i128::from(res_ones);
             let hi = i128::from(!res_zeros);
             if lo == hi {
-                return Some((
-                    Interval::point(lo as i64),
-                    Some(LinearExpr::from_const(lo)),
-                ));
+                return Some((Interval::point(lo as i64), Some(LinearExpr::from_const(lo))));
             }
             let res_iv = Interval { lo, hi };
             let rk = state.fresh_key(res_iv);
@@ -2636,7 +2633,14 @@ fn eval_rel_builtin_tier23(
                     let hi = i128::from((!z) as i64).min(-1);
                     (o, z, Interval { lo, hi })
                 } else {
-                    (x_o & low_mask, x_z & low_mask, Interval { lo: min_b, hi: max_b })
+                    (
+                        x_o & low_mask,
+                        x_z & low_mask,
+                        Interval {
+                            lo: min_b,
+                            hi: max_b,
+                        },
+                    )
                 };
                 if res_iv.lo == res_iv.hi {
                     return Some((
@@ -2691,8 +2695,7 @@ fn eval_rel_builtin_tier23(
             let b_can_be_min = b_iv.lo <= Interval::I64_MIN;
             let a_can_be_zero = a_iv.lo <= 0 && a_iv.hi >= 0;
             let b_can_be_zero = b_iv.lo <= 0 && b_iv.hi >= 0;
-            if (a_can_be_min && (b_can_be_zero || b_can_be_min))
-                || (b_can_be_min && a_can_be_zero)
+            if (a_can_be_min && (b_can_be_zero || b_can_be_min)) || (b_can_be_min && a_can_be_zero)
             {
                 return None;
             }
@@ -2764,18 +2767,17 @@ fn eval_rel_builtin_tier23(
                 return Some((Interval::point(1), Some(LinearExpr::from_const(1))));
             }
             // Commutativity canonicalization on symbolic keys
-            let sym_pair = match (single_sym_key(a_lin.as_ref()), single_sym_key(b_lin.as_ref())) {
+            let sym_pair = match (
+                single_sym_key(a_lin.as_ref()),
+                single_sym_key(b_lin.as_ref()),
+            ) {
                 (Some(ka), Some(kb)) => {
                     let pair = if ka.0 <= kb.0 { (ka, kb) } else { (kb, ka) };
                     if let Some(&gk) = state.sym_gcd.get(&pair) {
-                        let giv = state
-                            .sym_intervals
-                            .get(&gk)
-                            .copied()
-                            .unwrap_or(Interval {
-                                lo: 0,
-                                hi: Interval::I64_MAX,
-                            });
+                        let giv = state.sym_intervals.get(&gk).copied().unwrap_or(Interval {
+                            lo: 0,
+                            hi: Interval::I64_MAX,
+                        });
                         return Some((giv, Some(LinearExpr::from_key(gk))));
                     }
                     Some(pair)
@@ -2808,10 +2810,7 @@ fn eval_rel_builtin_tier23(
             }
             .min(Interval::I64_MAX);
             if lo == hi {
-                return Some((
-                    Interval::point(lo as i64),
-                    Some(LinearExpr::from_const(lo)),
-                ));
+                return Some((Interval::point(lo as i64), Some(LinearExpr::from_const(lo))));
             }
             let res_iv = Interval { lo, hi };
             let rk = state.fresh_key(res_iv);
@@ -9039,7 +9038,10 @@ fn bad_zx(x: i64) -> i64
 "#;
         let b2 = lower_and_check(&analyze(&parse(bad_zx).expect("p")).expect("s")).expect("m");
         let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
-        assert!(!ov2 && !univ2, "zero_extend(x, 65) traps and MUST NOT prove");
+        assert!(
+            !ov2 && !univ2,
+            "zero_extend(x, 65) traps and MUST NOT prove"
+        );
 
         let bad_gcd_min = r#"
 fn bad_gcd(a: i64) -> i64
@@ -9048,8 +9050,7 @@ fn bad_gcd(a: i64) -> i64
     return gcd_i64(a, 0);
 }
 "#;
-        let b3 =
-            lower_and_check(&analyze(&parse(bad_gcd_min).expect("p")).expect("s")).expect("m");
+        let b3 = lower_and_check(&analyze(&parse(bad_gcd_min).expect("p")).expect("s")).expect("m");
         let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
         assert!(
             !ov3 && !univ3,

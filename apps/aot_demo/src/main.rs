@@ -2503,8 +2503,7 @@ mod tests {
         assert!(session.semantics().nodes.iter().any(|n| {
             n.role == nex_ui_ir::SemanticRole::ListItem
                 && n.name == "Codec"
-                && n.value.as_deref()
-                    == Some("b64=Zm9vYmFy snk=codec_frame_v29 rot=40,10,20,30")
+                && n.value.as_deref() == Some("b64=Zm9vYmFy snk=codec_frame_v29 rot=40,10,20,30")
         }));
 
         // Focus first filter_bar pill via Tab, press ArrowRight -> switches to Base64 filter & updates hex_dump!
