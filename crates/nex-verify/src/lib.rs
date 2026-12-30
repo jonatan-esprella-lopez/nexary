@@ -1657,6 +1657,248 @@ fn eval_rel_builtin(
         BuiltinOp::LeadingOnes | BuiltinOp::TrailingOnes | BuiltinOp::NextMultipleOf => {
             eval_rel_builtin_tier18(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::DivCeil | BuiltinOp::DivFloor | BuiltinOp::Sar => {
+            eval_rel_builtin_tier19(op, args, state, fn_map, proved, all_loops_terminating)
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn i128_div_ceil_exact(a: i128, b: i128) -> i128 {
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && (r ^ b) >= 0 {
+        q + 1
+    } else {
+        q
+    }
+}
+
+#[inline(never)]
+fn i128_div_floor_exact(a: i128, b: i128) -> i128 {
+    let q = a / b;
+    let r = a % b;
+    if r != 0 && (r ^ b) < 0 {
+        q - 1
+    } else {
+        q
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier19(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+        return None;
+    }
+    let (a_iv, a_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    let (b_iv, _) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+    if !a_iv.fits_i64() || !b_iv.fits_i64() {
+        return None;
+    }
+    match op {
+        BuiltinOp::DivCeil | BuiltinOp::DivFloor => {
+            // Soundness: divisor must exclude 0, and (i64::MIN, -1) must be excluded.
+            if b_iv.lo <= 0 && b_iv.hi >= 0 {
+                return None;
+            }
+            if a_iv.lo == Interval::I64_MIN && b_iv.lo <= -1 && b_iv.hi >= -1 {
+                return None;
+            }
+            let eval_fn = if op == BuiltinOp::DivCeil {
+                i128_div_ceil_exact
+            } else {
+                i128_div_floor_exact
+            };
+            let c1 = eval_fn(a_iv.lo, b_iv.lo);
+            let c2 = eval_fn(a_iv.lo, b_iv.hi);
+            let c3 = eval_fn(a_iv.hi, b_iv.lo);
+            let c4 = eval_fn(a_iv.hi, b_iv.hi);
+            let res_iv = Interval {
+                lo: c1.min(c2).min(c3).min(c4),
+                hi: c1.max(c2).max(c3).max(c4),
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            if b_iv.lo == b_iv.hi && b_iv.lo == 1 {
+                return Some((a_iv, a_lin));
+            }
+            if b_iv.lo == b_iv.hi && b_iv.lo > 1 {
+                let c = b_iv.lo;
+                if let Some(ref al) = a_lin {
+                    let mut q_coeffs = BTreeMap::new();
+                    let mut r_coeffs = BTreeMap::new();
+                    for (&k, &coeff) in &al.coeffs {
+                        if coeff % c == 0 {
+                            let q = coeff / c;
+                            if q != 0 {
+                                q_coeffs.insert(k, q);
+                            }
+                        } else {
+                            r_coeffs.insert(k, coeff);
+                        }
+                    }
+                    let quot_lin = LinearExpr {
+                        constant: al.constant.div_euclid(c),
+                        coeffs: q_coeffs,
+                    };
+                    let rem_lin = LinearExpr {
+                        constant: al.constant.rem_euclid(c),
+                        coeffs: r_coeffs,
+                    };
+                    if let Some(rem_iv) = rem_lin.bound_in(state) {
+                        if op == BuiltinOp::DivFloor && rem_iv.lo >= 0 && rem_iv.hi < c {
+                            let q_iv = quot_lin
+                                .bound_in(state)
+                                .map(|iv| iv.intersect(res_iv))
+                                .unwrap_or(res_iv);
+                            if !q_iv.is_empty() && q_iv.fits_i64() {
+                                return Some((q_iv, Some(quot_lin)));
+                            }
+                        }
+                        if op == BuiltinOp::DivCeil && rem_iv.lo == 0 && rem_iv.hi == 0 {
+                            let q_iv = quot_lin
+                                .bound_in(state)
+                                .map(|iv| iv.intersect(res_iv))
+                                .unwrap_or(res_iv);
+                            if !q_iv.is_empty() && q_iv.fits_i64() {
+                                return Some((q_iv, Some(quot_lin)));
+                            }
+                        }
+                        if op == BuiltinOp::DivCeil && rem_iv.lo >= 1 && rem_iv.hi < c {
+                            if let Some(q1_lin) = quot_lin.add(&LinearExpr::from_const(1)) {
+                                let q_iv = q1_lin
+                                    .bound_in(state)
+                                    .map(|iv| iv.intersect(res_iv))
+                                    .unwrap_or(res_iv);
+                                if !q_iv.is_empty() && q_iv.fits_i64() {
+                                    return Some((q_iv, Some(q1_lin)));
+                                }
+                            }
+                        }
+                    }
+                }
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let (Some(al), Some(cq)) = (a_lin, rlin.scale(c)) {
+                    if op == BuiltinOp::DivCeil {
+                        // a <= c * q <= a + (c - 1)
+                        if let Some(d1) = al.sub(&cq) {
+                            state.assume_linear_le_zero(&d1);
+                        }
+                        if let Some(d2) = cq
+                            .sub(&al)
+                            .and_then(|e| e.sub(&LinearExpr::from_const(c - 1)))
+                        {
+                            state.assume_linear_le_zero(&d2);
+                        }
+                    } else {
+                        // a - (c - 1) <= c * q <= a
+                        if let Some(d1) = cq.sub(&al) {
+                            state.assume_linear_le_zero(&d1);
+                        }
+                        if let Some(d2) = al
+                            .sub(&cq)
+                            .and_then(|e| e.sub(&LinearExpr::from_const(c - 1)))
+                        {
+                            state.assume_linear_le_zero(&d2);
+                        }
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::Sar => {
+            // Soundness: sar traps NX300 unless 0 <= shift <= 63
+            if b_iv.lo < 0 || b_iv.hi > 63 {
+                return None;
+            }
+            if b_iv.lo == 0 && b_iv.hi == 0 {
+                return Some((a_iv, a_lin));
+            }
+            let c1 = i128::from((a_iv.lo as i64) >> (b_iv.lo as u32));
+            let c2 = i128::from((a_iv.lo as i64) >> (b_iv.hi as u32));
+            let c3 = i128::from((a_iv.hi as i64) >> (b_iv.lo as u32));
+            let c4 = i128::from((a_iv.hi as i64) >> (b_iv.hi as u32));
+            let res_iv = Interval {
+                lo: c1.min(c2).min(c3).min(c4),
+                hi: c1.max(c2).max(c3).max(c4),
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            if b_iv.lo == b_iv.hi && (1..=62).contains(&b_iv.lo) {
+                let c = 1i128 << (b_iv.lo as u32);
+                if let Some(ref al) = a_lin {
+                    let mut q_coeffs = BTreeMap::new();
+                    let mut r_coeffs = BTreeMap::new();
+                    for (&k, &coeff) in &al.coeffs {
+                        if coeff % c == 0 {
+                            let q = coeff / c;
+                            if q != 0 {
+                                q_coeffs.insert(k, q);
+                            }
+                        } else {
+                            r_coeffs.insert(k, coeff);
+                        }
+                    }
+                    let quot_lin = LinearExpr {
+                        constant: al.constant.div_euclid(c),
+                        coeffs: q_coeffs,
+                    };
+                    let rem_lin = LinearExpr {
+                        constant: al.constant.rem_euclid(c),
+                        coeffs: r_coeffs,
+                    };
+                    if let Some(rem_iv) = rem_lin.bound_in(state) {
+                        if rem_iv.lo >= 0 && rem_iv.hi < c {
+                            let q_iv = quot_lin
+                                .bound_in(state)
+                                .map(|iv| iv.intersect(res_iv))
+                                .unwrap_or(res_iv);
+                            if !q_iv.is_empty() && q_iv.fits_i64() {
+                                return Some((q_iv, Some(quot_lin)));
+                            }
+                        }
+                    }
+                }
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let (Some(al), Some(cq)) = (a_lin, rlin.scale(c)) {
+                    // Exact signed floor division by 2^s: a - (2^s - 1) <= 2^s * q <= a
+                    if let Some(d1) = cq.sub(&al) {
+                        state.assume_linear_le_zero(&d1);
+                    }
+                    if let Some(d2) = al
+                        .sub(&cq)
+                        .and_then(|e| e.sub(&LinearExpr::from_const(c - 1)))
+                    {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
         _ => None,
     }
 }
@@ -5450,18 +5692,31 @@ fn next_multiple_and_leading_trailing_ones(a: i64) -> i64
     assert_eq(rem_euclid(aligned, 8), 0);
     return aligned;
 }
+
+fn div_ceil_floor_and_sar_bounds(x: i64) -> i64
+    requires(x >= -10_000 && x <= 10_000)
+    ensures(result * 8 >= x && result * 8 <= x + 7)
+{
+    let pages = div_ceil(x, 8);
+    let floored = div_floor(x, 8);
+    assert(floored * 8 <= x && floored * 8 >= x - 7);
+    let shifted = sar(x, 3);
+    assert(shifted * 8 <= x && shifted * 8 >= x - 7);
+    assert_eq(sar(x * 8 + 5, 3), x);
+    return pages;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 20
+    if rep.functions_checked != 21
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 20
-        || rep.termination_proven_functions != 20
+        || rep.universally_proven_functions != 21
+        || rep.termination_proven_functions != 21
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 20 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 21 funciones de referencia"
                 .to_string(),
         );
     }
@@ -5503,7 +5758,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 20);
+        assert_eq!(rep.contracts_universally_proven, 21);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -7078,5 +7333,96 @@ fn bad_nm_ov(a: i64) -> i64
             !ov2 && !univ2,
             "next_multiple_of(i64::MAX, 8) traps overflow and MUST NOT prove"
         );
+    }
+
+    #[test]
+    fn div_ceil_div_floor_and_sar_prover() {
+        let src = r#"
+fn ceil_blocks(n: i64) -> i64
+    requires(n >= -100_000 && n <= 100_000)
+    ensures(result * 16 >= n && result * 16 <= n + 15)
+{
+    let q = div_ceil(n, 16);
+    assert_eq(div_ceil(n * 16, 16), n);
+    assert_eq(div_ceil(n * 16 + 3, 16), n + 1);
+    return q;
+}
+
+fn floor_and_sar(x: i64) -> i64
+    requires(x >= -100_000 && x <= 100_000)
+    ensures(result * 8 <= x && result * 8 >= x - 7)
+{
+    let f = div_floor(x, 8);
+    let s = sar(x, 3);
+    assert(f * 8 <= x && f * 8 >= x - 7);
+    assert_eq(div_floor(x * 8 + 7, 8), x);
+    assert_eq(sar(x * 8 + 7, 3), x);
+    return s;
+}
+
+fn sign_bit_mask(neg: i64, pos: i64) -> i64
+    requires(neg <= -1 && neg >= -10_000 && pos >= 0 && pos <= 10_000)
+    ensures(result == -1)
+{
+    assert_eq(sar(pos, 63), 0);
+    return sar(neg, 63);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-19 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness 1: divisor may be 0 -> MUST NOT prove!
+        let bad_zero = r#"
+fn bad_dc_zero(a: i64, b: i64) -> i64
+    requires(a >= 0 && a <= 100 && b >= 0 && b <= 10)
+    ensures(result >= 0)
+{
+    return div_ceil(a, b);
+}
+"#;
+        let b1 = lower_and_check(&analyze(&parse(bad_zero).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+        assert!(!ov1 && !univ1, "div_ceil(a, 0) traps and MUST NOT prove");
+
+        // Soundness 2: i64::MIN / -1 overflows -> MUST NOT prove!
+        let bad_min = r#"
+fn bad_df_min(a: i64) -> i64
+    requires(a <= 0)
+    ensures(result >= 0)
+{
+    return div_floor(a, -1);
+}
+"#;
+        let b2 = lower_and_check(&analyze(&parse(bad_min).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+        assert!(
+            !ov2 && !univ2,
+            "div_floor(i64::MIN, -1) overflows and MUST NOT prove"
+        );
+
+        // Soundness 3: sar with shift > 63 traps -> MUST NOT prove!
+        let bad_sar = r#"
+fn bad_sar_range(a: i64, s: i64) -> i64
+    requires(a >= 0 && a <= 100 && s >= 0 && s <= 64)
+    ensures(result >= 0)
+{
+    return sar(a, s);
+}
+"#;
+        let b3 = lower_and_check(&analyze(&parse(bad_sar).expect("p")).expect("s")).expect("m");
+        let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+        assert!(!ov3 && !univ3, "sar(a, 64) traps and MUST NOT prove");
     }
 }

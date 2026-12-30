@@ -1,0 +1,49 @@
+// Conformance 81: Formal Prover Tier-19 (`div_ceil`, `div_floor`, `sar`
+// universal relational bounds + Euclidean decompositions + 3-target reproducible).
+
+fn pages_needed(items: i64) -> i64
+    requires(items >= -100_000 && items <= 100_000)
+    ensures(result * 16 >= items && result * 16 <= items + 15)
+{
+    let q = div_ceil(items, 16);
+    assert_eq(div_ceil(items * 16, 16), items);
+    assert_eq(div_ceil(items * 16 + 5, 16), items + 1);
+    return q;
+}
+
+fn signed_bucket(x: i64) -> i64
+    requires(x >= -100_000 && x <= 100_000)
+    ensures(result * 8 <= x && result * 8 >= x - 7)
+{
+    let f = div_floor(x, 8);
+    let s = sar(x, 3);
+    assert(f * 8 <= x && f * 8 >= x - 7);
+    assert_eq(div_floor(x * 8 + 7, 8), x);
+    assert_eq(sar(x * 8 + 7, 3), x);
+    return s;
+}
+
+fn sign_mask(neg: i64, pos: i64) -> i64
+    requires(neg <= -1 && neg >= -10_000 && pos >= 0 && pos <= 10_000)
+    ensures(result == -1)
+{
+    assert_eq(sar(pos, 63), 0);
+    return sar(neg, 63);
+}
+
+print(pages_needed(0));
+print(pages_needed(17));
+print(pages_needed(-17));
+print(signed_bucket(25));
+print(signed_bucket(-9));
+print(sign_mask(-42, 42));
+
+test "prover tier19 div_ceil div_floor and sar universal bounds" {
+    assert_eq(pages_needed(0), 0);
+    assert_eq(pages_needed(16), 1);
+    assert_eq(pages_needed(17), 2);
+    assert_eq(pages_needed(-17), -1);
+    assert_eq(signed_bucket(25), 3);
+    assert_eq(signed_bucket(-9), -2);
+    assert_eq(sign_mask(-1, 0), -1);
+}
