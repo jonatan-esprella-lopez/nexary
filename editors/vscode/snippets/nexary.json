@@ -516,5 +516,28 @@
       "diff_view(\"${1:Parche}\", [\" ${2:contexto}\", \"-${3:anterior}\", \"+${4:nuevo}\"]);"
     ],
     "description": "Visor de diferencias unificado accesible (Role::List + ListItem, soporte RTL) en view"
+  },
+  "NEXARY For Struct Destructuring": {
+    "prefix": "forstruct",
+    "body": [
+      "for ${1:Item} { ${2:id}, ${3:value}, .. } in ${4:items} {",
+      "    ${5:print(id);}",
+      "}"
+    ],
+    "description": "Bucle for con desestructuración ergonómica de campos de struct (admite mut, renombre, _ y ..)"
+  },
+  "NEXARY Accessible Flamegraph": {
+    "prefix": "flamegraph",
+    "body": [
+      "flamegraph(\"${1:Flamegraph CPU}\", [\"0|${2:main}|100\", \"1|${3:verify}|65\", \"2|${4:prove}|32\"]);"
+    ],
+    "description": "Flamegraph apilado accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Command Palette": {
+    "prefix": "cmdpalette",
+    "body": [
+      "command_palette(\"${1:Comandos}\", [\"${2:Ejecutar}|Ctrl+1\", \"${3:Verificar}|Ctrl+2\"], ${4:cmd_idx}, \"${5:cmd_}\");"
+    ],
+    "description": "Paleta de comandos interactiva accesible (ArrowUp/ArrowDown, soporte RTL) en view"
   }
 }

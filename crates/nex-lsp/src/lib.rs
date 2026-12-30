@@ -1348,6 +1348,79 @@ impl LspServer {
                 3,
                 "Visor de diferencias unificado accesible (Role::List + ListItem, +/- coloreados, RTL) en view",
             ),
+            (
+                "div_ceil",
+                3,
+                "División entera con redondeo hacia +infinito comprobada (4-vías + probador Tier-19)",
+            ),
+            (
+                "div_floor",
+                3,
+                "División entera con redondeo hacia -infinito comprobada (4-vías + probador Tier-19)",
+            ),
+            (
+                "sar",
+                3,
+                "Desplazamiento aritmético derecho con signo comprobado (shift 0..=63; 4-vías + Tier-19)",
+            ),
+            (
+                "checked_shl",
+                3,
+                "Desplazamiento izquierdo seguro devolviendo Option<i64> (None fuera de 0..=63)",
+            ),
+            (
+                "checked_shr",
+                3,
+                "Desplazamiento derecho lógico seguro devolviendo Option<i64> (None fuera de 0..=63)",
+            ),
+            ("f64_sinh", 3, "Seno hiperbólico IEEE-754 f64"),
+            ("f64_cosh", 3, "Coseno hiperbólico IEEE-754 f64"),
+            ("f64_tanh", 3, "Tangente hiperbólica IEEE-754 f64"),
+            (
+                "str_common_suffix",
+                3,
+                "Sufijo común Unicode más largo entre dos cadenas String",
+            ),
+            (
+                "str_escape_json",
+                3,
+                "Escapa comillas, barras invertidas y caracteres de control según RFC 8259",
+            ),
+            (
+                "list_argmax_i64",
+                3,
+                "Índice del primer máximo de List<i64> como Option<i64>",
+            ),
+            (
+                "list_argmin_i64",
+                3,
+                "Índice del primer mínimo de List<i64> como Option<i64>",
+            ),
+            (
+                "map_filter_min_i64",
+                3,
+                "Filtra entradas de Map<String, i64> con valor >= min_val",
+            ),
+            (
+                "bytes_ends_with_hex",
+                3,
+                "Comprueba si Bytes termina por el sufijo hexadecimal indicado",
+            ),
+            (
+                "bytes_xor_hex",
+                3,
+                "Aplica XOR cíclico sobre Bytes con una clave hexadecimal no vacía",
+            ),
+            (
+                "flamegraph",
+                3,
+                "Flamegraph apilado accesible (Role::List + ListItem, 'depth|label|pct', 1 draw-call, RTL) en view",
+            ),
+            (
+                "command_palette",
+                3,
+                "Paleta de comandos interactiva accesible (ArrowUp/ArrowDown, 'label|atajo', RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2555,6 +2628,30 @@ impl LspServer {
                         }
                     }
                 }
+                if d.message
+                    .contains("omite campos (especifica todos o añade '..')")
+                {
+                    if let Some((ins_line, ins_col, insert_text)) =
+                        find_struct_pattern_rest_insert(src, d.span.line, d.span.col)
+                    {
+                        actions.push(json!({
+                            "title": "Añadir '..' al patrón de struct",
+                            "kind": "quickfix",
+                            "isPreferred": true,
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": {
+                                            "start": { "line": ins_line, "character": ins_col },
+                                            "end": { "line": ins_line, "character": ins_col }
+                                        },
+                                        "newText": insert_text
+                                    }]
+                                }
+                            }
+                        }));
+                    }
+                }
             }
         }
 
@@ -3383,6 +3480,23 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_hamming_distance" => Some("```nex\nfn bytes_hamming_distance(a: Bytes, b: Bytes) -> i64 [pure]\n```\nCuenta el número total de bits distintos entre `a` y `b` (trap `NX300` si sus longitudes difieren)."),
         "heatmap" => Some("```nex\nheatmap(title: String, rows: List<String>)\n```\nMapa de calor matricial accesible (`Role::List` + `Role::ListItem`, formato `'fila|v1,v2,...'`, 1 draw-call, soporte RTL) en `view`."),
         "diff_view" => Some("```nex\ndiff_view(title: String, lines: List<String>)\n```\nVisor de diferencias unificado accesible (`Role::List` + `Role::ListItem`, líneas `+`/`-`/contexto coloreadas, soporte RTL) en `view`."),
+        "div_ceil" => Some("```nex\nfn div_ceil(a: i64, b: i64) -> i64 [pure]\n```\nDivisión entera con techo hacia `+∞` comprobada (`b != 0` y sin `i64::MIN / -1`; paridad 4-vías + probador formal Tier-19)."),
+        "div_floor" => Some("```nex\nfn div_floor(a: i64, b: i64) -> i64 [pure]\n```\nDivisión entera con piso hacia `-∞` comprobada (`b != 0` y sin `i64::MIN / -1`; paridad 4-vías + probador formal Tier-19)."),
+        "sar" => Some("```nex\nfn sar(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento aritmético derecho con signo comprobado (`shift` en `0..=63`, equivale a `div_floor(a, 2^shift)`; paridad 4-vías + probador formal Tier-19)."),
+        "checked_shl" => Some("```nex\nfn checked_shl(a: i64, shift: i64) -> Option<i64> [pure]\n```\nDesplazamiento izquierdo seguro: devuelve `Some(shl(a, shift))` si `shift` está en `0..=63` o `None` en caso contrario."),
+        "checked_shr" => Some("```nex\nfn checked_shr(a: i64, shift: i64) -> Option<i64> [pure]\n```\nDesplazamiento derecho lógico seguro: devuelve `Some(shr(a, shift))` si `shift` está en `0..=63` o `None` en caso contrario."),
+        "f64_sinh" => Some("```nex\nfn f64_sinh(x: f64) -> f64 [pure]\n```\nSeno hiperbólico IEEE-754 `x.sinh()`."),
+        "f64_cosh" => Some("```nex\nfn f64_cosh(x: f64) -> f64 [pure]\n```\nCoseno hiperbólico IEEE-754 `x.cosh()`."),
+        "f64_tanh" => Some("```nex\nfn f64_tanh(x: f64) -> f64 [pure]\n```\nTangente hiperbólica IEEE-754 `x.tanh()`."),
+        "str_common_suffix" => Some("```nex\nfn str_common_suffix(a: String, b: String) -> String [pure]\n```\nDevuelve el sufijo común Unicode carácter a carácter más largo entre `a` y `b`."),
+        "str_escape_json" => Some("```nex\nfn str_escape_json(s: String) -> String [pure]\n```\nEscapa comillas, barras invertidas y caracteres de control de `s` conforme a RFC 8259."),
+        "list_argmax_i64" => Some("```nex\nfn list_argmax_i64(xs: List<i64>) -> Option<i64> [pure]\n```\nDevuelve el índice `Some(i)` del primer máximo de `xs` o `None` si la lista está vacía."),
+        "list_argmin_i64" => Some("```nex\nfn list_argmin_i64(xs: List<i64>) -> Option<i64> [pure]\n```\nDevuelve el índice `Some(i)` del primer mínimo de `xs` o `None` si la lista está vacía."),
+        "map_filter_min_i64" => Some("```nex\nfn map_filter_min_i64(m: Map<String, i64>, min_val: i64) -> Map<String, i64> [pure]\n```\nDevuelve un mapa nuevo conservando solo las entradas cuyo valor sea `>= min_val`."),
+        "bytes_ends_with_hex" => Some("```nex\nfn bytes_ends_with_hex(b: Bytes, hex_suffix: String) -> bool [pure]\n```\nComprueba si `b` termina con los bytes decodificados de `hex_suffix` (trap `NX300` si el hex es inválido)."),
+        "bytes_xor_hex" => Some("```nex\nfn bytes_xor_hex(b: Bytes, hex_key: String) -> Bytes [pure]\n```\nAplica XOR cíclico byte a byte entre `b` y la clave decodificada de `hex_key` (trap `NX300` si la clave está vacía o es inválida)."),
+        "flamegraph" => Some("```nex\nflamegraph(title: String, frames: List<String>)\n```\nFlamegraph apilado accesible (`Role::List` + `Role::ListItem`, formato `'depth|label|pct'`, 1 draw-call, soporte RTL) en `view`."),
+        "command_palette" => Some("```nex\ncommand_palette(title: String, items: List<String>, selected: i64, action_prefix: String)\n```\nPaleta de comandos interactiva accesible (`Role::List` + `Role::ListItem` enfocables, formato `'etiqueta|atajo'`, navegación `ArrowUp`/`ArrowDown` y soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -4872,8 +4986,165 @@ fn builtin_signature_info(
             "Visor de diferencias unificado accesible (Role::List + ListItem, RTL) en view.",
             &["title: String", "lines: List<String>"],
         )),
+        "div_ceil" => Some((
+            "fn div_ceil(a: i64, b: i64) -> i64",
+            "División entera hacia +∞ comprobada (4-vías + Tier-19).",
+            &["a: i64", "b: i64"],
+        )),
+        "div_floor" => Some((
+            "fn div_floor(a: i64, b: i64) -> i64",
+            "División entera hacia -∞ comprobada (4-vías + Tier-19).",
+            &["a: i64", "b: i64"],
+        )),
+        "sar" => Some((
+            "fn sar(a: i64, shift: i64) -> i64",
+            "Desplazamiento aritmético derecho con signo comprobado (shift 0..=63).",
+            &["a: i64", "shift: i64"],
+        )),
+        "checked_shl" => Some((
+            "fn checked_shl(a: i64, shift: i64) -> Option<i64>",
+            "Desplazamiento izquierdo seguro devolviendo Option<i64>.",
+            &["a: i64", "shift: i64"],
+        )),
+        "checked_shr" => Some((
+            "fn checked_shr(a: i64, shift: i64) -> Option<i64>",
+            "Desplazamiento derecho lógico seguro devolviendo Option<i64>.",
+            &["a: i64", "shift: i64"],
+        )),
+        "f64_sinh" => Some((
+            "fn f64_sinh(x: f64) -> f64",
+            "Seno hiperbólico IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_cosh" => Some((
+            "fn f64_cosh(x: f64) -> f64",
+            "Coseno hiperbólico IEEE-754.",
+            &["x: f64"],
+        )),
+        "f64_tanh" => Some((
+            "fn f64_tanh(x: f64) -> f64",
+            "Tangente hiperbólica IEEE-754.",
+            &["x: f64"],
+        )),
+        "str_common_suffix" => Some((
+            "fn str_common_suffix(a: String, b: String) -> String",
+            "Sufijo común Unicode más largo entre a y b.",
+            &["a: String", "b: String"],
+        )),
+        "str_escape_json" => Some((
+            "fn str_escape_json(s: String) -> String",
+            "Escapa caracteres especiales JSON conforme a RFC 8259.",
+            &["s: String"],
+        )),
+        "list_argmax_i64" => Some((
+            "fn list_argmax_i64(xs: List<i64>) -> Option<i64>",
+            "Índice del primer máximo de List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "list_argmin_i64" => Some((
+            "fn list_argmin_i64(xs: List<i64>) -> Option<i64>",
+            "Índice del primer mínimo de List<i64>.",
+            &["xs: List<i64>"],
+        )),
+        "map_filter_min_i64" => Some((
+            "fn map_filter_min_i64(m: Map<String, i64>, min_val: i64) -> Map<String, i64>",
+            "Filtra entradas de Map<String, i64> con valor >= min_val.",
+            &["m: Map<String, i64>", "min_val: i64"],
+        )),
+        "bytes_ends_with_hex" => Some((
+            "fn bytes_ends_with_hex(b: Bytes, hex_suffix: String) -> bool",
+            "Comprueba si b termina por el sufijo hexadecimal indicado.",
+            &["b: Bytes", "hex_suffix: String"],
+        )),
+        "bytes_xor_hex" => Some((
+            "fn bytes_xor_hex(b: Bytes, hex_key: String) -> Bytes",
+            "Aplica XOR cíclico sobre b con la clave hexadecimal no vacía.",
+            &["b: Bytes", "hex_key: String"],
+        )),
+        "flamegraph" => Some((
+            "flamegraph(title: String, frames: List<String>)",
+            "Flamegraph apilado accesible ('depth|label|pct', RTL) en view.",
+            &["title: String", "frames: List<String>"],
+        )),
+        "command_palette" => Some((
+            "command_palette(title: String, items: List<String>, selected: i64, action_prefix: String)",
+            "Paleta de comandos interactiva accesible (ArrowUp/ArrowDown, RTL) en view.",
+            &[
+                "title: String",
+                "items: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
     }
+}
+
+fn find_struct_pattern_rest_insert(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+) -> Option<(u32, u32, String)> {
+    let target_line = line_1based.saturating_sub(1);
+    let mut line_start = 0usize;
+    let mut cur_line = 0usize;
+    for (idx, b) in src.bytes().enumerate() {
+        if cur_line == target_line {
+            line_start = idx;
+            break;
+        }
+        if b == b'\n' {
+            cur_line += 1;
+            if cur_line == target_line {
+                line_start = idx + 1;
+                break;
+            }
+        }
+    }
+    let col_off = col_1based.saturating_sub(1);
+    let mut start_byte = (line_start + col_off).min(src.len());
+    while start_byte > 0 && !src.is_char_boundary(start_byte) {
+        start_byte -= 1;
+    }
+    let open_rel = src[start_byte..].find('{')?;
+    let open_pos = start_byte + open_rel;
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut close_pos = None;
+    for (i, &b) in bytes.iter().enumerate().skip(open_pos) {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close_pos = Some(i);
+                break;
+            }
+        }
+    }
+    let close_pos = close_pos?;
+    let inner = &src[open_pos + 1..close_pos];
+    let trimmed = inner.trim();
+    let (insert_byte, text) = if trimmed.is_empty() {
+        if inner.is_empty() {
+            (close_pos, " .. ".to_string())
+        } else {
+            (close_pos, ".. ".to_string())
+        }
+    } else {
+        let trimmed_end_rel = inner.trim_end().len();
+        let after_last = open_pos + 1 + trimmed_end_rel;
+        if trimmed.ends_with(',') {
+            (after_last, " ..".to_string())
+        } else {
+            (after_last, ", ..".to_string())
+        }
+    };
+    let prefix = &src[..insert_byte];
+    let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let last_nl = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let ins_col = src[last_nl..insert_byte].encode_utf16().count() as u32;
+    Some((ins_line, ins_col, text))
 }
 
 fn find_ident_token_range(
@@ -8578,5 +8849,151 @@ app DiffMini {
             json!("fn next_multiple_of(a: i64, m: i64) -> i64")
         );
         assert_eq!(sig[0]["result"]["activeParameter"], json!(1));
+    }
+
+    #[test]
+    fn lsp_for_struct_inlay_hints_missing_field_quickfix_and_sprint25_docs() {
+        // 1. Inlay hints on `for Struct { mut items, label: title, .. } in jobs` + hover & signatureHelp
+        let uri = "file:///sprint25_demo.nex";
+        let src = "\
+struct Job {
+    items: i64,
+    label: String,
+    batch: i64,
+}
+
+fn demo(jobs: List<Job>) -> i64 {
+    let mut acc = 0;
+    for Job { mut items, label: title, .. } in jobs {
+        items = div_ceil(items, 4) + div_floor(items, 4) + sar(items, 1);
+        let _c1 = checked_shl(items, 2);
+        let _c2 = checked_shr(items, 1);
+        let _h = f64_sinh(0.0) + f64_cosh(0.0) + f64_tanh(0.0);
+        let _sf = str_common_suffix(title, \"_job\");
+        let _js = str_escape_json(\"ok\");
+        let _mx = list_argmax_i64([1, 5, 2]);
+        let _mn = list_argmin_i64([1, 5, 2]);
+        let _mf = map_filter_min_i64(map { \"a\": 10 }, 5);
+        let _ew = bytes_ends_with_hex(bytes_from_hex(\"cafe\"), \"fe\");
+        let _xr = bytes_xor_hex(bytes_from_hex(\"cafe\"), \"ff\");
+        acc = acc + items;
+    }
+    return acc;
+}
+
+app TraceMini {
+    state sel: i64 = 0;
+    view {
+        command_palette(\"Cmds\", [\"Run|Ctrl+1\"], sel, \"cmd_\");
+        flamegraph(\"CPU\", [\"0|main|100\"]);
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        let hints = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+            "params":{
+                "textDocument":{"uri":uri},
+                "range":{"start":{"line":6,"character":0},"end":{"line":12,"character":0}}
+            }
+        }));
+        let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(8) && h["label"] == json!(": i64")),
+            "expected `: i64` hint for `items` in for-struct, got {h_arr:?}"
+        );
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(8) && h["label"] == json!(": String")),
+            "expected `: String` hint for `title` in for-struct, got {h_arr:?}"
+        );
+
+        for (line_idx, needle, expect_sub) in [
+            (9usize, "div_ceil", "div_ceil(a: i64, b: i64)"),
+            (9, "div_floor", "div_floor(a: i64, b: i64)"),
+            (9, "sar", "sar(a: i64, shift: i64)"),
+            (10, "checked_shl", "checked_shl(a: i64, shift: i64)"),
+            (11, "checked_shr", "checked_shr(a: i64, shift: i64)"),
+            (12, "f64_sinh", "f64_sinh(x: f64)"),
+            (13, "str_common_suffix", "str_common_suffix("),
+            (14, "str_escape_json", "str_escape_json("),
+            (15, "list_argmax_i64", "list_argmax_i64("),
+            (16, "list_argmin_i64", "list_argmin_i64("),
+            (17, "map_filter_min_i64", "map_filter_min_i64("),
+            (18, "bytes_ends_with_hex", "bytes_ends_with_hex("),
+            (19, "bytes_xor_hex", "bytes_xor_hex("),
+            (28, "command_palette", "command_palette("),
+            (29, "flamegraph", "flamegraph("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        let line28 = src.lines().nth(28).expect("line 28");
+        let sel_col = line28.find("sel,").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":28,"character":sel_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("command_palette(title: String, items: List<String>, selected: i64, action_prefix: String)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+        // 2. Missing-field quick-fix `codeAction` inserting `, ..` in `for Job { items } in jobs`
+        let qf_uri = "file:///sprint25_qf.nex";
+        let qf_src = "\
+struct Job {
+    items: i64,
+    batch: i64,
+}
+let jobs: List<Job> = [Job { items: 4, batch: 2 }];
+for Job { items } in jobs {
+    print(items);
+}
+";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":qf_uri,"languageId":"nexary","version":1,"text":qf_src}}
+        }));
+        let ca = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":140,"method":"textDocument/codeAction",
+            "params":{
+                "textDocument":{"uri":qf_uri},
+                "range":{"start":{"line":5,"character":0},"end":{"line":5,"character":25}},
+                "context":{"diagnostics":[]}
+            }
+        }));
+        let actions = ca[0]["result"].as_array().expect("codeAction array");
+        let rest_fix = actions
+            .iter()
+            .find(|a| a["title"] == json!("Añadir '..' al patrón de struct"))
+            .expect("expected missing-field '..' quickfix");
+        assert_eq!(rest_fix["isPreferred"], json!(true));
+        let edit = &rest_fix["edit"]["changes"][qf_uri][0];
+        assert_eq!(edit["newText"], json!(", .."));
+        assert_eq!(edit["range"]["start"]["line"], json!(5));
+        let expected_col = "for Job { items".len() as u64;
+        assert_eq!(edit["range"]["start"]["character"], json!(expected_col));
     }
 }
