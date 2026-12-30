@@ -1557,6 +1557,76 @@ impl LspServer {
                 3,
                 "Lista de verificación interactiva accesible (ArrowUp/ArrowDown, RTL) en view",
             ),
+            (
+                "bit_replace",
+                3,
+                "Inserta los width bits bajos de val en x desde offset (4-vías + probador Tier-22)",
+            ),
+            (
+                "wrapping_pow",
+                3,
+                "Potencia entera modular 2^64 para exp >= 0 (4-vías + probador Tier-22)",
+            ),
+            (
+                "f64_mul_add",
+                3,
+                "Multiplicación-suma fusionada IEEE-754 FMA (a * b + c)",
+            ),
+            (
+                "f64_is_sign_positive",
+                3,
+                "Comprueba si el bit de signo IEEE-754 de f64 es positivo (true para +0.0)",
+            ),
+            (
+                "f64_is_sign_negative",
+                3,
+                "Comprueba si el bit de signo IEEE-754 de f64 es negativo (true para -0.0)",
+            ),
+            (
+                "str_slugify",
+                3,
+                "Convierte una cadena en slug URL ASCII minúscula separada por guiones",
+            ),
+            (
+                "str_levenshtein",
+                3,
+                "Distancia de edición de Levenshtein UTF-8 exacta entre dos cadenas",
+            ),
+            (
+                "list_rotate_left_i64",
+                3,
+                "Rota circularmente a la izquierda List<i64> k posiciones (k >= 0)",
+            ),
+            (
+                "list_dot_i64",
+                3,
+                "Producto escalar checked de dos listas List<i64> de igual longitud",
+            ),
+            (
+                "map_pick_keys_str",
+                3,
+                "Proyecta Map<String, String> conservando solo las claves presentes en List<String>",
+            ),
+            (
+                "bytes_is_utf8",
+                3,
+                "Comprueba si un buffer Bytes es UTF-8 estrictamente válido",
+            ),
+            (
+                "bytes_fnv1a_64",
+                3,
+                "Calcula el hash estándar FNV-1a de 64 bits determinista de Bytes",
+            ),
+            (
+                "spark_bar",
+                3,
+                "Gráfico compacto vertical de barras accesible ('Etiqueta|pct|tono', 1 draw-call, RTL) en view",
+            ),
+            (
+                "step_log",
+                3,
+                "Bitácora interactiva de pasos de ejecución (ArrowUp/ArrowDown, RTL) en view",
+            ),
             ("i64", 25, "Entero checked de 64 bits"),
             ("f64", 25, "Flotante IEEE-754 binary64 (sin fast-math)"),
             ("Float", 25, "Alias de f64 IEEE-754 binary64"),
@@ -2762,6 +2832,28 @@ impl LspServer {
                         }
                     }
                 }
+                if d.message
+                    .contains("requiere pasar 'inout <variable_mutable>'")
+                {
+                    let arg_line = d.span.line.saturating_sub(1) as u32;
+                    let arg_col = d.span.col.saturating_sub(1) as u32;
+                    actions.push(json!({
+                        "title": "Insertar 'inout ' antes del argumento",
+                        "kind": "quickfix",
+                        "isPreferred": true,
+                        "edit": {
+                            "changes": {
+                                uri: [{
+                                    "range": {
+                                        "start": { "line": arg_line, "character": arg_col },
+                                        "end": { "line": arg_line, "character": arg_col }
+                                    },
+                                    "newText": "inout "
+                                }]
+                            }
+                        }
+                    }));
+                }
             }
             if d.code == "NX300" {
                 if let Some(help) = &d.help {
@@ -3745,6 +3837,20 @@ fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "bytes_adler32" => Some("```nex\nfn bytes_adler32(b: Bytes) -> i64 [pure]\n```\nCalcula la suma de verificación RFC 1950 Adler-32 de `b` como entero `i64`."),
         "gantt_chart" => Some("```nex\ngantt_chart(title: String, tasks: List<String>)\n```\nDiagrama Gantt horizontal accesible (`Role::List` + `Role::ListItem`, formato `'Etiqueta|inicio|duracion|estado'`, 1 draw-call, soporte RTL) en `view`."),
         "checklist" => Some("```nex\nchecklist(title: String, items: List<String>, selected: i64, action_prefix: String)\n```\nLista de verificación interactiva accesible (`DONE|...` / `TODO|...`, navegación `ArrowUp`/`ArrowDown`, soporte RTL) en `view`."),
+        "bit_replace" => Some("```nex\nfn bit_replace(x: i64, offset: i64, width: i64, val: i64) -> i64 [pure]\n```\nInserta los `width` bits inferiores de `val` en `x` desde `offset` (`0 <= offset, width <= 64`, `offset + width <= 64`; paridad 4-vías + preservación de campos disjuntos Tier-22)."),
+        "wrapping_pow" => Some("```nex\nfn wrapping_pow(base: i64, exp: i64) -> i64 [pure]\n```\nPotencia entera modular `base^exp mod 2^64` para `exp >= 0` (trap `NX300` si `exp < 0`; paridad 4-vías + Tier-22)."),
+        "f64_mul_add" => Some("```nex\nfn f64_mul_add(a: f64, b: f64, c: f64) -> f64 [pure]\n```\nMultiplicación-suma fusionada IEEE-754 `a.mul_add(b, c)` con un único redondeo."),
+        "f64_is_sign_positive" => Some("```nex\nfn f64_is_sign_positive(x: f64) -> bool [pure]\n```\nDevuelve `true` si el bit de signo IEEE-754 de `x` es positivo (incluyendo `+0.0`)."),
+        "f64_is_sign_negative" => Some("```nex\nfn f64_is_sign_negative(x: f64) -> bool [pure]\n```\nDevuelve `true` si el bit de signo IEEE-754 de `x` es negativo (incluyendo `-0.0`)."),
+        "str_slugify" => Some("```nex\nfn str_slugify(s: String) -> String [pure]\n```\nNormaliza `s` a un slug URL ASCII en minúsculas separado por guiones `-`."),
+        "str_levenshtein" => Some("```nex\nfn str_levenshtein(a: String, b: String) -> i64 [pure]\n```\nCalcula la distancia exacta de edición de Levenshtein sobre caracteres UTF-8 entre `a` y `b`."),
+        "list_rotate_left_i64" => Some("```nex\nfn list_rotate_left_i64(xs: List<i64>, k: i64) -> List<i64> [pure]\n```\nRota circularmente a la izquierda `xs` en `k >= 0` posiciones (trap `NX300` si `k < 0`)."),
+        "list_dot_i64" => Some("```nex\nfn list_dot_i64(a: List<i64>, b: List<i64>) -> i64 [pure]\n```\nCalcula el producto escalar `checked` de `a` y `b` (trap `NX300` si difieren en longitud o hay overflow)."),
+        "map_pick_keys_str" => Some("```nex\nfn map_pick_keys_str(m: Map<String, String>, keys: List<String>) -> Map<String, String> [pure]\n```\nDevuelve un mapa proyectado únicamente sobre las claves de `keys` presentes en `m`."),
+        "bytes_is_utf8" => Some("```nex\nfn bytes_is_utf8(b: Bytes) -> bool [pure]\n```\nValida estrictamente si `b` contiene una secuencia UTF-8 válida."),
+        "bytes_fnv1a_64" => Some("```nex\nfn bytes_fnv1a_64(b: Bytes) -> i64 [pure]\n```\nCalcula el hash determinista estándar FNV-1a de 64 bits de `b` como `i64`."),
+        "spark_bar" => Some("```nex\nspark_bar(title: String, bars: List<String>)\n```\nGráfico vertical compacto de barras accesible (`Role::List` + `Role::ListItem`, formato `'Etiqueta|pct|tono'`, 1 draw-call, soporte RTL) en `view`."),
+        "step_log" => Some("```nex\nstep_log(title: String, steps: List<String>, selected: i64, action_prefix: String)\n```\nBitácora interactiva de pasos de ejecución (`PASS|paso|duracion`, navegación `ArrowUp`/`ArrowDown`, soporte RTL) en `view`."),
         "shl" => Some("```nex\nfn shl(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento izquierdo comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + probador formal Tier-14)."),
         "shr" => Some("```nex\nfn shr(a: i64, shift: i64) -> i64 [pure]\n```\nDesplazamiento derecho lógico comprobado (`shift` en `0..=63`; trap `NX300` fuera de rango en MIR/Rust/Cranelift/Wasm + descomposición euclidiana exacta Tier-14)."),
         _ => None,
@@ -5495,6 +5601,81 @@ fn builtin_signature_info(
                 "action_prefix: String",
             ],
         )),
+        "bit_replace" => Some((
+            "fn bit_replace(x: i64, offset: i64, width: i64, val: i64) -> i64",
+            "Inserta los width bits bajos de val en x desde offset (4-vías + Tier-22).",
+            &["x: i64", "offset: i64", "width: i64", "val: i64"],
+        )),
+        "wrapping_pow" => Some((
+            "fn wrapping_pow(base: i64, exp: i64) -> i64",
+            "Potencia modular 2^64 para exp >= 0 (4-vías + Tier-22).",
+            &["base: i64", "exp: i64"],
+        )),
+        "f64_mul_add" => Some((
+            "fn f64_mul_add(a: f64, b: f64, c: f64) -> f64",
+            "FMA IEEE-754 a.mul_add(b, c).",
+            &["a: f64", "b: f64", "c: f64"],
+        )),
+        "f64_is_sign_positive" => Some((
+            "fn f64_is_sign_positive(x: f64) -> bool",
+            "Comprueba si el bit de signo IEEE-754 es positivo.",
+            &["x: f64"],
+        )),
+        "f64_is_sign_negative" => Some((
+            "fn f64_is_sign_negative(x: f64) -> bool",
+            "Comprueba si el bit de signo IEEE-754 es negativo.",
+            &["x: f64"],
+        )),
+        "str_slugify" => Some((
+            "fn str_slugify(s: String) -> String",
+            "Convierte s en slug URL ASCII minúscula.",
+            &["s: String"],
+        )),
+        "str_levenshtein" => Some((
+            "fn str_levenshtein(a: String, b: String) -> i64",
+            "Distancia de edición de Levenshtein UTF-8 entre a y b.",
+            &["a: String", "b: String"],
+        )),
+        "list_rotate_left_i64" => Some((
+            "fn list_rotate_left_i64(xs: List<i64>, k: i64) -> List<i64>",
+            "Rota circularmente xs a la izquierda k >= 0 posiciones.",
+            &["xs: List<i64>", "k: i64"],
+        )),
+        "list_dot_i64" => Some((
+            "fn list_dot_i64(a: List<i64>, b: List<i64>) -> i64",
+            "Producto escalar checked de a y b.",
+            &["a: List<i64>", "b: List<i64>"],
+        )),
+        "map_pick_keys_str" => Some((
+            "fn map_pick_keys_str(m: Map<String, String>, keys: List<String>) -> Map<String, String>",
+            "Proyecta m solo sobre las claves en keys.",
+            &["m: Map<String, String>", "keys: List<String>"],
+        )),
+        "bytes_is_utf8" => Some((
+            "fn bytes_is_utf8(b: Bytes) -> bool",
+            "Valida si b es UTF-8 estricto.",
+            &["b: Bytes"],
+        )),
+        "bytes_fnv1a_64" => Some((
+            "fn bytes_fnv1a_64(b: Bytes) -> i64",
+            "Hash estándar FNV-1a de 64 bits de b.",
+            &["b: Bytes"],
+        )),
+        "spark_bar" => Some((
+            "spark_bar(title: String, bars: List<String>)",
+            "Gráfico vertical compacto de barras accesible ('Etiqueta|pct|tono', RTL) en view.",
+            &["title: String", "bars: List<String>"],
+        )),
+        "step_log" => Some((
+            "step_log(title: String, steps: List<String>, selected: i64, action_prefix: String)",
+            "Bitácora interactiva de pasos de ejecución (ArrowUp/ArrowDown, RTL) en view.",
+            &[
+                "title: String",
+                "steps: List<String>",
+                "selected: i64",
+                "action_prefix: String",
+            ],
+        )),
         _ => None,
     }
 }
@@ -6911,8 +7092,8 @@ fn encode_semantic_tokens(
                 continue;
             }
 
-            // 4. Multi-char operators (`..=`, `..`, `->`, `=>`, `+=`, `-=`, `*=`, `==`, `!=`, `<=`, `>=`, `&&`, `||`)
-            if i + 2 < bytes.len() && &bytes[i..i + 3] == b"..=" {
+            // 4. Multi-char operators (`..=`, `<<=`, `>>=`, `..`, `->`, `=>`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `==`, `!=`, `<=`, `>=`, `&&`, `||`)
+            if i + 2 < bytes.len() && matches!(&bytes[i..i + 3], b"..=" | b"<<=" | b">>=") {
                 push_tok(line, col_u16, 3, TOK_OPERATOR, 0);
                 i += 3;
                 prev_kw = None;
@@ -6929,6 +7110,9 @@ fn encode_semantic_tokens(
                         | b"*="
                         | b"/="
                         | b"%="
+                        | b"&="
+                        | b"|="
+                        | b"^="
                         | b"=="
                         | b"!="
                         | b"<="
@@ -9897,5 +10081,165 @@ fn compute(x: i64) -> i64 {
         assert_eq!(edit["newText"], json!("    return 0;\n"));
         assert_eq!(edit["range"]["start"]["line"], json!(2));
         assert_eq!(edit["range"]["start"]["character"], json!(0));
+    }
+
+    #[test]
+    fn lsp_bitwise_assign_tokens_inout_quickfix_and_sprint28_docs() {
+        let uri = "file:///sprint28_demo.nex";
+        let src = "\
+fn demo(a: i64) -> i64 {
+    let mut x = a;
+    x |= 3;
+    x &= 255;
+    x ^= 5;
+    x <<= 2;
+    x >>= 1;
+    let r = bit_replace(x, 0, 4, 9);
+    let w = wrapping_pow(2, 10);
+    let _f = f64_mul_add(2.0, 3.0, 1.0);
+    let _sp = f64_is_sign_positive(0.0) && f64_is_sign_negative(-0.0);
+    let _sl = str_slugify(\"NEXARY v28\");
+    let _lv = str_levenshtein(\"ab\", \"ac\");
+    let _rl = list_rotate_left_i64([1, 2, 3], 1);
+    let _dt = list_dot_i64([1, 2], [3, 4]);
+    let _mp = map_pick_keys_str(map { \"a\": \"1\" }, [\"a\"]);
+    let _u8 = bytes_is_utf8(bytes_from_str(\"ok\"));
+    let _fnv = bytes_fnv1a_64(bytes_from_str(\"foobar\"));
+    return r + w;
+}
+
+app LabMini {
+    state sel: i64 = 0;
+    view {
+        spark_bar(\"Load\", [\"HDR|80|ok\"]);
+        step_log(\"Log\", [\"PASS|Decode|2ms\"], sel, \"stp_\");
+    }
+}
+";
+        let mut server = LspServer::new();
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+        }));
+
+        // 1. semanticTokens/full marks `|=`, `&=`, `^=` (len 2) and `<<=`, `>>=` (len 3) as TOK_OPERATOR (7)
+        let st = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full",
+            "params":{"textDocument":{"uri":uri}}
+        }));
+        let data = st[0]["result"]["data"]
+            .as_array()
+            .expect("semanticTokens data");
+        let mut decoded = Vec::new();
+        let mut cur_line = 0u64;
+        let mut cur_col = 0u64;
+        for chunk in data.chunks(5) {
+            let dl = chunk[0].as_u64().unwrap_or(0);
+            let dc = chunk[1].as_u64().unwrap_or(0);
+            let len = chunk[2].as_u64().unwrap_or(0);
+            let ty = chunk[3].as_u64().unwrap_or(0);
+            if dl > 0 {
+                cur_line += dl;
+                cur_col = dc;
+            } else {
+                cur_col += dc;
+            }
+            decoded.push((cur_line, cur_col, len, ty));
+        }
+        assert!(decoded
+            .iter()
+            .any(|&(l, _, len, ty)| l == 2 && len == 2 && ty == 7));
+        assert!(decoded
+            .iter()
+            .any(|&(l, _, len, ty)| l == 3 && len == 2 && ty == 7));
+        assert!(decoded
+            .iter()
+            .any(|&(l, _, len, ty)| l == 4 && len == 2 && ty == 7));
+        assert!(decoded
+            .iter()
+            .any(|&(l, _, len, ty)| l == 5 && len == 3 && ty == 7));
+        assert!(decoded
+            .iter()
+            .any(|&(l, _, len, ty)| l == 6 && len == 3 && ty == 7));
+
+        // 2. Hover docs on Sprint 28 builtins & Canvas UI widgets
+        for (line_idx, needle, expect_sub) in [
+            (
+                7usize,
+                "bit_replace",
+                "bit_replace(x: i64, offset: i64, width: i64, val: i64)",
+            ),
+            (8, "wrapping_pow", "wrapping_pow(base: i64, exp: i64)"),
+            (9, "f64_mul_add", "f64_mul_add(a: f64, b: f64, c: f64)"),
+            (10, "f64_is_sign_positive", "f64_is_sign_positive(x: f64)"),
+            (11, "str_slugify", "str_slugify("),
+            (12, "str_levenshtein", "str_levenshtein("),
+            (13, "list_rotate_left_i64", "list_rotate_left_i64("),
+            (14, "list_dot_i64", "list_dot_i64("),
+            (15, "map_pick_keys_str", "map_pick_keys_str("),
+            (16, "bytes_is_utf8", "bytes_is_utf8("),
+            (17, "bytes_fnv1a_64", "bytes_fnv1a_64("),
+            (24, "spark_bar", "spark_bar("),
+            (25, "step_log", "step_log("),
+        ] {
+            let line = src.lines().nth(line_idx).expect("line");
+            let col = line.find(needle).expect("needle col");
+            let h = server.handle_message(&json!({
+                "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+                "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+            }));
+            assert!(
+                h[0]["result"]["contents"]["value"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expect_sub),
+                "hover for {needle} must contain {expect_sub}"
+            );
+        }
+
+        // 3. signatureHelp on `step_log`
+        let line25 = src.lines().nth(25).expect("line 25");
+        let sel_col = line25.find("sel,").expect("arg3 col");
+        let sig = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+            "params":{"textDocument":{"uri":uri},"position":{"line":25,"character":sel_col}}
+        }));
+        assert_eq!(
+            sig[0]["result"]["signatures"][0]["label"],
+            json!("step_log(title: String, steps: List<String>, selected: i64, action_prefix: String)")
+        );
+        assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+        // 4. Missing `inout` preferred quick-fix `codeAction` inserting `"inout "` before arg
+        let io_uri = "file:///sprint28_inout_qf.nex";
+        let io_src = "\
+fn bump(inout x: i64) {
+    x += 1;
+}
+let mut n = 5;
+bump(n);
+";
+        let _ = server.handle_message(&json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen",
+            "params":{"textDocument":{"uri":io_uri,"languageId":"nexary","version":1,"text":io_src}}
+        }));
+        let ca = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+            "params":{
+                "textDocument":{"uri":io_uri},
+                "range":{"start":{"line":4,"character":0},"end":{"line":4,"character":8}},
+                "context":{"diagnostics":[]}
+            }
+        }));
+        let actions = ca[0]["result"].as_array().expect("codeAction array");
+        let io_fix = actions
+            .iter()
+            .find(|a| a["title"] == json!("Insertar 'inout ' antes del argumento"))
+            .expect("expected missing inout quickfix");
+        assert_eq!(io_fix["isPreferred"], json!(true));
+        let edit = &io_fix["edit"]["changes"][io_uri][0];
+        assert_eq!(edit["newText"], json!("inout "));
+        assert_eq!(edit["range"]["start"]["line"], json!(4));
+        assert_eq!(edit["range"]["start"]["character"], json!(5));
     }
 }

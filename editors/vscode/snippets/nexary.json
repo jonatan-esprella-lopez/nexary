@@ -586,5 +586,26 @@
       "checklist(\"${1:Compuertas}\", [\"DONE|${2:Verificado}\", \"TODO|${3:Pendiente}\"], ${4:sel_idx}, \"${5:chk_}\");"
     ],
     "description": "Lista de verificación interactiva accesible (ArrowUp/ArrowDown, soporte RTL) en view"
+  },
+  "NEXARY Bitfield Replace": {
+    "prefix": "bitreplace",
+    "body": [
+      "let ${1:updated} = bit_replace(${2:word}, ${3:8}, ${4:8}, ${5:val});"
+    ],
+    "description": "Inserta un campo de bits en word desde offset (paridad 4-vías + preservación formal Tier-22)"
+  },
+  "NEXARY Accessible Spark Bar": {
+    "prefix": "sparkbar",
+    "body": [
+      "spark_bar(\"${1:Distribucion}\", [\"${2:HDR}|80|ok\", \"${3:PAY}|55|warn\", \"${4:ERR}|15|crit\"]);"
+    ],
+    "description": "Gráfico compacto vertical de barras accesible (Role::List + ListItem, 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Step Log": {
+    "prefix": "steplog",
+    "body": [
+      "step_log(\"${1:Pipeline}\", [\"PASS|${2:Paso 1}|2ms\", \"RUN|${3:Paso 2}|4ms\"], ${4:step_idx}, \"${5:stp_}\");"
+    ],
+    "description": "Bitácora interactiva de pasos de ejecución accesible (ArrowUp/ArrowDown, soporte RTL) en view"
   }
 }
