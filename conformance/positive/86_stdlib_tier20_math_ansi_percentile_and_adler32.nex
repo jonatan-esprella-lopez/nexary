@@ -1,0 +1,63 @@
+let em = f64_exp_m1(0.0);
+let lp = f64_ln_1p(0.0);
+let at = f64_atan(0.0);
+let em_ln = f64_to_i64(round(f64_ln_1p(f64_exp_m1(2.0)) * 1000.0));
+let at1 = f64_to_i64(round(f64_atan(1.0) * 4000.0));
+
+let ansi_raw = unwrap_or(bytes_to_str(bytes_from_hex("1b5b33316d6572726f721b5b306d")), "");
+let clean = str_strip_ansi(ansi_raw);
+let centered = str_pad_center("nex", 8, ".");
+let centered_same = str_pad_center("nexary", 4, "-");
+
+let wmin = list_window_min_i64([9, 3, 7, 2, 8, 1], 3);
+let wmin_empty = list_window_min_i64([4, 5], 3);
+let samples = [50, 10, 40, 20, 30];
+let p0 = unwrap_or(list_percentile_i64(samples, 0), -1);
+let p50 = unwrap_or(list_percentile_i64(samples, 50), -1);
+let p75 = unwrap_or(list_percentile_i64(samples, 75), -1);
+let p100 = unwrap_or(list_percentile_i64(samples, 100), -1);
+let empty_xs: List<i64> = [];
+let p_none = is_none(list_percentile_i64(empty_xs, 50));
+
+let routes = map { "api.json": "1", "ui.html": "2", "cfg.json": "3" };
+let json_only = map_filter_keys_suffix(routes, ".json");
+
+let padded = bytes_from_hex("00a1b20000");
+let trimmed = bytes_to_hex(bytes_trim_zero_suffix(padded));
+let all_zeros = bytes_to_hex(bytes_trim_zero_suffix(bytes_from_hex("000000")));
+let adler_wiki = bytes_adler32(bytes_from_str("Wikipedia"));
+let adler_empty = bytes_adler32(bytes_new());
+
+print(f64_to_i64(em));
+print(f64_to_i64(lp));
+print(f64_to_i64(at));
+print(em_ln);
+print(at1);
+print(clean);
+print(centered);
+print(centered_same);
+print(list_join_i64(wmin, ","));
+print(len(wmin_empty));
+print(p0);
+print(p50);
+print(p75);
+print(p100);
+print(p_none);
+print(len(json_only));
+print(trimmed);
+print(all_zeros);
+print(adler_wiki);
+print(adler_empty);
+
+test "stdlib tier20 math ansi percentile and adler32" {
+    assert_eq(f64_to_i64(round(f64_ln_1p(f64_exp_m1(2.0)) * 1000.0)), 2000);
+    assert_eq(f64_to_i64(round(f64_atan(1.0) * 4000.0)), 3142);
+    let raw = unwrap_or(bytes_to_str(bytes_from_hex("1b5b313b33326d4f4b1b5b306d")), "");
+    assert_eq(str_strip_ansi(raw), "OK");
+    assert_eq(str_pad_center("hi", 7, "*"), "**hi***");
+    assert_eq(list_join_i64(list_window_min_i64([9, 3, 7, 2, 8, 1], 3), ","), "3,2,2,1");
+    assert_eq(unwrap_or(list_percentile_i64([50, 10, 40, 20, 30], 50), -1), 30);
+    assert_eq(bytes_to_hex(bytes_trim_zero_suffix(bytes_from_hex("00a1b20000"))), "00a1b2");
+    assert_eq(bytes_adler32(bytes_from_str("Wikipedia")), 300286872);
+    assert_eq(bytes_adler32(bytes_new()), 1);
+}

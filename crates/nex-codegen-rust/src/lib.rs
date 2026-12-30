@@ -3973,6 +3973,51 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[0], true, ctx);
             format!("{{ let __bs = {b}; let mut __crc: u32 = 0xFFFF_FFFF; for &__byte in __bs.iter() {{ __crc ^= u32::from(__byte); for _ in 0..8 {{ let __mask = (__crc & 1).wrapping_neg(); __crc = (__crc >> 1) ^ (0xEDB8_8320 & __mask); }} }} i64::from(!__crc) }}")
         }
+        BuiltinOp::F64ExpM1 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).exp_m1())")
+        }
+        BuiltinOp::F64Ln1p => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).ln_1p())")
+        }
+        BuiltinOp::F64Atan => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).atan())")
+        }
+        BuiltinOp::StrStripAnsi => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); let mut __it = __s.chars().peekable(); while let Some(__c) = __it.next() {{ if __c == '\\x1b' && __it.peek() == Some(&'[') {{ __it.next(); for __nc in __it.by_ref() {{ if ('@'..='~').contains(&__nc) {{ break; }} }} }} else {{ __out.push(__c); }} }} __out }}")
+        }
+        BuiltinOp::StrPadCenter => {
+            let s = emit_expr(&args[0], true, ctx);
+            let w = emit_expr(&args[1], false, ctx);
+            let p = emit_expr(&args[2], true, ctx);
+            format!("{{ let __s = {s}; let __wi: i64 = ({w}); assert!(__wi >= 0, \"str_pad_center negative width\"); let __p = {p}; let __ch = __p.chars().next().unwrap_or(' '); let __w = __wi as usize; let __cur = __s.chars().count(); if __cur >= __w {{ (__s).to_string() }} else {{ let __tot = __w - __cur; let __l = __tot / 2; let __r = __tot - __l; let mut __res = String::with_capacity(__s.len() + __tot * __ch.len_utf8()); for _ in 0..__l {{ __res.push(__ch); }} __res.push_str(AsRef::<str>::as_ref(&__s)); for _ in 0..__r {{ __res.push(__ch); }} __res }} }}")
+        }
+        BuiltinOp::ListWindowMinI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let k = emit_expr(&args[1], false, ctx);
+            format!("{{ let __xs = {xs}; let __k: i64 = ({k}); assert!(__k > 0, \"list_window_min_i64 non-positive window\"); let __w = __k as usize; if __xs.len() < __w {{ Vec::<i64>::new() }} else {{ __xs.windows(__w).filter_map(|__win| __win.iter().copied().min()).collect::<Vec<i64>>() }} }}")
+        }
+        BuiltinOp::ListPercentileI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let p = emit_expr(&args[1], false, ctx);
+            format!("{{ let mut __xs = ({xs}).to_vec(); let __p: i64 = ({p}); assert!((0..=100).contains(&__p), \"list_percentile_i64 out of range 0..=100\"); if __xs.is_empty() {{ None }} else {{ __xs.sort_unstable(); let __idx = (((__p as u128) * ((__xs.len() - 1) as u128)) / 100) as usize; Some(__xs[__idx]) }} }}")
+        }
+        BuiltinOp::MapFilterKeysSuffix => {
+            let m = emit_expr(&args[0], true, ctx);
+            let suf = emit_expr(&args[1], true, ctx);
+            format!("{{ let __m = {m}; let __suf = {suf}; let __suf_s: &str = AsRef::<str>::as_ref(&__suf); __m.iter().filter(|(__k, _)| __k.ends_with(__suf_s)).map(|(__k, __v)| (__k.clone(), __v.clone())).collect::<std::collections::BTreeMap<String, String>>() }}")
+        }
+        BuiltinOp::BytesTrimZeroSuffix => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; let __end = __bs.iter().rposition(|&__x| __x != 0).map_or(0, |__i| __i + 1); __bs[..__end].to_vec() }}")
+        }
+        BuiltinOp::BytesAdler32 => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; const __MOD: u32 = 65521; let mut __s1: u32 = 1; let mut __s2: u32 = 0; for &__byte in __bs.iter() {{ __s1 = (__s1 + u32::from(__byte)) % __MOD; __s2 = (__s2 + __s1) % __MOD; }} i64::from((__s2 << 16) | __s1) }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);

@@ -1,0 +1,3 @@
+let xs = [10, 20, 30];
+let bad = list_percentile_i64(xs, 101);
+print(is_some(bad));
