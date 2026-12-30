@@ -30,7 +30,6 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::ChanTrySend
             | BuiltinOp::ChanSelectRecv
             | BuiltinOp::ChanRecv
-            | BuiltinOp::ChanClose
             | BuiltinOp::ChanTryRecv
             | BuiltinOp::ChanLen
             | BuiltinOp::ChanIsClosed
@@ -38,6 +37,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::CancelChild
             | BuiltinOp::Cancel
             | BuiltinOp::IsCancelled
+            | BuiltinOp::ChanClose
             | BuiltinOp::BytesNew
             | BuiltinOp::BytesFromStr
             | BuiltinOp::BytesToStr
@@ -48,84 +48,31 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesRepeat
             | BuiltinOp::BytesFind
             | BuiltinOp::BytesFromHex
-            | BuiltinOp::BytesReverse
-            | BuiltinOp::BytesPadLeft
-            | BuiltinOp::BytesCountByte
-            | BuiltinOp::BytesSliceEq
-            | BuiltinOp::BytesChunksHex
-            | BuiltinOp::BytesStartsWithHex
-            | BuiltinOp::BytesHammingDistance
-            | BuiltinOp::BytesEndsWithHex
-            | BuiltinOp::BytesXorHex
-            | BuiltinOp::BytesTrimZeroPrefix
-            | BuiltinOp::BytesCrc32
             | BuiltinOp::StrSplitOnce
             | BuiltinOp::StrRsplitOnce
+            | BuiltinOp::ListChunk
+            | BuiltinOp::ListWindowSum
+            | BuiltinOp::MapFilterValues => {
+                self.eval_builtin_part2_core(op, args, ret_ty, span, env)
+            }
+            BuiltinOp::F64Clamp
+            | BuiltinOp::LerpF64
             | BuiltinOp::StrLinesCount
             | BuiltinOp::StrCapitalize
+            | BuiltinOp::ListEnumerate
+            | BuiltinOp::ListPartitionCount
+            | BuiltinOp::MapInvertStr
+            | BuiltinOp::BytesReverse
+            | BuiltinOp::F64Signum
+            | BuiltinOp::F64RemEuclid
             | BuiltinOp::StrTruncate
             | BuiltinOp::StrEnsurePrefix
             | BuiltinOp::StrEnsureSuffix
-            | BuiltinOp::StrBetween
-            | BuiltinOp::StrRsplitN
-            | BuiltinOp::StrRemoveMatches
-            | BuiltinOp::StrCommonPrefix
-            | BuiltinOp::StrWrapWords
-            | BuiltinOp::StrCommonSuffix
-            | BuiltinOp::StrEscapeJson
-            | BuiltinOp::StrIndentLines
-            | BuiltinOp::StrDedentLines
-            | BuiltinOp::StrStripAnsi
-            | BuiltinOp::StrPadCenter
-            | BuiltinOp::StrSlugify
-            | BuiltinOp::StrLevenshtein
-            | BuiltinOp::StrCamelToSnake
-            | BuiltinOp::StrSnakeToCamel
-            | BuiltinOp::StrIsNumeric
-            | BuiltinOp::ListChunk
-            | BuiltinOp::ListWindowSum
-            | BuiltinOp::ListEnumerate
-            | BuiltinOp::ListPartitionCount
             | BuiltinOp::ListFlattenStr
             | BuiltinOp::ListInterleave
-            | BuiltinOp::ListPrefixSumI64
-            | BuiltinOp::ListJoinI64
-            | BuiltinOp::ListRunningMaxI64
-            | BuiltinOp::ListDedupAdjacentStr
-            | BuiltinOp::ListRunningMinI64
-            | BuiltinOp::ListFrequenciesStr
-            | BuiltinOp::ListArgmaxI64
-            | BuiltinOp::ListArgminI64
-            | BuiltinOp::ListMedianI64
-            | BuiltinOp::ListWindowMaxI64
-            | BuiltinOp::ListWindowMinI64
-            | BuiltinOp::ListPercentileI64
-            | BuiltinOp::ListRotateLeftI64
-            | BuiltinOp::ListDotI64
-            | BuiltinOp::ListRotateRightI64
-            | BuiltinOp::ListGcdI64
-            | BuiltinOp::ListLcmI64
-            | BuiltinOp::ListIsSortedI64
-            | BuiltinOp::MapFilterValues
-            | BuiltinOp::MapInvertStr
             | BuiltinOp::MapEntries
             | BuiltinOp::MapFromPairs
-            | BuiltinOp::MapFilterKeysPrefix
-            | BuiltinOp::MapCountValuesGe
-            | BuiltinOp::MapUpdateAddI64
-            | BuiltinOp::MapSumValuesI64
-            | BuiltinOp::MapKeysSortedByValI64
-            | BuiltinOp::MapFilterMinI64
-            | BuiltinOp::MapFilterMaxI64
-            | BuiltinOp::MapFilterKeysSuffix
-            | BuiltinOp::MapPickKeysStr
-            | BuiltinOp::MapOmitKeysStr
-            | BuiltinOp::MapMergeSumI64
-            | BuiltinOp::MapRenameKeyStr
-            | BuiltinOp::F64Clamp
-            | BuiltinOp::LerpF64
-            | BuiltinOp::F64Signum
-            | BuiltinOp::F64RemEuclid
+            | BuiltinOp::BytesPadLeft
             | BuiltinOp::F64Fract
             | BuiltinOp::F64ToRadians
             | BuiltinOp::F64ToDegrees
@@ -144,19 +91,76 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::F64ExpM1
             | BuiltinOp::F64Ln1p
             | BuiltinOp::F64Atan
-            | BuiltinOp::F64MulAdd
-            | BuiltinOp::F64IsSignPositive
-            | BuiltinOp::F64IsSignNegative
-            | BuiltinOp::F64IsInfinite
-            | BuiltinOp::F64IsSubnormal
-            | BuiltinOp::F64ClassifyStr
             | BuiltinOp::F64Recip
             | BuiltinOp::F64NextUp
             | BuiltinOp::F64NextDown
-            | BuiltinOp::BytesTrimZeroSuffix
+            | BuiltinOp::StrBetween
+            | BuiltinOp::ListPrefixSumI64
+            | BuiltinOp::ListJoinI64
+            | BuiltinOp::MapFilterKeysPrefix
+            | BuiltinOp::MapCountValuesGe
+            | BuiltinOp::BytesCountByte
+            | BuiltinOp::BytesSliceEq
+            | BuiltinOp::StrRsplitN
+            | BuiltinOp::StrRemoveMatches
+            | BuiltinOp::ListRunningMaxI64
+            | BuiltinOp::ListDedupAdjacentStr
+            | BuiltinOp::MapUpdateAddI64
+            | BuiltinOp::MapSumValuesI64
+            | BuiltinOp::BytesChunksHex
+            | BuiltinOp::StrCommonPrefix
+            | BuiltinOp::StrWrapWords
+            | BuiltinOp::ListRunningMinI64
+            | BuiltinOp::ListFrequenciesStr
+            | BuiltinOp::MapKeysSortedByValI64
+            | BuiltinOp::BytesStartsWithHex
+            | BuiltinOp::BytesHammingDistance
+            | BuiltinOp::StrCommonSuffix
+            | BuiltinOp::StrEscapeJson
+            | BuiltinOp::ListArgmaxI64
+            | BuiltinOp::ListArgminI64
+            | BuiltinOp::MapFilterMinI64
+            | BuiltinOp::BytesEndsWithHex
+            | BuiltinOp::BytesXorHex
+            | BuiltinOp::StrIndentLines
+            | BuiltinOp::StrDedentLines
+            | BuiltinOp::ListMedianI64
+            | BuiltinOp::ListWindowMaxI64
+            | BuiltinOp::MapFilterMaxI64
+            | BuiltinOp::BytesTrimZeroPrefix
+            | BuiltinOp::BytesCrc32
+            | BuiltinOp::StrStripAnsi
+            | BuiltinOp::StrPadCenter
+            | BuiltinOp::ListWindowMinI64
+            | BuiltinOp::ListPercentileI64
+            | BuiltinOp::MapFilterKeysSuffix => {
+                self.eval_builtin_part2_mid(op, args, ret_ty, span, env)
+            }
+            BuiltinOp::BytesTrimZeroSuffix
             | BuiltinOp::BytesAdler32
+            | BuiltinOp::F64MulAdd
+            | BuiltinOp::F64IsSignPositive
+            | BuiltinOp::F64IsSignNegative
+            | BuiltinOp::StrSlugify
+            | BuiltinOp::StrLevenshtein
+            | BuiltinOp::ListRotateLeftI64
+            | BuiltinOp::ListDotI64
+            | BuiltinOp::MapPickKeysStr
             | BuiltinOp::BytesIsUtf8
             | BuiltinOp::BytesFnv1a64
+            | BuiltinOp::F64IsInfinite
+            | BuiltinOp::F64IsSubnormal
+            | BuiltinOp::F64ClassifyStr
+            | BuiltinOp::StrCamelToSnake
+            | BuiltinOp::StrSnakeToCamel
+            | BuiltinOp::StrIsNumeric
+            | BuiltinOp::ListRotateRightI64
+            | BuiltinOp::ListGcdI64
+            | BuiltinOp::ListLcmI64
+            | BuiltinOp::ListIsSortedI64
+            | BuiltinOp::MapOmitKeysStr
+            | BuiltinOp::MapMergeSumI64
+            | BuiltinOp::MapRenameKeyStr
             | BuiltinOp::BytesToBase64
             | BuiltinOp::BytesFromBase64
             | BuiltinOp::BytesToBase64Url
@@ -166,7 +170,7 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesSlice
             | BuiltinOp::BytesConcat
             | BuiltinOp::BytesXor
-            | BuiltinOp::Sha256Hex => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::Sha256Hex => self.eval_builtin_part2_recent(op, args, ret_ty, span, env),
             BuiltinOp::BitAnd
             | BuiltinOp::BitOr
             | BuiltinOp::BitXor
@@ -1385,7 +1389,7 @@ impl<'a> Runtime<'a> {
     }
 
     #[inline(never)]
-    fn eval_builtin_part2(
+    fn eval_builtin_part2_core(
         &mut self,
         op: BuiltinOp,
         args: &[HirExpr],
@@ -2237,6 +2241,20 @@ impl<'a> Runtime<'a> {
                     .collect();
                 Ok(Value::MapStringI64(filtered))
             }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin_part2_mid(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        ret_ty: TypeId,
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match op {
             BuiltinOp::F64Clamp | BuiltinOp::LerpF64 => {
                 let Value::F64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando f64 requerido"));
@@ -3681,6 +3699,20 @@ impl<'a> Runtime<'a> {
                     .collect();
                 Ok(Value::MapStringString(out))
             }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin_part2_recent(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        _ret_ty: TypeId,
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match op {
             BuiltinOp::BytesTrimZeroSuffix => {
                 let Value::Bytes(bs) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error(

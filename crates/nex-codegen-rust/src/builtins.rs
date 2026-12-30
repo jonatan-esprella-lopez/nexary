@@ -77,6 +77,72 @@ pub(super) fn emit_builtin(
         | BuiltinOp::StrReverse
         | BuiltinOp::StrIsEmpty
         | BuiltinOp::StrTrimMatches => emit_builtin_part1(op, args, ctx),
+        BuiltinOp::BytesPush
+        | BuiltinOp::BytesGet
+        | BuiltinOp::BytesSlice
+        | BuiltinOp::BytesConcat
+        | BuiltinOp::BytesXor
+        | BuiltinOp::Sha256Hex
+        | BuiltinOp::BitAnd
+        | BuiltinOp::BitOr
+        | BuiltinOp::BitXor
+        | BuiltinOp::BitNot
+        | BuiltinOp::CountOnes
+        | BuiltinOp::LeadingZeros
+        | BuiltinOp::TrailingZeros
+        | BuiltinOp::Shl
+        | BuiltinOp::Shr
+        | BuiltinOp::Sar
+        | BuiltinOp::BitGet
+        | BuiltinOp::BitSet
+        | BuiltinOp::BitClear
+        | BuiltinOp::BitToggle
+        | BuiltinOp::BitMask
+        | BuiltinOp::BitExtract
+        | BuiltinOp::SaturatingPow
+        | BuiltinOp::BitReplace
+        | BuiltinOp::WrappingPow
+        | BuiltinOp::SignExtend
+        | BuiltinOp::ZeroExtend
+        | BuiltinOp::GcdI64
+        | BuiltinOp::LcmI64
+        | BuiltinOp::IsMultipleOf
+        | BuiltinOp::RotateLeft
+        | BuiltinOp::RotateRight
+        | BuiltinOp::SaturatingAdd
+        | BuiltinOp::SaturatingSub
+        | BuiltinOp::SaturatingMul
+        | BuiltinOp::WrappingAdd
+        | BuiltinOp::WrappingSub
+        | BuiltinOp::WrappingMul
+        | BuiltinOp::CheckedAdd
+        | BuiltinOp::CheckedSub
+        | BuiltinOp::CheckedMul
+        | BuiltinOp::CheckedDiv
+        | BuiltinOp::CheckedRem
+        | BuiltinOp::CheckedShl
+        | BuiltinOp::CheckedShr
+        | BuiltinOp::CheckedPow
+        | BuiltinOp::Signum
+        | BuiltinOp::Midpoint
+        | BuiltinOp::DivEuclid
+        | BuiltinOp::RemEuclid
+        | BuiltinOp::PowI64
+        | BuiltinOp::IsPowerOfTwo
+        | BuiltinOp::Ilog2
+        | BuiltinOp::Ilog10
+        | BuiltinOp::NextPowerOfTwo
+        | BuiltinOp::AbsDiff
+        | BuiltinOp::SwapBytes
+        | BuiltinOp::ReverseBits
+        | BuiltinOp::Isqrt
+        | BuiltinOp::SaturatingAbs
+        | BuiltinOp::SaturatingNeg
+        | BuiltinOp::LeadingOnes
+        | BuiltinOp::TrailingOnes
+        | BuiltinOp::NextMultipleOf
+        | BuiltinOp::DivCeil
+        | BuiltinOp::DivFloor => emit_builtin_bits_and_bytes(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -1338,6 +1404,13 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let __s = {s}; let __raw = __s.as_bytes(); assert!(__raw.len() % 4 != 1, \"bytes_from_base64url invalid length\"); let __dec = |__c: u8| -> Option<u8> {{ match __c {{ b'A'..=b'Z' => Some(__c - b'A'), b'a'..=b'z' => Some(__c - b'a' + 26), b'0'..=b'9' => Some(__c - b'0' + 52), b'-' => Some(62), b'_' => Some(63), _ => None }} }}; let (__chunks, __rem) = __raw.as_chunks::<4>(); let mut __out = Vec::with_capacity(__chunks.len() * 3 + __rem.len()); for __c in __chunks.iter() {{ let __v0 = __dec(__c[0]).expect(\"bytes_from_base64url invalid char\"); let __v1 = __dec(__c[1]).expect(\"bytes_from_base64url invalid char\"); let __v2 = __dec(__c[2]).expect(\"bytes_from_base64url invalid char\"); let __v3 = __dec(__c[3]).expect(\"bytes_from_base64url invalid char\"); __out.push((__v0 << 2) | (__v1 >> 4)); __out.push((__v1 << 4) | (__v2 >> 2)); __out.push((__v2 << 6) | __v3); }} match __rem {{ [] => {{}}, [__c0, __c1] => {{ let __v0 = __dec(*__c0).expect(\"bytes_from_base64url invalid char\"); let __v1 = __dec(*__c1).expect(\"bytes_from_base64url invalid char\"); assert!((__v1 & 0x0F) == 0, \"bytes_from_base64url non-zero trailing bits\"); __out.push((__v0 << 2) | (__v1 >> 4)); }}, [__c0, __c1, __c2] => {{ let __v0 = __dec(*__c0).expect(\"bytes_from_base64url invalid char\"); let __v1 = __dec(*__c1).expect(\"bytes_from_base64url invalid char\"); let __v2 = __dec(*__c2).expect(\"bytes_from_base64url invalid char\"); assert!((__v2 & 0x03) == 0, \"bytes_from_base64url non-zero trailing bits\"); __out.push((__v0 << 2) | (__v1 >> 4)); __out.push((__v1 << 4) | (__v2 >> 2)); }}, _ => panic!(\"bytes_from_base64url invalid length\"), }} __out }}"
             )
         }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_bits_and_bytes(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);
