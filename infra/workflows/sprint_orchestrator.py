@@ -10,14 +10,15 @@ Reads sprint configuration from `args`:
       - `owned_paths` (list[str])
       - `prompt` (str)
   - `integrator_prompt` (str, optional): Wave 2 integrator instructions.
-  - `max_tokens` (int, optional, default 8_000_000)
+  - `max_tokens` (int, optional, default 20_000_000)
   - `max_agents` (int, optional, default 8)
-  - `max_seconds` (int, optional, default 1200)
+  - `max_seconds` (int, optional, default 1500)
   - `max_fix_rounds` (int, optional, default 2)
 
 Windows safety rules enforced for every Wave 1 worker:
   - Strict runtime-verified disjoint file-ownership: `validate_disjoint_ownership`
-    rejects overlapping paths or directory prefixes before any worker starts.
+    rejects overlapping paths or directory prefixes before any worker starts,
+    and `verify_post_wave1_ownership` checks `git status --porcelain` afterward.
   - `workspace="inherit"`: zero repo cloning / patch-export overhead (works even
     when the IDE workspace root is a parent folder above `.git`).
   - Cargo semaphore: NEVER run `cargo` or `rustc` inside parallel Wave 1 workers
@@ -28,6 +29,7 @@ Windows safety rules enforced for every Wave 1 worker:
 
 import json
 import os
+import subprocess
 import time
 
 WORKER_SCHEMA = {
@@ -81,6 +83,47 @@ def validate_disjoint_ownership(tasks):
                         f"and '{tid}' ({raw_p})"
                     )
             seen.append((np, tid, raw_p))
+
+
+def snapshot_dirty_paths(repo_root):
+    """Return a set of normalized dirty/untracked relative paths from `git status --porcelain`."""
+    proc = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dirty = set()
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        raw = line[3:].strip()
+        if " -> " in raw:
+            raw = raw.split(" -> ", 1)[1].strip()
+        raw = raw.strip('"')
+        np = _norm_path(raw)
+        if np:
+            dirty.add(np)
+    return dirty
+
+
+def _is_path_allowed(np, allowed):
+    return any(np == a or np.startswith(a + "/") for a in allowed)
+
+
+def verify_post_wave1_ownership(repo_root, pre_dirty, tasks):
+    """Raise RuntimeError if Wave 1 modified or created any path outside declared owned_paths."""
+    post_dirty = snapshot_dirty_paths(repo_root)
+    new_dirty = sorted(post_dirty - pre_dirty)
+    allowed = [_norm_path(p) for t in tasks for p in t.get("owned_paths", []) if _norm_path(p)]
+    offenders = [p for p in new_dirty if not _is_path_allowed(p, allowed)]
+    if offenders:
+        raise RuntimeError(
+            "Wave 1 ownership violation! Unexpected files modified/created outside owned_paths: "
+            + ", ".join(offenders)
+        )
+    return new_dirty
 
 
 def build_worker_prompt(sprint_number, repo_root, task):
@@ -159,9 +202,10 @@ async def run_orchestrator(scope):
     max_fix_rounds = int(args.get("max_fix_rounds", 2))
 
     validate_disjoint_ownership(tasks)
+    pre_dirty = snapshot_dirty_paths(repo_root)
     log(
         f"Sprint {sprint_number} orchestrator started: {len(tasks)} disjoint Wave 1 worker(s), "
-        f"repo_root={repo_root}"
+        f"repo_root={repo_root}, pre_dirty={len(pre_dirty)}"
     )
 
     phase("Wave 1: Parallel Implementation")
@@ -180,7 +224,11 @@ async def run_orchestrator(scope):
 
     worker_results = await parallel(tasks, make_worker)
     w1_secs = round(time.time() - w1_start, 2)
-    log(f"Wave 1 completed in {w1_secs}s ({len(worker_results)} workers finished)")
+    new_dirty = verify_post_wave1_ownership(repo_root, pre_dirty, tasks)
+    log(
+        f"Wave 1 completed in {w1_secs}s ({len(worker_results)} workers finished, "
+        f"{len(new_dirty)} paths verified within owned_paths)"
+    )
 
     for r in worker_results:
         log(f"  worker [{r['id']}]: {len(r['files_touched'])} files - {r['summary'][:120]}")
@@ -238,9 +286,9 @@ async def run_orchestrator(scope):
     return summary
 
 
-max_tokens = int(args.get("max_tokens", 8_000_000))
+max_tokens = int(args.get("max_tokens", 20_000_000))
 max_agents = int(args.get("max_agents", 8))
-max_seconds = int(args.get("max_seconds", 1200))
+max_seconds = int(args.get("max_seconds", 1500))
 
 try:
     result = await with_budget(

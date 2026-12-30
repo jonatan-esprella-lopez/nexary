@@ -5,7 +5,7 @@ Orquestador DAG reutilizable para acelerar sprints de NEXARY con `run_workflow` 
 ## Arquitectura de 4 Oleadas
 
 1. **Oleada 0 — Contrato (en `main`, ~1 min)**: congela las variantes compartidas (`Pattern`, `BuiltinOp`, `ViewItemKind`, `HirViewItem`, `RenderedViewItem`) directamente en el working tree antes del fan-out (sin commits `wip`).
-2. **Oleada 1 — Fan-out paralelo (`workspace="inherit"`, hasta 5 agentes)**: propiedad exclusiva de archivos (*file-ownership*) **verificada en runtime** por `validate_disjoint_ownership(tasks)` antes de lanzar ningún agente:
+2. **Oleada 1 — Fan-out paralelo (`workspace="inherit"`, hasta 5 agentes)**: propiedad exclusiva de archivos (*file-ownership*) **verificada en runtime antes y después** (`validate_disjoint_ownership(tasks)` + compuerta post-Oleada 1 `verify_post_wave1_ownership` vía `git status --porcelain`):
    - `lang_stdlib`: `nex-syntax/{parser,fmt}.rs`, `nex-sema/{lib,builtins}.rs`, `nex-mir/{lib,builtins}.rs`, `nex-codegen-rust/{lib,builtins}.rs`, `conformance/`
    - `native_backends`: `nex-cranelift/src/lib.rs`, `nex-wasm/src/lib.rs`
    - `formal_prover`: `nex-verify/src/lib.rs`, conformidad de contratos
@@ -27,9 +27,9 @@ Los agentes de la Oleada 1 **no ejecutan `cargo`/`rustc` ni comandos mutantes de
 {
   "sprint_number": 30,
   "repo_root": "C:\\Users\\usser\\Desktop\\NEXARY\\nexary",
-  "max_tokens": 8000000,
+  "max_tokens": 20000000,
   "max_agents": 8,
-  "max_seconds": 1200,
+  "max_seconds": 1500,
   "max_fix_rounds": 2,
   "tasks": [
     {
