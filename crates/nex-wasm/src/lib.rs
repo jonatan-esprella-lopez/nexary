@@ -1962,6 +1962,125 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end block
                     self.emit_local_get(acc_loc);
                 }
+                (BuiltinOp::SignExtend, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let b_loc = self.alloc_local(WASM_I64);
+                    let sh_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b_loc);
+                    self.emit_local_get(b_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(b_loc);
+                    self.emit_i64_const(64);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_i64_const(64);
+                    self.emit_local_get(b_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(sh_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(sh_loc);
+                    self.code.push(0x86); // i64.shl
+                    self.emit_local_get(sh_loc);
+                    self.code.push(0x87); // i64.shr_s
+                }
+                (BuiltinOp::ZeroExtend, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let b_loc = self.alloc_local(WASM_I64);
+                    let sh_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b_loc);
+                    self.emit_local_get(b_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(b_loc);
+                    self.emit_i64_const(64);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_i64_const(64);
+                    self.emit_local_get(b_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(sh_loc);
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(sh_loc);
+                    self.code.push(0x86); // i64.shl
+                    self.emit_local_get(sh_loc);
+                    self.code.push(0x88); // i64.shr_u
+                }
+                (BuiltinOp::GcdI64, TypeId::I64) => {
+                    let u_loc = self.alloc_local(WASM_I64);
+                    let v_loc = self.alloc_local(WASM_I64);
+                    let r_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(u_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(v_loc);
+                    // u = u.unsigned_abs()
+                    self.emit_local_get(u_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.emit_i64_const(0);
+                    self.emit_local_get(u_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(u_loc);
+                    self.code.push(0x0B); // end
+                    // v = v.unsigned_abs()
+                    self.emit_local_get(v_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.emit_i64_const(0);
+                    self.emit_local_get(v_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(v_loc);
+                    self.code.push(0x0B); // end
+                    // Euclidean loop
+                    self.code.push(0x02); // block (exit)
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x03); // loop
+                    self.code.push(WASM_EMPTY);
+                    self.emit_local_get(v_loc);
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x0D); // br_if 1
+                    write_uleb128(&mut self.code, 1);
+                    self.emit_local_get(u_loc);
+                    self.emit_local_get(v_loc);
+                    self.code.push(0x82); // i64.rem_u
+                    self.emit_local_set(r_loc);
+                    self.emit_local_get(v_loc);
+                    self.emit_local_set(u_loc);
+                    self.emit_local_get(r_loc);
+                    self.emit_local_set(v_loc);
+                    self.code.push(0x0C); // br 0
+                    write_uleb128(&mut self.code, 0);
+                    self.code.push(0x0B); // end loop
+                    self.code.push(0x0B); // end block
+                    // Trap if result == 2^63 (signed < 0)
+                    self.emit_local_get(u_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(u_loc);
+                }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
                     let b_loc = self.alloc_local(WASM_I64);
@@ -4298,5 +4417,76 @@ fn wp(a: i64, e: i64) -> i64 {
         );
         assert_eq!(fwp.call(&mut store, (-1, i64::MAX)).expect("wm1"), -1);
         assert!(fwp.call(&mut store, (2, -1)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_sign_extend_zero_extend_and_gcd_i64() {
+        let src = r#"
+fn sx(x: i64, bits: i64) -> i64 {
+    return sign_extend(x, bits);
+}
+
+fn zx(x: i64, bits: i64) -> i64 {
+    return zero_extend(x, bits);
+}
+
+fn g(a: i64, b: i64) -> i64 {
+    return gcd_i64(a, b);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fsx = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "sx")
+            .expect("sx");
+        assert_eq!(fsx.call(&mut store, (0x7F, 8)).expect("s1"), 127);
+        assert_eq!(fsx.call(&mut store, (0x80, 8)).expect("s2"), -128);
+        assert_eq!(fsx.call(&mut store, (0xFF, 8)).expect("s3"), -1);
+        assert_eq!(fsx.call(&mut store, (1, 1)).expect("s4"), -1);
+        assert_eq!(fsx.call(&mut store, (2, 1)).expect("s5"), 0);
+        assert_eq!(
+            fsx.call(&mut store, (i64::MIN, 64)).expect("s6"),
+            i64::MIN
+        );
+        assert!(fsx.call(&mut store, (42, 0)).is_err());
+        assert!(fsx.call(&mut store, (42, 65)).is_err());
+
+        let fzx = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "zx")
+            .expect("zx");
+        assert_eq!(fzx.call(&mut store, (-1, 8)).expect("z1"), 255);
+        assert_eq!(fzx.call(&mut store, (-1, 1)).expect("z2"), 1);
+        assert_eq!(fzx.call(&mut store, (-1, 63)).expect("z3"), i64::MAX);
+        assert_eq!(fzx.call(&mut store, (-1, 64)).expect("z4"), -1);
+        assert_eq!(fzx.call(&mut store, (i64::MIN, 63)).expect("z5"), 0);
+        assert!(fzx.call(&mut store, (42, 0)).is_err());
+        assert!(fzx.call(&mut store, (42, 65)).is_err());
+
+        let fg = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "g")
+            .expect("g");
+        assert_eq!(fg.call(&mut store, (48, 18)).expect("g1"), 6);
+        assert_eq!(fg.call(&mut store, (-48, 18)).expect("g2"), 6);
+        assert_eq!(fg.call(&mut store, (0, 0)).expect("g3"), 0);
+        assert_eq!(fg.call(&mut store, (0, -15)).expect("g4"), 15);
+        assert_eq!(fg.call(&mut store, (15, 0)).expect("g5"), 15);
+        assert_eq!(fg.call(&mut store, (i64::MIN, 2)).expect("g6"), 2);
+        assert_eq!(fg.call(&mut store, (i64::MIN, 1)).expect("g7"), 1);
+        assert_eq!(
+            fg.call(&mut store, (i64::MIN, i64::MIN / 2)).expect("g8"),
+            1i64 << 62
+        );
+        assert!(fg.call(&mut store, (i64::MIN, 0)).is_err());
+        assert!(fg.call(&mut store, (0, i64::MIN)).is_err());
+        assert!(fg.call(&mut store, (i64::MIN, i64::MIN)).is_err());
     }
 }

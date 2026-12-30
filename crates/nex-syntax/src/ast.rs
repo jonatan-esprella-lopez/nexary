@@ -552,10 +552,10 @@ pub struct MatchExprArm {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Pattern {
-    Some(String),
+    Some(Box<Pattern>),
     None,
-    Ok(String),
-    Err(String),
+    Ok(Box<Pattern>),
+    Err(Box<Pattern>),
     Bool(bool),
     Int(String),
     IntRange(String, String),

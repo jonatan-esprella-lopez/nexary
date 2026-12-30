@@ -264,7 +264,7 @@ impl<'a> MoveState<'a> {
 
     fn init_pattern_bindings(&mut self, pat: &HirPattern, scrutinee_ty: TypeId) {
         match pat {
-            HirPattern::Some(sid) | HirPattern::Ok(sid) => {
+            HirPattern::Some(inner) | HirPattern::Ok(inner) => {
                 let bind_ty = match scrutinee_ty {
                     TypeId::OptionString | TypeId::ResultString => TypeId::String,
                     TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
@@ -273,18 +273,10 @@ impl<'a> MoveState<'a> {
                     TypeId::OptionEnum(e) | TypeId::ResultEnum(e) => TypeId::Enum(e),
                     _ => TypeId::I64,
                 };
-                self.initialized.insert(*sid);
-                self.push_op(MirOp::Init {
-                    symbol: *sid,
-                    ty: bind_ty,
-                });
+                self.init_pattern_bindings(inner, bind_ty);
             }
-            HirPattern::Err(sid) => {
-                self.initialized.insert(*sid);
-                self.push_op(MirOp::Init {
-                    symbol: *sid,
-                    ty: TypeId::String,
-                });
+            HirPattern::Err(inner) => {
+                self.init_pattern_bindings(inner, TypeId::String);
             }
             HirPattern::EnumVariant {
                 enum_id,
@@ -3140,11 +3132,15 @@ impl<'a> Runtime<'a> {
             HirStmtKind::Match { scrutinee, arms } => {
                 let val = self.eval_expr(scrutinee, env)?;
                 for arm in arms {
-                    let bind_sid = pattern_binding(&arm.pattern);
-                    let prev = if arm.guard.is_some() {
-                        bind_sid.and_then(|s| env.get(&s).cloned())
+                    let mut bind_sids = Vec::new();
+                    let prev: Vec<(SymbolId, Option<Value>)> = if arm.guard.is_some() {
+                        collect_pattern_bindings(&arm.pattern, &mut bind_sids);
+                        bind_sids
+                            .iter()
+                            .map(|s| (*s, env.get(s).cloned()))
+                            .collect()
                     } else {
-                        None
+                        Vec::new()
                     };
                     if bind_match_pattern(&val, &arm.pattern, env) {
                         if let Some(g) = &arm.guard {
@@ -3156,9 +3152,9 @@ impl<'a> Runtime<'a> {
                                 ));
                             };
                             if !ok {
-                                if let Some(s) = bind_sid {
-                                    if let Some(p) = prev {
-                                        env.insert(s, p);
+                                for (s, p) in prev {
+                                    if let Some(pv) = p {
+                                        env.insert(s, pv);
                                     } else {
                                         env.remove(&s);
                                     }
@@ -3938,11 +3934,15 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, Diagnostic> {
         let val = self.eval_expr(scrutinee, env)?;
         for arm in arms {
-            let bind_sid = pattern_binding(&arm.pattern);
-            let prev = if arm.guard.is_some() {
-                bind_sid.and_then(|s| env.get(&s).cloned())
+            let mut bind_sids = Vec::new();
+            let prev: Vec<(SymbolId, Option<Value>)> = if arm.guard.is_some() {
+                collect_pattern_bindings(&arm.pattern, &mut bind_sids);
+                bind_sids
+                    .iter()
+                    .map(|s| (*s, env.get(s).cloned()))
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
             if bind_match_pattern(&val, &arm.pattern, env) {
                 if let Some(g) = &arm.guard {
@@ -3954,9 +3954,9 @@ impl<'a> Runtime<'a> {
                         ));
                     };
                     if !ok {
-                        if let Some(s) = bind_sid {
-                            if let Some(p) = prev {
-                                env.insert(s, p);
+                        for (s, p) in prev {
+                            if let Some(pv) = p {
+                                env.insert(s, pv);
                             } else {
                                 env.remove(&s);
                             }
@@ -4569,7 +4569,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BitReplace
             | BuiltinOp::CheckedPow
             | BuiltinOp::SaturatingPow
-            | BuiltinOp::WrappingPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::WrappingPow
+            | BuiltinOp::SignExtend
+            | BuiltinOp::ZeroExtend
+            | BuiltinOp::GcdI64 => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -8611,6 +8614,79 @@ impl<'a> Runtime<'a> {
                 }
                 Ok(Value::I64(acc))
             }
+            BuiltinOp::SignExtend => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "sign_extend espera i64",
+                    ));
+                };
+                let Value::I64(bits) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "sign_extend espera bits i64",
+                    ));
+                };
+                if !(1..=64).contains(&bits) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("sign_extend requiere bits en 1..=64 (recibido {bits})"),
+                    ));
+                }
+                let sh = (64 - bits) as u32;
+                Ok(Value::I64(x.wrapping_shl(sh) >> sh))
+            }
+            BuiltinOp::ZeroExtend => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "zero_extend espera i64",
+                    ));
+                };
+                let Value::I64(bits) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "zero_extend espera bits i64",
+                    ));
+                };
+                if !(1..=64).contains(&bits) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("zero_extend requiere bits en 1..=64 (recibido {bits})"),
+                    ));
+                }
+                let sh = (64 - bits) as u32;
+                Ok(Value::I64((((x as u64).wrapping_shl(sh)) >> sh) as i64))
+            }
+            BuiltinOp::GcdI64 => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "gcd_i64 espera i64"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "gcd_i64 espera i64"));
+                };
+                let mut u = a.unsigned_abs();
+                let mut v = b.unsigned_abs();
+                while v != 0 {
+                    let r = u % v;
+                    u = v;
+                    v = r;
+                }
+                if (u as i64) < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "gcd_i64 overflow: resultado 2^63 excede i64::MAX",
+                    ));
+                }
+                Ok(Value::I64(u as i64))
+            }
             BuiltinOp::SaturatingAdd | BuiltinOp::SaturatingSub | BuiltinOp::SaturatingMul => {
                 let Value::I64(a) = self.eval_expr(&args[0], env)? else {
                     return Err(Diagnostic::error("NX300", span, "operando i64 requerido"));
@@ -9072,15 +9148,31 @@ fn coerce_try_return_value(val: Value, ret_ty: TypeId) -> Value {
     }
 }
 
-fn pattern_binding(pattern: &HirPattern) -> Option<SymbolId> {
+fn collect_pattern_bindings(pattern: &HirPattern, out: &mut Vec<SymbolId>) {
     match pattern {
-        HirPattern::Some(sid)
-        | HirPattern::Ok(sid)
-        | HirPattern::Err(sid)
+        HirPattern::Some(inner) | HirPattern::Ok(inner) | HirPattern::Err(inner) => {
+            collect_pattern_bindings(inner, out);
+        }
+        HirPattern::Bind(sid)
         | HirPattern::EnumVariant {
             bind: Some(sid), ..
-        } => Some(*sid),
-        _ => None,
+        } => out.push(*sid),
+        HirPattern::Tuple { elems, .. } => {
+            for e in elems {
+                collect_pattern_bindings(e, out);
+            }
+        }
+        HirPattern::Struct { fields, .. } => {
+            for (_, _, fpat) in fields {
+                collect_pattern_bindings(fpat, out);
+            }
+        }
+        HirPattern::Or(alts) => {
+            for a in alts {
+                collect_pattern_bindings(a, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -9090,71 +9182,56 @@ fn bind_match_pattern(
     env: &mut HashMap<SymbolId, Value>,
 ) -> bool {
     match (val, pattern) {
-        (Value::OptionI64(Some(v)), HirPattern::Some(sid)) => {
-            env.insert(*sid, Value::I64(*v));
-            true
+        (Value::OptionI64(Some(v)), HirPattern::Some(inner)) => {
+            bind_match_pattern(&Value::I64(*v), inner, env)
         }
         (Value::OptionI64(None), HirPattern::None) => true,
-        (Value::OptionF64(Some(v)), HirPattern::Some(sid)) => {
-            env.insert(*sid, Value::F64(*v));
-            true
+        (Value::OptionF64(Some(v)), HirPattern::Some(inner)) => {
+            bind_match_pattern(&Value::F64(*v), inner, env)
         }
         (Value::OptionF64(None), HirPattern::None) => true,
-        (Value::OptionBool(Some(v)), HirPattern::Some(sid)) => {
-            env.insert(*sid, Value::Bool(*v));
-            true
+        (Value::OptionBool(Some(v)), HirPattern::Some(inner)) => {
+            bind_match_pattern(&Value::Bool(*v), inner, env)
         }
         (Value::OptionBool(None), HirPattern::None) => true,
-        (Value::OptionString(Some(s)), HirPattern::Some(sid)) => {
-            env.insert(*sid, Value::String(s.clone()));
-            true
+        (Value::OptionString(Some(s)), HirPattern::Some(inner)) => {
+            bind_match_pattern(&Value::String(s.clone()), inner, env)
         }
         (Value::OptionString(None), HirPattern::None) => true,
-        (Value::OptionStruct(Some(v)), HirPattern::Some(sid))
-        | (Value::OptionEnum(Some(v)), HirPattern::Some(sid)) => {
-            env.insert(*sid, (**v).clone());
-            true
+        (Value::OptionStruct(Some(v)), HirPattern::Some(inner))
+        | (Value::OptionEnum(Some(v)), HirPattern::Some(inner)) => {
+            bind_match_pattern(v, inner, env)
         }
         (Value::OptionStruct(None) | Value::OptionEnum(None), HirPattern::None) => true,
-        (Value::ResultI64(Ok(v)), HirPattern::Ok(sid)) => {
-            env.insert(*sid, Value::I64(*v));
-            true
+        (Value::ResultI64(Ok(v)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(&Value::I64(*v), inner, env)
         }
-        (Value::ResultI64(Err(e)), HirPattern::Err(sid)) => {
-            env.insert(*sid, Value::String(e.clone()));
-            true
+        (Value::ResultI64(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
-        (Value::ResultF64(Ok(v)), HirPattern::Ok(sid)) => {
-            env.insert(*sid, Value::F64(*v));
-            true
+        (Value::ResultF64(Ok(v)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(&Value::F64(*v), inner, env)
         }
-        (Value::ResultF64(Err(e)), HirPattern::Err(sid)) => {
-            env.insert(*sid, Value::String(e.clone()));
-            true
+        (Value::ResultF64(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
-        (Value::ResultBool(Ok(v)), HirPattern::Ok(sid)) => {
-            env.insert(*sid, Value::Bool(*v));
-            true
+        (Value::ResultBool(Ok(v)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(&Value::Bool(*v), inner, env)
         }
-        (Value::ResultBool(Err(e)), HirPattern::Err(sid)) => {
-            env.insert(*sid, Value::String(e.clone()));
-            true
+        (Value::ResultBool(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
-        (Value::ResultString(Ok(s)), HirPattern::Ok(sid)) => {
-            env.insert(*sid, Value::String(s.clone()));
-            true
+        (Value::ResultString(Ok(s)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(&Value::String(s.clone()), inner, env)
         }
-        (Value::ResultString(Err(e)), HirPattern::Err(sid)) => {
-            env.insert(*sid, Value::String(e.clone()));
-            true
+        (Value::ResultString(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
-        (Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)), HirPattern::Ok(sid)) => {
-            env.insert(*sid, (**v).clone());
-            true
+        (Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(v, inner, env)
         }
-        (Value::ResultStruct(Err(e)) | Value::ResultEnum(Err(e)), HirPattern::Err(sid)) => {
-            env.insert(*sid, Value::String(e.clone()));
-            true
+        (Value::ResultStruct(Err(e)) | Value::ResultEnum(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
         (Value::Bool(b), HirPattern::Bool(p)) => b == p,
         (Value::I64(v), HirPattern::Int(p)) => v == p,

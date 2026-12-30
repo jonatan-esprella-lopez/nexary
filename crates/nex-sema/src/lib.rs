@@ -680,10 +680,10 @@ pub struct HirMatchExprArm {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirPattern {
-    Some(SymbolId),
+    Some(Box<HirPattern>),
     None,
-    Ok(SymbolId),
-    Err(SymbolId),
+    Ok(Box<HirPattern>),
+    Err(Box<HirPattern>),
     Bool(bool),
     Int(i64),
     IntRange(i64, i64),
@@ -988,6 +988,9 @@ pub enum BuiltinOp {
     CheckedPow,
     SaturatingPow,
     WrappingPow,
+    SignExtend,
+    ZeroExtend,
+    GcdI64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6493,19 +6496,8 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::OptionString
                             | TypeId::OptionStruct(_)
                             | TypeId::OptionEnum(_),
-                            Pattern::Some(b),
+                            Pattern::Some(inner),
                         ) => {
-                            if !has_guard {
-                                if seen_some {
-                                    self.pop_scope();
-                                    return Err(Diagnostic::error(
-                                        "NX300",
-                                        arm.span,
-                                        "rama duplicada 'Some' en match",
-                                    ));
-                                }
-                                seen_some = true;
-                            }
                             let inner_ty = match hs.ty {
                                 TypeId::OptionString => TypeId::String,
                                 TypeId::OptionF64 => TypeId::F64,
@@ -6516,8 +6508,27 @@ impl<'a> SemaCtx<'a> {
                                 }
                                 _ => TypeId::I64,
                             };
-                            let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
-                            HirPattern::Some(sid)
+                            let mut bound_names = HashSet::new();
+                            let (hir_inner, inner_irref) =
+                                match self.analyze_subpattern(inner, inner_ty, arm.span, &mut bound_names) {
+                                    Ok(v) => v,
+                                    Err(d) => {
+                                        self.pop_scope();
+                                        return Err(d);
+                                    }
+                                };
+                            if !has_guard && inner_irref {
+                                if seen_some {
+                                    self.pop_scope();
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        arm.span,
+                                        "rama duplicada 'Some' en match",
+                                    ));
+                                }
+                                seen_some = true;
+                            }
+                            HirPattern::Some(Box::new(hir_inner))
                         }
                         (
                             TypeId::OptionI64
@@ -6548,9 +6559,26 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultString
                             | TypeId::ResultStruct(_)
                             | TypeId::ResultEnum(_),
-                            Pattern::Ok(b),
+                            Pattern::Ok(inner),
                         ) => {
-                            if !has_guard {
+                            let ok_ty = match hs.ty {
+                                TypeId::ResultF64 => TypeId::F64,
+                                TypeId::ResultBool => TypeId::Bool,
+                                TypeId::ResultString => TypeId::String,
+                                TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                                TypeId::ResultEnum(eid) => TypeId::Enum(eid),
+                                _ => TypeId::I64,
+                            };
+                            let mut bound_names = HashSet::new();
+                            let (hir_inner, inner_irref) =
+                                match self.analyze_subpattern(inner, ok_ty, arm.span, &mut bound_names) {
+                                    Ok(v) => v,
+                                    Err(d) => {
+                                        self.pop_scope();
+                                        return Err(d);
+                                    }
+                                };
+                            if !has_guard && inner_irref {
                                 if seen_ok {
                                     self.pop_scope();
                                     return Err(Diagnostic::error(
@@ -6561,16 +6589,7 @@ impl<'a> SemaCtx<'a> {
                                 }
                                 seen_ok = true;
                             }
-                            let ok_ty = match hs.ty {
-                                TypeId::ResultF64 => TypeId::F64,
-                                TypeId::ResultBool => TypeId::Bool,
-                                TypeId::ResultString => TypeId::String,
-                                TypeId::ResultStruct(sid) => TypeId::Struct(sid),
-                                TypeId::ResultEnum(eid) => TypeId::Enum(eid),
-                                _ => TypeId::I64,
-                            };
-                            let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
-                            HirPattern::Ok(sid)
+                            HirPattern::Ok(Box::new(hir_inner))
                         }
                         (
                             TypeId::ResultI64
@@ -6579,9 +6598,22 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultString
                             | TypeId::ResultStruct(_)
                             | TypeId::ResultEnum(_),
-                            Pattern::Err(b),
+                            Pattern::Err(inner),
                         ) => {
-                            if !has_guard {
+                            let mut bound_names = HashSet::new();
+                            let (hir_inner, inner_irref) = match self.analyze_subpattern(
+                                inner,
+                                TypeId::String,
+                                arm.span,
+                                &mut bound_names,
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
+                            if !has_guard && inner_irref {
                                 if seen_err {
                                     self.pop_scope();
                                     return Err(Diagnostic::error(
@@ -6592,9 +6624,7 @@ impl<'a> SemaCtx<'a> {
                                 }
                                 seen_err = true;
                             }
-                            let sid =
-                                self.define_symbol(b.clone(), TypeId::String, false, arm.span)?;
-                            HirPattern::Err(sid)
+                            HirPattern::Err(Box::new(hir_inner))
                         }
                         (TypeId::Bool, Pattern::Bool(true)) => {
                             if !has_guard {
@@ -8616,15 +8646,8 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::OptionString
                 | TypeId::OptionStruct(_)
                 | TypeId::OptionEnum(_),
-                Pattern::Some(b),
+                Pattern::Some(inner),
             ) => {
-                if !bound_names.insert(b.clone()) {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        format!("identificador duplicado '{b}' en patrón de tupla"),
-                    ));
-                }
                 let inner_ty = match expected_ty {
                     TypeId::OptionString => TypeId::String,
                     TypeId::OptionF64 => TypeId::F64,
@@ -8633,8 +8656,8 @@ impl<'a> SemaCtx<'a> {
                     TypeId::OptionEnum(e) => TypeId::Enum(e),
                     _ => TypeId::I64,
                 };
-                let sym = self.define_symbol(b.clone(), inner_ty, false, span)?;
-                Ok((HirPattern::Some(sym), false))
+                let (hir_inner, _) = self.analyze_subpattern(inner, inner_ty, span, bound_names)?;
+                Ok((HirPattern::Some(Box::new(hir_inner)), false))
             }
             (
                 TypeId::OptionI64
@@ -8652,15 +8675,8 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_),
-                Pattern::Ok(b),
+                Pattern::Ok(inner),
             ) => {
-                if !bound_names.insert(b.clone()) {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        format!("identificador duplicado '{b}' en patrón de tupla"),
-                    ));
-                }
                 let inner_ty = match expected_ty {
                     TypeId::ResultString => TypeId::String,
                     TypeId::ResultF64 => TypeId::F64,
@@ -8669,8 +8685,8 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ResultEnum(e) => TypeId::Enum(e),
                     _ => TypeId::I64,
                 };
-                let sym = self.define_symbol(b.clone(), inner_ty, false, span)?;
-                Ok((HirPattern::Ok(sym), false))
+                let (hir_inner, _) = self.analyze_subpattern(inner, inner_ty, span, bound_names)?;
+                Ok((HirPattern::Ok(Box::new(hir_inner)), false))
             }
             (
                 TypeId::ResultI64
@@ -8679,17 +8695,11 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultString
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_),
-                Pattern::Err(b),
+                Pattern::Err(inner),
             ) => {
-                if !bound_names.insert(b.clone()) {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        format!("identificador duplicado '{b}' en patrón de tupla"),
-                    ));
-                }
-                let sym = self.define_symbol(b.clone(), TypeId::String, false, span)?;
-                Ok((HirPattern::Err(sym), false))
+                let (hir_inner, _) =
+                    self.analyze_subpattern(inner, TypeId::String, span, bound_names)?;
+                Ok((HirPattern::Err(Box::new(hir_inner)), false))
             }
             (
                 TypeId::Enum(eid),
@@ -9004,9 +9014,26 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::OptionString
                     | TypeId::OptionStruct(_)
                     | TypeId::OptionEnum(_),
-                    Pattern::Some(b),
+                    Pattern::Some(inner),
                 ) => {
-                    if !has_guard {
+                    let inner_ty = match hs.ty {
+                        TypeId::OptionString => TypeId::String,
+                        TypeId::OptionF64 => TypeId::F64,
+                        TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
+                        TypeId::OptionStruct(sid) => TypeId::Struct(sid),
+                        TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => TypeId::Enum(eid),
+                        _ => TypeId::I64,
+                    };
+                    let mut bound_names = HashSet::new();
+                    let (hir_inner, inner_irref) =
+                        match self.analyze_subpattern(inner, inner_ty, arm.span, &mut bound_names) {
+                            Ok(v) => v,
+                            Err(d) => {
+                                self.pop_scope();
+                                return Err(d);
+                            }
+                        };
+                    if !has_guard && inner_irref {
                         if seen_some {
                             self.pop_scope();
                             return Err(Diagnostic::error(
@@ -9017,16 +9044,7 @@ impl<'a> SemaCtx<'a> {
                         }
                         seen_some = true;
                     }
-                    let inner_ty = match hs.ty {
-                        TypeId::OptionString => TypeId::String,
-                        TypeId::OptionF64 => TypeId::F64,
-                        TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
-                        TypeId::OptionStruct(sid) => TypeId::Struct(sid),
-                        TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => TypeId::Enum(eid),
-                        _ => TypeId::I64,
-                    };
-                    let sid = self.define_symbol(b.clone(), inner_ty, false, arm.span)?;
-                    HirPattern::Some(sid)
+                    HirPattern::Some(Box::new(hir_inner))
                 }
                 (
                     TypeId::OptionI64
@@ -9057,9 +9075,26 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultString
                     | TypeId::ResultStruct(_)
                     | TypeId::ResultEnum(_),
-                    Pattern::Ok(b),
+                    Pattern::Ok(inner),
                 ) => {
-                    if !has_guard {
+                    let ok_ty = match hs.ty {
+                        TypeId::ResultF64 => TypeId::F64,
+                        TypeId::ResultBool => TypeId::Bool,
+                        TypeId::ResultString => TypeId::String,
+                        TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                        TypeId::ResultEnum(eid) => TypeId::Enum(eid),
+                        _ => TypeId::I64,
+                    };
+                    let mut bound_names = HashSet::new();
+                    let (hir_inner, inner_irref) =
+                        match self.analyze_subpattern(inner, ok_ty, arm.span, &mut bound_names) {
+                            Ok(v) => v,
+                            Err(d) => {
+                                self.pop_scope();
+                                return Err(d);
+                            }
+                        };
+                    if !has_guard && inner_irref {
                         if seen_ok {
                             self.pop_scope();
                             return Err(Diagnostic::error(
@@ -9070,16 +9105,7 @@ impl<'a> SemaCtx<'a> {
                         }
                         seen_ok = true;
                     }
-                    let ok_ty = match hs.ty {
-                        TypeId::ResultF64 => TypeId::F64,
-                        TypeId::ResultBool => TypeId::Bool,
-                        TypeId::ResultString => TypeId::String,
-                        TypeId::ResultStruct(sid) => TypeId::Struct(sid),
-                        TypeId::ResultEnum(eid) => TypeId::Enum(eid),
-                        _ => TypeId::I64,
-                    };
-                    let sid = self.define_symbol(b.clone(), ok_ty, false, arm.span)?;
-                    HirPattern::Ok(sid)
+                    HirPattern::Ok(Box::new(hir_inner))
                 }
                 (
                     TypeId::ResultI64
@@ -9088,9 +9114,22 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultString
                     | TypeId::ResultStruct(_)
                     | TypeId::ResultEnum(_),
-                    Pattern::Err(b),
+                    Pattern::Err(inner),
                 ) => {
-                    if !has_guard {
+                    let mut bound_names = HashSet::new();
+                    let (hir_inner, inner_irref) = match self.analyze_subpattern(
+                        inner,
+                        TypeId::String,
+                        arm.span,
+                        &mut bound_names,
+                    ) {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
+                    if !has_guard && inner_irref {
                         if seen_err {
                             self.pop_scope();
                             return Err(Diagnostic::error(
@@ -9101,8 +9140,7 @@ impl<'a> SemaCtx<'a> {
                         }
                         seen_err = true;
                     }
-                    let sid = self.define_symbol(b.clone(), TypeId::String, false, arm.span)?;
-                    HirPattern::Err(sid)
+                    HirPattern::Err(Box::new(hir_inner))
                 }
                 (TypeId::Bool, Pattern::Bool(true)) => {
                     if !has_guard {

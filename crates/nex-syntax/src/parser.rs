@@ -193,22 +193,22 @@ impl Parser {
         match tok.kind {
             TokenKind::SomeKw => {
                 self.expect(TokenKind::LParen, "'('")?;
-                let (bind, _) = self.expect_ident("variable de enlace en Some(...)")?;
+                let (inner, _) = self.parse_pattern_inner(true)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
-                Ok((Pattern::Some(bind), tok.span.merge(close.span)))
+                Ok((Pattern::Some(Box::new(inner)), tok.span.merge(close.span)))
             }
             TokenKind::NoneKw => Ok((Pattern::None, tok.span)),
             TokenKind::OkKw => {
                 self.expect(TokenKind::LParen, "'('")?;
-                let (bind, _) = self.expect_ident("variable de enlace en Ok(...)")?;
+                let (inner, _) = self.parse_pattern_inner(true)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
-                Ok((Pattern::Ok(bind), tok.span.merge(close.span)))
+                Ok((Pattern::Ok(Box::new(inner)), tok.span.merge(close.span)))
             }
             TokenKind::ErrKw => {
                 self.expect(TokenKind::LParen, "'('")?;
-                let (bind, _) = self.expect_ident("variable de enlace en Err(...)")?;
+                let (inner, _) = self.parse_pattern_inner(true)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
-                Ok((Pattern::Err(bind), tok.span.merge(close.span)))
+                Ok((Pattern::Err(Box::new(inner)), tok.span.merge(close.span)))
             }
             TokenKind::True => Ok((Pattern::Bool(true), tok.span)),
             TokenKind::False => Ok((Pattern::Bool(false), tok.span)),

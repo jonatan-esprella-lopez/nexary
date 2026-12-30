@@ -1670,10 +1670,22 @@ fn format_expr(expr: &Expr, out: &mut String) {
 
 fn format_pattern(pat: &Pattern, out: &mut String) {
     match pat {
-        Pattern::Some(b) => out.push_str(&format!("Some({b})")),
+        Pattern::Some(p) => {
+            out.push_str("Some(");
+            format_pattern(p, out);
+            out.push(')');
+        }
         Pattern::None => out.push_str("None"),
-        Pattern::Ok(b) => out.push_str(&format!("Ok({b})")),
-        Pattern::Err(b) => out.push_str(&format!("Err({b})")),
+        Pattern::Ok(p) => {
+            out.push_str("Ok(");
+            format_pattern(p, out);
+            out.push(')');
+        }
+        Pattern::Err(p) => {
+            out.push_str("Err(");
+            format_pattern(p, out);
+            out.push(')');
+        }
         Pattern::Bool(v) => out.push_str(if *v { "true" } else { "false" }),
         Pattern::Int(raw) => out.push_str(raw),
         Pattern::IntRange(lo, hi) => out.push_str(&format!("{lo}..={hi}")),

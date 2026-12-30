@@ -5221,7 +5221,7 @@ impl<'a> SemaCtx<'a> {
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "wrapping_add"
             | "wrapping_sub" | "wrapping_mul" | "wrapping_pow" | "pow_i64" | "midpoint"
             | "div_euclid" | "rem_euclid" | "abs_diff" | "next_multiple_of" | "div_ceil"
-            | "div_floor" => {
+            | "div_floor" | "sign_extend" | "zero_extend" | "gcd_i64" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -5266,6 +5266,9 @@ impl<'a> SemaCtx<'a> {
                     "abs_diff" => BuiltinOp::AbsDiff,
                     "next_multiple_of" => BuiltinOp::NextMultipleOf,
                     "div_ceil" => BuiltinOp::DivCeil,
+                    "sign_extend" => BuiltinOp::SignExtend,
+                    "zero_extend" => BuiltinOp::ZeroExtend,
+                    "gcd_i64" => BuiltinOp::GcdI64,
                     _ => BuiltinOp::DivFloor,
                 };
                 Ok((
@@ -5658,6 +5661,9 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "checked_pow",
     "saturating_pow",
     "wrapping_pow",
+    "sign_extend",
+    "zero_extend",
+    "gcd_i64",
     "assert",
     "assert_eq",
     "db_put",

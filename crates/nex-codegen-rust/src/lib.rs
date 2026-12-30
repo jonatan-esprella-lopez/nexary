@@ -4271,6 +4271,27 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"wrapping_pow negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.wrapping_mul(__b); }} __e >>= 1; if __e > 0 {{ __b = __b.wrapping_mul(__b); }} }} __acc }}"
             )
         }
+        BuiltinOp::SignExtend => {
+            let x = emit_expr(&args[0], false, ctx);
+            let bits = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __b: i64 = ({bits}); assert!((1..=64).contains(&__b), \"sign_extend bits out of range 1..=64\"); let __sh: u32 = (64 - __b) as u32; __x.wrapping_shl(__sh) >> __sh }}"
+            )
+        }
+        BuiltinOp::ZeroExtend => {
+            let x = emit_expr(&args[0], false, ctx);
+            let bits = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __b: i64 = ({bits}); assert!((1..=64).contains(&__b), \"zero_extend bits out of range 1..=64\"); let __sh: u32 = (64 - __b) as u32; (((__x as u64).wrapping_shl(__sh)) >> __sh) as i64 }}"
+            )
+        }
+        BuiltinOp::GcdI64 => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let mut __u: u64 = ({a} as i64).unsigned_abs(); let mut __v: u64 = ({b} as i64).unsigned_abs(); while __v != 0 {{ let __r = __u % __v; __u = __v; __v = __r; }} assert!((__u as i64) >= 0, \"gcd_i64 overflow\"); __u as i64 }}"
+            )
+        }
         BuiltinOp::RotateLeft => {
             let a = emit_expr(&args[0], false, ctx);
             let s = emit_expr(&args[1], false, ctx);
@@ -4471,11 +4492,10 @@ fn emit_i64_lit_pat(v: i64) -> String {
 
 fn collect_pattern_defs(pattern: &HirPattern, defs: &mut HashSet<SymbolId>) {
     match pattern {
-        HirPattern::Some(s)
-        | HirPattern::Ok(s)
-        | HirPattern::Err(s)
-        | HirPattern::Bind(s)
-        | HirPattern::EnumVariant { bind: Some(s), .. } => {
+        HirPattern::Some(inner) | HirPattern::Ok(inner) | HirPattern::Err(inner) => {
+            collect_pattern_defs(inner, defs);
+        }
+        HirPattern::Bind(s) | HirPattern::EnumVariant { bind: Some(s), .. } => {
             defs.insert(*s);
         }
         HirPattern::Tuple { elems, .. } => {
@@ -4499,10 +4519,10 @@ fn collect_pattern_defs(pattern: &HirPattern, defs: &mut HashSet<SymbolId>) {
 
 fn emit_pattern(pattern: &HirPattern) -> String {
     match pattern {
-        HirPattern::Some(sid) => format!("Some(v{})", sid.0),
+        HirPattern::Some(inner) => format!("Some({})", emit_pattern(inner)),
         HirPattern::None => "None".to_string(),
-        HirPattern::Ok(sid) => format!("Ok(v{})", sid.0),
-        HirPattern::Err(sid) => format!("Err(v{})", sid.0),
+        HirPattern::Ok(inner) => format!("Ok({})", emit_pattern(inner)),
+        HirPattern::Err(inner) => format!("Err({})", emit_pattern(inner)),
         HirPattern::Bool(b) => b.to_string(),
         HirPattern::Int(v) => emit_i64_lit_pat(*v),
         HirPattern::IntRange(lo, hi) => {
