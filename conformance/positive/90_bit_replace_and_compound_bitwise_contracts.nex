@@ -1,0 +1,46 @@
+fn pack_packet_fields(hdr: i64, ver: i64, port: i64) -> i64
+    requires(ver >= 0 && ver <= 15 && port >= 0 && port <= 65535)
+    ensures(result == port)
+{
+    let flags = ver + 16;
+    let orig_hi = bit_extract(hdr, 40, 8);
+    let p1 = bit_replace(hdr, 0, 4, ver);
+    let p2 = bit_replace(p1, 8, 8, flags);
+    let p3 = bit_replace(p2, 16, 16, port);
+    assert_eq(bit_extract(p3, 0, 4), ver);
+    assert_eq(bit_extract(p3, 8, 8), flags);
+    assert_eq(bit_extract(p3, 16, 16), port);
+    assert_eq(bit_extract(p3, 40, 8), orig_hi);
+    return bit_extract(p3, 16, 16);
+}
+
+fn compound_shift_and_mask(a: i64) -> i64
+    requires(a >= 0 && a <= 63)
+    ensures(result == a * 16 + 5)
+{
+    let mut reg = a;
+    reg <<= 4;
+    reg |= 5;
+    assert_eq(wrapping_pow(2, 64), 0);
+    return reg;
+}
+
+fn clear_sign_with_replace(x: i64) -> i64
+    ensures(result >= 0)
+{
+    let neg = bit_replace(x, 63, 1, 1);
+    assert(neg < 0);
+    let pos = bit_replace(neg, 63, 1, 0);
+    assert_eq(bit_get(pos, 63), 0);
+    return pos;
+}
+
+print(pack_packet_fields(0, 4, 8080));
+print(compound_shift_and_mask(10));
+print(clear_sign_with_replace(-1));
+
+test "prover tier22 bit_replace and compound bitwise contracts" {
+    assert_eq(pack_packet_fields(0, 6, 443), 443);
+    assert_eq(compound_shift_and_mask(12), 197);
+    assert_eq(clear_sign_with_replace(-1), bit_mask(63));
+}
