@@ -964,8 +964,10 @@ pub enum BuiltinOp {
     BitToggle,
     BitMask,
     BitExtract,
+    BitReplace,
     CheckedPow,
     SaturatingPow,
+    WrappingPow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

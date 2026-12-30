@@ -4991,8 +4991,9 @@ impl<'a> SemaCtx<'a> {
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "sar" | "bit_get" | "bit_set"
             | "bit_clear" | "bit_toggle" | "rotate_left" | "rotate_right" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "wrapping_add"
-            | "wrapping_sub" | "wrapping_mul" | "pow_i64" | "midpoint" | "div_euclid"
-            | "rem_euclid" | "abs_diff" | "next_multiple_of" | "div_ceil" | "div_floor" => {
+            | "wrapping_sub" | "wrapping_mul" | "wrapping_pow" | "pow_i64" | "midpoint"
+            | "div_euclid" | "rem_euclid" | "abs_diff" | "next_multiple_of" | "div_ceil"
+            | "div_floor" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -5029,6 +5030,7 @@ impl<'a> SemaCtx<'a> {
                     "wrapping_add" => BuiltinOp::WrappingAdd,
                     "wrapping_sub" => BuiltinOp::WrappingSub,
                     "wrapping_mul" => BuiltinOp::WrappingMul,
+                    "wrapping_pow" => BuiltinOp::WrappingPow,
                     "pow_i64" => BuiltinOp::PowI64,
                     "midpoint" => BuiltinOp::Midpoint,
                     "div_euclid" => BuiltinOp::DivEuclid,
@@ -5068,6 +5070,37 @@ impl<'a> SemaCtx<'a> {
                     HirExprKind::Builtin {
                         op: BuiltinOp::BitExtract,
                         args: vec![x, off, len],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "bit_replace" => {
+                if args.len() != 4 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_replace espera 4 argumentos (i64, i64, i64, i64)",
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                let off = self.analyze_expr(&args[1])?;
+                let width = self.analyze_expr(&args[2])?;
+                let val = self.analyze_expr(&args[3])?;
+                if x.ty != TypeId::I64
+                    || off.ty != TypeId::I64
+                    || width.ty != TypeId::I64
+                    || val.ty != TypeId::I64
+                {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_replace requiere (i64, i64, i64, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BitReplace,
+                        args: vec![x, off, width, val],
                     },
                     TypeId::I64,
                 ))
@@ -5383,8 +5416,10 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "bit_toggle",
     "bit_mask",
     "bit_extract",
+    "bit_replace",
     "checked_pow",
     "saturating_pow",
+    "wrapping_pow",
     "assert",
     "assert_eq",
     "db_put",

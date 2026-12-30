@@ -4499,8 +4499,10 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BitToggle
             | BuiltinOp::BitMask
             | BuiltinOp::BitExtract
+            | BuiltinOp::BitReplace
             | BuiltinOp::CheckedPow
-            | BuiltinOp::SaturatingPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
+            | BuiltinOp::SaturatingPow
+            | BuiltinOp::WrappingPow => self.eval_builtin_part2(op, args, ret_ty, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -8256,6 +8258,88 @@ impl<'a> Runtime<'a> {
                     e >>= 1;
                     if e > 0 {
                         b = b.saturating_mul(b);
+                    }
+                }
+                Ok(Value::I64(acc))
+            }
+            BuiltinOp::BitReplace => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bit_replace espera i64"));
+                };
+                let Value::I64(off) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_replace espera offset i64",
+                    ));
+                };
+                let Value::I64(width) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_replace espera ancho i64",
+                    ));
+                };
+                let Value::I64(val) = self.eval_expr(&args[3], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bit_replace espera valor i64",
+                    ));
+                };
+                if !(0..=64).contains(&off) || !(0..=64).contains(&width) || off + width > 64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bit_replace rango inválido: offset={off}, width={width} (requiere 0 <= offset, width <= 64 y offset + width <= 64)"
+                        ),
+                    ));
+                }
+                let res = if width == 0 {
+                    x
+                } else if width == 64 {
+                    val
+                } else {
+                    let mask = (1u64 << (width as u32)) - 1;
+                    let cleared = (x as u64) & !(mask << (off as u32));
+                    let inserted = ((val as u64) & mask) << (off as u32);
+                    (cleared | inserted) as i64
+                };
+                Ok(Value::I64(res))
+            }
+            BuiltinOp::WrappingPow => {
+                let Value::I64(base) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "wrapping_pow espera base i64",
+                    ));
+                };
+                let Value::I64(exp) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "wrapping_pow espera exponente i64",
+                    ));
+                };
+                if exp < 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("wrapping_pow no admite exponente negativo: {exp}"),
+                    ));
+                }
+                let mut acc: i64 = 1;
+                let mut b: i64 = base;
+                let mut e: i64 = exp;
+                while e > 0 {
+                    if (e & 1) != 0 {
+                        acc = acc.wrapping_mul(b);
+                    }
+                    e >>= 1;
+                    if e > 0 {
+                        b = b.wrapping_mul(b);
                     }
                 }
                 Ok(Value::I64(acc))

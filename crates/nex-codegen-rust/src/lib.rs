@@ -4186,6 +4186,22 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                 "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"saturating_pow negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.saturating_mul(__b); }} __e >>= 1; if __e > 0 {{ __b = __b.saturating_mul(__b); }} }} __acc }}"
             )
         }
+        BuiltinOp::BitReplace => {
+            let x = emit_expr(&args[0], false, ctx);
+            let off = emit_expr(&args[1], false, ctx);
+            let width = emit_expr(&args[2], false, ctx);
+            let val = emit_expr(&args[3], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __off: i64 = ({off}); let __w: i64 = ({width}); let __val: i64 = ({val}); assert!((0..=64).contains(&__off) && (0..=64).contains(&__w) && __off + __w <= 64, \"bit_replace range out of bounds\"); if __w == 0 {{ __x }} else if __w == 64 {{ __val }} else {{ let __m: u64 = (1u64 << (__w as u32)) - 1; (((__x as u64) & !(__m << (__off as u32))) | (((__val as u64) & __m) << (__off as u32))) as i64 }} }}"
+            )
+        }
+        BuiltinOp::WrappingPow => {
+            let base = emit_expr(&args[0], false, ctx);
+            let exp = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let mut __b: i64 = ({base}); let mut __e: i64 = ({exp}); assert!(__e >= 0, \"wrapping_pow negative exponent\"); let mut __acc: i64 = 1; while __e > 0 {{ if (__e & 1) != 0 {{ __acc = __acc.wrapping_mul(__b); }} __e >>= 1; if __e > 0 {{ __b = __b.wrapping_mul(__b); }} }} __acc }}"
+            )
+        }
         BuiltinOp::RotateLeft => {
             let a = emit_expr(&args[0], false, ctx);
             let s = emit_expr(&args[1], false, ctx);

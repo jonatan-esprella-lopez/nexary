@@ -1,0 +1,55 @@
+struct Reg {
+    flags: i64,
+}
+
+fn transform_bits(a: i64, b: i64) -> i64 {
+    let mut x = a;
+    x |= b;
+    x &= 255;
+    x ^= 15;
+    x <<= 2;
+    x >>= 1;
+    return x;
+}
+
+let mut r = Reg { flags: 0x0A };
+r.flags |= 0x05;
+r.flags ^= 0x03;
+r.flags <<= 4;
+r.flags >>= 2;
+r.flags &= 0xFF;
+
+let t = transform_bits(0x12, 0x04);
+let rep1 = bit_replace(0xABCD, 4, 8, 0x55);
+let rep2 = bit_replace(0xABCD, 4, 8, 0xFF55);
+let rep0 = bit_replace(42, 64, 0, 999);
+let rep64 = bit_replace(42, 0, 64, -7);
+let rep_sgn = bit_replace(-1, 63, 1, 0);
+
+let wp0 = wrapping_pow(0, 0);
+let wp10 = wrapping_pow(2, 10);
+let wp63 = wrapping_pow(2, 63);
+let wp64 = wrapping_pow(2, 64);
+let wp3 = wrapping_pow(3, 40);
+
+print(r.flags);
+print(t);
+print(rep1);
+print(rep2);
+print(rep0);
+print(rep64);
+print(rep_sgn);
+print(wp0);
+print(wp10);
+print(wp63);
+print(wp64);
+print(wp3);
+
+test "bitwise compound assign bit_replace and wrapping_pow" {
+    assert_eq(transform_bits(0x12, 0x04), 50);
+    assert_eq(bit_replace(0xABCD, 4, 8, 0x55), 0xA55D);
+    assert_eq(bit_extract(bit_replace(0xABCD, 4, 8, 0x55), 4, 8), 0x55);
+    assert_eq(bit_extract(bit_replace(0xABCD, 4, 8, 0x55), 12, 4), 0xA);
+    assert_eq(wrapping_pow(2, 63), bit_set(0, 63));
+    assert_eq(wrapping_pow(2, 64), 0);
+}

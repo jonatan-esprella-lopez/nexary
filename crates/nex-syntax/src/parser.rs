@@ -2227,6 +2227,11 @@ impl Parser {
                             | TokenKind::StarEq
                             | TokenKind::SlashEq
                             | TokenKind::PercentEq
+                            | TokenKind::AmpEq
+                            | TokenKind::PipeEq
+                            | TokenKind::CaretEq
+                            | TokenKind::ShlEq
+                            | TokenKind::ShrEq
                     )
                 }) =>
             {
@@ -2257,6 +2262,33 @@ impl Parser {
                                     span: ident_tok.span,
                                 }),
                                 right: Box::new(rhs),
+                            },
+                            span,
+                        }
+                    }
+                    TokenKind::AmpEq
+                    | TokenKind::PipeEq
+                    | TokenKind::CaretEq
+                    | TokenKind::ShlEq
+                    | TokenKind::ShrEq => {
+                        let callee = match op_tok.kind {
+                            TokenKind::AmpEq => "bit_and",
+                            TokenKind::PipeEq => "bit_or",
+                            TokenKind::CaretEq => "bit_xor",
+                            TokenKind::ShlEq => "shl",
+                            _ => "shr",
+                        };
+                        let span = ident_tok.span.merge(rhs.span);
+                        Expr {
+                            kind: ExprKind::Call {
+                                callee: callee.to_string(),
+                                args: vec![
+                                    Expr {
+                                        kind: ExprKind::Ident(name.clone()),
+                                        span: ident_tok.span,
+                                    },
+                                    rhs,
+                                ],
                             },
                             span,
                         }
@@ -2302,6 +2334,11 @@ impl Parser {
                         | TokenKind::StarEq
                         | TokenKind::SlashEq
                         | TokenKind::PercentEq
+                        | TokenKind::AmpEq
+                        | TokenKind::PipeEq
+                        | TokenKind::CaretEq
+                        | TokenKind::ShlEq
+                        | TokenKind::ShrEq
                 ) && matches!(
                     &expr.kind,
                     ExprKind::FieldAccess { target, .. } if matches!(&target.kind, ExprKind::Ident(_))
@@ -2333,6 +2370,27 @@ impl Parser {
                                             op: bin_op,
                                             left: Box::new(lhs_clone),
                                             right: Box::new(rhs),
+                                        },
+                                        span: bspan,
+                                    }
+                                }
+                                TokenKind::AmpEq
+                                | TokenKind::PipeEq
+                                | TokenKind::CaretEq
+                                | TokenKind::ShlEq
+                                | TokenKind::ShrEq => {
+                                    let callee = match op_tok.kind {
+                                        TokenKind::AmpEq => "bit_and",
+                                        TokenKind::PipeEq => "bit_or",
+                                        TokenKind::CaretEq => "bit_xor",
+                                        TokenKind::ShlEq => "shl",
+                                        _ => "shr",
+                                    };
+                                    let bspan = lhs_clone.span.merge(rhs.span);
+                                    Expr {
+                                        kind: ExprKind::Call {
+                                            callee: callee.to_string(),
+                                            args: vec![lhs_clone, rhs],
                                         },
                                         span: bspan,
                                     }

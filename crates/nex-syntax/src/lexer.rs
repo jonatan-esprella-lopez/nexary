@@ -78,6 +78,11 @@ pub enum TokenKind {
     StarEq,
     SlashEq,
     PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     Semi,
     Comma,
     Colon,
@@ -326,7 +331,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
             }
             b'<' => {
-                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                if pos + 2 < bytes.len() && bytes[pos + 1] == b'<' && bytes[pos + 2] == b'=' {
+                    pos += 3;
+                    col += 3;
+                    TokenKind::ShlEq
+                } else if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
                     pos += 2;
                     col += 2;
                     TokenKind::LtEq
@@ -337,7 +346,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 }
             }
             b'>' => {
-                if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                if pos + 2 < bytes.len() && bytes[pos + 1] == b'>' && bytes[pos + 2] == b'=' {
+                    pos += 3;
+                    col += 3;
+                    TokenKind::ShrEq
+                } else if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
                     pos += 2;
                     col += 2;
                     TokenKind::GtEq
@@ -352,16 +365,30 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 col += 2;
                 TokenKind::AndAnd
             }
+            b'&' if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' => {
+                pos += 2;
+                col += 2;
+                TokenKind::AmpEq
+            }
             b'|' => {
                 if pos + 1 < bytes.len() && bytes[pos + 1] == b'|' {
                     pos += 2;
                     col += 2;
                     TokenKind::OrOr
+                } else if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+                    pos += 2;
+                    col += 2;
+                    TokenKind::PipeEq
                 } else {
                     pos += 1;
                     col += 1;
                     TokenKind::Pipe
                 }
+            }
+            b'^' if pos + 1 < bytes.len() && bytes[pos + 1] == b'=' => {
+                pos += 2;
+                col += 2;
+                TokenKind::CaretEq
             }
             b'-' => {
                 if pos + 1 < bytes.len() && bytes[pos + 1] == b'>' {
