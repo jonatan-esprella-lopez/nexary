@@ -4110,6 +4110,48 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             let b = emit_expr(&args[0], true, ctx);
             format!("{{ let __bs = {b}; let mut __h: u64 = 0xcbf2_9ce4_8422_2325; for &__byte in __bs.iter() {{ __h ^= u64::from(__byte); __h = __h.wrapping_mul(0x0000_0100_0000_01b3); }} __h as i64 }}")
         }
+        BuiltinOp::F64IsInfinite => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_infinite())")
+        }
+        BuiltinOp::F64IsSubnormal => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_subnormal())")
+        }
+        BuiltinOp::F64ClassifyStr => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(match ({x}).classify() {{ std::num::FpCategory::Nan => \"nan\", std::num::FpCategory::Infinite => \"infinite\", std::num::FpCategory::Zero => \"zero\", std::num::FpCategory::Subnormal => \"subnormal\", std::num::FpCategory::Normal => \"normal\" }}).to_string()")
+        }
+        BuiltinOp::StrCamelToSnake => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let __cs: Vec<char> = __s.chars().collect(); let mut __out = String::with_capacity(__s.len() + 4); for (__i, &__ch) in __cs.iter().enumerate() {{ if __ch.is_ascii_uppercase() {{ if __i > 0 && !__out.ends_with('_') && (__cs[__i - 1].is_ascii_lowercase() || __cs[__i - 1].is_ascii_digit() || (__cs[__i - 1].is_ascii_uppercase() && __i + 1 < __cs.len() && __cs[__i + 1].is_ascii_lowercase())) {{ __out.push('_'); }} __out.push(__ch.to_ascii_lowercase()); }} else if __ch == '-' || __ch == ' ' {{ if !__out.is_empty() && !__out.ends_with('_') {{ __out.push('_'); }} }} else {{ __out.push(__ch); }} }} __out }}")
+        }
+        BuiltinOp::StrSnakeToCamel => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); let mut __cap = false; for __ch in __s.chars() {{ if __ch == '_' || __ch == '-' {{ if !__out.is_empty() {{ __cap = true; }} }} else if __cap {{ __out.push(__ch.to_ascii_uppercase()); __cap = false; }} else {{ __out.push(__ch.to_ascii_lowercase()); }} }} __out }}")
+        }
+        BuiltinOp::ListRotateRightI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let k = emit_expr(&args[1], false, ctx);
+            format!("{{ let mut __xs = ({xs}).to_vec(); let __k: i64 = ({k}); assert!(__k >= 0, \"list_rotate_right_i64 negative shift\"); if !__xs.is_empty() {{ let __sh = ((__k as u64) % (__xs.len() as u64)) as usize; __xs.rotate_right(__sh); }} __xs }}")
+        }
+        BuiltinOp::ListGcdI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; let mut __acc: u64 = 0; for &__x in __xs.iter() {{ let mut __a = __acc; let mut __b = __x.unsigned_abs(); while __b != 0 {{ let __r = __a % __b; __a = __b; __b = __r; }} __acc = __a; }} assert!((__acc as i64) >= 0, \"list_gcd_i64 overflow\"); __acc as i64 }}")
+        }
+        BuiltinOp::MapOmitKeysStr => {
+            let m = emit_expr(&args[0], true, ctx);
+            let ks = emit_expr(&args[1], true, ctx);
+            format!("{{ let __m = {m}; let __ks = {ks}; let __omit: std::collections::HashSet<&str> = __ks.iter().map(String::as_str).collect(); let mut __out = std::collections::BTreeMap::<String, String>::new(); for (__k, __v) in __m.iter() {{ if !__omit.contains(__k.as_str()) {{ __out.insert(__k.clone(), __v.clone()); }} }} __out }}")
+        }
+        BuiltinOp::BytesToBase64 => {
+            let b = emit_expr(&args[0], true, ctx);
+            format!("{{ let __bs = {b}; const __B64: &[u8; 64] = b\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; let mut __out = String::with_capacity(__bs.len().div_ceil(3) * 4); for __c in __bs.chunks(3) {{ let __b0 = u32::from(__c[0]); let __b1 = if __c.len() > 1 {{ u32::from(__c[1]) }} else {{ 0 }}; let __b2 = if __c.len() > 2 {{ u32::from(__c[2]) }} else {{ 0 }}; let __t = (__b0 << 16) | (__b1 << 8) | __b2; __out.push(__B64[((__t >> 18) & 0x3F) as usize] as char); __out.push(__B64[((__t >> 12) & 0x3F) as usize] as char); if __c.len() > 1 {{ __out.push(__B64[((__t >> 6) & 0x3F) as usize] as char); }} else {{ __out.push('='); }} if __c.len() > 2 {{ __out.push(__B64[(__t & 0x3F) as usize] as char); }} else {{ __out.push('='); }} }} __out }}")
+        }
+        BuiltinOp::BytesFromBase64 => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; let __raw = __s.as_bytes(); assert!(__raw.len() % 4 == 0, \"bytes_from_base64 length must be multiple of 4\"); let __dec = |__c: u8| -> Option<u8> {{ match __c {{ b'A'..=b'Z' => Some(__c - b'A'), b'a'..=b'z' => Some(__c - b'a' + 26), b'0'..=b'9' => Some(__c - b'0' + 52), b'+' => Some(62), b'/' => Some(63), _ => None }} }}; let mut __out = Vec::with_capacity((__raw.len() / 4) * 3); for (__ci, __c) in __raw.chunks_exact(4).enumerate() {{ let __last = (__ci + 1) * 4 == __raw.len(); let __v0 = __dec(__c[0]).expect(\"bytes_from_base64 invalid char\"); let __v1 = __dec(__c[1]).expect(\"bytes_from_base64 invalid char\"); if __c[2] == b'=' {{ assert!(__last && __c[3] == b'=' && (__v1 & 0x0F) == 0, \"bytes_from_base64 invalid padding\"); __out.push((__v0 << 2) | (__v1 >> 4)); }} else {{ let __v2 = __dec(__c[2]).expect(\"bytes_from_base64 invalid char\"); if __c[3] == b'=' {{ assert!(__last && (__v2 & 0x03) == 0, \"bytes_from_base64 invalid padding\"); __out.push((__v0 << 2) | (__v1 >> 4)); __out.push((__v1 << 4) | (__v2 >> 2)); }} else {{ let __v3 = __dec(__c[3]).expect(\"bytes_from_base64 invalid char\"); __out.push((__v0 << 2) | (__v1 >> 4)); __out.push((__v1 << 4) | (__v2 >> 2)); __out.push((__v2 << 6) | __v3); }} }} }} __out }}")
+        }
         BuiltinOp::BytesPush => {
             let b = emit_expr(&args[0], true, ctx);
             let v = emit_expr(&args[1], false, ctx);
