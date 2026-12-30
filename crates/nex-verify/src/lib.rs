@@ -780,6 +780,8 @@ struct RelState {
     extra_le_zero: Vec<LinearExpr>,
     sym_involution: HashMap<SymKey, (BuiltinOp, Interval, LinearExpr)>,
     sym_bits: HashMap<SymKey, (u64, u64)>,
+    sym_toggle_inv: HashMap<SymKey, (LinearExpr, Interval, LinearExpr)>,
+    sym_bit_get: HashMap<(SymKey, u32), SymKey>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
@@ -794,6 +796,8 @@ impl RelState {
             extra_le_zero: Vec::new(),
             sym_involution: HashMap::new(),
             sym_bits: HashMap::new(),
+            sym_toggle_inv: HashMap::new(),
+            sym_bit_get: HashMap::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
             feasible: true,
@@ -1083,6 +1087,18 @@ impl RelState {
                 }
             }
         }
+        let mut sym_toggle_inv = HashMap::new();
+        for (&k, va) in &self.sym_toggle_inv {
+            if other.sym_toggle_inv.get(&k) == Some(va) {
+                sym_toggle_inv.insert(k, va.clone());
+            }
+        }
+        let mut sym_bit_get = HashMap::new();
+        for (&k, &va) in &self.sym_bit_get {
+            if other.sym_bit_get.get(&k) == Some(&va) {
+                sym_bit_get.insert(k, va);
+            }
+        }
         Self {
             next_key: self.next_key.max(other.next_key),
             sym_intervals,
@@ -1090,6 +1106,8 @@ impl RelState {
             extra_le_zero,
             sym_involution,
             sym_bits,
+            sym_toggle_inv,
+            sym_bit_get,
             var_iv,
             var_lin,
             feasible: true,
@@ -1676,6 +1694,9 @@ fn eval_rel_builtin(
         BuiltinOp::BitGet | BuiltinOp::BitSet | BuiltinOp::BitClear => {
             eval_rel_builtin_tier20(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::BitToggle | BuiltinOp::BitMask | BuiltinOp::BitExtract => {
+            eval_rel_builtin_tier21(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -1733,19 +1754,7 @@ fn eval_rel_builtin_tier20(
     }
     match op {
         BuiltinOp::BitGet => {
-            if k_iv.lo == k_iv.hi {
-                let mask = 1u64 << (k_iv.lo as u32);
-                if (known_ones & mask) != 0 {
-                    return Some((Interval::point(1), Some(LinearExpr::from_const(1))));
-                }
-                if (known_zeros & mask) != 0 {
-                    return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
-                }
-            }
-            let res_iv = Interval { lo: 0, hi: 1 };
-            let rk = state.fresh_key(res_iv);
-            state.sym_bits.insert(rk, (0, !1u64));
-            Some((res_iv, Some(LinearExpr::from_key(rk))))
+            eval_rel_bit_get_core(a_iv, a_lin.as_ref(), k_iv, known_ones, known_zeros, state)
         }
         BuiltinOp::BitSet => {
             if a_iv.lo == a_iv.hi && k_iv.lo == k_iv.hi {
@@ -1922,6 +1931,387 @@ fn eval_rel_builtin_tier20(
             } else {
                 Interval::full_i64()
             };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn single_sym_key(lin: Option<&LinearExpr>) -> Option<SymKey> {
+    let al = lin?;
+    if al.constant == 0 && al.coeffs.len() == 1 {
+        if let Some((&sk, &1)) = al.coeffs.iter().next() {
+            return Some(sk);
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn known_bits_of_val(iv: Interval, lin: Option<&LinearExpr>, state: &RelState) -> (u64, u64) {
+    let (mut ones, mut zeros) = known_bits_from_interval(iv);
+    if let Some(sk) = single_sym_key(lin) {
+        if let Some(&(so, sz)) = state.sym_bits.get(&sk) {
+            ones |= so;
+            zeros |= sz;
+        }
+    }
+    (ones, zeros)
+}
+
+#[inline(never)]
+fn eval_rel_bit_get_core(
+    a_iv: Interval,
+    a_lin: Option<&LinearExpr>,
+    k_iv: Interval,
+    known_ones: u64,
+    known_zeros: u64,
+    state: &mut RelState,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if !a_iv.fits_i64() || k_iv.lo < 0 || k_iv.hi > 63 {
+        return None;
+    }
+    if k_iv.lo == k_iv.hi {
+        let k = k_iv.lo as u32;
+        let mask = 1u64 << k;
+        if (known_ones & mask) != 0 {
+            return Some((Interval::point(1), Some(LinearExpr::from_const(1))));
+        }
+        if (known_zeros & mask) != 0 {
+            return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+        }
+        if let Some(sk) = single_sym_key(a_lin) {
+            if let Some(&bk) = state.sym_bit_get.get(&(sk, k)) {
+                return Some((Interval { lo: 0, hi: 1 }, Some(LinearExpr::from_key(bk))));
+            }
+            if let Some((prev_k, _, orig_lin)) = state.sym_toggle_inv.get(&sk).cloned() {
+                if prev_k.coeffs.is_empty() && prev_k.constant == i128::from(k) {
+                    if let Some(orig_sk) = single_sym_key(Some(&orig_lin)) {
+                        let orig_bk = match state.sym_bit_get.get(&(orig_sk, k)).copied() {
+                            Some(existing) => existing,
+                            None => {
+                                let bk = state.fresh_key(Interval { lo: 0, hi: 1 });
+                                state.sym_bits.insert(bk, (0, !1u64));
+                                state.sym_bit_get.insert((orig_sk, k), bk);
+                                bk
+                            }
+                        };
+                        let comp = LinearExpr::from_const(1).sub(&LinearExpr::from_key(orig_bk));
+                        return Some((Interval { lo: 0, hi: 1 }, comp));
+                    }
+                }
+            }
+            let res_iv = Interval { lo: 0, hi: 1 };
+            let rk = state.fresh_key(res_iv);
+            state.sym_bits.insert(rk, (0, !1u64));
+            state.sym_bit_get.insert((sk, k), rk);
+            return Some((res_iv, Some(LinearExpr::from_key(rk))));
+        }
+    }
+    let res_iv = Interval { lo: 0, hi: 1 };
+    let rk = state.fresh_key(res_iv);
+    state.sym_bits.insert(rk, (0, !1u64));
+    Some((res_iv, Some(LinearExpr::from_key(rk))))
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier21(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::BitToggle => {
+            if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+                return None;
+            }
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (k_iv, k_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness: bit_toggle traps NX300 unless 0 <= k <= 63
+            if !a_iv.fits_i64() || k_iv.lo < 0 || k_iv.hi > 63 {
+                return None;
+            }
+            // Involution: bit_toggle(bit_toggle(x, k), k) == x (constant or symbolic k)
+            if let Some(sk) = single_sym_key(a_lin.as_ref()) {
+                if let Some((prev_k_lin, orig_iv, orig_lin)) =
+                    state.sym_toggle_inv.get(&sk).cloned()
+                {
+                    let same_k = match &k_lin {
+                        Some(kl) => {
+                            *kl == prev_k_lin
+                                || kl
+                                    .sub(&prev_k_lin)
+                                    .and_then(|d| d.bound_in(state))
+                                    .is_some_and(|iv| iv.lo == 0 && iv.hi == 0)
+                        }
+                        None => false,
+                    };
+                    if same_k {
+                        return Some((orig_iv, Some(orig_lin)));
+                    }
+                }
+            }
+            if a_iv.lo == a_iv.hi && k_iv.lo == k_iv.hi {
+                let exact = ((a_iv.lo as i64 as u64) ^ (1u64 << (k_iv.lo as u32))) as i64;
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            let (known_ones, known_zeros) = known_bits_of_val(a_iv, a_lin.as_ref(), state);
+            if k_iv.lo == k_iv.hi {
+                let k = k_iv.lo as u32;
+                let mask = 1u64 << k;
+                let was_one = (known_ones & mask) != 0;
+                let was_zero = (known_zeros & mask) != 0;
+                let (new_ones, new_zeros) = if was_one {
+                    (known_ones & !mask, known_zeros | mask)
+                } else if was_zero {
+                    (known_ones | mask, known_zeros & !mask)
+                } else {
+                    (known_ones & !mask, known_zeros & !mask)
+                };
+                if k < 63 {
+                    let delta = 1i128 << k;
+                    let res_iv = if was_one {
+                        Interval {
+                            lo: a_iv.lo - delta,
+                            hi: a_iv.hi - delta,
+                        }
+                    } else if was_zero {
+                        Interval {
+                            lo: a_iv.lo + delta,
+                            hi: a_iv.hi + delta,
+                        }
+                    } else if a_iv.lo >= 0 {
+                        Interval {
+                            lo: (a_iv.lo - delta).max(0),
+                            hi: (a_iv.hi + delta).min(Interval::I64_MAX),
+                        }
+                    } else {
+                        Interval {
+                            lo: (a_iv.lo - delta).max(Interval::I64_MIN),
+                            hi: (a_iv.hi + delta).min(Interval::I64_MAX),
+                        }
+                    };
+                    if !res_iv.fits_i64() {
+                        return None;
+                    }
+                    let rk = state.fresh_key(res_iv);
+                    let rlin = LinearExpr::from_key(rk);
+                    state.sym_bits.insert(rk, (new_ones, new_zeros));
+                    if let Some(al) = a_lin {
+                        state.sym_toggle_inv.insert(
+                            rk,
+                            (LinearExpr::from_const(i128::from(k)), a_iv, al.clone()),
+                        );
+                        if was_one {
+                            if let Some(al_minus) = al.sub(&LinearExpr::from_const(delta)) {
+                                if let Some(d1) = rlin.sub(&al_minus) {
+                                    state.assume_linear_le_zero(&d1);
+                                }
+                                if let Some(d2) = al_minus.sub(&rlin) {
+                                    state.assume_linear_le_zero(&d2);
+                                }
+                            }
+                        } else if was_zero {
+                            if let Some(al_plus) = al.add(&LinearExpr::from_const(delta)) {
+                                if let Some(d1) = rlin.sub(&al_plus) {
+                                    state.assume_linear_le_zero(&d1);
+                                }
+                                if let Some(d2) = al_plus.sub(&rlin) {
+                                    state.assume_linear_le_zero(&d2);
+                                }
+                            }
+                        } else {
+                            // al - 2^k <= rk <= al + 2^k
+                            if let Some(d1) = al
+                                .sub(&rlin)
+                                .and_then(|e| e.sub(&LinearExpr::from_const(delta)))
+                            {
+                                state.assume_linear_le_zero(&d1);
+                            }
+                            if let Some(d2) = rlin
+                                .sub(&al)
+                                .and_then(|e| e.sub(&LinearExpr::from_const(delta)))
+                            {
+                                state.assume_linear_le_zero(&d2);
+                            }
+                        }
+                    }
+                    let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                    return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+                }
+                // k == 63: toggles sign bit
+                let res_iv = if was_one {
+                    Interval {
+                        lo: 0,
+                        hi: Interval::I64_MAX,
+                    }
+                } else if was_zero {
+                    Interval {
+                        lo: Interval::I64_MIN,
+                        hi: -1,
+                    }
+                } else {
+                    Interval::full_i64()
+                };
+                let rk = state.fresh_key(res_iv);
+                state.sym_bits.insert(rk, (new_ones, new_zeros));
+                if let Some(al) = a_lin {
+                    state
+                        .sym_toggle_inv
+                        .insert(rk, (LinearExpr::from_const(63), a_iv, al));
+                }
+                return Some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            let res_iv = if k_iv.hi < 63 && a_iv.lo >= 0 {
+                let delta = 1i128 << (k_iv.hi as u32);
+                Interval {
+                    lo: (a_iv.lo - delta).max(0),
+                    hi: (a_iv.hi + delta).min(Interval::I64_MAX),
+                }
+            } else {
+                Interval::full_i64()
+            };
+            let rk = state.fresh_key(res_iv);
+            if let (Some(kl), Some(al)) = (k_lin, a_lin) {
+                state.sym_toggle_inv.insert(rk, (kl, a_iv, al));
+            }
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::BitMask => {
+            if args.len() != 1 || args[0].ty != TypeId::I64 {
+                return None;
+            }
+            let (n_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness: bit_mask traps NX300 unless 0 <= n <= 64
+            if n_iv.lo < 0 || n_iv.hi > 64 {
+                return None;
+            }
+            if n_iv.lo == n_iv.hi {
+                let n = n_iv.lo as u32;
+                let exact = if n == 64 {
+                    -1i64
+                } else {
+                    ((1u64 << n) - 1) as i64
+                };
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            let known_ones = if n_iv.lo == 0 {
+                0u64
+            } else {
+                (1u64 << (n_iv.lo as u32)) - 1
+            };
+            if n_iv.hi <= 63 {
+                let lo = (1i128 << (n_iv.lo as u32)) - 1;
+                let hi = (1i128 << (n_iv.hi as u32)) - 1;
+                let res_iv = Interval { lo, hi };
+                let known_zeros = !((1u64 << (n_iv.hi as u32)) - 1);
+                let rk = state.fresh_key(res_iv);
+                state.sym_bits.insert(rk, (known_ones, known_zeros));
+                return Some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            let res_iv = Interval {
+                lo: -1,
+                hi: Interval::I64_MAX,
+            };
+            let rk = state.fresh_key(res_iv);
+            if known_ones != 0 {
+                state.sym_bits.insert(rk, (known_ones, 0));
+            }
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::BitExtract => {
+            if args.len() != 3
+                || args[0].ty != TypeId::I64
+                || args[1].ty != TypeId::I64
+                || args[2].ty != TypeId::I64
+            {
+                return None;
+            }
+            let (x_iv, x_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (off_iv, _) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let (w_iv, _) = eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness: bit_extract traps unless 0 <= off <= 64, 0 <= w <= 64, off + w <= 64
+            if !x_iv.fits_i64()
+                || off_iv.lo < 0
+                || off_iv.hi > 64
+                || w_iv.lo < 0
+                || w_iv.hi > 64
+                || off_iv.hi + w_iv.hi > 64
+            {
+                return None;
+            }
+            if w_iv.lo == 0 && w_iv.hi == 0 {
+                return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+            }
+            if w_iv.lo == 64 && w_iv.hi == 64 {
+                return Some((x_iv, x_lin));
+            }
+            if x_iv.lo == x_iv.hi && off_iv.lo == off_iv.hi && w_iv.lo == w_iv.hi {
+                let off = off_iv.lo as u32;
+                let w = w_iv.lo as u32;
+                let exact = (((x_iv.lo as i64 as u64) >> off) & ((1u64 << w) - 1)) as i64;
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            let (known_ones, known_zeros) = known_bits_of_val(x_iv, x_lin.as_ref(), state);
+            if w_iv.lo == 1 && w_iv.hi == 1 {
+                return eval_rel_bit_get_core(
+                    x_iv,
+                    x_lin.as_ref(),
+                    off_iv,
+                    known_ones,
+                    known_zeros,
+                    state,
+                );
+            }
+            if w_iv.hi <= 63 {
+                if off_iv.lo == off_iv.hi && w_iv.lo == w_iv.hi {
+                    let off = off_iv.lo as u32;
+                    let w = w_iv.lo as u32;
+                    let m = (1u64 << w) - 1;
+                    if off == 0 && x_iv.lo >= 0 && x_iv.hi <= i128::from(m) {
+                        return Some((x_iv, x_lin));
+                    }
+                    let res_ones = (known_ones >> off) & m;
+                    let res_zeros = ((known_zeros >> off) & m) | !m;
+                    let lo = i128::from(res_ones);
+                    let hi = i128::from(!res_zeros);
+                    if lo == hi {
+                        return Some((
+                            Interval::point(lo as i64),
+                            Some(LinearExpr::from_const(lo)),
+                        ));
+                    }
+                    let res_iv = Interval { lo, hi };
+                    let rk = state.fresh_key(res_iv);
+                    state.sym_bits.insert(rk, (res_ones, res_zeros));
+                    return Some((res_iv, Some(LinearExpr::from_key(rk))));
+                }
+                let hi = (1i128 << (w_iv.hi as u32)) - 1;
+                let res_iv = Interval { lo: 0, hi };
+                let high_zeros = !((1u64 << (w_iv.hi as u32)) - 1);
+                let rk = state.fresh_key(res_iv);
+                state.sym_bits.insert(rk, (0, high_zeros));
+                return Some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            let res_iv = Interval::full_i64();
             let rk = state.fresh_key(res_iv);
             Some((res_iv, Some(LinearExpr::from_key(rk))))
         }
@@ -5984,18 +6374,36 @@ fn bit_get_set_clear_laws(x: i64) -> i64
     assert_eq(bit_set(c, 4), s);
     return s;
 }
+
+fn bit_toggle_extract_mask_laws(x: i64, k: i64) -> i64
+    requires(x >= 0 && x <= 10_000 && k >= 0 && k <= 63)
+    ensures(result >= 0 && result <= 255)
+{
+    let b0 = bit_get(x, 5);
+    let t1 = bit_toggle(x, 5);
+    let b1 = bit_get(t1, 5);
+    assert_eq(b0 + b1, 1);
+    assert_eq(bit_toggle(t1, 5), x);
+    let td = bit_toggle(x, k);
+    assert_eq(bit_toggle(td, k), x);
+    assert_eq(bit_extract(x, 5, 1), b0);
+    assert_eq(bit_mask(8), 255);
+    assert_eq(bit_mask(64), -1);
+    let byte_lo = bit_extract(x, 0, 8);
+    return byte_lo;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 22
+    if rep.functions_checked != 23
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 22
-        || rep.termination_proven_functions != 22
+        || rep.universally_proven_functions != 23
+        || rep.termination_proven_functions != 23
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 22 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 23 funciones de referencia"
                 .to_string(),
         );
     }
@@ -6037,7 +6445,7 @@ mod tests {
         assert_eq!(rep.three_way_f64_programs_checked, 50);
         assert_eq!(rep.wasm_programs_checked, 250);
         assert!(rep.contracts_cases_verified >= 100);
-        assert_eq!(rep.contracts_universally_proven, 22);
+        assert_eq!(rep.contracts_universally_proven, 23);
         assert_eq!(rep.capability_matrix_checked, 160);
         assert!(rep.path_traversal_cases_blocked >= 12);
         assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -7779,5 +8187,101 @@ fn bad_bit_neg(x: i64, k: i64) -> i64
         let b2 = lower_and_check(&analyze(&parse(bad_neg_idx).expect("p")).expect("s")).expect("m");
         let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
         assert!(!ov2 && !univ2, "bit_clear(x, -1) traps and MUST NOT prove");
+    }
+
+    #[test]
+    fn bit_toggle_bit_mask_and_bit_extract_prover() {
+        let src = r#"
+fn toggle_involution_and_complement(x: i64, k: i64) -> i64
+    requires(x >= 0 && x <= 100_000 && k >= 0 && k <= 63)
+    ensures(result == x)
+{
+    let b0 = bit_get(x, 3);
+    let t = bit_toggle(x, 3);
+    let b1 = bit_get(t, 3);
+    assert_eq(b0 + b1, 1);
+    assert_eq(bit_toggle(t, 3), x);
+    let td = bit_toggle(x, k);
+    return bit_toggle(td, k);
+}
+
+fn mask_and_extract_exact_bounds(x: i64, n: i64) -> i64
+    requires(x >= 0 && x <= 255 && n >= 2 && n <= 8)
+    ensures(result >= 3 && result <= 255)
+{
+    assert_eq(bit_extract(x, 0, 8), x);
+    assert_eq(bit_extract(x, 0, 64), x);
+    assert_eq(bit_extract(x, 64, 0), 0);
+    let s = bit_set(x, 4);
+    assert_eq(bit_extract(s, 4, 1), 1);
+    let f = bit_toggle(s, 4);
+    assert_eq(bit_extract(f, 4, 1), 0);
+    assert_eq(f, s - 16);
+    return bit_mask(n);
+}
+
+fn extract_nibble_and_sign_flip(x: i64) -> i64
+    ensures(result >= 0 && result <= 15)
+{
+    let neg = bit_set(x, 63);
+    let pos = bit_toggle(neg, 63);
+    assert(pos >= 0);
+    assert_eq(bit_get(pos, 63), 0);
+    return bit_extract(pos, 4, 4);
+}
+"#;
+        let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+        let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-21 contracts must verify");
+        assert_eq!(rep.functions_checked, 3);
+        assert_eq!(rep.universally_proven_functions, 3);
+        assert_eq!(rep.termination_proven_functions, 3);
+        for f in &rep.functions {
+            assert_eq!(
+                f.proof_level, "universally_proven",
+                "{} must be universally proven (notes: {:?})",
+                f.name, f.proof_notes
+            );
+            assert!(f.overflow_free_proven);
+            assert!(f.termination_proven);
+        }
+
+        // Soundness: trapping index/mask/extract bounds MUST NOT prove!
+        let bad_toggle = r#"
+fn bad_toggle(x: i64, k: i64) -> i64
+    requires(k >= 0 && k <= 64)
+    ensures(result == x)
+{
+    return bit_toggle(bit_toggle(x, k), k);
+}
+"#;
+        let b1 = lower_and_check(&analyze(&parse(bad_toggle).expect("p")).expect("s")).expect("m");
+        let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+        assert!(!ov1 && !univ1, "bit_toggle(x, 64) traps and MUST NOT prove");
+
+        let bad_mask = r#"
+fn bad_mask(n: i64) -> i64
+    requires(n >= 0 && n <= 65)
+    ensures(result >= -1)
+{
+    return bit_mask(n);
+}
+"#;
+        let b2 = lower_and_check(&analyze(&parse(bad_mask).expect("p")).expect("s")).expect("m");
+        let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+        assert!(!ov2 && !univ2, "bit_mask(65) traps and MUST NOT prove");
+
+        let bad_extract = r#"
+fn bad_extract(x: i64) -> i64
+    ensures(result >= 0 && result <= 31)
+{
+    return bit_extract(x, 60, 5);
+}
+"#;
+        let b3 = lower_and_check(&analyze(&parse(bad_extract).expect("p")).expect("s")).expect("m");
+        let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+        assert!(
+            !ov3 && !univ3,
+            "bit_extract(x, 60, 5) traps and MUST NOT prove"
+        );
     }
 }

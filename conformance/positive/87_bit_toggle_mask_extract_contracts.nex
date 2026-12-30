@@ -1,0 +1,43 @@
+fn toggle_roundtrip_and_complement(x: i64, k: i64) -> i64
+    requires(x >= 0 && x <= 10_000 && k >= 0 && k <= 63)
+    ensures(result == x)
+{
+    let b0 = bit_get(x, 4);
+    let flipped = bit_toggle(x, 4);
+    let b1 = bit_get(flipped, 4);
+    assert_eq(b0 + b1, 1);
+    assert_eq(bit_toggle(flipped, 4), x);
+    let dyn_flip = bit_toggle(x, k);
+    return bit_toggle(dyn_flip, k);
+}
+
+fn extract_packet_byte(word: i64, width: i64) -> i64
+    requires(word >= 0 && word <= 65535 && width >= 4 && width <= 8)
+    ensures(result >= 0 && result <= 255)
+{
+    assert_eq(bit_extract(word, 0, 16), word);
+    assert_eq(bit_extract(word, 0, 64), word);
+    let m = bit_mask(width);
+    assert(m >= 15 && m <= 255);
+    return bit_extract(word, 8, 8);
+}
+
+fn clear_sign_via_toggle(x: i64) -> i64
+    ensures(result >= 0 && result <= 15)
+{
+    let neg = bit_set(x, 63);
+    let pos = bit_toggle(neg, 63);
+    assert(pos >= 0);
+    assert_eq(bit_extract(pos, 63, 1), 0);
+    return bit_extract(pos, 0, 4);
+}
+
+print(toggle_roundtrip_and_complement(42, 7));
+print(extract_packet_byte(4660, 8));
+print(clear_sign_via_toggle(255));
+
+test "prover tier21 bit_toggle bit_mask bit_extract contracts" {
+    assert_eq(toggle_roundtrip_and_complement(99, 63), 99);
+    assert_eq(extract_packet_byte(4660, 6), 18);
+    assert_eq(clear_sign_via_toggle(-5), 11);
+}
