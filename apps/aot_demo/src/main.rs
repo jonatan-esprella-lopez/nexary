@@ -411,6 +411,21 @@ pub mod roadmap_planner {
     include!(concat!(env!("OUT_DIR"), "/roadmap_planner.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod packet_lab {
+    include!(concat!(env!("OUT_DIR"), "/packet_lab.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2376,5 +2391,80 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_task_x(&session) > task_ltr);
         assert!(find_chk_box_x(&session) > box_ltr);
+    }
+
+    #[test]
+    fn aot_packet_lab_spark_bar_step_log_rtl_bitwise_assign_and_tier21() {
+        let mut session = HeadlessSession::new(packet_lab::PacketLabApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Packet Lab"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Distribucion de Tramas"
+                && n.value.as_deref() == Some("4 bars")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "HDR"
+                && n.value.as_deref() == Some("80%:ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Bitacora de Pipeline"
+                && n.value.as_deref() == Some("1/3 sel=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Hash"
+                && n.value.as_deref() == Some("utf8 fnv1a=-8821353812377114648")
+        }));
+
+        // Focus first step_log item via Tab, press ArrowDown -> advances to step 1 & updates spark_bar!
+        session.focus_next();
+        assert!(session.press_arrow_down());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Bitacora de Pipeline"
+                && n.value.as_deref() == Some("2/3 sel=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "HDR"
+                && n.value.as_deref() == Some("90%:ok")
+        }));
+
+        // Toggle RTL -> spark_bar HDR column flips right AND step_log FAIL bar moves right!
+        let find_hdr_x = |s: &HeadlessSession<packet_lab::PacketLabApp>| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.name == "HDR")
+                .expect("spark_bar HDR col")
+                .bounds
+                .x
+        };
+        let find_fail_bar_x = |s: &HeadlessSession<packet_lab::PacketLabApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Color::rgb(220, 38, 38)
+                            && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("step_log FAIL bar")
+        };
+        let hdr_ltr = find_hdr_x(&session);
+        let fail_ltr = find_fail_bar_x(&session);
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_hdr_x(&session) > hdr_ltr);
+        assert!(find_fail_bar_x(&session) > fail_ltr);
     }
 }

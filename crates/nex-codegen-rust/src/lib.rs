@@ -1901,6 +1901,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::checklist(format!(\"chkl_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::SparkBar { title, bars } => {
+                let t = emit_display_string(title, ctx);
+                let bs = emit_expr(bars, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::spark_bar(format!(\"sbar_{idx}_{{__nex_key_seq}}\"), {t}, {bs}));\n"
+                ));
+            }
+            HirViewItem::StepLog {
+                title,
+                steps,
+                selected,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let st = emit_expr(steps, false, ctx);
+                let sel = emit_expr(selected, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::step_log(format!(\"slog_{idx}_{{__nex_key_seq}}\"), {t}, {st}, ({sel}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

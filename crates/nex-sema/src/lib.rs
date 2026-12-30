@@ -479,6 +479,16 @@ pub enum HirViewItem {
         selected: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    SparkBar {
+        title: HirExpr,
+        bars: HirExpr,
+    },
+    StepLog {
+        title: HirExpr,
+        steps: HirExpr,
+        selected: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4992,6 +5002,79 @@ impl<'a> SemaCtx<'a> {
                     HirViewItem::Checklist {
                         title: htitle,
                         items: hitems,
+                        selected: Box::new(hsel),
+                        action_prefix: Box::new(hpref),
+                    }
+                }
+                ViewItemKind::SparkBar { title, bars } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hbars = self.analyze_expr(bars)?;
+                    for e in [&htitle, &hbars] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("spark_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hbars.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            bars.span,
+                            format!(
+                                "spark_bar(...) requiere List<String> con formato 'Etiqueta|pct|tono' (recibido '{}')",
+                                hbars.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::SparkBar {
+                        title: htitle,
+                        bars: hbars,
+                    }
+                }
+                ViewItemKind::StepLog {
+                    title,
+                    steps,
+                    selected,
+                    action_prefix,
+                } => {
+                    let htitle = self.analyze_expr(title)?;
+                    let hsteps = self.analyze_expr(steps)?;
+                    let hsel = self.analyze_expr(selected)?;
+                    let hpref = self.analyze_expr(action_prefix)?;
+                    for e in [&htitle, &hsteps, &hsel, &hpref] {
+                        if let Some(impure) = self.find_impure_effect(e) {
+                            return Err(Diagnostic::error(
+                                "NX500",
+                                e.span,
+                                format!("step_log(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                            ));
+                        }
+                    }
+                    if hsteps.ty != TypeId::ListString {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            steps.span,
+                            format!(
+                                "step_log(...) requiere List<String> con formato 'ESTADO|paso|duracion' (recibido '{}')",
+                                hsteps.ty.display_name()
+                            ),
+                        ));
+                    }
+                    if hsel.ty != TypeId::I64 {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            selected.span,
+                            format!(
+                                "step_log(...) requiere i64 en paso seleccionado (recibido '{}')",
+                                hsel.ty.display_name()
+                            ),
+                        ));
+                    }
+                    HirViewItem::StepLog {
+                        title: htitle,
+                        steps: hsteps,
                         selected: Box::new(hsel),
                         action_prefix: Box::new(hpref),
                     }

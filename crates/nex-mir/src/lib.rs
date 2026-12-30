@@ -2187,6 +2187,46 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::SparkBar { title, bars } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(bs) = rt.eval_expr(bars, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        bars.span,
+                        "spark_bar(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::SparkBar { title: t, bars: bs });
+            }
+            HirViewItem::StepLog {
+                title,
+                steps,
+                selected,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(st) = rt.eval_expr(steps, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        steps.span,
+                        "step_log(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(sel) = rt.eval_expr(selected, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        selected.span,
+                        "step_log(...) requiere i64 en paso seleccionado",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::StepLog {
+                    title: t,
+                    steps: st,
+                    selected: sel.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2418,6 +2458,16 @@ pub enum RenderedViewItem {
     Checklist {
         title: String,
         items: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
+    SparkBar {
+        title: String,
+        bars: Vec<String>,
+    },
+    StepLog {
+        title: String,
+        steps: Vec<String>,
         selected: usize,
         action_prefix: String,
     },

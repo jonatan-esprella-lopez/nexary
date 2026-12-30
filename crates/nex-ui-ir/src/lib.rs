@@ -880,6 +880,38 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible compact vertical distribution bar chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    /// Each bar uses `"Label|pct|tone"` (`tone` in `ok`/`warn`/`crit`/`info`).
+    pub fn spark_bar(key: impl Into<String>, title: impl Into<String>, bars: Vec<String>) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::SparkBar {
+                title: title.into(),
+                bars,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive execution step log (`Role::List` + focusable `Role::ListItem`,
+    /// `ArrowUp`/`ArrowDown` navigation, RTL-aware). Each step uses `"PASS|label|12ms"` / `"FAIL|..."` / `"RUN|..."` / `"SKIP|..."`.
+    pub fn step_log(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        steps: Vec<String>,
+        selected: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::StepLog {
+                title: title.into(),
+                steps,
+                selected,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1148,6 +1180,18 @@ pub enum UiNodeKind {
         selected: usize,
         action_prefix: String,
     },
+    /// Accessible compact vertical distribution bar chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    SparkBar {
+        title: String,
+        bars: Vec<String>,
+    },
+    /// Accessible interactive execution step log (`Role::List` + focusable `Role::ListItem`, RTL-aware).
+    StepLog {
+        title: String,
+        steps: Vec<String>,
+        selected: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1413,7 +1457,8 @@ pub fn resolve_vertical_arrow_key(
         || (cur_node.role == SemanticRole::ListItem
             && (cur_key.contains("_cmd_")
                 || cur_key.contains("_alrt_")
-                || cur_key.contains("_chk_")))
+                || cur_key.contains("_chk_")
+                || cur_key.contains("_slog_")))
     {
         let marker = if cur_node.role == SemanticRole::TreeItem {
             "_item_"
@@ -1421,6 +1466,8 @@ pub fn resolve_vertical_arrow_key(
             "_alrt_"
         } else if cur_key.contains("_chk_") {
             "_chk_"
+        } else if cur_key.contains("_slog_") {
+            "_slog_"
         } else {
             "_cmd_"
         };
@@ -6126,6 +6173,266 @@ fn layout_node(
             }
             total_h
         }
+        UiNodeKind::SparkBar { title, bars } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let chart_h = (64.0 * scale).max(52.0);
+            let label_h = (20.0 * scale).max(18.0);
+            let total_h = header_h + chart_h + label_h + 12.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} bars", bars.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = bars.len().clamp(1, 12);
+            let inner_x = rect.x + 10.0;
+            let inner_w = (rect.w - 20.0).max(40.0);
+            let gap = 6.0;
+            let col_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(10.0);
+            let chart_top = rect.y + header_h + 4.0;
+            for (idx, raw) in bars.iter().take(12).enumerate() {
+                let mut parts = raw.split('|');
+                let label = parts.next().unwrap_or(raw).trim();
+                let pct: u32 = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+                    .min(100);
+                let tone = parts.next().unwrap_or("info").trim();
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let col_x = inner_x + (vis_idx as f32) * (col_w + gap);
+                let track_rect = Rect {
+                    x: col_x,
+                    y: chart_top,
+                    w: col_w,
+                    h: chart_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: track_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: track_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                let fill_h = (chart_h * (pct as f32 / 100.0)).max(2.0);
+                let fill_rect = Rect {
+                    x: col_x + 1.0,
+                    y: chart_top + chart_h - fill_h,
+                    w: (col_w - 2.0).max(4.0),
+                    h: fill_h,
+                };
+                let bar_color = match tone {
+                    "ok" | "OK" | "done" | "DONE" => Color::rgb(22, 163, 74),
+                    "warn" | "WARN" => Color::rgb(217, 119, 6),
+                    "crit" | "CRIT" | "err" | "ERR" => Color::rgb(220, 38, 38),
+                    _ => Color::rgb(37, 99, 235),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: fill_rect,
+                    color: if theme.high_contrast {
+                        theme.primary
+                    } else {
+                        bar_color
+                    },
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: col_x + 2.0,
+                    y: chart_top + chart_h + 4.0,
+                    text: label.to_string(),
+                    color: theme.text,
+                    scale: 0.78 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_bar_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!("{pct}%:{tone}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: track_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
+        UiNodeKind::StepLog {
+            title,
+            steps,
+            selected,
+            action_prefix,
+        } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible = steps.len().min(24);
+            let total_h = header_h + (visible.max(1) as f32) * row_h + 8.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let sel = if steps.is_empty() {
+                0
+            } else {
+                (*selected).min(steps.len() - 1)
+            };
+            fn parse_step(raw: &str) -> (&str, &str, &str) {
+                let mut parts = raw.split('|');
+                let st = parts.next().unwrap_or("RUN").trim();
+                let lbl = parts.next().unwrap_or(raw).trim();
+                let dur = parts.next().unwrap_or("0ms").trim();
+                (st, lbl, dur)
+            }
+            let pass_count = steps
+                .iter()
+                .filter(|s| matches!(parse_step(s).0, "PASS" | "OK"))
+                .count();
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({pass_count}/{})", steps.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{pass_count}/{} sel={sel}", steps.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let bar_w = 4.0;
+            for (idx, raw) in steps.iter().take(24).enumerate() {
+                let (status, label, dur) = parse_step(raw);
+                let item_key = format!("{}_slog_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_sel = idx == sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let row_rect = Rect {
+                    x: rect.x + 6.0,
+                    y: row_y,
+                    w: (rect.w - 12.0).max(20.0),
+                    h: (row_h - 2.0).max(18.0),
+                };
+                let accent = match status {
+                    "PASS" | "OK" => Color::rgb(22, 163, 74),
+                    "FAIL" | "ERR" => Color::rgb(220, 38, 38),
+                    "RUN" | "WARN" => Color::rgb(37, 99, 235),
+                    _ => Color::rgb(100, 116, 139),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: row_rect,
+                    color: if is_sel { theme.primary } else { theme.bg },
+                });
+                if is_focused || is_sel {
+                    dl.commands.push(DrawCmd::StrokeRect {
+                        rect: row_rect,
+                        color: if is_focused { theme.focus_ring } else { accent },
+                        thickness: if is_focused { 2.5 } else { 1.2 },
+                    });
+                }
+                let (bar_x, text_x) = if theme.direction == TextDirection::Rtl {
+                    (row_rect.x + row_rect.w - bar_w - 2.0, row_rect.x + 8.0)
+                } else {
+                    (row_rect.x + 2.0, row_rect.x + 12.0)
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: bar_x,
+                        y: row_rect.y + 1.0,
+                        w: bar_w,
+                        h: (row_rect.h - 2.0).max(10.0),
+                    },
+                    color: if theme.high_contrast {
+                        theme.text
+                    } else {
+                        accent
+                    },
+                });
+                let fg = if is_sel && theme.high_contrast {
+                    Color::rgb(0, 0, 0)
+                } else {
+                    theme.text
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: text_x,
+                    y: row_rect.y + (row_rect.h - 8.0 * scale) * 0.5,
+                    text: format!("[{status}] {label} ({dur})"),
+                    color: fg,
+                    scale: 0.84 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: row_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!(
+                        "{status}:{dur}:{}",
+                        if is_sel { "selected" } else { "unselected" }
+                    )),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
     }
 }
 
@@ -7027,5 +7334,93 @@ mod tests {
                 .expect("checklist green box")
         };
         assert!(find_chk_box_x(&dl_rtl) > find_chk_box_x(&dl_ltr));
+    }
+
+    #[test]
+    fn spark_bar_and_step_log_emit_semantics_rtl_and_arrow_nav() {
+        let tree = UiNode::column(
+            "root",
+            vec![
+                UiNode::spark_bar(
+                    "sb",
+                    "Packet Load",
+                    vec![
+                        "HDR|80|ok".to_string(),
+                        "PAY|50|warn".to_string(),
+                        "ERR|15|crit".to_string(),
+                    ],
+                ),
+                UiNode::step_log(
+                    "sl",
+                    "Pipeline Steps",
+                    vec![
+                        "PASS|Decode|2ms".to_string(),
+                        "RUN|Verify|5ms".to_string(),
+                        "FAIL|Check|1ms".to_string(),
+                    ],
+                    0,
+                    "stp_",
+                ),
+            ],
+        );
+        let dl_ltr = build_scene(&tree, 680.0, 460.0, &Theme::default(), Some("sl_slog_0"));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Packet Load"
+                && n.value.as_deref() == Some("3 bars")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.name == "HDR"
+                && n.value.as_deref() == Some("80%:ok")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::List
+                && n.name == "Pipeline Steps"
+                && n.value.as_deref() == Some("1/3 sel=0")
+        }));
+        assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+            n.role == SemanticRole::ListItem
+                && n.key == "sl_slog_0"
+                && n.name == "Decode"
+                && n.focused
+                && n.value.as_deref() == Some("PASS:2ms:selected")
+        }));
+        assert_eq!(
+            resolve_vertical_arrow_key(&dl_ltr.semantics, Some("sl_slog_0"), true),
+            KeyNavOutcome::FocusAndAction {
+                focus_key: "sl_slog_1".to_string(),
+                action_id: "stp_1".to_string(),
+            }
+        );
+
+        let mut rtl = Theme::default();
+        rtl.direction = TextDirection::Rtl;
+        let dl_rtl = build_scene(&tree, 680.0, 460.0, &rtl, Some("sl_slog_0"));
+        let find_bar_x = |dl: &DisplayList, label: &str| -> f32 {
+            dl.semantics
+                .nodes
+                .iter()
+                .find(|n| n.name == label)
+                .expect("spark bar")
+                .bounds
+                .x
+        };
+        assert!(find_bar_x(&dl_rtl, "HDR") > find_bar_x(&dl_ltr, "HDR"));
+
+        let find_fail_bar_x = |dl: &DisplayList| -> f32 {
+            dl.commands
+                .iter()
+                .find_map(|c| match c {
+                    DrawCmd::FillRect { rect, color }
+                        if *color == Color::rgb(220, 38, 38) && (rect.w - 4.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("step_log fail bar")
+        };
+        assert!(find_fail_bar_x(&dl_rtl) > find_fail_bar_x(&dl_ltr));
     }
 }

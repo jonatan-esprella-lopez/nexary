@@ -368,6 +368,16 @@ pub enum ViewItemKind {
         selected: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    SparkBar {
+        title: Expr,
+        bars: Expr,
+    },
+    StepLog {
+        title: Expr,
+        steps: Expr,
+        selected: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

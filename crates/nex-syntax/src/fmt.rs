@@ -851,6 +851,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::SparkBar { title, bars } => {
+            out.push_str(&pad);
+            out.push_str("spark_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(bars, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::StepLog {
+            title,
+            steps,
+            selected,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("step_log(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(steps, out);
+            out.push_str(", ");
+            format_expr(selected, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,

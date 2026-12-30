@@ -3090,6 +3090,13 @@ fn rendered_to_ui_node(
             selected,
             action_prefix,
         } => UiNode::checklist(key, title, items, selected, action_prefix),
+        RenderedViewItem::SparkBar { title, bars } => UiNode::spark_bar(key, title, bars),
+        RenderedViewItem::StepLog {
+            title,
+            steps,
+            selected,
+            action_prefix,
+        } => UiNode::step_log(key, title, steps, selected, action_prefix),
     }
 }
 

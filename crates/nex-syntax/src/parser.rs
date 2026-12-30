@@ -1309,6 +1309,27 @@ impl Parser {
                     action_prefix: Box::new(action_prefix),
                 }
             }
+            "spark_bar" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let bars = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::SparkBar { title, bars }
+            }
+            "step_log" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let steps = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let selected = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::StepLog {
+                    title,
+                    steps,
+                    selected: Box::new(selected),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;

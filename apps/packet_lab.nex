@@ -1,0 +1,123 @@
+// NEXARY 28th Real AOT App — Packet Lab (`apps/packet_lab.nex`)
+// Exercises Sprint 28: compound bitwise assignments (`&=`, `|=`, `^=`, `<<=`, `>>=`),
+// 4-way `bit_replace` & `wrapping_pow`, Tier-21 stdlib (`f64_mul_add`, `f64_is_sign_positive`,
+// `f64_is_sign_negative`, `str_slugify`, `str_levenshtein`, `list_rotate_left_i64`,
+// `list_dot_i64`, `map_pick_keys_str`, `bytes_is_utf8`, `bytes_fnv1a_64`), and Canvas UI Tier-22
+// (`spark_bar` + interactive `step_log` with ArrowUp/ArrowDown & RTL).
+
+struct HeaderReg {
+    word: i64,
+}
+
+fn encode_header(ver: i64, flags: i64, port: i64) -> i64 {
+    let mut r = HeaderReg { word: 0 };
+    r.word = bit_replace(r.word, 0, 4, ver);
+    r.word = bit_replace(r.word, 8, 8, flags);
+    r.word = bit_replace(r.word, 16, 16, port);
+    r.word |= 0x0000_0000;
+    return r.word;
+}
+
+fn mix_checksum(seed: i64) -> i64 {
+    let mut acc = seed;
+    acc <<= 2;
+    acc |= 3;
+    acc ^= 5;
+    acc &= 255;
+    acc >>= 1;
+    return acc;
+}
+
+fn build_bars(step_idx: i64) -> List<String> {
+    if step_idx == 1 {
+        return ["HDR|90|ok", "PAY|70|info", "CRC|40|warn", "ERR|10|crit"];
+    } else if step_idx == 2 {
+        return ["HDR|100|ok", "PAY|95|ok", "CRC|85|ok", "ERR|5|crit"];
+    } else {
+        return ["HDR|80|ok", "PAY|55|warn", "CRC|30|info", "ERR|15|crit"];
+    }
+}
+
+fn build_steps(step_idx: i64) -> List<String> {
+    let s1 = if step_idx >= 1 { "PASS" } else { "RUN" };
+    let s2 = if step_idx >= 2 { "PASS" } else { "FAIL" };
+    return [
+        "PASS|Decodificar cabecera|2ms",
+        s1 + "|Validar campos bit_replace|4ms",
+        s2 + "|Verificar FNV-1a 64-bit|3ms"
+    ];
+}
+
+fn build_diag_rows(step_idx: i64) -> List<String> {
+    let hdr = encode_header(6, 42, 443);
+    let port = bit_extract(hdr, 16, 16);
+    let mix = mix_checksum(17);
+    let wp = wrapping_pow(2, 10);
+
+    let fma = f64_to_i64(round(f64_mul_add(2.5, 4.0, 1.5) * 10.0));
+    let sgn = if f64_is_sign_positive(0.0) && f64_is_sign_negative(-0.0) { "OK" } else { "BAD" };
+
+    let slug = str_slugify("NEXARY Packet Lab v28!");
+    let dist = str_levenshtein("packet", "socket");
+
+    let rot = list_join_i64(list_rotate_left_i64([10, 20, 30, 40], 1), ",");
+    let dot = list_dot_i64([2, 3, 4], [5, 6, 7]);
+
+    let meta = map { "proto": "quic", "port": "443", "debug": "0" };
+    let picked = map_pick_keys_str(meta, ["proto", "port"]);
+
+    let raw = bytes_from_str("foobar");
+    let utf8_ok = if bytes_is_utf8(raw) { "utf8" } else { "bin" };
+    let fnv = bytes_fnv1a_64(raw);
+
+    return [
+        "Paquete|port=" + to_string(port) + " mix=" + to_string(mix) + " pow=" + to_string(wp) + " sel=" + to_string(step_idx),
+        "Calculo|fma=" + to_string(fma) + " sgn=" + sgn + " dot=" + to_string(dot) + " rot=" + rot,
+        "Texto|slug=" + slug + " lev=" + to_string(dist) + " keys=" + to_string(len(picked)),
+        "Hash|" + utf8_ok + " fnv1a=" + to_string(fnv)
+    ];
+}
+
+app PacketLab {
+    theme rtl(is_rtl);
+
+    state step_idx: i64 = 0;
+    state is_rtl: bool = false;
+
+    on "stp_0" {
+        step_idx = 0;
+    }
+
+    on "stp_1" {
+        step_idx = 1;
+    }
+
+    on "stp_2" {
+        step_idx = 2;
+    }
+
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+
+    view {
+        heading("NEXARY Packet Lab");
+        spark_bar("Distribucion de Tramas", build_bars(step_idx));
+        step_log("Bitacora de Pipeline", build_steps(step_idx), step_idx, "stp_");
+        key_value_list("Telemetria Tier-21", build_diag_rows(step_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "packet lab bitwise assign bit_replace and tier21 helpers" {
+    let hdr = encode_header(6, 42, 443);
+    assert_eq(bit_extract(hdr, 0, 4), 6);
+    assert_eq(bit_extract(hdr, 8, 8), 42);
+    assert_eq(bit_extract(hdr, 16, 16), 443);
+    assert_eq(mix_checksum(17), 33);
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[1], "Calculo|fma=115 sgn=OK dot=56 rot=20,30,40,10");
+    assert_eq(rows[2], "Texto|slug=nexary-packet-lab-v28 lev=2 keys=2");
+    assert_eq(rows[3], "Hash|utf8 fnv1a=-8821353812377114648");
+}
