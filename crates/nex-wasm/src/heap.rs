@@ -28,6 +28,7 @@ pub(crate) const WASM_HEAP_BASE: i32 = 262_144; // 4 * 65536
 pub(crate) const WASM_HP_GLOBAL: u32 = 1;
 
 pub(crate) fn is_heap_handle_type(ty: TypeId) -> bool {
+    let ty = ty.future_inner().unwrap_or(ty);
     matches!(ty, TypeId::ListI64 | TypeId::Bytes | TypeId::String)
 }
 
@@ -93,6 +94,9 @@ fn expr_uses_heap(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::StringLit(_)
         | HirExprKind::ListLit(_)
+        | HirExprKind::Ok(_)
+        | HirExprKind::Err(_)
+        | HirExprKind::Try(_)
         | HirExprKind::Index { .. }
         | HirExprKind::Len(_) => true,
         HirExprKind::Builtin { op, args } => {
@@ -119,6 +123,7 @@ fn expr_uses_heap(expr: &HirExpr) -> bool {
         }
         HirExprKind::Unary { operand, .. }
         | HirExprKind::Some(operand)
+        | HirExprKind::Await(operand)
         | HirExprKind::FieldAccess {
             target: operand, ..
         } => expr_uses_heap(operand),

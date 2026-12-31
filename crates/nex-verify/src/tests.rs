@@ -10,8 +10,9 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.four_way_heap_programs_checked, 6);
     assert_eq!(rep.four_way_proof_elision_programs_checked, 5);
     assert_eq!(rep.four_way_simd_programs_checked, 4);
+    assert_eq!(rep.four_way_stage6_programs_checked, 4);
     assert_eq!(rep.model_check_models_verified, 4);
-    assert_eq!(rep.wasm_programs_checked, 275);
+    assert_eq!(rep.wasm_programs_checked, 279);
     assert!(rep.contracts_cases_verified >= 100);
     assert_eq!(rep.contracts_universally_proven, 31);
     assert_eq!(rep.capability_matrix_checked, 160);
@@ -3014,5 +3015,12 @@ fn model_checker_proves_safe_and_catches_deadlock_and_invariant_violation() {
 #[test]
 fn four_way_simd_differential_cranelift_wasm_mir_matches() {
     let checked = verify_four_way_simd_differential().expect("4-way SIMD differential must pass");
+    assert_eq!(checked, 4);
+}
+
+#[test]
+fn four_way_stage6_generics_result_async_and_component_matches() {
+    let checked = verify_four_way_generics_result_async_differential()
+        .expect("4-way Stage 6 generics/traits/Result/async + WASI 0.2 component must pass");
     assert_eq!(checked, 4);
 }

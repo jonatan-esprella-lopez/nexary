@@ -2791,3 +2791,113 @@ print(simd_kernel(5));
     assert!(foob.call(&mut store, 4).is_err());
     assert!(foob.call(&mut store, -1).is_err());
 }
+
+#[test]
+fn wasm_executes_generics_traits_result_async_and_emits_wasi02_component() {
+    let src = r#"
+trait Scorable {
+    fn score(self) -> i64;
+}
+
+struct Boxed<T> {
+    val: T,
+}
+
+impl<T> Boxed<T> {
+    fn unbox(self) -> T {
+        return self.val;
+    }
+}
+
+struct Item {
+    weight: i64,
+    code: String,
+}
+
+impl Scorable for Item {
+    fn score(self) -> i64 {
+        return self.weight * 10 + len(self.code);
+    }
+}
+
+fn measure<T: Scorable>(x: T) -> i64 {
+    return x.score();
+}
+
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("div_zero");
+    }
+    return Ok(a / b);
+}
+
+fn pipeline(a: i64, b: i64) -> Result<i64, String> {
+    let q = safe_div(a, b)?;
+    return Ok(q + 5);
+}
+
+async fn async_double(x: i64) -> i64 {
+    await async_yield();
+    return x * 2;
+}
+
+async fn async_pair_total(a: i64, b: i64) -> i64 {
+    let fa = async_double(a);
+    let fb = async_double(b);
+    let (va, vb) = await async_join2(fa, fb);
+    return va + vb;
+}
+
+async fn driver(b: i64) -> i64 {
+    let bi: Boxed<i64> = Boxed { val: 7 };
+    let it = Item { weight: bi.unbox(), code: "nex" };
+    let sc = measure(it);
+
+    let r = pipeline(40, b);
+    let rv = match r {
+        Ok(v) => v,
+        Err(msg) => len(msg),
+    };
+    let ok_flag = if is_ok(safe_div(10, 2)) && is_err(safe_div(10, 0)) {
+        1
+    } else {
+        0
+    };
+    let u = unwrap_or(safe_div(10, 0), 99);
+    let atot = await async_pair_total(3, 4);
+    return sc + rv + ok_flag + u + atot;
+}
+
+print(await driver(4));
+print(await driver(0));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = nex_mir::evaluate(&mir).expect("mir eval");
+    let exp_ok: i64 = mir_out[0].parse().expect("i64 ok");
+    let exp_err: i64 = mir_out[1].parse().expect("i64 err");
+
+    // Emit and validate WASI 0.2 Component Model binary wrapping the core Wasm module!
+    let comp = emit_wasm_component_bytes(&mir, "stage6", "compute").expect("emit component");
+    assert!(comp.bytes.starts_with(&COMPONENT_MAGIC_HEADER));
+    let verified = validate_wasm_component_bytes(&comp.bytes).expect("validate component");
+    assert_eq!(verified.core_instance_count, 1);
+    assert!(verified
+        .wit_interface
+        .as_deref()
+        .is_some_and(|w| w.contains("interface compute")));
+
+    // Execute the embedded core Wasm 1.0 module extracted from the Component binary in wasmi 2.0
+    let engine = Engine::default();
+    let module = Module::new(&engine, &verified.core_module_bytes).expect("valid core wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate without host imports");
+
+    let f = instance
+        .get_typed_func::<i64, i64>(&store, "driver")
+        .expect("driver");
+    assert_eq!(f.call(&mut store, 4).expect("call(4)"), exp_ok);
+    assert_eq!(f.call(&mut store, 0).expect("call(0)"), exp_err);
+}

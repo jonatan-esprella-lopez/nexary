@@ -1847,7 +1847,7 @@ fn packet_score(a: i64, b: i64) -> i64 {
     return pkt.hdr.tag + first + bonus + to_i64(pkt.hdr.ver);
 }
 
-fn helper_map(m: Map<String, i64>) -> Map<String, i64> {
+fn helper_map(m: Map<String, f64>) -> Map<String, f64> {
     return m;
 }
 
@@ -2369,4 +2369,106 @@ print(simd_kernel(5));
     assert!(obj
         .exported_symbols
         .contains(&"nex_simd_kernel".to_string()));
+}
+
+#[test]
+fn cranelift_compiles_generics_traits_result_map_async_and_executable_obj() {
+    let src = r#"
+trait Scorable {
+    fn score(self) -> i64;
+}
+
+struct Boxed<T> {
+    val: T,
+}
+
+impl<T> Boxed<T> {
+    fn unbox(self) -> T {
+        return self.val;
+    }
+}
+
+struct Item {
+    weight: i64,
+    code: String,
+}
+
+impl Scorable for Item {
+    fn score(self) -> i64 {
+        return self.weight * 10 + len(self.code);
+    }
+}
+
+fn measure<T: Scorable>(x: T) -> i64 {
+    return x.score();
+}
+
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("div_zero");
+    }
+    return Ok(a / b);
+}
+
+fn pipeline(a: i64, b: i64) -> Result<i64, String> {
+    let q = safe_div(a, b)?;
+    return Ok(q + 5);
+}
+
+async fn async_double(x: i64) -> i64 {
+    await async_yield();
+    return x * 2;
+}
+
+async fn async_pair_total(a: i64, b: i64) -> i64 {
+    let fa = async_double(a);
+    let fb = async_double(b);
+    let (va, vb) = await async_join2(fa, fb);
+    return va + vb;
+}
+
+async fn driver(b: i64) -> i64 {
+    let bi: Boxed<i64> = Boxed { val: 7 };
+    let it = Item { weight: bi.unbox(), code: "nex" };
+    let sc = measure(it);
+
+    let r = pipeline(40, b);
+    let rv = match r {
+        Ok(v) => v,
+        Err(msg) => len(msg),
+    };
+    let ok_flag = if is_ok(safe_div(10, 2)) && is_err(safe_div(10, 0)) {
+        1
+    } else {
+        0
+    };
+    let u = unwrap_or(safe_div(10, 0), 99);
+
+    let mut m: Map<String, i64> = map { "alpha": 12, "beta": 8 };
+    m["gamma"] = 5;
+    let msum = map_sum_values_i64(m) + map_get_or(m, "missing", 3);
+    assert_eq(m["gamma"], Some(5));
+    assert_eq(m["nope"], None);
+    assert(map_contains_key(m, "alpha"));
+
+    let atot = await async_pair_total(3, 4);
+    let label = "val=" + to_string(rv);
+    return sc + rv + ok_flag + u + msum + atot + len(label);
+}
+
+print(await driver(4));
+print(await driver(0));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = evaluate(&mir).expect("mir eval");
+    let exp_ok: i64 = mir_out[0].parse().expect("i64 ok");
+    let exp_err: i64 = mir_out[1].parse().expect("i64 err");
+
+    let f = compile_unary_i64_fn(&mir, "driver").expect("compile driver");
+    assert_eq!(f.call(4), Ok(exp_ok));
+    assert_eq!(f.call(0), Ok(exp_err));
+
+    let exe_obj = emit_executable_object_bytes(&mir, "stage6_exe").expect("emit_executable_object");
+    assert!(!exe_obj.bytes.is_empty());
+    assert!(exe_obj.exported_symbols.contains(&"main".to_string()));
 }

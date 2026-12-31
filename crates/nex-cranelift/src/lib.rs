@@ -13,9 +13,9 @@ mod runtime;
 mod simd;
 
 use aggregates::{
-    align_shift, alloc_agg_slot, alloc_agg_slot_handle, collect_fn_callees, emit_agg_eq,
-    emit_memcpy, emit_memzero, is_aggregate_type, is_option_type, lower_pattern_match,
-    predeclare_pattern_bindings, LayoutTable,
+    align_shift, alloc_agg_slot, alloc_agg_slot_handle, collect_fn_callees, collect_stmts_callees,
+    emit_agg_eq, emit_memcpy, emit_memzero, is_aggregate_type, is_option_type, is_result_type,
+    lower_pattern_match, predeclare_pattern_bindings, unwrap_future_type, LayoutTable,
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -300,13 +300,17 @@ pub(crate) fn masked_int_imm(ty: TypeId, bits: u64) -> i64 {
 }
 
 pub(crate) fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
-    match ty {
+    match unwrap_future_type(ty) {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => Ok(types::I8),
         TypeId::I16 | TypeId::U16 => Ok(types::I16),
         TypeId::I32 | TypeId::U32 => Ok(types::I32),
-        TypeId::I64 | TypeId::U64 | TypeId::ListI64 | TypeId::Bytes | TypeId::String => {
-            Ok(types::I64)
-        }
+        TypeId::I64
+        | TypeId::U64
+        | TypeId::ListI64
+        | TypeId::Bytes
+        | TypeId::String
+        | TypeId::MapStringI64
+        | TypeId::MapStringString => Ok(types::I64),
         TypeId::F32 => Ok(types::F32),
         TypeId::F64 => Ok(types::F64),
         TypeId::Vec4f32 => Ok(types::F32X4),
@@ -343,7 +347,7 @@ fn build_fn_signature<M: Module>(
         let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
         let abi_ty = if is_inout || is_aggregate_type(pty) {
             ptr_type
-        } else if pty == TypeId::Unit {
+        } else if unwrap_future_type(pty) == TypeId::Unit {
             types::I8
         } else {
             clif_type(pty)?
@@ -505,6 +509,7 @@ fn declare_and_define_numeric_module<M: Module>(
                 hir: &mir.hir,
                 layouts: &layouts,
                 current_fn_id: f.id,
+                current_ret_ty: ret_ty,
                 proofs: &mir.proofs,
                 in_contract: false,
                 elided_checks: 0,
@@ -535,7 +540,7 @@ fn declare_and_define_numeric_module<M: Module>(
                     let dst_ptr = lowerer.builder.ins().stack_addr(lowerer.ptr_type, slot, 0);
                     emit_memcpy(lowerer.builder, dst_ptr, block_params[idx], layout.size);
                     lowerer.agg_slots.insert(sid, (slot, pty));
-                } else if pty == TypeId::Unit {
+                } else if unwrap_future_type(pty) == TypeId::Unit {
                     lowerer.unit_vars.insert(sid);
                 } else {
                     let var = lowerer.declare_var(sid, pty)?;
@@ -561,8 +566,8 @@ fn declare_and_define_numeric_module<M: Module>(
                 if is_aggregate_type(ret_ty) {
                     let layout = lowerer.layouts.layout_of(ret_ty)?;
                     emit_memzero(lowerer.builder, out_ptr, layout.size);
-                } else if ret_ty != TypeId::Unit {
-                    let default_val = match ret_ty {
+                } else if unwrap_future_type(ret_ty) != TypeId::Unit {
+                    let default_val = match unwrap_future_type(ret_ty) {
                         TypeId::F64 => lowerer.builder.ins().f64const(0.0),
                         TypeId::F32 => lowerer.builder.ins().f32const(0.0),
                         other => lowerer.builder.ins().iconst(clif_type(other)?, 0),
@@ -645,6 +650,395 @@ pub fn emit_object_bytes(
         target_triple,
         compile_us,
         elided_checks,
+    })
+}
+
+/// Compiles a complete NEXARY program (functions + top-level `main_stmts`) directly into a
+/// standalone executable host object file (`.obj`/`.o`) exporting a C-ABI `main() -> i32`
+/// entry point ready to link against `libnex_rt` (`nex_ffi`) without invoking `rustc`.
+#[inline(never)]
+pub fn emit_executable_object_bytes(
+    mir: &MirProgram,
+    module_name: &str,
+) -> Result<EmittedObject, CraneliftError> {
+    let t0 = Instant::now();
+    let isa = build_host_isa()?;
+    let target_triple = isa.triple().to_string();
+
+    let obj_builder =
+        ObjectBuilder::new(isa, module_name, cranelift_module::default_libcall_names())
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    let mut module = ObjectModule::new(obj_builder);
+    let ptr_type = module.target_config().pointer_type();
+    let layouts = LayoutTable::from_hir(&mir.hir);
+    let by_id: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
+
+    let has_main_stmts = !mir.hir.main_stmts.is_empty();
+    let mut seed_fns: Vec<FnId> = Vec::new();
+    if has_main_stmts {
+        collect_stmts_callees(&mir.hir.main_stmts, &mut seed_fns);
+    } else if let Some(main_fn) = mir.hir.functions.iter().find(|f| f.name == "main") {
+        seed_fns.push(main_fn.id);
+    } else {
+        return Err(CraneliftError::UnsupportedFeature(
+            "el programa no tiene sentencias top-level ni función 'main' ejecutable".to_string(),
+        ));
+    }
+
+    // Collect transitive closure of called functions.
+    let mut reachable = HashSet::new();
+    let mut stack = seed_fns;
+    while let Some(fid) = stack.pop() {
+        if !reachable.insert(fid) {
+            continue;
+        }
+        if let Some(func) = by_id.get(&fid) {
+            for callee in collect_fn_callees(func) {
+                if !reachable.contains(&callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+    }
+
+    let mut declared: HashMap<FnId, (FuncId, TypeId)> = HashMap::new();
+    let mut native_fns: Vec<&HirFn> = Vec::new();
+    let mut exported_symbols: Vec<String> = Vec::new();
+    for f in &mir.hir.functions {
+        if !reachable.contains(&f.id) {
+            continue;
+        }
+        if !layouts.is_native_fn(f) {
+            return Err(CraneliftError::UnsupportedFeature(format!(
+                "función '{}' usa tipos no soportados por --native-fast",
+                f.name
+            )));
+        }
+        let sig = build_fn_signature(&module, f, ptr_type)?;
+        let sym_name = format!("nex_fn_{}", f.id.0);
+        let fid = module
+            .declare_function(&sym_name, Linkage::Local, &sig)
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        declared.insert(f.id, (fid, f.return_type));
+        native_fns.push(f);
+    }
+
+    // Always declare runtime helpers in executable mode so arena lifecycle & print work seamlessly.
+    let rt_ids = RuntimeFuncIds::declare_in(&mut module, ptr_type)?;
+    let str_lits = runtime::collect_string_literals_with_extra(&native_fns, &mir.hir.main_stmts);
+    let str_data = runtime::declare_string_data(&mut module, &str_lits)?;
+
+    // Define all reachable functions.
+    let mut total_elided_checks: usize = 0;
+    let mut ctx = Box::new(module.make_context());
+    for f in &native_fns {
+        let (fid, ret_ty) = declared[&f.id];
+        ctx.func.signature = build_fn_signature(&module, f, ptr_type)?;
+
+        let mut callees: HashMap<FnId, (FuncRef, TypeId)> = HashMap::new();
+        for (&callee_hir_id, &(callee_fid, callee_ret)) in &declared {
+            let fref = module.declare_func_in_func(callee_fid, &mut ctx.func);
+            callees.insert(callee_hir_id, (fref, callee_ret));
+        }
+        let rt_refs = rt_ids.import_into_func(&mut module, &mut ctx.func);
+        let mut string_globals: HashMap<String, (GlobalValue, usize)> =
+            HashMap::with_capacity(str_data.len());
+        for (lit, &(did, len)) in &str_data {
+            let gv = module.declare_data_in_func(did, &mut ctx.func);
+            string_globals.insert(lit.clone(), (gv, len));
+        }
+
+        let mut fb_ctx = Box::new(FunctionBuilderContext::new());
+        {
+            let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+            let entry = builder.create_block();
+            let overflow_bb = builder.create_block();
+            let div_zero_bb = builder.create_block();
+
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            builder.seal_block(entry);
+
+            let block_params: Vec<Value> = builder.block_params(entry).to_vec();
+            let out_ptr = *block_params
+                .last()
+                .ok_or_else(|| CraneliftError::Backend("falta parámetro out_ptr".to_string()))?;
+
+            let mut lowerer = Lowerer {
+                builder: &mut builder,
+                vars: HashMap::new(),
+                var_types: HashMap::new(),
+                inout_ptrs: HashMap::new(),
+                agg_slots: HashMap::new(),
+                inout_agg_ptrs: HashMap::new(),
+                unit_vars: HashSet::new(),
+                hir: &mir.hir,
+                layouts: &layouts,
+                current_fn_id: f.id,
+                current_ret_ty: ret_ty,
+                proofs: &mir.proofs,
+                in_contract: false,
+                elided_checks: 0,
+                next_var: 0,
+                out_ptr,
+                ptr_type,
+                callees,
+                rt: Some(rt_refs),
+                string_globals,
+                overflow_bb,
+                div_zero_bb,
+                loop_stack: Vec::new(),
+                terminated: false,
+            };
+
+            for (idx, &(sid, pty)) in f.params.iter().enumerate() {
+                let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
+                if is_inout {
+                    if is_aggregate_type(pty) {
+                        lowerer.inout_agg_ptrs.insert(sid, (block_params[idx], pty));
+                    } else {
+                        let cty = clif_type(pty)?;
+                        lowerer.inout_ptrs.insert(sid, (block_params[idx], cty));
+                    }
+                } else if is_aggregate_type(pty) {
+                    let layout = lowerer.layouts.layout_of(pty)?;
+                    let slot = alloc_agg_slot_handle(lowerer.builder, layout);
+                    let dst_ptr = lowerer.builder.ins().stack_addr(lowerer.ptr_type, slot, 0);
+                    emit_memcpy(lowerer.builder, dst_ptr, block_params[idx], layout.size);
+                    lowerer.agg_slots.insert(sid, (slot, pty));
+                } else if unwrap_future_type(pty) == TypeId::Unit {
+                    lowerer.unit_vars.insert(sid);
+                } else {
+                    let var = lowerer.declare_var(sid, pty)?;
+                    lowerer.builder.def_var(var, block_params[idx]);
+                }
+            }
+
+            lowerer.in_contract = true;
+            for req in &f.requires {
+                let rv = lowerer.lower_expr(req)?;
+                let ok_bb = lowerer.builder.create_block();
+                lowerer.builder.ins().brif(rv, ok_bb, &[], overflow_bb, &[]);
+                lowerer.builder.switch_to_block(ok_bb);
+                lowerer.builder.seal_block(ok_bb);
+            }
+            lowerer.in_contract = false;
+
+            lowerer.lower_stmts(&f.body)?;
+            total_elided_checks += lowerer.elided_checks;
+            if !lowerer.terminated {
+                if is_aggregate_type(ret_ty) {
+                    let layout = lowerer.layouts.layout_of(ret_ty)?;
+                    emit_memzero(lowerer.builder, out_ptr, layout.size);
+                } else if unwrap_future_type(ret_ty) != TypeId::Unit {
+                    let default_val = match unwrap_future_type(ret_ty) {
+                        TypeId::F64 => lowerer.builder.ins().f64const(0.0),
+                        TypeId::F32 => lowerer.builder.ins().f32const(0.0),
+                        other => lowerer.builder.ins().iconst(clif_type(other)?, 0),
+                    };
+                    lowerer
+                        .builder
+                        .ins()
+                        .store(MemFlags::new(), default_val, out_ptr, 0);
+                }
+                let ok = lowerer.builder.ins().iconst(types::I64, STATUS_OK);
+                lowerer.builder.ins().return_(&[ok]);
+            }
+
+            lowerer.builder.switch_to_block(overflow_bb);
+            lowerer.builder.seal_block(overflow_bb);
+            let st_ov = lowerer.builder.ins().iconst(types::I64, STATUS_OVERFLOW);
+            lowerer.builder.ins().return_(&[st_ov]);
+
+            lowerer.builder.switch_to_block(div_zero_bb);
+            lowerer.builder.seal_block(div_zero_bb);
+            let st_dz = lowerer.builder.ins().iconst(types::I64, STATUS_DIV_ZERO);
+            lowerer.builder.ins().return_(&[st_dz]);
+
+            builder.finalize();
+        }
+        module
+            .define_function(fid, &mut ctx)
+            .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+        module.clear_context(&mut ctx);
+    }
+
+    // Define internal `__nex_entry_main(out_ptr: *mut i64) -> i64`.
+    let mut entry_sig = module.make_signature();
+    entry_sig.params.push(AbiParam::new(ptr_type));
+    entry_sig.returns.push(AbiParam::new(types::I64));
+    let entry_fid = module
+        .declare_function("__nex_entry_main", Linkage::Local, &entry_sig)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+
+    ctx.func.signature = entry_sig;
+    let mut callees: HashMap<FnId, (FuncRef, TypeId)> = HashMap::new();
+    for (&callee_hir_id, &(callee_fid, callee_ret)) in &declared {
+        let fref = module.declare_func_in_func(callee_fid, &mut ctx.func);
+        callees.insert(callee_hir_id, (fref, callee_ret));
+    }
+    let rt_refs = rt_ids.import_into_func(&mut module, &mut ctx.func);
+    let mut string_globals: HashMap<String, (GlobalValue, usize)> =
+        HashMap::with_capacity(str_data.len());
+    for (lit, &(did, len)) in &str_data {
+        let gv = module.declare_data_in_func(did, &mut ctx.func);
+        string_globals.insert(lit.clone(), (gv, len));
+    }
+    let mut fb_ctx = Box::new(FunctionBuilderContext::new());
+    {
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+        let entry_bb = builder.create_block();
+        let overflow_bb = builder.create_block();
+        let div_zero_bb = builder.create_block();
+        builder.append_block_params_for_function_params(entry_bb);
+        builder.switch_to_block(entry_bb);
+        builder.seal_block(entry_bb);
+        let out_ptr = builder.block_params(entry_bb)[0];
+
+        let mut lowerer = Lowerer {
+            builder: &mut builder,
+            vars: HashMap::new(),
+            var_types: HashMap::new(),
+            inout_ptrs: HashMap::new(),
+            agg_slots: HashMap::new(),
+            inout_agg_ptrs: HashMap::new(),
+            unit_vars: HashSet::new(),
+            hir: &mir.hir,
+            layouts: &layouts,
+            current_fn_id: FnId(u32::MAX),
+            current_ret_ty: TypeId::Unit,
+            proofs: &mir.proofs,
+            in_contract: false,
+            elided_checks: 0,
+            next_var: 0,
+            out_ptr,
+            ptr_type,
+            callees,
+            rt: Some(rt_refs),
+            string_globals,
+            overflow_bb,
+            div_zero_bb,
+            loop_stack: Vec::new(),
+            terminated: false,
+        };
+
+        if has_main_stmts {
+            lowerer.lower_stmts(&mir.hir.main_stmts)?;
+        } else if let Some(main_fn) = mir.hir.functions.iter().find(|f| f.name == "main") {
+            let &(fref, _) = lowerer
+                .callees
+                .get(&main_fn.id)
+                .ok_or_else(|| CraneliftError::Backend("función main no declarada".to_string()))?;
+            let inst = lowerer.builder.ins().call(fref, &[out_ptr]);
+            let st = lowerer.builder.inst_results(inst)[0];
+            lowerer.builder.ins().return_(&[st]);
+            lowerer.terminated = true;
+        }
+        total_elided_checks += lowerer.elided_checks;
+
+        if !lowerer.terminated {
+            let ok = lowerer.builder.ins().iconst(types::I64, STATUS_OK);
+            lowerer.builder.ins().return_(&[ok]);
+        }
+
+        lowerer.builder.switch_to_block(overflow_bb);
+        lowerer.builder.seal_block(overflow_bb);
+        let st_ov = lowerer.builder.ins().iconst(types::I64, STATUS_OVERFLOW);
+        lowerer.builder.ins().return_(&[st_ov]);
+
+        lowerer.builder.switch_to_block(div_zero_bb);
+        lowerer.builder.seal_block(div_zero_bb);
+        let st_dz = lowerer.builder.ins().iconst(types::I64, STATUS_DIV_ZERO);
+        lowerer.builder.ins().return_(&[st_dz]);
+
+        builder.finalize();
+    }
+    module
+        .define_function(entry_fid, &mut ctx)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    module.clear_context(&mut ctx);
+
+    // Emit C-ABI `main() -> i32` wrapper that initializes/tears down the thread-local arena.
+    let mut main_sig = module.make_signature();
+    main_sig.returns.push(AbiParam::new(types::I32));
+    let main_fid = module
+        .declare_function("main", Linkage::Export, &main_sig)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    exported_symbols.push("main".to_string());
+
+    ctx.func.signature = main_sig;
+    let enter_ref = module.declare_func_in_func(rt_ids.enter_arena, &mut ctx.func);
+    let exit_ref = module.declare_func_in_func(rt_ids.exit_arena, &mut ctx.func);
+    let entry_ref = module.declare_func_in_func(entry_fid, &mut ctx.func);
+    let mut main_fb_ctx = Box::new(FunctionBuilderContext::new());
+    {
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut main_fb_ctx);
+        let bb = builder.create_block();
+        builder.switch_to_block(bb);
+        builder.seal_block(bb);
+
+        builder.ins().call(enter_ref, &[]);
+        let slot =
+            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        let out_addr = builder.ins().stack_addr(ptr_type, slot, 0);
+        let call_inst = builder.ins().call(entry_ref, &[out_addr]);
+        let status = builder.inst_results(call_inst)[0];
+        builder.ins().call(exit_ref, &[]);
+
+        let ok_c = builder.ins().iconst(types::I64, STATUS_OK);
+        let is_ok = builder.ins().icmp(IntCC::Equal, status, ok_c);
+        let zero32 = builder.ins().iconst(types::I32, 0);
+        let one32 = builder.ins().iconst(types::I32, 1);
+        let exit_code = builder.ins().select(is_ok, zero32, one32);
+        builder.ins().return_(&[exit_code]);
+        builder.finalize();
+    }
+    module
+        .define_function(main_fid, &mut ctx)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    module.clear_context(&mut ctx);
+
+    // Emit CRT-free OS entry point `nex_crt_entry() -> !` (used with `/ENTRY:nex_crt_entry` on
+    // Windows `lld-link` so native executables link directly against `nex_ffi.dll.lib` with zero
+    // MSVC CRT/SDK dependencies in ~20 ms!).
+    let crt_sig = module.make_signature();
+    let crt_fid = module
+        .declare_function("nex_crt_entry", Linkage::Export, &crt_sig)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    exported_symbols.push("nex_crt_entry".to_string());
+
+    ctx.func.signature = crt_sig;
+    let main_ref = module.declare_func_in_func(main_fid, &mut ctx.func);
+    let exit_proc_ref = module.declare_func_in_func(rt_ids.exit_process, &mut ctx.func);
+    let mut crt_fb_ctx = Box::new(FunctionBuilderContext::new());
+    {
+        let mut builder = FunctionBuilder::new(&mut ctx.func, &mut crt_fb_ctx);
+        let bb = builder.create_block();
+        builder.switch_to_block(bb);
+        builder.seal_block(bb);
+        let inst = builder.ins().call(main_ref, &[]);
+        let code = builder.inst_results(inst)[0];
+        builder.ins().call(exit_proc_ref, &[code]);
+        builder.ins().return_(&[]);
+        builder.finalize();
+    }
+    module
+        .define_function(crt_fid, &mut ctx)
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    module.clear_context(&mut ctx);
+
+    let product = module.finish();
+    let bytes = product
+        .emit()
+        .map_err(|e| CraneliftError::Backend(e.to_string()))?;
+    let compile_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+
+    Ok(EmittedObject {
+        bytes,
+        exported_symbols,
+        target_triple,
+        compile_us,
+        elided_checks: total_elided_checks,
     })
 }
 
@@ -802,6 +1196,7 @@ pub(crate) struct Lowerer<'a, 'b> {
     pub(crate) hir: &'a HirProgram,
     pub(crate) layouts: &'a LayoutTable,
     pub(crate) current_fn_id: FnId,
+    pub(crate) current_ret_ty: TypeId,
     pub(crate) proofs: &'a ProofAnnotations,
     pub(crate) in_contract: bool,
     pub(crate) elided_checks: usize,
@@ -887,7 +1282,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 symbol, ty, expr, ..
             } => {
                 let val = self.lower_expr_val(expr)?;
-                if *ty == TypeId::Unit {
+                if unwrap_future_type(*ty) == TypeId::Unit {
                     self.unit_vars.insert(*symbol);
                 } else if is_aggregate_type(*ty) {
                     let layout = self.layouts.layout_of(*ty)?;
@@ -1009,6 +1404,42 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         .call(rt.list_set_unchecked, &[h, idx, val]);
                 } else {
                     emit_checked_status_call(self, rt.list_set, &[h, idx, val]);
+                }
+            }
+            HirStmtKind::IndexAssign {
+                symbol,
+                target_ty,
+                index,
+                expr,
+            } if matches!(*target_ty, TypeId::MapStringI64 | TypeId::MapStringString) => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend(
+                        "runtime heap no inicializado para IndexAssign en Map".to_string(),
+                    )
+                })?;
+                let h = if let Some(&(ptr, cty)) = self.inout_ptrs.get(symbol) {
+                    self.builder.ins().load(cty, MemFlags::new(), ptr, 0)
+                } else {
+                    let var = *self.vars.get(symbol).ok_or_else(|| {
+                        CraneliftError::Backend(
+                            "variable Map no declarada en IndexAssign".to_string(),
+                        )
+                    })?;
+                    self.builder.use_var(var)
+                };
+                let k = self.lower_expr(index)?;
+                let v = self.lower_expr(expr)?;
+                let fref = if *target_ty == TypeId::MapStringI64 {
+                    rt.map_i64_set
+                } else {
+                    rt.map_str_set
+                };
+                let inst = self.builder.ins().call(fref, &[h, k, v]);
+                let new_h = self.builder.inst_results(inst)[0];
+                if let Some(&(ptr, _)) = self.inout_ptrs.get(symbol) {
+                    self.builder.ins().store(MemFlags::new(), new_h, ptr, 0);
+                } else if let Some(&var) = self.vars.get(symbol) {
+                    self.builder.def_var(var, new_h);
                 }
             }
             HirStmtKind::For {
@@ -1348,6 +1779,102 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.ins().return_(&[ok]);
                 self.terminated = true;
             }
+            HirStmtKind::Print(expr) => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para print".to_string())
+                })?;
+                let val = self.lower_expr_val(expr)?;
+                let ty = unwrap_future_type(expr.ty);
+                match ty {
+                    TypeId::I64 => {
+                        let s = val.expect_scalar()?;
+                        self.builder.ins().call(rt.print_i64, &[s]);
+                    }
+                    TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                        let s = self.widen_to_i64(val.expect_scalar()?, ty);
+                        self.builder.ins().call(rt.print_i64, &[s]);
+                    }
+                    TypeId::U64 => {
+                        let s = val.expect_scalar()?;
+                        self.builder.ins().call(rt.print_u64, &[s]);
+                    }
+                    TypeId::U8 | TypeId::U16 | TypeId::U32 => {
+                        let s = self.builder.ins().uextend(types::I64, val.expect_scalar()?);
+                        self.builder.ins().call(rt.print_u64, &[s]);
+                    }
+                    TypeId::F64 => {
+                        let s = val.expect_scalar()?;
+                        self.builder.ins().call(rt.print_f64, &[s]);
+                    }
+                    TypeId::F32 => {
+                        let s = self
+                            .builder
+                            .ins()
+                            .fpromote(types::F64, val.expect_scalar()?);
+                        self.builder.ins().call(rt.print_f64, &[s]);
+                    }
+                    TypeId::Bool => {
+                        let s = val.expect_scalar()?;
+                        self.builder.ins().call(rt.print_bool, &[s]);
+                    }
+                    TypeId::String => {
+                        let s = val.expect_scalar()?;
+                        self.builder.ins().call(rt.print_str, &[s]);
+                    }
+                    _ if is_result_type(ty) => {
+                        let rl = self.layouts.result_layout(ty)?;
+                        let ptr = val.expect_agg_ptr()?;
+                        let tag = self.builder.ins().load(types::I8, MemFlags::new(), ptr, 0);
+                        let is_ok = self.builder.ins().icmp_imm(IntCC::Equal, tag, 0);
+                        let ok_bb = self.builder.create_block();
+                        let err_bb = self.builder.create_block();
+                        let done_bb = self.builder.create_block();
+                        self.builder.ins().brif(is_ok, ok_bb, &[], err_bb, &[]);
+
+                        self.builder.switch_to_block(ok_bb);
+                        self.builder.seal_block(ok_bb);
+                        let ok_v =
+                            aggregates::load_from_mem(self, ptr, rl.payload_offset, rl.ok_ty)?;
+                        match rl.ok_ty {
+                            TypeId::I64 => {
+                                let sv = ok_v.expect_scalar()?;
+                                self.builder.ins().call(rt.print_i64, &[sv]);
+                            }
+                            TypeId::String => {
+                                let sv = ok_v.expect_scalar()?;
+                                self.builder.ins().call(rt.print_str, &[sv]);
+                            }
+                            TypeId::Bool => {
+                                let sv = ok_v.expect_scalar()?;
+                                self.builder.ins().call(rt.print_bool, &[sv]);
+                            }
+                            _ => {}
+                        }
+                        self.builder.ins().jump(done_bb, &[]);
+
+                        self.builder.switch_to_block(err_bb);
+                        self.builder.seal_block(err_bb);
+                        let err_v = aggregates::load_from_mem(
+                            self,
+                            ptr,
+                            rl.payload_offset,
+                            TypeId::String,
+                        )?;
+                        let ev = err_v.expect_scalar()?;
+                        self.builder.ins().call(rt.print_str, &[ev]);
+                        self.builder.ins().jump(done_bb, &[]);
+
+                        self.builder.switch_to_block(done_bb);
+                        self.builder.seal_block(done_bb);
+                    }
+                    other => {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "print sobre '{}' no soportado en backend Cranelift",
+                            other.display_name()
+                        )));
+                    }
+                }
+            }
             HirStmtKind::Expr(expr) => {
                 let _ = self.lower_expr_val(expr)?;
             }
@@ -1468,19 +1995,148 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     )))
                 }
             }
+            HirExprKind::MapLit(entries)
+                if matches!(expr.ty, TypeId::MapStringI64 | TypeId::MapStringString) =>
+            {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para MapLit".to_string())
+                })?;
+                let (new_fn, set_fn) = if expr.ty == TypeId::MapStringI64 {
+                    (rt.map_i64_new, rt.map_i64_set)
+                } else {
+                    (rt.map_str_new, rt.map_str_set)
+                };
+                let inst = self.builder.ins().call(new_fn, &[]);
+                let mut h = self.builder.inst_results(inst)[0];
+                for (ke, ve) in entries {
+                    let k = self.lower_expr(ke)?;
+                    let v = self.lower_expr(ve)?;
+                    let s_inst = self.builder.ins().call(set_fn, &[h, k, v]);
+                    h = self.builder.inst_results(s_inst)[0];
+                }
+                Ok(ClifVal::Scalar(h))
+            }
+            HirExprKind::Index { target, index }
+                if matches!(target.ty, TypeId::MapStringI64 | TypeId::MapStringString) =>
+            {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend(
+                        "runtime heap no inicializado para Index en Map".to_string(),
+                    )
+                })?;
+                let ol = self.layouts.option_layout(expr.ty)?;
+                let opt_ptr = alloc_agg_slot(self.builder, self.ptr_type, ol.layout);
+                emit_memzero(self.builder, opt_ptr, ol.layout.size);
+
+                let h = self.lower_expr(target)?;
+                let k = self.lower_expr(index)?;
+                let get_fn = if target.ty == TypeId::MapStringI64 {
+                    rt.map_i64_get
+                } else {
+                    rt.map_str_get
+                };
+                let val_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    8,
+                    3,
+                ));
+                let val_addr = self.builder.ins().stack_addr(self.ptr_type, val_slot, 0);
+                let call_inst = self.builder.ins().call(get_fn, &[h, k, val_addr]);
+                let status = self.builder.inst_results(call_inst)[0];
+                let ok_c = self.builder.ins().iconst(types::I64, STATUS_OK);
+                let found = self.builder.ins().icmp(IntCC::Equal, status, ok_c);
+
+                let some_bb = self.builder.create_block();
+                let done_bb = self.builder.create_block();
+                self.builder.ins().brif(found, some_bb, &[], done_bb, &[]);
+
+                self.builder.switch_to_block(some_bb);
+                self.builder.seal_block(some_bb);
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().store(MemFlags::new(), one, opt_ptr, 0);
+                let reload_addr = self.builder.ins().stack_addr(self.ptr_type, val_slot, 0);
+                let loaded = self
+                    .builder
+                    .ins()
+                    .load(types::I64, MemFlags::new(), reload_addr, 0);
+                aggregates::store_to_mem(
+                    self,
+                    opt_ptr,
+                    ol.payload_offset,
+                    ol.payload_ty,
+                    ClifVal::Scalar(loaded),
+                )?;
+                self.builder.ins().jump(done_bb, &[]);
+
+                self.builder.switch_to_block(done_bb);
+                self.builder.seal_block(done_bb);
+                Ok(ClifVal::AggPtr(opt_ptr))
+            }
             HirExprKind::Len(inner) if is_heap_handle_type(inner.ty) => {
                 let rt = self.rt.ok_or_else(|| {
                     CraneliftError::Backend("runtime heap no inicializado para Len".to_string())
                 })?;
                 let h = self.lower_expr(inner)?;
-                let fref = match inner.ty {
+                let fref = match unwrap_future_type(inner.ty) {
                     TypeId::ListI64 => rt.list_len,
                     TypeId::Bytes => rt.bytes_len,
                     TypeId::String => rt.str_len,
+                    TypeId::MapStringI64 => rt.map_i64_len,
+                    TypeId::MapStringString => rt.map_str_len,
                     _ => unreachable!(),
                 };
                 let inst = self.builder.ins().call(fref, &[h]);
                 Ok(ClifVal::Scalar(self.builder.inst_results(inst)[0]))
+            }
+            HirExprKind::ToString(inner) => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend(
+                        "runtime heap no inicializado para to_string".to_string(),
+                    )
+                })?;
+                let v = self.lower_expr(inner)?;
+                let ty = unwrap_future_type(inner.ty);
+                let h = match ty {
+                    TypeId::String => v,
+                    TypeId::I64 => {
+                        let inst = self.builder.ins().call(rt.i64_to_str, &[v]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                        let w = self.widen_to_i64(v, ty);
+                        let inst = self.builder.ins().call(rt.i64_to_str, &[w]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::U64 => {
+                        let inst = self.builder.ins().call(rt.u64_to_str, &[v]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::U8 | TypeId::U16 | TypeId::U32 => {
+                        let w = self.builder.ins().uextend(types::I64, v);
+                        let inst = self.builder.ins().call(rt.u64_to_str, &[w]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::F64 => {
+                        let inst = self.builder.ins().call(rt.f64_to_str, &[v]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::F32 => {
+                        let w = self.builder.ins().fpromote(types::F64, v);
+                        let inst = self.builder.ins().call(rt.f64_to_str, &[w]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    TypeId::Bool => {
+                        let inst = self.builder.ins().call(rt.bool_to_str, &[v]);
+                        self.builder.inst_results(inst)[0]
+                    }
+                    other => {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "to_string sobre '{}' no soportado en backend Cranelift",
+                            other.display_name()
+                        )));
+                    }
+                };
+                Ok(ClifVal::Scalar(h))
             }
             HirExprKind::Var(sid) => {
                 if let Some(&(ptr, _)) = self.inout_agg_ptrs.get(sid) {
@@ -1559,6 +2215,103 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 emit_memzero(self.builder, slot_ptr, ol.layout.size);
                 Ok(ClifVal::AggPtr(slot_ptr))
             }
+            HirExprKind::Ok(inner) => {
+                let rl = self.layouts.result_layout(expr.ty)?;
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, rl.layout);
+                emit_memzero(self.builder, slot_ptr, rl.layout.size);
+                // tag = 0 (Ok)
+                let iv = self.lower_expr_val(inner)?;
+                aggregates::store_to_mem(self, slot_ptr, rl.payload_offset, rl.ok_ty, iv)?;
+                Ok(ClifVal::AggPtr(slot_ptr))
+            }
+            HirExprKind::Err(msg) => {
+                let rl = self.layouts.result_layout(expr.ty)?;
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, rl.layout);
+                emit_memzero(self.builder, slot_ptr, rl.layout.size);
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().store(MemFlags::new(), one, slot_ptr, 0);
+                let mv = self.lower_expr_val(msg)?;
+                aggregates::store_to_mem(self, slot_ptr, rl.payload_offset, TypeId::String, mv)?;
+                Ok(ClifVal::AggPtr(slot_ptr))
+            }
+            HirExprKind::Try(inner) => {
+                let inner_ptr = self.lower_expr_val(inner)?.expect_agg_ptr()?;
+                let tag = self
+                    .builder
+                    .ins()
+                    .load(types::I8, MemFlags::new(), inner_ptr, 0);
+                if is_result_type(inner.ty) {
+                    let rl = self.layouts.result_layout(inner.ty)?;
+                    let is_ok = self.builder.ins().icmp_imm(IntCC::Equal, tag, 0);
+                    let ok_bb = self.builder.create_block();
+                    let err_bb = self.builder.create_block();
+                    self.builder.ins().brif(is_ok, ok_bb, &[], err_bb, &[]);
+
+                    self.builder.switch_to_block(err_bb);
+                    self.builder.seal_block(err_bb);
+                    if is_result_type(self.current_ret_ty) {
+                        let cur_rl = self.layouts.result_layout(self.current_ret_ty)?;
+                        emit_memzero(self.builder, self.out_ptr, cur_rl.layout.size);
+                        let one = self.builder.ins().iconst(types::I8, 1);
+                        self.builder
+                            .ins()
+                            .store(MemFlags::new(), one, self.out_ptr, 0);
+                        let err_h = self.builder.ins().load(
+                            types::I64,
+                            MemFlags::new(),
+                            inner_ptr,
+                            rl.payload_offset as i32,
+                        );
+                        self.builder.ins().store(
+                            MemFlags::new(),
+                            err_h,
+                            self.out_ptr,
+                            cur_rl.payload_offset as i32,
+                        );
+                    } else if is_option_type(self.current_ret_ty) {
+                        let cur_ol = self.layouts.option_layout(self.current_ret_ty)?;
+                        emit_memzero(self.builder, self.out_ptr, cur_ol.layout.size);
+                    }
+                    let ok_st = self.builder.ins().iconst(types::I64, STATUS_OK);
+                    self.builder.ins().return_(&[ok_st]);
+
+                    self.builder.switch_to_block(ok_bb);
+                    self.builder.seal_block(ok_bb);
+                    aggregates::load_from_mem(self, inner_ptr, rl.payload_offset, rl.ok_ty)
+                } else if is_option_type(inner.ty) {
+                    let ol = self.layouts.option_layout(inner.ty)?;
+                    let is_some = self.builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+                    let some_bb = self.builder.create_block();
+                    let none_bb = self.builder.create_block();
+                    self.builder.ins().brif(is_some, some_bb, &[], none_bb, &[]);
+
+                    self.builder.switch_to_block(none_bb);
+                    self.builder.seal_block(none_bb);
+                    if is_option_type(self.current_ret_ty) {
+                        let cur_ol = self.layouts.option_layout(self.current_ret_ty)?;
+                        emit_memzero(self.builder, self.out_ptr, cur_ol.layout.size);
+                    } else if is_result_type(self.current_ret_ty) {
+                        let cur_rl = self.layouts.result_layout(self.current_ret_ty)?;
+                        emit_memzero(self.builder, self.out_ptr, cur_rl.layout.size);
+                        let one = self.builder.ins().iconst(types::I8, 1);
+                        self.builder
+                            .ins()
+                            .store(MemFlags::new(), one, self.out_ptr, 0);
+                    }
+                    let ok_st = self.builder.ins().iconst(types::I64, STATUS_OK);
+                    self.builder.ins().return_(&[ok_st]);
+
+                    self.builder.switch_to_block(some_bb);
+                    self.builder.seal_block(some_bb);
+                    aggregates::load_from_mem(self, inner_ptr, ol.payload_offset, ol.payload_ty)
+                } else {
+                    Err(CraneliftError::UnsupportedFeature(format!(
+                        "operador '?' sobre '{}' no soportado en backend Cranelift",
+                        inner.ty.display_name()
+                    )))
+                }
+            }
+            HirExprKind::Await(operand) => self.lower_expr_val(operand),
             HirExprKind::EnumVariant {
                 enum_id,
                 variant_idx,
@@ -2099,7 +2852,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         let av = self.lower_expr_val(a)?;
                         if is_aggregate_type(a.ty) {
                             call_args.push(av.expect_agg_ptr()?);
-                        } else if a.ty == TypeId::Unit {
+                        } else if unwrap_future_type(a.ty) == TypeId::Unit {
                             call_args.push(self.builder.ins().iconst(types::I8, 0));
                         } else {
                             call_args.push(av.expect_scalar()?);
@@ -2139,7 +2892,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let updated = self.builder.ins().load(cty, MemFlags::new(), addr, 0);
                     self.builder.def_var(var, updated);
                 }
-                if ret_ty == TypeId::Unit {
+                if unwrap_future_type(ret_ty) == TypeId::Unit {
                     Ok(ClifVal::Unit)
                 } else if is_aggregate_type(ret_ty) {
                     Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
@@ -2179,42 +2932,96 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         expected,
                     )))
                 }
+                BuiltinOp::IsOk | BuiltinOp::IsErr => {
+                    let arg0 = args.first().ok_or_else(|| {
+                        CraneliftError::Backend("is_ok/is_err sin argumento".to_string())
+                    })?;
+                    if !is_result_type(arg0.ty) {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "is_ok/is_err sobre '{}' no soportado en backend Cranelift",
+                            arg0.ty.display_name()
+                        )));
+                    }
+                    let ptr = self.lower_expr_val(arg0)?.expect_agg_ptr()?;
+                    let tag = self.builder.ins().load(types::I8, MemFlags::new(), ptr, 0);
+                    let expected = i64::from(*op == BuiltinOp::IsErr);
+                    Ok(ClifVal::Scalar(self.builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        tag,
+                        expected,
+                    )))
+                }
+                BuiltinOp::AsyncYield => {
+                    if let Some(rt) = self.rt {
+                        self.builder.ins().call(rt.async_yield, &[]);
+                    }
+                    Ok(ClifVal::Unit)
+                }
+                BuiltinOp::AsyncJoin2 => {
+                    if args.len() != 2 {
+                        return Err(CraneliftError::Backend(
+                            "async_join2 espera 2 argumentos".to_string(),
+                        ));
+                    }
+                    let tuple_ty = unwrap_future_type(expr.ty);
+                    let TypeId::Struct(sid) = tuple_ty else {
+                        return Err(CraneliftError::Backend(
+                            "async_join2 debe producir un struct tupla".to_string(),
+                        ));
+                    };
+                    let sl = self.layouts.struct_layout(sid)?.clone();
+                    let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, sl.layout);
+                    emit_memzero(self.builder, slot_ptr, sl.layout.size);
+                    let v0 = self.lower_expr_val(&args[0])?;
+                    let v1 = self.lower_expr_val(&args[1])?;
+                    if let Some((off0, ty0)) = sl.field_by_idx(0) {
+                        aggregates::store_to_mem(self, slot_ptr, off0, ty0, v0)?;
+                    }
+                    if let Some((off1, ty1)) = sl.field_by_idx(1) {
+                        aggregates::store_to_mem(self, slot_ptr, off1, ty1, v1)?;
+                    }
+                    Ok(ClifVal::AggPtr(slot_ptr))
+                }
                 BuiltinOp::UnwrapOr => {
                     let (Some(arg0), Some(arg1)) = (args.first(), args.get(1)) else {
                         return Err(CraneliftError::Backend(
                             "unwrap_or espera 2 argumentos".to_string(),
                         ));
                     };
-                    if !is_option_type(arg0.ty) {
+                    let (payload_offset, payload_ty, success_tag) = if is_option_type(arg0.ty) {
+                        let ol = self.layouts.option_layout(arg0.ty)?;
+                        (ol.payload_offset, ol.payload_ty, 1i64)
+                    } else if is_result_type(arg0.ty) {
+                        let rl = self.layouts.result_layout(arg0.ty)?;
+                        (rl.payload_offset, rl.ok_ty, 0i64)
+                    } else {
                         return Err(CraneliftError::UnsupportedFeature(format!(
                             "unwrap_or sobre '{}' no soportado en backend Cranelift",
                             arg0.ty.display_name()
                         )));
-                    }
-                    let ol = self.layouts.option_layout(arg0.ty)?;
+                    };
                     let opt_ptr = self.lower_expr_val(arg0)?.expect_agg_ptr()?;
                     let tag = self
                         .builder
                         .ins()
                         .load(types::I8, MemFlags::new(), opt_ptr, 0);
-                    let is_some = self.builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+                    let is_some = self.builder.ins().icmp_imm(IntCC::Equal, tag, success_tag);
 
-                    let result_slot = if is_aggregate_type(ol.payload_ty) {
-                        let pl = self.layouts.layout_of(ol.payload_ty)?;
+                    let result_slot = if is_aggregate_type(payload_ty) {
+                        let pl = self.layouts.layout_of(payload_ty)?;
                         Some((alloc_agg_slot_handle(self.builder, pl), pl.size))
                     } else {
                         None
                     };
-                    let res_var =
-                        if !is_aggregate_type(ol.payload_ty) && ol.payload_ty != TypeId::Unit {
-                            let cty = clif_type(ol.payload_ty)?;
-                            let v = Variable::from_u32(self.next_var);
-                            self.next_var += 1;
-                            self.builder.declare_var(v, cty);
-                            Some(v)
-                        } else {
-                            None
-                        };
+                    let res_var = if !is_aggregate_type(payload_ty) && payload_ty != TypeId::Unit {
+                        let cty = clif_type(payload_ty)?;
+                        let v = Variable::from_u32(self.next_var);
+                        self.next_var += 1;
+                        self.builder.declare_var(v, cty);
+                        Some(v)
+                    } else {
+                        None
+                    };
 
                     let some_bb = self.builder.create_block();
                     let none_bb = self.builder.create_block();
@@ -2223,8 +3030,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                     self.builder.switch_to_block(some_bb);
                     self.builder.seal_block(some_bb);
-                    let pv =
-                        aggregates::load_from_mem(self, opt_ptr, ol.payload_offset, ol.payload_ty)?;
+                    let pv = aggregates::load_from_mem(self, opt_ptr, payload_offset, payload_ty)?;
                     if let Some((slot, size)) = result_slot {
                         let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
                         emit_memcpy(self.builder, dst_ptr, pv.expect_agg_ptr()?, size);

@@ -56,6 +56,47 @@ pub(crate) struct OptionLayout {
     pub(crate) align: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResultLayout {
+    pub(crate) ok_ty: TypeId,
+    pub(crate) payload_offset: u32,
+    pub(crate) ok_size: u32,
+    pub(crate) ok_align: u32,
+    pub(crate) size: u32,
+    pub(crate) align: u32,
+}
+
+pub(crate) fn unwrap_future_type(ty: TypeId) -> TypeId {
+    ty.future_inner().unwrap_or(ty)
+}
+
+pub(crate) fn is_result_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
+    matches!(
+        ty,
+        TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_)
+    )
+}
+
+pub(crate) fn is_option_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
+    matches!(
+        ty,
+        TypeId::OptionI64
+            | TypeId::OptionF64
+            | TypeId::OptionBool
+            | TypeId::OptionString
+            | TypeId::OptionStruct(_)
+            | TypeId::OptionEnum(_)
+    )
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LayoutTable {
     structs: HashMap<StructId, StructLayout>,
@@ -76,6 +117,7 @@ pub(crate) fn align_up(off: u32, align: u32) -> u32 {
 }
 
 pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
     matches!(
         ty,
         TypeId::OptionI64
@@ -84,6 +126,13 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
             | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_)
+            | TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_)
             | TypeId::Struct(_)
             | TypeId::Enum(_)
             | TypeId::Vec4f32
@@ -93,6 +142,7 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
 }
 
 fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
+    let ty = unwrap_future_type(ty);
     match ty {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => Some(TypeLayout { size: 1, align: 1 }),
         TypeId::I16 | TypeId::U16 => Some(TypeLayout { size: 2, align: 2 }),
@@ -145,6 +195,7 @@ impl LayoutTable {
         visited_s: &mut HashSet<StructId>,
         visited_e: &mut HashSet<EnumId>,
     ) -> bool {
+        let ty = unwrap_future_type(ty);
         match ty {
             TypeId::I8
             | TypeId::I16
@@ -167,8 +218,13 @@ impl LayoutTable {
             | TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
-            | TypeId::OptionString => true,
-            TypeId::Struct(sid) | TypeId::OptionStruct(sid) => {
+            | TypeId::OptionString
+            | TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes => true,
+            TypeId::Struct(sid) | TypeId::OptionStruct(sid) | TypeId::ResultStruct(sid) => {
                 if !visited_s.insert(sid) {
                     return false;
                 }
@@ -180,7 +236,7 @@ impl LayoutTable {
                 visited_s.remove(&sid);
                 ok
             }
-            TypeId::Enum(eid) | TypeId::OptionEnum(eid) => {
+            TypeId::Enum(eid) | TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => {
                 if !visited_e.insert(eid) {
                     return false;
                 }
@@ -222,6 +278,7 @@ impl LayoutTable {
     }
 
     pub(crate) fn option_layout(&self, ty: TypeId) -> Result<OptionLayout, WasmError> {
+        let ty = unwrap_future_type(ty);
         let payload_ty = match ty {
             TypeId::OptionI64 => TypeId::I64,
             TypeId::OptionF64 => TypeId::F64,
@@ -250,7 +307,40 @@ impl LayoutTable {
         })
     }
 
+    pub(crate) fn result_layout(&self, ty: TypeId) -> Result<ResultLayout, WasmError> {
+        let ty = unwrap_future_type(ty);
+        let ok_ty = match ty {
+            TypeId::ResultI64 => TypeId::I64,
+            TypeId::ResultF64 => TypeId::F64,
+            TypeId::ResultBool => TypeId::Bool,
+            TypeId::ResultString => TypeId::String,
+            TypeId::ResultBytes => TypeId::Bytes,
+            TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+            TypeId::ResultEnum(eid) => TypeId::Enum(eid),
+            other => {
+                return Err(WasmError::Unsupported(format!(
+                    "tipo '{}' no es Result nativo en nex-wasm",
+                    other.display_name()
+                )));
+            }
+        };
+        let pl = self.type_layout(ok_ty)?;
+        let align = pl.align.max(4);
+        let payload_offset = align_up(1, align);
+        let payload_size = pl.size.max(4);
+        let size = align_up(payload_offset + payload_size, align);
+        Ok(ResultLayout {
+            ok_ty,
+            payload_offset,
+            ok_size: pl.size,
+            ok_align: pl.align,
+            size,
+            align,
+        })
+    }
+
     pub(crate) fn type_layout(&self, ty: TypeId) -> Result<TypeLayout, WasmError> {
+        let ty = unwrap_future_type(ty);
         if let Some(sl) = scalar_layout(ty) {
             return Ok(sl);
         }
@@ -293,6 +383,19 @@ impl LayoutTable {
                     align: o.align,
                 })
             }
+            TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_) => {
+                let r = self.result_layout(ty)?;
+                Ok(TypeLayout {
+                    size: r.size,
+                    align: r.align,
+                })
+            }
             other => Err(WasmError::Unsupported(format!(
                 "tipo '{}' aún no soportado en emisión directa Wasm",
                 other.display_name()
@@ -306,6 +409,7 @@ impl LayoutTable {
         visited_s: &mut HashSet<StructId>,
         visited_e: &mut HashSet<EnumId>,
     ) -> Option<TypeLayout> {
+        let ty = unwrap_future_type(ty);
         if let Some(sl) = scalar_layout(ty) {
             return Some(sl);
         }
@@ -355,6 +459,30 @@ impl LayoutTable {
                 let payload_offset = align_up(1, pl.align);
                 let align = pl.align.max(1);
                 let size = align_up(payload_offset + pl.size, align);
+                Some(TypeLayout { size, align })
+            }
+            TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_) => {
+                let ok_ty = match ty {
+                    TypeId::ResultI64 => TypeId::I64,
+                    TypeId::ResultF64 => TypeId::F64,
+                    TypeId::ResultBool => TypeId::Bool,
+                    TypeId::ResultString => TypeId::String,
+                    TypeId::ResultBytes => TypeId::Bytes,
+                    TypeId::ResultStruct(sid) => TypeId::Struct(sid),
+                    TypeId::ResultEnum(eid) => TypeId::Enum(eid),
+                    _ => return None,
+                };
+                let pl = self.compute_type_rec(ok_ty, visited_s, visited_e)?;
+                let align = pl.align.max(4);
+                let payload_offset = align_up(1, align);
+                let payload_size = pl.size.max(4);
+                let size = align_up(payload_offset + payload_size, align);
                 Some(TypeLayout { size, align })
             }
             _ => None,
@@ -577,19 +705,19 @@ fn expr_needs_memory(expr: &HirExpr) -> bool {
         | HirExprKind::FieldAccess { .. }
         | HirExprKind::Some(_)
         | HirExprKind::NoneLit
+        | HirExprKind::Ok(_)
+        | HirExprKind::Err(_)
+        | HirExprKind::Try(_)
         | HirExprKind::EnumVariant { .. }
         | HirExprKind::InoutVar(_) => true,
         HirExprKind::Call { args, .. } | HirExprKind::Builtin { args, .. } => {
             args.iter().any(expr_needs_memory)
         }
         HirExprKind::Unary { operand, .. }
-        | HirExprKind::Ok(operand)
-        | HirExprKind::Err(operand)
         | HirExprKind::Len(operand)
         | HirExprKind::ToString(operand)
         | HirExprKind::DbGet(operand)
         | HirExprKind::HttpStatus(operand)
-        | HirExprKind::Try(operand)
         | HirExprKind::Await(operand) => expr_needs_memory(operand),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
@@ -939,6 +1067,7 @@ pub(crate) fn emit_agg_eq(
     rhs_loc: u32,
     ty: TypeId,
 ) -> Result<(), WasmError> {
+    let ty = unwrap_future_type(ty);
     if !is_aggregate_type(ty) {
         return emit_scalar_eq_vals(emitter, lhs_loc, rhs_loc, ty);
     }
@@ -1008,6 +1137,50 @@ pub(crate) fn emit_agg_eq(
             emitter.code.push(0x05); // else (both None)
             emitter.code.push(0x41); // i32.const 1
             emitter.code.push(0x01);
+            emitter.code.push(0x0B); // end inner if
+            emitter.control_depth -= 1;
+
+            emitter.code.push(0x05); // else (tags differ)
+            emitter.code.push(0x41); // i32.const 0
+            emitter.code.push(0x00);
+            emitter.code.push(0x0B); // end outer if
+            emitter.control_depth -= 1;
+            Ok(())
+        }
+        TypeId::ResultI64
+        | TypeId::ResultF64
+        | TypeId::ResultBool
+        | TypeId::ResultString
+        | TypeId::ResultBytes
+        | TypeId::ResultStruct(_)
+        | TypeId::ResultEnum(_) => {
+            let rl = emitter.layouts.result_layout(ty)?;
+            let tag_l = emitter.alloc_local(WASM_I32);
+            let tag_r = emitter.alloc_local(WASM_I32);
+            emitter.emit_local_get(lhs_loc);
+            emitter.code.push(0x2D); // i32.load8_u
+            write_memarg(&mut emitter.code, 0);
+            emitter.emit_local_set(tag_l);
+            emitter.emit_local_get(rhs_loc);
+            emitter.code.push(0x2D); // i32.load8_u
+            write_memarg(&mut emitter.code, 0);
+            emitter.emit_local_set(tag_r);
+
+            emitter.emit_local_get(tag_l);
+            emitter.emit_local_get(tag_r);
+            emitter.code.push(0x46); // i32.eq
+            emitter.code.push(0x04); // if (result i32)
+            emitter.code.push(WASM_I32);
+            emitter.control_depth += 1;
+
+            emitter.emit_local_get(tag_l);
+            emitter.code.push(0x45); // i32.eqz (tag == 0 => Ok)
+            emitter.code.push(0x04); // if (result i32)
+            emitter.code.push(WASM_I32);
+            emitter.control_depth += 1;
+            emit_field_eq_at(emitter, lhs_loc, rhs_loc, rl.payload_offset, rl.ok_ty)?;
+            emitter.code.push(0x05); // else (both Err)
+            emit_field_eq_at(emitter, lhs_loc, rhs_loc, rl.payload_offset, TypeId::String)?;
             emitter.code.push(0x0B); // end inner if
             emitter.control_depth -= 1;
 
@@ -1465,8 +1638,49 @@ pub(crate) fn emit_pattern_match(
                 sc_ty.display_name()
             )))
         }
-        HirPattern::Ok(_) | HirPattern::Err(_) => Err(WasmError::Unsupported(
-            "patrón Result aún no soportado en nex-wasm".to_string(),
-        )),
+        HirPattern::Ok(inner) => {
+            let rl = emitter.layouts.result_layout(sc_ty)?;
+            emitter.emit_local_get(sc_loc);
+            emitter.code.push(0x2D); // i32.load8_u
+            write_memarg(&mut emitter.code, 0);
+            emitter.code.push(0x45); // i32.eqz (tag == 0)
+            if matches!(inner.as_ref(), HirPattern::Wildcard) {
+                return Ok(());
+            }
+            emitter.code.push(0x04); // if (result i32)
+            emitter.code.push(WASM_I32);
+            emitter.control_depth += 1;
+            let inner_loc = emit_sub_loc_at(emitter, sc_loc, rl.payload_offset, rl.ok_ty)?;
+            emit_pattern_match(emitter, inner_loc, inner, rl.ok_ty)?;
+            emitter.code.push(0x05); // else
+            emitter.code.push(0x41); // i32.const 0
+            emitter.code.push(0x00);
+            emitter.code.push(0x0B); // end
+            emitter.control_depth -= 1;
+            Ok(())
+        }
+        HirPattern::Err(inner) => {
+            let rl = emitter.layouts.result_layout(sc_ty)?;
+            emitter.emit_local_get(sc_loc);
+            emitter.code.push(0x2D); // i32.load8_u
+            write_memarg(&mut emitter.code, 0);
+            emitter.code.push(0x41); // i32.const 1
+            emitter.code.push(0x01);
+            emitter.code.push(0x46); // i32.eq (tag == 1)
+            if matches!(inner.as_ref(), HirPattern::Wildcard) {
+                return Ok(());
+            }
+            emitter.code.push(0x04); // if (result i32)
+            emitter.code.push(WASM_I32);
+            emitter.control_depth += 1;
+            let inner_loc = emit_sub_loc_at(emitter, sc_loc, rl.payload_offset, TypeId::String)?;
+            emit_pattern_match(emitter, inner_loc, inner, TypeId::String)?;
+            emitter.code.push(0x05); // else
+            emitter.code.push(0x41); // i32.const 0
+            emitter.code.push(0x00);
+            emitter.code.push(0x0B); // end
+            emitter.control_depth -= 1;
+            Ok(())
+        }
     }
 }

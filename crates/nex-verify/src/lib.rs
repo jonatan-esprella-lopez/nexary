@@ -121,6 +121,8 @@ pub struct VerifyReport {
     #[serde(default)]
     pub four_way_simd_programs_checked: usize,
     #[serde(default)]
+    pub four_way_stage6_programs_checked: usize,
+    #[serde(default)]
     pub model_check_models_verified: usize,
     pub contracts_cases_verified: usize,
     pub contracts_universally_proven: usize,
@@ -5686,6 +5688,197 @@ fn simd_oob_lane(idx: i64) -> i64 {
     Ok(cases.len())
 }
 
+/// Verifies 4-way semantic equivalence (`MIR(fuel=0) == MIR(fuel=256) == Cranelift == Wasm`)
+/// across 4 Etapa 6 programs (monomorphized generics + traits, `Result<i64, String>` + `?` +
+/// `unwrap_or` + `is_ok`/`is_err`, `async fn` + `await` + `async_yield` + `async_join2`, and
+/// WASI 0.2 Component Model binary container roundtrip validation).
+#[inline(never)]
+pub fn verify_four_way_generics_result_async_differential() -> Result<usize, String> {
+    let cases: [(&str, &str, &str, &[i64]); 4] = [
+        (
+            "stage6_generics_and_traits",
+            r#"
+trait Weighted {
+    fn weight(self) -> i64;
+}
+
+struct Wrap<T> {
+    inner: T,
+}
+
+impl<T> Wrap<T> {
+    fn unwrap_val(self) -> T {
+        return self.inner;
+    }
+}
+
+struct Cargo {
+    mass: i64,
+    label: String,
+}
+
+impl Weighted for Cargo {
+    fn weight(self) -> i64 {
+        return self.mass * 4 + len(self.label);
+    }
+}
+
+fn eval_weight<T: Weighted>(x: T) -> i64 {
+    return x.weight();
+}
+
+fn run_generics(m: i64) -> i64 {
+    let w: Wrap<i64> = Wrap { inner: m + 2 };
+    let c = Cargo { mass: w.unwrap_val(), label: "nx" };
+    return eval_weight(c);
+}
+"#,
+            "run_generics",
+            &[0, 5, 25],
+        ),
+        (
+            "stage6_result_try_propagation",
+            r#"
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("zero_div");
+    }
+    return Ok(a / b);
+}
+
+fn chain_div(b: i64) -> Result<i64, String> {
+    let q = safe_div(120, b)?;
+    return Ok(q + 10);
+}
+
+fn run_result(b: i64) -> i64 {
+    let r = chain_div(b);
+    let base = match r {
+        Ok(v) => v,
+        Err(msg) => len(msg),
+    };
+    let flags = if is_ok(safe_div(10, 2)) && is_err(safe_div(10, 0)) {
+        1
+    } else {
+        0
+    };
+    return base + flags + unwrap_or(safe_div(10, b), 77);
+}
+"#,
+            "run_result",
+            &[4, 0, 10],
+        ),
+        (
+            "stage6_async_await_join2",
+            r#"
+async fn step(x: i64) -> i64 {
+    await async_yield();
+    return x * 3 + 1;
+}
+
+async fn run_async(n: i64) -> i64 {
+    let fa = step(n);
+    let fb = step(n + 2);
+    let (a, b) = await async_join2(fa, fb);
+    return a + b;
+}
+"#,
+            "run_async",
+            &[0, 4, 15],
+        ),
+        (
+            "stage6_wasi02_component_combined",
+            r#"
+struct Boxed<T> {
+    val: T,
+}
+
+fn safe_mod(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("mod0");
+    }
+    return Ok(a % b);
+}
+
+async fn run_component(b: i64) -> i64 {
+    let bx: Boxed<i64> = Boxed { val: 50 };
+    await async_yield();
+    let m = unwrap_or(safe_mod(bx.val, b), 99);
+    return m + bx.val;
+}
+"#,
+            "run_component",
+            &[7, 0, 13],
+        ),
+    ];
+
+    for (label, src, fn_name, inputs) in cases {
+        let ast = parse(src).map_err(|d| format!("stage6 {label}: parse {d:?}"))?;
+        let hir = analyze(&ast).map_err(|d| format!("stage6 {label}: sema {d:?}"))?;
+        let mir_opt = lower_and_check_with_fuel(&hir, 256)
+            .map_err(|d| format!("stage6 {label}: mir {d:?}"))?;
+
+        let clif = compile_unary_i64_fn(&mir_opt, fn_name)
+            .map_err(|e| format!("stage6 {label}: cranelift {e}"))?;
+        let comp = nex_wasm::emit_wasm_component_bytes(&mir_opt, label, "api")
+            .map_err(|e| format!("stage6 {label}: component {e}"))?;
+        let verified_comp = nex_wasm::validate_wasm_component_bytes(&comp.bytes)
+            .map_err(|e| format!("stage6 {label}: validate component {e}"))?;
+        if verified_comp.core_instance_count != 1 {
+            return Err(format!("stage6 {label}: core_instance_count != 1"));
+        }
+
+        for &x in inputs {
+            let mir_call = if src.contains(&format!("async fn {fn_name}")) {
+                format!("{src}\nprint(await {fn_name}({x}));\n")
+            } else {
+                format!("{src}\nprint({fn_name}({x}));\n")
+            };
+            let c_hir = analyze(&parse(&mir_call).map_err(|e| format!("stage6 {label}: {e:?}"))?)
+                .map_err(|e| format!("stage6 {label}: {e:?}"))?;
+            let m0 = lower_and_check_with_fuel(&c_hir, 0)
+                .map_err(|e| format!("stage6 {label}: {e:?}"))?;
+            let m256 = lower_and_check_with_fuel(&c_hir, 256)
+                .map_err(|e| format!("stage6 {label}: {e:?}"))?;
+            let r0 = match evaluate(&m0) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("stage6 {label}: non-i64 mir0"))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let r256 = match evaluate(&m256) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("stage6 {label}: non-i64 mir256"))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            if r0 != r256 {
+                return Err(format!(
+                    "stage6 {label}({x}): MIR0={r0:?} != MIR256={r256:?}"
+                ));
+            }
+            let r_clif = match clif.call(x) {
+                Ok(v) => Outcome::Ok(v),
+                Err(_) => Outcome::Trap,
+            };
+            let r_wasm = eval_wasm_unary_i64(&verified_comp.core_module_bytes, fn_name, x)
+                .map_err(|e| format!("stage6 {label} wasm({x}): {e}"))?;
+            if r0 != r_clif || r0 != r_wasm {
+                return Err(format!(
+                    "stage6 {label}({x}): MIR={r0:?}, Cranelift={r_clif:?}, Wasm={r_wasm:?}"
+                ));
+            }
+        }
+    }
+    Ok(cases.len())
+}
+
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
@@ -5693,6 +5886,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let four_way_heap = verify_four_way_heap_differential()?;
     let four_way_elision = verify_proof_elision_differential()?;
     let four_way_simd = verify_four_way_simd_differential()?;
+    let four_way_stage6 = verify_four_way_generics_result_async_differential()?;
     let model_checked = verify_model_checker_invariants()?;
     let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
@@ -5706,11 +5900,13 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
             + four_way_adt
             + four_way_heap
             + four_way_elision
-            + four_way_simd,
+            + four_way_simd
+            + four_way_stage6,
         four_way_adt_programs_checked: four_way_adt,
         four_way_heap_programs_checked: four_way_heap,
         four_way_proof_elision_programs_checked: four_way_elision,
         four_way_simd_programs_checked: four_way_simd,
+        four_way_stage6_programs_checked: four_way_stage6,
         model_check_models_verified: model_checked,
         contracts_cases_verified: contracts,
         contracts_universally_proven: contracts_univ,

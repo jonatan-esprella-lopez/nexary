@@ -56,6 +56,45 @@ pub(crate) struct OptionLayout {
     pub(crate) payload_ty: TypeId,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResultLayout {
+    pub(crate) layout: TypeLayout,
+    pub(crate) payload_offset: u32,
+    pub(crate) ok_ty: TypeId,
+}
+
+pub(crate) fn unwrap_future_type(ty: TypeId) -> TypeId {
+    ty.future_inner().unwrap_or(ty)
+}
+
+pub(crate) fn is_result_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
+    matches!(
+        ty,
+        TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_)
+    )
+}
+
+pub(crate) fn result_ok_type(ty: TypeId) -> Option<TypeId> {
+    let ty = unwrap_future_type(ty);
+    match ty {
+        TypeId::ResultI64 => Some(TypeId::I64),
+        TypeId::ResultF64 => Some(TypeId::F64),
+        TypeId::ResultBool => Some(TypeId::Bool),
+        TypeId::ResultString => Some(TypeId::String),
+        TypeId::ResultBytes => Some(TypeId::Bytes),
+        TypeId::ResultStruct(sid) => Some(TypeId::Struct(sid)),
+        TypeId::ResultEnum(eid) => Some(TypeId::Enum(eid)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LayoutTable {
     structs: HashMap<StructId, StructLayout>,
@@ -85,6 +124,7 @@ pub(crate) fn align_shift(align: u32) -> u8 {
 }
 
 pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
     matches!(
         ty,
         TypeId::Struct(_)
@@ -96,10 +136,18 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
             | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_)
+            | TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_)
     )
 }
 
 pub(crate) fn is_option_type(ty: TypeId) -> bool {
+    let ty = unwrap_future_type(ty);
     matches!(
         ty,
         TypeId::OptionI64
@@ -112,6 +160,7 @@ pub(crate) fn is_option_type(ty: TypeId) -> bool {
 }
 
 fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
+    let ty = unwrap_future_type(ty);
     match ty {
         TypeId::I8 | TypeId::U8 | TypeId::Bool | TypeId::Unit => {
             Some(TypeLayout { size: 1, align: 1 })
@@ -123,7 +172,9 @@ fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
         | TypeId::F64
         | TypeId::ListI64
         | TypeId::Bytes
-        | TypeId::String => Some(TypeLayout { size: 8, align: 8 }),
+        | TypeId::String
+        | TypeId::MapStringI64
+        | TypeId::MapStringString => Some(TypeLayout { size: 8, align: 8 }),
         TypeId::Vec4f32 | TypeId::Vec8u8 => Some(TypeLayout {
             size: 16,
             align: 16,
@@ -133,6 +184,7 @@ fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
 }
 
 fn option_payload_type(ty: TypeId) -> Option<TypeId> {
+    let ty = unwrap_future_type(ty);
     match ty {
         TypeId::OptionI64 => Some(TypeId::I64),
         TypeId::OptionF64 => Some(TypeId::F64),
@@ -160,6 +212,7 @@ struct LayoutBuilder<'a> {
 
 impl<'a> LayoutBuilder<'a> {
     fn type_layout(&mut self, ty: TypeId) -> Option<TypeLayout> {
+        let ty = unwrap_future_type(ty);
         if let Some(sl) = scalar_layout(ty) {
             return Some(sl);
         }
@@ -180,6 +233,16 @@ impl<'a> LayoutBuilder<'a> {
                 TypeId::String,
                 TypeLayout { size: 8, align: 8 },
             )),
+            TypeId::ResultI64 | TypeId::ResultF64 | TypeId::ResultString | TypeId::ResultBytes => {
+                Some(result_layout_from_ok_payload(TypeLayout {
+                    size: 8,
+                    align: 8,
+                }))
+            }
+            TypeId::ResultBool => Some(result_layout_from_ok_payload(TypeLayout {
+                size: 1,
+                align: 1,
+            })),
             TypeId::Vec4i64 => Some(VEC4I64_LAYOUT),
             TypeId::Struct(sid) => self.build_struct(sid).map(|s| s.layout),
             TypeId::Enum(eid) => self.build_enum(eid).map(|e| e.layout),
@@ -190,6 +253,14 @@ impl<'a> LayoutBuilder<'a> {
             TypeId::OptionEnum(eid) => {
                 let pl = self.build_enum(eid).map(|e| e.layout)?;
                 Some(option_layout_from_payload(TypeId::Enum(eid), pl))
+            }
+            TypeId::ResultStruct(sid) => {
+                let pl = self.build_struct(sid).map(|s| s.layout)?;
+                Some(result_layout_from_ok_payload(pl))
+            }
+            TypeId::ResultEnum(eid) => {
+                let pl = self.build_enum(eid).map(|e| e.layout)?;
+                Some(result_layout_from_ok_payload(pl))
             }
             _ => None,
         }
@@ -289,6 +360,18 @@ fn option_layout_from_payload(_payload_ty: TypeId, pl: TypeLayout) -> TypeLayout
     }
 }
 
+fn result_layout_from_ok_payload(ok_pl: TypeLayout) -> TypeLayout {
+    // Err payload is always a `String` handle (`i64`, size 8, align 8).
+    let align = ok_pl.align.max(8);
+    let payload_offset = align_up(1, align);
+    let payload_size = ok_pl.size.max(8);
+    let size = align_up(payload_offset.saturating_add(payload_size), align);
+    TypeLayout {
+        size: size.max(16),
+        align,
+    }
+}
+
 impl LayoutTable {
     pub(crate) fn from_hir(hir: &HirProgram) -> Self {
         let mut struct_defs: HashMap<StructId, &[(String, TypeId)]> = HashMap::new();
@@ -335,6 +418,7 @@ impl LayoutTable {
     }
 
     fn is_native_type_rec(&self, ty: TypeId, visited: &mut HashSet<TypeId>) -> bool {
+        let ty = unwrap_future_type(ty);
         if matches!(
             ty,
             TypeId::I8
@@ -352,6 +436,8 @@ impl LayoutTable {
                 | TypeId::ListI64
                 | TypeId::Bytes
                 | TypeId::String
+                | TypeId::MapStringI64
+                | TypeId::MapStringString
                 | TypeId::Vec4f32
                 | TypeId::Vec4i64
                 | TypeId::Vec8u8
@@ -359,6 +445,11 @@ impl LayoutTable {
                 | TypeId::OptionF64
                 | TypeId::OptionBool
                 | TypeId::OptionString
+                | TypeId::ResultI64
+                | TypeId::ResultF64
+                | TypeId::ResultBool
+                | TypeId::ResultString
+                | TypeId::ResultBytes
         ) {
             return true;
         }
@@ -366,18 +457,20 @@ impl LayoutTable {
             return false;
         }
         let ok = match ty {
-            TypeId::Struct(sid) | TypeId::OptionStruct(sid) => {
+            TypeId::Struct(sid) | TypeId::OptionStruct(sid) | TypeId::ResultStruct(sid) => {
                 self.structs.get(&sid).is_some_and(|sl| {
                     sl.fields
                         .iter()
                         .all(|(_, _, fty)| self.is_native_type_rec(*fty, visited))
                 })
             }
-            TypeId::Enum(eid) | TypeId::OptionEnum(eid) => self.enums.get(&eid).is_some_and(|el| {
-                el.variants
-                    .iter()
-                    .all(|p| p.is_none_or(|pty| self.is_native_type_rec(pty, visited)))
-            }),
+            TypeId::Enum(eid) | TypeId::OptionEnum(eid) | TypeId::ResultEnum(eid) => {
+                self.enums.get(&eid).is_some_and(|el| {
+                    el.variants
+                        .iter()
+                        .all(|p| p.is_none_or(|pty| self.is_native_type_rec(pty, visited)))
+                })
+            }
             _ => false,
         };
         visited.remove(&ty);
@@ -427,7 +520,25 @@ impl LayoutTable {
         })
     }
 
+    pub(crate) fn result_layout(&self, ty: TypeId) -> Result<ResultLayout, CraneliftError> {
+        let ok_ty = result_ok_type(ty).ok_or_else(|| {
+            CraneliftError::UnsupportedFeature(format!(
+                "tipo '{}' no es Result nativo en backend Cranelift",
+                ty.display_name()
+            ))
+        })?;
+        let ok_pl = self.layout_of(ok_ty)?;
+        let layout = result_layout_from_ok_payload(ok_pl);
+        let payload_offset = align_up(1, layout.align);
+        Ok(ResultLayout {
+            layout,
+            payload_offset,
+            ok_ty,
+        })
+    }
+
     pub(crate) fn layout_of(&self, ty: TypeId) -> Result<TypeLayout, CraneliftError> {
+        let ty = unwrap_future_type(ty);
         if let Some(sl) = scalar_layout(ty) {
             return Ok(sl);
         }
@@ -441,6 +552,13 @@ impl LayoutTable {
             | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_) => Ok(self.option_layout(ty)?.layout),
+            TypeId::ResultI64
+            | TypeId::ResultF64
+            | TypeId::ResultBool
+            | TypeId::ResultString
+            | TypeId::ResultBytes
+            | TypeId::ResultStruct(_)
+            | TypeId::ResultEnum(_) => Ok(self.result_layout(ty)?.layout),
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "tipo '{}' no soportado en backend Cranelift",
                 other.display_name()
@@ -622,6 +740,7 @@ pub(crate) fn emit_agg_eq(
     rhs_ptr: Value,
     ty: TypeId,
 ) -> Result<Value, CraneliftError> {
+    let ty = unwrap_future_type(ty);
     match ty {
         TypeId::Unit => Ok(lowerer.builder.ins().iconst(types::I8, 1)),
         TypeId::Vec4i64 => Ok(emit_vec4i64_eq(lowerer, lhs_ptr, rhs_ptr)),
@@ -703,6 +822,62 @@ pub(crate) fn emit_agg_eq(
                 ol.payload_ty,
             )?;
             lowerer.builder.ins().jump(done_bb, &[peq]);
+
+            lowerer.builder.switch_to_block(done_bb);
+            lowerer.builder.seal_block(done_bb);
+            Ok(lowerer.builder.block_params(done_bb)[0])
+        }
+        TypeId::ResultI64
+        | TypeId::ResultF64
+        | TypeId::ResultBool
+        | TypeId::ResultString
+        | TypeId::ResultBytes
+        | TypeId::ResultStruct(_)
+        | TypeId::ResultEnum(_) => {
+            let rl = lowerer.layouts.result_layout(ty)?;
+            let zero = lowerer.builder.ins().iconst(types::I8, 0);
+            let lt = lowerer
+                .builder
+                .ins()
+                .load(types::I8, MemFlags::new(), lhs_ptr, 0);
+            let rt = lowerer
+                .builder
+                .ins()
+                .load(types::I8, MemFlags::new(), rhs_ptr, 0);
+            let tags_eq = lowerer.builder.ins().icmp(IntCC::Equal, lt, rt);
+
+            let same_tag_bb = lowerer.builder.create_block();
+            let ok_bb = lowerer.builder.create_block();
+            let err_bb = lowerer.builder.create_block();
+            let done_bb = lowerer.builder.create_block();
+            lowerer.builder.append_block_param(done_bb, types::I8);
+
+            lowerer
+                .builder
+                .ins()
+                .brif(tags_eq, same_tag_bb, &[], done_bb, &[zero]);
+
+            lowerer.builder.switch_to_block(same_tag_bb);
+            lowerer.builder.seal_block(same_tag_bb);
+            let is_ok = lowerer.builder.ins().icmp_imm(IntCC::Equal, lt, 0);
+            lowerer.builder.ins().brif(is_ok, ok_bb, &[], err_bb, &[]);
+
+            lowerer.builder.switch_to_block(ok_bb);
+            lowerer.builder.seal_block(ok_bb);
+            let ok_eq =
+                emit_value_eq_at_offset(lowerer, lhs_ptr, rhs_ptr, rl.payload_offset, rl.ok_ty)?;
+            lowerer.builder.ins().jump(done_bb, &[ok_eq]);
+
+            lowerer.builder.switch_to_block(err_bb);
+            lowerer.builder.seal_block(err_bb);
+            let err_eq = emit_value_eq_at_offset(
+                lowerer,
+                lhs_ptr,
+                rhs_ptr,
+                rl.payload_offset,
+                TypeId::String,
+            )?;
+            lowerer.builder.ins().jump(done_bb, &[err_eq]);
 
             lowerer.builder.switch_to_block(done_bb);
             lowerer.builder.seal_block(done_bb);
@@ -864,9 +1039,11 @@ pub(crate) fn predeclare_pattern_bindings(
             }
             Ok(())
         }
-        HirPattern::Ok(_) | HirPattern::Err(_) => Err(CraneliftError::UnsupportedFeature(
-            "patrón Result no soportado en backend Cranelift".to_string(),
-        )),
+        HirPattern::Ok(inner) => {
+            let rl = lowerer.layouts.result_layout(sc_ty)?;
+            predeclare_pattern_bindings(lowerer, inner, rl.ok_ty)
+        }
+        HirPattern::Err(inner) => predeclare_pattern_bindings(lowerer, inner, TypeId::String),
         HirPattern::Wildcard
         | HirPattern::None
         | HirPattern::Bool(_)
@@ -1183,9 +1360,62 @@ pub(crate) fn lower_pattern_match(
             lowerer.builder.seal_block(done_bb);
             Ok(lowerer.builder.block_params(done_bb)[0])
         }
-        HirPattern::Ok(_) | HirPattern::Err(_) => Err(CraneliftError::UnsupportedFeature(
-            "patrón Result no soportado en backend Cranelift".to_string(),
-        )),
+        HirPattern::Ok(inner) => {
+            let rl = lowerer.layouts.result_layout(sc_ty)?;
+            let sc_ptr = sc_val.expect_agg_ptr()?;
+            let zero = lowerer.builder.ins().iconst(types::I8, 0);
+            let tag = lowerer
+                .builder
+                .ins()
+                .load(types::I8, MemFlags::new(), sc_ptr, 0);
+            let is_ok = lowerer.builder.ins().icmp_imm(IntCC::Equal, tag, 0);
+
+            let ok_bb = lowerer.builder.create_block();
+            let done_bb = lowerer.builder.create_block();
+            lowerer.builder.append_block_param(done_bb, types::I8);
+            lowerer
+                .builder
+                .ins()
+                .brif(is_ok, ok_bb, &[], done_bb, &[zero]);
+
+            lowerer.builder.switch_to_block(ok_bb);
+            lowerer.builder.seal_block(ok_bb);
+            let pv = load_from_mem(lowerer, sc_ptr, rl.payload_offset, rl.ok_ty)?;
+            let matched = lower_pattern_match(lowerer, pv, inner, rl.ok_ty)?;
+            lowerer.builder.ins().jump(done_bb, &[matched]);
+
+            lowerer.builder.switch_to_block(done_bb);
+            lowerer.builder.seal_block(done_bb);
+            Ok(lowerer.builder.block_params(done_bb)[0])
+        }
+        HirPattern::Err(inner) => {
+            let rl = lowerer.layouts.result_layout(sc_ty)?;
+            let sc_ptr = sc_val.expect_agg_ptr()?;
+            let zero = lowerer.builder.ins().iconst(types::I8, 0);
+            let tag = lowerer
+                .builder
+                .ins()
+                .load(types::I8, MemFlags::new(), sc_ptr, 0);
+            let is_err = lowerer.builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+
+            let err_bb = lowerer.builder.create_block();
+            let done_bb = lowerer.builder.create_block();
+            lowerer.builder.append_block_param(done_bb, types::I8);
+            lowerer
+                .builder
+                .ins()
+                .brif(is_err, err_bb, &[], done_bb, &[zero]);
+
+            lowerer.builder.switch_to_block(err_bb);
+            lowerer.builder.seal_block(err_bb);
+            let pv = load_from_mem(lowerer, sc_ptr, rl.payload_offset, TypeId::String)?;
+            let matched = lower_pattern_match(lowerer, pv, inner, TypeId::String)?;
+            lowerer.builder.ins().jump(done_bb, &[matched]);
+
+            lowerer.builder.switch_to_block(done_bb);
+            lowerer.builder.seal_block(done_bb);
+            Ok(lowerer.builder.block_params(done_bb)[0])
+        }
     }
 }
 
@@ -1201,7 +1431,7 @@ pub(crate) fn collect_fn_callees(func: &HirFn) -> Vec<FnId> {
     out
 }
 
-fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
+pub(crate) fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
     for stmt in stmts {
         match &stmt.kind {
             HirStmtKind::Let { expr, .. }

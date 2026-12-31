@@ -6,7 +6,7 @@ license.workspace = true
 description = "NEXARY audited C ABI v1 FFI boundary crate (NX-017, isolated TCB)"
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["rlib", "cdylib", "staticlib"]
 
 [dependencies]
 nex-core = { workspace = true }

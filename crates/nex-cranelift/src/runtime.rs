@@ -8,7 +8,7 @@
 //!   `ObjectModule` ONLY when a module actually uses heap types/operations.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cranelift_codegen::ir::{
     types, AbiParam, FuncRef, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind,
@@ -25,6 +25,8 @@ struct RuntimeArena {
     lists_i64: Vec<Vec<i64>>,
     bytes: Vec<Vec<u8>>,
     strings: Vec<String>,
+    maps_i64: Vec<BTreeMap<String, i64>>,
+    maps_str: Vec<BTreeMap<String, String>>,
 }
 
 impl RuntimeArena {
@@ -72,6 +74,36 @@ impl RuntimeArena {
         let idx = usize::try_from(h.checked_sub(1)?).ok()?;
         self.strings.get_mut(idx)
     }
+
+    fn alloc_map_i64(&mut self, m: BTreeMap<String, i64>) -> i64 {
+        self.maps_i64.push(m);
+        self.maps_i64.len() as i64
+    }
+
+    fn get_map_i64(&self, h: i64) -> Option<&BTreeMap<String, i64>> {
+        let idx = usize::try_from(h.checked_sub(1)?).ok()?;
+        self.maps_i64.get(idx)
+    }
+
+    fn get_map_i64_mut(&mut self, h: i64) -> Option<&mut BTreeMap<String, i64>> {
+        let idx = usize::try_from(h.checked_sub(1)?).ok()?;
+        self.maps_i64.get_mut(idx)
+    }
+
+    fn alloc_map_str(&mut self, m: BTreeMap<String, String>) -> i64 {
+        self.maps_str.push(m);
+        self.maps_str.len() as i64
+    }
+
+    fn get_map_str(&self, h: i64) -> Option<&BTreeMap<String, String>> {
+        let idx = usize::try_from(h.checked_sub(1)?).ok()?;
+        self.maps_str.get(idx)
+    }
+
+    fn get_map_str_mut(&mut self, h: i64) -> Option<&mut BTreeMap<String, String>> {
+        let idx = usize::try_from(h.checked_sub(1)?).ok()?;
+        self.maps_str.get_mut(idx)
+    }
 }
 
 thread_local! {
@@ -107,7 +139,15 @@ fn with_arena<R>(f: impl FnOnce(&mut RuntimeArena) -> R, default: R) -> R {
 }
 
 pub(crate) fn is_heap_handle_type(ty: TypeId) -> bool {
-    matches!(ty, TypeId::ListI64 | TypeId::Bytes | TypeId::String)
+    let ty = ty.future_inner().unwrap_or(ty);
+    matches!(
+        ty,
+        TypeId::ListI64
+            | TypeId::Bytes
+            | TypeId::String
+            | TypeId::MapStringI64
+            | TypeId::MapStringString
+    )
 }
 
 // ============================================================================
@@ -548,6 +588,293 @@ extern "C" fn nex_rt_str_ends_with(s_h: i64, suff_h: i64) -> i8 {
     )
 }
 
+extern "C" fn nex_rt_enter_arena() {
+    ARENA.with(|cell| {
+        *cell.borrow_mut() = Some(RuntimeArena::default());
+    });
+}
+
+extern "C" fn nex_rt_exit_arena() {
+    ARENA.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+extern "C" fn nex_rt_async_yield() {
+    std::thread::yield_now();
+}
+
+extern "C" fn nex_rt_i64_to_str(v: i64) -> i64 {
+    with_arena(|a| a.alloc_string(v.to_string()), 0)
+}
+
+extern "C" fn nex_rt_u64_to_str(v: u64) -> i64 {
+    with_arena(|a| a.alloc_string(v.to_string()), 0)
+}
+
+extern "C" fn nex_rt_f64_to_str(v: f64) -> i64 {
+    with_arena(|a| a.alloc_string(format!("{v}")), 0)
+}
+
+extern "C" fn nex_rt_bool_to_str(v: i8) -> i64 {
+    let s = if v != 0 { "true" } else { "false" };
+    with_arena(|a| a.alloc_string(s.to_string()), 0)
+}
+
+extern "C" fn nex_rt_print_i64(v: i64) {
+    println!("{v}");
+}
+
+extern "C" fn nex_rt_print_u64(v: u64) {
+    println!("{v}");
+}
+
+extern "C" fn nex_rt_print_f64(v: f64) {
+    println!("{v}");
+}
+
+extern "C" fn nex_rt_print_bool(v: i8) {
+    println!("{}", if v != 0 { "true" } else { "false" });
+}
+
+extern "C" fn nex_rt_print_str(h: i64) {
+    with_arena(
+        |a| {
+            if let Some(s) = a.get_string(h) {
+                println!("{s}");
+            }
+        },
+        (),
+    );
+}
+
+extern "C" fn nex_rt_map_i64_new() -> i64 {
+    with_arena(|a| a.alloc_map_i64(BTreeMap::new()), 0)
+}
+
+extern "C" fn nex_rt_map_i64_set(h: i64, k_h: i64, val: i64) -> i64 {
+    with_arena(
+        |a| {
+            let key = a.get_string(k_h).cloned().unwrap_or_default();
+            if let Some(m) = a.get_map_i64_mut(h) {
+                m.insert(key, val);
+                h
+            } else {
+                let mut m = BTreeMap::new();
+                m.insert(key, val);
+                a.alloc_map_i64(m)
+            }
+        },
+        0,
+    )
+}
+
+unsafe extern "C" fn nex_rt_map_i64_get(h: i64, k_h: i64, out_val: *mut i64) -> i64 {
+    if out_val.is_null() {
+        return STATUS_OVERFLOW;
+    }
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return STATUS_OVERFLOW;
+            };
+            let Some(&val) = a.get_map_i64(h).and_then(|m| m.get(key.as_str())) else {
+                return STATUS_OVERFLOW;
+            };
+            // SAFETY: `out_val` was verified non-null and points to a caller-owned `StackSlot`.
+            unsafe {
+                *out_val = val;
+            }
+            STATUS_OK
+        },
+        STATUS_OVERFLOW,
+    )
+}
+
+extern "C" fn nex_rt_map_i64_get_or(h: i64, k_h: i64, default_val: i64) -> i64 {
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return default_val;
+            };
+            a.get_map_i64(h)
+                .and_then(|m| m.get(key.as_str()))
+                .copied()
+                .unwrap_or(default_val)
+        },
+        default_val,
+    )
+}
+
+extern "C" fn nex_rt_map_i64_has(h: i64, k_h: i64) -> i8 {
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return 0;
+            };
+            i8::from(
+                a.get_map_i64(h)
+                    .is_some_and(|m| m.contains_key(key.as_str())),
+            )
+        },
+        0,
+    )
+}
+
+extern "C" fn nex_rt_map_i64_len(h: i64) -> i64 {
+    with_arena(|a| a.get_map_i64(h).map_or(0, |m| m.len() as i64), 0)
+}
+
+extern "C" fn nex_rt_map_i64_remove(h: i64, k_h: i64) -> i64 {
+    with_arena(
+        |a| {
+            let key = a.get_string(k_h).cloned().unwrap_or_default();
+            let mut cloned = a.get_map_i64(h).cloned().unwrap_or_default();
+            cloned.remove(&key);
+            a.alloc_map_i64(cloned)
+        },
+        0,
+    )
+}
+
+unsafe extern "C" fn nex_rt_map_i64_sum(h: i64, out_val: *mut i64) -> i64 {
+    if out_val.is_null() {
+        return STATUS_OVERFLOW;
+    }
+    with_arena(
+        |a| {
+            let Some(m) = a.get_map_i64(h) else {
+                return STATUS_OVERFLOW;
+            };
+            let mut acc = 0i64;
+            for &v in m.values() {
+                let Some(next) = acc.checked_add(v) else {
+                    return STATUS_OVERFLOW;
+                };
+                acc = next;
+            }
+            // SAFETY: `out_val` was verified non-null and points to a caller-owned `StackSlot`.
+            unsafe {
+                *out_val = acc;
+            }
+            STATUS_OK
+        },
+        STATUS_OVERFLOW,
+    )
+}
+
+extern "C" fn nex_rt_map_i64_eq(a_h: i64, b_h: i64) -> i8 {
+    with_arena(
+        |a| match (a.get_map_i64(a_h), a.get_map_i64(b_h)) {
+            (Some(x), Some(y)) => i8::from(x == y),
+            _ => 0,
+        },
+        0,
+    )
+}
+
+extern "C" fn nex_rt_map_str_new() -> i64 {
+    with_arena(|a| a.alloc_map_str(BTreeMap::new()), 0)
+}
+
+extern "C" fn nex_rt_map_str_set(h: i64, k_h: i64, v_h: i64) -> i64 {
+    with_arena(
+        |a| {
+            let key = a.get_string(k_h).cloned().unwrap_or_default();
+            let val = a.get_string(v_h).cloned().unwrap_or_default();
+            if let Some(m) = a.get_map_str_mut(h) {
+                m.insert(key, val);
+                h
+            } else {
+                let mut m = BTreeMap::new();
+                m.insert(key, val);
+                a.alloc_map_str(m)
+            }
+        },
+        0,
+    )
+}
+
+unsafe extern "C" fn nex_rt_map_str_get(h: i64, k_h: i64, out_h: *mut i64) -> i64 {
+    if out_h.is_null() {
+        return STATUS_OVERFLOW;
+    }
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return STATUS_OVERFLOW;
+            };
+            let Some(val) = a.get_map_str(h).and_then(|m| m.get(key.as_str())).cloned() else {
+                return STATUS_OVERFLOW;
+            };
+            let vh = a.alloc_string(val);
+            // SAFETY: `out_h` was verified non-null and points to a caller-owned `StackSlot`.
+            unsafe {
+                *out_h = vh;
+            }
+            STATUS_OK
+        },
+        STATUS_OVERFLOW,
+    )
+}
+
+extern "C" fn nex_rt_map_str_get_or(h: i64, k_h: i64, default_h: i64) -> i64 {
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return default_h;
+            };
+            if let Some(val) = a.get_map_str(h).and_then(|m| m.get(key.as_str())).cloned() {
+                a.alloc_string(val)
+            } else {
+                default_h
+            }
+        },
+        default_h,
+    )
+}
+
+extern "C" fn nex_rt_map_str_has(h: i64, k_h: i64) -> i8 {
+    with_arena(
+        |a| {
+            let Some(key) = a.get_string(k_h) else {
+                return 0;
+            };
+            i8::from(
+                a.get_map_str(h)
+                    .is_some_and(|m| m.contains_key(key.as_str())),
+            )
+        },
+        0,
+    )
+}
+
+extern "C" fn nex_rt_map_str_len(h: i64) -> i64 {
+    with_arena(|a| a.get_map_str(h).map_or(0, |m| m.len() as i64), 0)
+}
+
+extern "C" fn nex_rt_map_str_remove(h: i64, k_h: i64) -> i64 {
+    with_arena(
+        |a| {
+            let key = a.get_string(k_h).cloned().unwrap_or_default();
+            let mut cloned = a.get_map_str(h).cloned().unwrap_or_default();
+            cloned.remove(&key);
+            a.alloc_map_str(cloned)
+        },
+        0,
+    )
+}
+
+extern "C" fn nex_rt_map_str_eq(a_h: i64, b_h: i64) -> i8 {
+    with_arena(
+        |a| match (a.get_map_str(a_h), a.get_map_str(b_h)) {
+            (Some(x), Some(y)) => i8::from(x == y),
+            _ => 0,
+        },
+        0,
+    )
+}
+
 pub(crate) fn register_runtime_symbols(builder: &mut JITBuilder) {
     builder.symbol("nex_rt_list_i64_new", nex_rt_list_i64_new as *const u8);
     builder.symbol(
@@ -617,6 +944,35 @@ pub(crate) fn register_runtime_symbols(builder: &mut JITBuilder) {
         nex_rt_str_starts_with as *const u8,
     );
     builder.symbol("nex_rt_str_ends_with", nex_rt_str_ends_with as *const u8);
+    builder.symbol("nex_rt_enter_arena", nex_rt_enter_arena as *const u8);
+    builder.symbol("nex_rt_exit_arena", nex_rt_exit_arena as *const u8);
+    builder.symbol("nex_rt_async_yield", nex_rt_async_yield as *const u8);
+    builder.symbol("nex_rt_i64_to_str", nex_rt_i64_to_str as *const u8);
+    builder.symbol("nex_rt_u64_to_str", nex_rt_u64_to_str as *const u8);
+    builder.symbol("nex_rt_f64_to_str", nex_rt_f64_to_str as *const u8);
+    builder.symbol("nex_rt_bool_to_str", nex_rt_bool_to_str as *const u8);
+    builder.symbol("nex_rt_print_i64", nex_rt_print_i64 as *const u8);
+    builder.symbol("nex_rt_print_u64", nex_rt_print_u64 as *const u8);
+    builder.symbol("nex_rt_print_f64", nex_rt_print_f64 as *const u8);
+    builder.symbol("nex_rt_print_bool", nex_rt_print_bool as *const u8);
+    builder.symbol("nex_rt_print_str", nex_rt_print_str as *const u8);
+    builder.symbol("nex_rt_map_i64_new", nex_rt_map_i64_new as *const u8);
+    builder.symbol("nex_rt_map_i64_set", nex_rt_map_i64_set as *const u8);
+    builder.symbol("nex_rt_map_i64_get", nex_rt_map_i64_get as *const u8);
+    builder.symbol("nex_rt_map_i64_get_or", nex_rt_map_i64_get_or as *const u8);
+    builder.symbol("nex_rt_map_i64_has", nex_rt_map_i64_has as *const u8);
+    builder.symbol("nex_rt_map_i64_len", nex_rt_map_i64_len as *const u8);
+    builder.symbol("nex_rt_map_i64_remove", nex_rt_map_i64_remove as *const u8);
+    builder.symbol("nex_rt_map_i64_sum", nex_rt_map_i64_sum as *const u8);
+    builder.symbol("nex_rt_map_i64_eq", nex_rt_map_i64_eq as *const u8);
+    builder.symbol("nex_rt_map_str_new", nex_rt_map_str_new as *const u8);
+    builder.symbol("nex_rt_map_str_set", nex_rt_map_str_set as *const u8);
+    builder.symbol("nex_rt_map_str_get", nex_rt_map_str_get as *const u8);
+    builder.symbol("nex_rt_map_str_get_or", nex_rt_map_str_get_or as *const u8);
+    builder.symbol("nex_rt_map_str_has", nex_rt_map_str_has as *const u8);
+    builder.symbol("nex_rt_map_str_len", nex_rt_map_str_len as *const u8);
+    builder.symbol("nex_rt_map_str_remove", nex_rt_map_str_remove as *const u8);
+    builder.symbol("nex_rt_map_str_eq", nex_rt_map_str_eq as *const u8);
 }
 
 // ============================================================================
@@ -658,6 +1014,36 @@ pub(crate) struct RuntimeFuncIds {
     pub str_contains: FuncId,
     pub str_starts_with: FuncId,
     pub str_ends_with: FuncId,
+    pub enter_arena: FuncId,
+    pub exit_arena: FuncId,
+    pub exit_process: FuncId,
+    pub async_yield: FuncId,
+    pub i64_to_str: FuncId,
+    pub u64_to_str: FuncId,
+    pub f64_to_str: FuncId,
+    pub bool_to_str: FuncId,
+    pub print_i64: FuncId,
+    pub print_u64: FuncId,
+    pub print_f64: FuncId,
+    pub print_bool: FuncId,
+    pub print_str: FuncId,
+    pub map_i64_new: FuncId,
+    pub map_i64_set: FuncId,
+    pub map_i64_get: FuncId,
+    pub map_i64_get_or: FuncId,
+    pub map_i64_has: FuncId,
+    pub map_i64_len: FuncId,
+    pub map_i64_remove: FuncId,
+    pub map_i64_sum: FuncId,
+    pub map_i64_eq: FuncId,
+    pub map_str_new: FuncId,
+    pub map_str_set: FuncId,
+    pub map_str_get: FuncId,
+    pub map_str_get_or: FuncId,
+    pub map_str_has: FuncId,
+    pub map_str_len: FuncId,
+    pub map_str_remove: FuncId,
+    pub map_str_eq: FuncId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -695,6 +1081,33 @@ pub(crate) struct RuntimeFuncRefs {
     pub str_contains: FuncRef,
     pub str_starts_with: FuncRef,
     pub str_ends_with: FuncRef,
+    pub async_yield: FuncRef,
+    pub i64_to_str: FuncRef,
+    pub u64_to_str: FuncRef,
+    pub f64_to_str: FuncRef,
+    pub bool_to_str: FuncRef,
+    pub print_i64: FuncRef,
+    pub print_u64: FuncRef,
+    pub print_f64: FuncRef,
+    pub print_bool: FuncRef,
+    pub print_str: FuncRef,
+    pub map_i64_new: FuncRef,
+    pub map_i64_set: FuncRef,
+    pub map_i64_get: FuncRef,
+    pub map_i64_get_or: FuncRef,
+    pub map_i64_has: FuncRef,
+    pub map_i64_len: FuncRef,
+    pub map_i64_remove: FuncRef,
+    pub map_i64_sum: FuncRef,
+    pub map_i64_eq: FuncRef,
+    pub map_str_new: FuncRef,
+    pub map_str_set: FuncRef,
+    pub map_str_get: FuncRef,
+    pub map_str_get_or: FuncRef,
+    pub map_str_has: FuncRef,
+    pub map_str_len: FuncRef,
+    pub map_str_remove: FuncRef,
+    pub map_str_eq: FuncRef,
 }
 
 fn declare_import<M: Module>(
@@ -899,6 +1312,131 @@ impl RuntimeFuncIds {
                 &[types::I64, types::I64],
                 Some(types::I8),
             )?,
+            enter_arena: declare_import(module, "nex_rt_enter_arena", &[], None)?,
+            exit_arena: declare_import(module, "nex_rt_exit_arena", &[], None)?,
+            exit_process: declare_import(module, "nex_rt_exit_process", &[types::I32], None)?,
+            async_yield: declare_import(module, "nex_rt_async_yield", &[], None)?,
+            i64_to_str: declare_import(
+                module,
+                "nex_rt_i64_to_str",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            u64_to_str: declare_import(
+                module,
+                "nex_rt_u64_to_str",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            f64_to_str: declare_import(
+                module,
+                "nex_rt_f64_to_str",
+                &[types::F64],
+                Some(types::I64),
+            )?,
+            bool_to_str: declare_import(
+                module,
+                "nex_rt_bool_to_str",
+                &[types::I8],
+                Some(types::I64),
+            )?,
+            print_i64: declare_import(module, "nex_rt_print_i64", &[types::I64], None)?,
+            print_u64: declare_import(module, "nex_rt_print_u64", &[types::I64], None)?,
+            print_f64: declare_import(module, "nex_rt_print_f64", &[types::F64], None)?,
+            print_bool: declare_import(module, "nex_rt_print_bool", &[types::I8], None)?,
+            print_str: declare_import(module, "nex_rt_print_str", &[types::I64], None)?,
+            map_i64_new: declare_import(module, "nex_rt_map_i64_new", &[], Some(types::I64))?,
+            map_i64_set: declare_import(
+                module,
+                "nex_rt_map_i64_set",
+                &[types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_i64_get: declare_import(
+                module,
+                "nex_rt_map_i64_get",
+                &[types::I64, types::I64, ptr_type],
+                Some(types::I64),
+            )?,
+            map_i64_get_or: declare_import(
+                module,
+                "nex_rt_map_i64_get_or",
+                &[types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_i64_has: declare_import(
+                module,
+                "nex_rt_map_i64_has",
+                &[types::I64, types::I64],
+                Some(types::I8),
+            )?,
+            map_i64_len: declare_import(
+                module,
+                "nex_rt_map_i64_len",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            map_i64_remove: declare_import(
+                module,
+                "nex_rt_map_i64_remove",
+                &[types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_i64_sum: declare_import(
+                module,
+                "nex_rt_map_i64_sum",
+                &[types::I64, ptr_type],
+                Some(types::I64),
+            )?,
+            map_i64_eq: declare_import(
+                module,
+                "nex_rt_map_i64_eq",
+                &[types::I64, types::I64],
+                Some(types::I8),
+            )?,
+            map_str_new: declare_import(module, "nex_rt_map_str_new", &[], Some(types::I64))?,
+            map_str_set: declare_import(
+                module,
+                "nex_rt_map_str_set",
+                &[types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_str_get: declare_import(
+                module,
+                "nex_rt_map_str_get",
+                &[types::I64, types::I64, ptr_type],
+                Some(types::I64),
+            )?,
+            map_str_get_or: declare_import(
+                module,
+                "nex_rt_map_str_get_or",
+                &[types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_str_has: declare_import(
+                module,
+                "nex_rt_map_str_has",
+                &[types::I64, types::I64],
+                Some(types::I8),
+            )?,
+            map_str_len: declare_import(
+                module,
+                "nex_rt_map_str_len",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            map_str_remove: declare_import(
+                module,
+                "nex_rt_map_str_remove",
+                &[types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            map_str_eq: declare_import(
+                module,
+                "nex_rt_map_str_eq",
+                &[types::I64, types::I64],
+                Some(types::I8),
+            )?,
         })
     }
 
@@ -941,8 +1479,48 @@ impl RuntimeFuncIds {
             str_contains: module.declare_func_in_func(self.str_contains, func),
             str_starts_with: module.declare_func_in_func(self.str_starts_with, func),
             str_ends_with: module.declare_func_in_func(self.str_ends_with, func),
+            async_yield: module.declare_func_in_func(self.async_yield, func),
+            i64_to_str: module.declare_func_in_func(self.i64_to_str, func),
+            u64_to_str: module.declare_func_in_func(self.u64_to_str, func),
+            f64_to_str: module.declare_func_in_func(self.f64_to_str, func),
+            bool_to_str: module.declare_func_in_func(self.bool_to_str, func),
+            print_i64: module.declare_func_in_func(self.print_i64, func),
+            print_u64: module.declare_func_in_func(self.print_u64, func),
+            print_f64: module.declare_func_in_func(self.print_f64, func),
+            print_bool: module.declare_func_in_func(self.print_bool, func),
+            print_str: module.declare_func_in_func(self.print_str, func),
+            map_i64_new: module.declare_func_in_func(self.map_i64_new, func),
+            map_i64_set: module.declare_func_in_func(self.map_i64_set, func),
+            map_i64_get: module.declare_func_in_func(self.map_i64_get, func),
+            map_i64_get_or: module.declare_func_in_func(self.map_i64_get_or, func),
+            map_i64_has: module.declare_func_in_func(self.map_i64_has, func),
+            map_i64_len: module.declare_func_in_func(self.map_i64_len, func),
+            map_i64_remove: module.declare_func_in_func(self.map_i64_remove, func),
+            map_i64_sum: module.declare_func_in_func(self.map_i64_sum, func),
+            map_i64_eq: module.declare_func_in_func(self.map_i64_eq, func),
+            map_str_new: module.declare_func_in_func(self.map_str_new, func),
+            map_str_set: module.declare_func_in_func(self.map_str_set, func),
+            map_str_get: module.declare_func_in_func(self.map_str_get, func),
+            map_str_get_or: module.declare_func_in_func(self.map_str_get_or, func),
+            map_str_has: module.declare_func_in_func(self.map_str_has, func),
+            map_str_len: module.declare_func_in_func(self.map_str_len, func),
+            map_str_remove: module.declare_func_in_func(self.map_str_remove, func),
+            map_str_eq: module.declare_func_in_func(self.map_str_eq, func),
         }
     }
+}
+
+pub(crate) fn collect_string_literals_with_extra(
+    funcs: &[&HirFn],
+    extra_stmts: &[HirStmt],
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
+    for f in funcs {
+        collect_str_stmts(&f.body, &mut seen, &mut ordered);
+    }
+    collect_str_stmts(extra_stmts, &mut seen, &mut ordered);
+    ordered
 }
 
 pub(crate) fn collect_string_literals(funcs: &[&HirFn]) -> Vec<String> {
@@ -1151,7 +1729,7 @@ pub(crate) fn funcs_use_heap(funcs: &[&HirFn]) -> bool {
     false
 }
 
-fn stmts_use_heap(stmts: &[HirStmt]) -> bool {
+pub(crate) fn stmts_use_heap(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
         HirStmtKind::Let { ty, expr, .. } => {
             is_heap_handle_type(*ty)
@@ -1161,12 +1739,19 @@ fn stmts_use_heap(stmts: &[HirStmt]) -> bool {
                         | TypeId::Enum(_)
                         | TypeId::OptionStruct(_)
                         | TypeId::OptionEnum(_)
-                ) && expr_uses_heap(expr)
+                        | TypeId::ResultI64
+                        | TypeId::ResultF64
+                        | TypeId::ResultBool
+                        | TypeId::ResultString
+                        | TypeId::ResultBytes
+                        | TypeId::ResultStruct(_)
+                        | TypeId::ResultEnum(_)
+                )
                 || expr_uses_heap(expr)
         }
+        HirStmtKind::Print(_) => true,
         HirStmtKind::Assign { expr, .. }
         | HirStmtKind::FieldAssign { expr, .. }
-        | HirStmtKind::Print(expr)
         | HirStmtKind::Assert(expr)
         | HirStmtKind::Expr(expr) => expr_uses_heap(expr),
         HirStmtKind::AssertEq { left, right } => {
@@ -1211,6 +1796,11 @@ fn expr_uses_heap(expr: &HirExpr) -> bool {
     match &expr.kind {
         HirExprKind::StringLit(_)
         | HirExprKind::ListLit(_)
+        | HirExprKind::MapLit(_)
+        | HirExprKind::ToString(_)
+        | HirExprKind::Ok(_)
+        | HirExprKind::Err(_)
+        | HirExprKind::Try(_)
         | HirExprKind::Index { .. }
         | HirExprKind::Len(_) => true,
         HirExprKind::Builtin { op, args } => {
@@ -1233,10 +1823,17 @@ fn expr_uses_heap(expr: &HirExpr) -> bool {
                     | BuiltinOp::Contains
                     | BuiltinOp::StartsWith
                     | BuiltinOp::EndsWith
+                    | BuiltinOp::MapContainsKey
+                    | BuiltinOp::MapGetOr
+                    | BuiltinOp::MapRemove
+                    | BuiltinOp::MapIsEmpty
+                    | BuiltinOp::MapSumValuesI64
+                    | BuiltinOp::AsyncYield
             ) || args.iter().any(expr_uses_heap)
         }
         HirExprKind::Unary { operand, .. }
         | HirExprKind::Some(operand)
+        | HirExprKind::Await(operand)
         | HirExprKind::FieldAccess {
             target: operand, ..
         } => expr_uses_heap(operand),
@@ -1336,7 +1933,7 @@ pub(crate) fn expr_references_symbol(expr: &HirExpr, sym: SymbolId) -> bool {
 
 pub(crate) fn fn_body_has_unsupported_stmt(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|s| match &s.kind {
-        HirStmtKind::Print(_) | HirStmtKind::Spawn(_) => true,
+        HirStmtKind::Spawn(_) => true,
         HirStmtKind::If {
             then_stmts,
             else_stmts,
@@ -1366,10 +1963,12 @@ pub(crate) fn emit_heap_eq(
     let rt = lowerer.rt.ok_or_else(|| {
         CraneliftError::Backend("runtime heap no inicializado en módulo".to_string())
     })?;
-    let fref = match ty {
+    let fref = match ty.future_inner().unwrap_or(ty) {
         TypeId::ListI64 => rt.list_eq,
         TypeId::Bytes => rt.bytes_eq,
         TypeId::String => rt.str_eq,
+        TypeId::MapStringI64 => rt.map_i64_eq,
+        TypeId::MapStringString => rt.map_str_eq,
         other => {
             return Err(CraneliftError::UnsupportedFeature(format!(
                 "igualdad heap sobre '{}' no soportada en Cranelift",
@@ -1532,6 +2131,20 @@ pub(crate) fn lower_heap_builtin(
             let inst = lowerer.builder.ins().call(rt.str_contains, &[hay, needle]);
             lowerer.builder.inst_results(inst)[0]
         }
+        BuiltinOp::Contains
+            if args.len() == 2
+                && matches!(args[0].ty, TypeId::MapStringI64 | TypeId::MapStringString) =>
+        {
+            let m = lowerer.lower_expr(&args[0])?;
+            let k = lowerer.lower_expr(&args[1])?;
+            let fref = if args[0].ty == TypeId::MapStringI64 {
+                rt.map_i64_has
+            } else {
+                rt.map_str_has
+            };
+            let inst = lowerer.builder.ins().call(fref, &[m, k]);
+            lowerer.builder.inst_results(inst)[0]
+        }
         BuiltinOp::StartsWith if args.len() == 2 && args[0].ty == TypeId::String => {
             let s = lowerer.lower_expr(&args[0])?;
             let pref = lowerer.lower_expr(&args[1])?;
@@ -1543,6 +2156,58 @@ pub(crate) fn lower_heap_builtin(
             let suff = lowerer.lower_expr(&args[1])?;
             let inst = lowerer.builder.ins().call(rt.str_ends_with, &[s, suff]);
             lowerer.builder.inst_results(inst)[0]
+        }
+        BuiltinOp::MapContainsKey if args.len() == 2 => {
+            let m = lowerer.lower_expr(&args[0])?;
+            let k = lowerer.lower_expr(&args[1])?;
+            let fref = match args[0].ty {
+                TypeId::MapStringI64 => rt.map_i64_has,
+                TypeId::MapStringString => rt.map_str_has,
+                _ => return Ok(None),
+            };
+            let inst = lowerer.builder.ins().call(fref, &[m, k]);
+            lowerer.builder.inst_results(inst)[0]
+        }
+        BuiltinOp::MapGetOr if args.len() == 3 => {
+            let m = lowerer.lower_expr(&args[0])?;
+            let k = lowerer.lower_expr(&args[1])?;
+            let d = lowerer.lower_expr(&args[2])?;
+            let fref = match args[0].ty {
+                TypeId::MapStringI64 => rt.map_i64_get_or,
+                TypeId::MapStringString => rt.map_str_get_or,
+                _ => return Ok(None),
+            };
+            let inst = lowerer.builder.ins().call(fref, &[m, k, d]);
+            lowerer.builder.inst_results(inst)[0]
+        }
+        BuiltinOp::MapRemove if args.len() == 2 => {
+            let m = lowerer.lower_expr(&args[0])?;
+            let k = lowerer.lower_expr(&args[1])?;
+            let fref = match args[0].ty {
+                TypeId::MapStringI64 => rt.map_i64_remove,
+                TypeId::MapStringString => rt.map_str_remove,
+                _ => return Ok(None),
+            };
+            let inst = lowerer.builder.ins().call(fref, &[m, k]);
+            lowerer.builder.inst_results(inst)[0]
+        }
+        BuiltinOp::MapIsEmpty if args.len() == 1 => {
+            let m = lowerer.lower_expr(&args[0])?;
+            let fref = match args[0].ty {
+                TypeId::MapStringI64 => rt.map_i64_len,
+                TypeId::MapStringString => rt.map_str_len,
+                _ => return Ok(None),
+            };
+            let inst = lowerer.builder.ins().call(fref, &[m]);
+            let len = lowerer.builder.inst_results(inst)[0];
+            lowerer
+                .builder
+                .ins()
+                .icmp_imm(cranelift_codegen::ir::condcodes::IntCC::Equal, len, 0)
+        }
+        BuiltinOp::MapSumValuesI64 if args.len() == 1 && args[0].ty == TypeId::MapStringI64 => {
+            let m = lowerer.lower_expr(&args[0])?;
+            emit_checked_out_call(lowerer, rt.map_i64_sum, &[m], types::I64)
         }
         _ => return Ok(None),
     };

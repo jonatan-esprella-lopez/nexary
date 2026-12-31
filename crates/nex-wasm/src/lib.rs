@@ -10,10 +10,17 @@
 //!   recursión y llamadas entre funciones exportadas.
 
 mod aggregates;
+pub mod component;
 mod heap;
 mod simd;
 
-use aggregates::{is_aggregate_type, LayoutTable};
+use aggregates::{
+    is_aggregate_type, is_option_type, is_result_type, unwrap_future_type, LayoutTable,
+};
+pub use component::{
+    emit_wasm_component_bytes, validate_wasm_component_bytes, EmittedComponent, VerifiedComponent,
+    COMPONENT_MAGIC_HEADER,
+};
 use heap::{expr_references_symbol, is_heap_handle_type, HeapHelpers, RodataPool};
 use nex_mir::{MirProgram, ProofAnnotations};
 use nex_sema::{
@@ -377,7 +384,7 @@ pub fn emit_wit_interface(
 }
 
 fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
-    match ty {
+    match unwrap_future_type(ty) {
         TypeId::I8
         | TypeId::U8
         | TypeId::I16
@@ -886,7 +893,7 @@ impl<'a> FnEmitter<'a> {
         for stmt in stmts {
             match &stmt.kind {
                 HirStmtKind::Let { symbol, ty, .. } => {
-                    if *ty == TypeId::Unit {
+                    if unwrap_future_type(*ty) == TypeId::Unit {
                         continue;
                     }
                     if is_aggregate_type(*ty) {
@@ -944,7 +951,7 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::Let {
                     symbol, ty, expr, ..
                 } => {
-                    if *ty == TypeId::Unit {
+                    if unwrap_future_type(*ty) == TypeId::Unit {
                         self.emit_expr(expr)?;
                     } else if is_aggregate_type(*ty) {
                         let tl = self.layouts.type_layout(*ty)?;
@@ -1764,6 +1771,9 @@ impl<'a> FnEmitter<'a> {
                 self.code.push(0xAD); // i64.extend_i32_u
             }
             HirExprKind::Var(sid) => {
+                if unwrap_future_type(expr.ty) == TypeId::Unit {
+                    return Ok(());
+                }
                 if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(sid) {
                     aggregates::emit_load_scalar(self, ptr_loc, 0, ty)?;
                 } else {
@@ -1891,6 +1901,173 @@ impl<'a> FnEmitter<'a> {
                 let opt_ptr_loc = self.alloc_slot_ptr_local(opt.size, opt.align);
                 aggregates::emit_store_u8_const(self, opt_ptr_loc, 0, 0);
                 self.emit_local_get(opt_ptr_loc);
+            }
+            HirExprKind::Ok(inner) => {
+                let rl = self.layouts.result_layout(expr.ty)?;
+                let res_ptr_loc = self.alloc_slot_ptr_local(rl.size, rl.align);
+                aggregates::emit_store_u8_const(self, res_ptr_loc, 0, 0); // tag 0 = Ok
+                if is_aggregate_type(rl.ok_ty) {
+                    let src_ptr_loc = self.alloc_local(WASM_I32);
+                    let dst_payload_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(inner)?;
+                    self.emit_local_set(src_ptr_loc);
+                    self.emit_ptr_add_into(res_ptr_loc, rl.payload_offset, dst_payload_loc);
+                    aggregates::emit_mem_copy(
+                        &mut self.code,
+                        dst_payload_loc,
+                        src_ptr_loc,
+                        rl.ok_size,
+                    );
+                } else if let Some(wt) = wasm_val_type(rl.ok_ty)? {
+                    let val_loc = self.alloc_local(wt);
+                    self.emit_expr(inner)?;
+                    self.emit_local_set(val_loc);
+                    aggregates::emit_store_scalar(
+                        self,
+                        res_ptr_loc,
+                        rl.payload_offset,
+                        val_loc,
+                        rl.ok_ty,
+                    )?;
+                } else {
+                    self.emit_expr(inner)?;
+                }
+                self.emit_local_get(res_ptr_loc);
+            }
+            HirExprKind::Err(msg) => {
+                let rl = self.layouts.result_layout(expr.ty)?;
+                let res_ptr_loc = self.alloc_slot_ptr_local(rl.size, rl.align);
+                aggregates::emit_store_u8_const(self, res_ptr_loc, 0, 1); // tag 1 = Err
+                let msg_loc = self.alloc_local(WASM_I32);
+                self.emit_expr(msg)?;
+                self.emit_local_set(msg_loc);
+                aggregates::emit_store_scalar(
+                    self,
+                    res_ptr_loc,
+                    rl.payload_offset,
+                    msg_loc,
+                    TypeId::String,
+                )?;
+                self.emit_local_get(res_ptr_loc);
+            }
+            HirExprKind::Try(inner) => {
+                let inner_ptr_loc = self.alloc_local(WASM_I32);
+                self.emit_expr(inner)?;
+                self.emit_local_set(inner_ptr_loc);
+
+                let out_ptr_loc = self.out_ptr_local.ok_or_else(|| {
+                    WasmError::Unsupported(
+                        "falta out_ptr para propagación '?' en nex-wasm".to_string(),
+                    )
+                })?;
+
+                if is_result_type(inner.ty) {
+                    let rl = self.layouts.result_layout(inner.ty)?;
+                    self.emit_local_get(inner_ptr_loc);
+                    self.code.push(0x2D); // i32.load8_u (tag: 0=Ok, 1=Err)
+                    aggregates::write_memarg(&mut self.code, 0);
+                    self.code.push(0x04); // if (tag != 0 => Err)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    if is_result_type(self.return_type) {
+                        let cur_rl = self.layouts.result_layout(self.return_type)?;
+                        aggregates::emit_store_u8_const(self, out_ptr_loc, 0, 1);
+                        let err_h = self.alloc_local(WASM_I32);
+                        aggregates::emit_load_scalar(
+                            self,
+                            inner_ptr_loc,
+                            rl.payload_offset,
+                            TypeId::String,
+                        )?;
+                        self.emit_local_set(err_h);
+                        aggregates::emit_store_scalar(
+                            self,
+                            out_ptr_loc,
+                            cur_rl.payload_offset,
+                            err_h,
+                            TypeId::String,
+                        )?;
+                    } else if is_option_type(self.return_type) {
+                        aggregates::emit_store_u8_const(self, out_ptr_loc, 0, 0);
+                    }
+                    self.emit_epilogue_restore();
+                    self.code.push(0x0F); // return
+                    self.code.push(0x0B); // end if
+                    self.control_depth -= 1;
+
+                    if is_aggregate_type(rl.ok_ty) {
+                        let dst_loc = self.alloc_slot_ptr_local(rl.ok_size, rl.ok_align);
+                        let src_loc = self.alloc_local(WASM_I32);
+                        self.emit_ptr_add_into(inner_ptr_loc, rl.payload_offset, src_loc);
+                        aggregates::emit_mem_copy(&mut self.code, dst_loc, src_loc, rl.ok_size);
+                        self.emit_local_get(dst_loc);
+                    } else if wasm_val_type(rl.ok_ty)?.is_some() {
+                        aggregates::emit_load_scalar(
+                            self,
+                            inner_ptr_loc,
+                            rl.payload_offset,
+                            rl.ok_ty,
+                        )?;
+                    }
+                } else if is_option_type(inner.ty) {
+                    let ol = self.layouts.option_layout(inner.ty)?;
+                    self.emit_local_get(inner_ptr_loc);
+                    self.code.push(0x2D); // i32.load8_u (tag: 0=None, 1=Some)
+                    aggregates::write_memarg(&mut self.code, 0);
+                    self.code.push(0x45); // i32.eqz (tag == 0 => None)
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    if is_option_type(self.return_type) {
+                        aggregates::emit_store_u8_const(self, out_ptr_loc, 0, 0);
+                    } else if is_result_type(self.return_type) {
+                        let cur_rl = self.layouts.result_layout(self.return_type)?;
+                        aggregates::emit_store_u8_const(self, out_ptr_loc, 0, 1);
+                        let zero_loc = self.alloc_local(WASM_I32);
+                        self.code.push(0x41);
+                        self.code.push(0x00);
+                        self.emit_local_set(zero_loc);
+                        aggregates::emit_store_scalar(
+                            self,
+                            out_ptr_loc,
+                            cur_rl.payload_offset,
+                            zero_loc,
+                            TypeId::String,
+                        )?;
+                    }
+                    self.emit_epilogue_restore();
+                    self.code.push(0x0F); // return
+                    self.code.push(0x0B); // end if
+                    self.control_depth -= 1;
+
+                    if is_aggregate_type(ol.payload_ty) {
+                        let dst_loc = self.alloc_slot_ptr_local(ol.payload_size, ol.payload_align);
+                        let src_loc = self.alloc_local(WASM_I32);
+                        self.emit_ptr_add_into(inner_ptr_loc, ol.payload_offset, src_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_loc,
+                            src_loc,
+                            ol.payload_size,
+                        );
+                        self.emit_local_get(dst_loc);
+                    } else if wasm_val_type(ol.payload_ty)?.is_some() {
+                        aggregates::emit_load_scalar(
+                            self,
+                            inner_ptr_loc,
+                            ol.payload_offset,
+                            ol.payload_ty,
+                        )?;
+                    }
+                } else {
+                    return Err(WasmError::Unsupported(format!(
+                        "operador '?' sobre '{}' no soportado en nex-wasm",
+                        inner.ty.display_name()
+                    )));
+                }
+            }
+            HirExprKind::Await(operand) => {
+                self.emit_expr(operand)?;
             }
             HirExprKind::EnumVariant {
                 enum_id,
@@ -2583,32 +2760,116 @@ impl<'a> FnEmitter<'a> {
                     }
                     return Ok(());
                 }
+                if matches!(op, BuiltinOp::IsOk | BuiltinOp::IsErr) {
+                    let Some(arg0) = args.first() else {
+                        return Err(WasmError::Unsupported(
+                            "is_ok/is_err sin argumento".to_string(),
+                        ));
+                    };
+                    let _ = self.layouts.result_layout(arg0.ty)?;
+                    self.emit_expr(arg0)?;
+                    self.code.push(0x2D); // i32.load8_u (0=Ok, 1=Err)
+                    aggregates::write_memarg(&mut self.code, 0);
+                    if *op == BuiltinOp::IsOk {
+                        self.code.push(0x45); // i32.eqz
+                    }
+                    return Ok(());
+                }
+                if *op == BuiltinOp::AsyncYield {
+                    return Ok(());
+                }
+                if *op == BuiltinOp::AsyncJoin2 {
+                    if args.len() != 2 {
+                        return Err(WasmError::Unsupported(
+                            "async_join2 espera 2 argumentos".to_string(),
+                        ));
+                    }
+                    let TypeId::Struct(sid) = unwrap_future_type(expr.ty) else {
+                        return Err(WasmError::Unsupported(
+                            "async_join2 debe producir un struct tupla en nex-wasm".to_string(),
+                        ));
+                    };
+                    let (st_size, st_align, f0, f1) = {
+                        let st = self.layouts.struct_layout(sid)?;
+                        if st.fields.len() != 2 {
+                            return Err(WasmError::Unsupported(
+                                "tupla async_join2 inválida".to_string(),
+                            ));
+                        }
+                        (
+                            st.size,
+                            st.align,
+                            (st.fields[0].offset, st.fields[0].ty, st.fields[0].size),
+                            (st.fields[1].offset, st.fields[1].ty, st.fields[1].size),
+                        )
+                    };
+                    let tup_ptr_loc = self.alloc_slot_ptr_local(st_size, st_align);
+                    for (arg, (off, fty, fsize)) in [(&args[0], f0), (&args[1], f1)] {
+                        if is_aggregate_type(fty) {
+                            let src_loc = self.alloc_local(WASM_I32);
+                            let dst_loc = self.alloc_local(WASM_I32);
+                            self.emit_expr(arg)?;
+                            self.emit_local_set(src_loc);
+                            self.emit_ptr_add_into(tup_ptr_loc, off, dst_loc);
+                            aggregates::emit_mem_copy(&mut self.code, dst_loc, src_loc, fsize);
+                        } else if let Some(wt) = wasm_val_type(fty)? {
+                            let v_loc = self.alloc_local(wt);
+                            self.emit_expr(arg)?;
+                            self.emit_local_set(v_loc);
+                            aggregates::emit_store_scalar(self, tup_ptr_loc, off, v_loc, fty)?;
+                        } else {
+                            self.emit_expr(arg)?;
+                        }
+                    }
+                    self.emit_local_get(tup_ptr_loc);
+                    return Ok(());
+                }
                 if *op == BuiltinOp::UnwrapOr {
                     if args.len() != 2 {
                         return Err(WasmError::Unsupported(
                             "unwrap_or espera 2 argumentos".to_string(),
                         ));
                     }
-                    let opt = self.layouts.option_layout(args[0].ty)?;
+                    let (payload_ty, payload_offset, payload_size, payload_align, is_result) =
+                        if is_option_type(args[0].ty) {
+                            let opt = self.layouts.option_layout(args[0].ty)?;
+                            (
+                                opt.payload_ty,
+                                opt.payload_offset,
+                                opt.payload_size,
+                                opt.payload_align,
+                                false,
+                            )
+                        } else if is_result_type(args[0].ty) {
+                            let rl = self.layouts.result_layout(args[0].ty)?;
+                            (rl.ok_ty, rl.payload_offset, rl.ok_size, rl.ok_align, true)
+                        } else {
+                            return Err(WasmError::Unsupported(format!(
+                                "unwrap_or sobre '{}' no soportado en nex-wasm",
+                                args[0].ty.display_name()
+                            )));
+                        };
                     let opt_ptr_loc = self.alloc_local(WASM_I32);
                     self.emit_expr(&args[0])?;
                     self.emit_local_set(opt_ptr_loc);
                     self.emit_local_get(opt_ptr_loc);
                     self.code.push(0x2D); // i32.load8_u
                     aggregates::write_memarg(&mut self.code, 0);
-                    if is_aggregate_type(opt.payload_ty) {
-                        let res_ptr_loc =
-                            self.alloc_slot_ptr_local(opt.payload_size, opt.payload_align);
+                    if is_result {
+                        self.code.push(0x45); // i32.eqz (tag == 0 => Ok)
+                    }
+                    if is_aggregate_type(payload_ty) {
+                        let res_ptr_loc = self.alloc_slot_ptr_local(payload_size, payload_align);
                         let tmp_src_loc = self.alloc_local(WASM_I32);
                         self.code.push(0x04); // if (void)
                         self.code.push(WASM_EMPTY);
                         self.control_depth += 1;
-                        self.emit_ptr_add_into(opt_ptr_loc, opt.payload_offset, tmp_src_loc);
+                        self.emit_ptr_add_into(opt_ptr_loc, payload_offset, tmp_src_loc);
                         aggregates::emit_mem_copy(
                             &mut self.code,
                             res_ptr_loc,
                             tmp_src_loc,
-                            opt.payload_size,
+                            payload_size,
                         );
                         self.code.push(0x05); // else (lazy default!)
                         self.emit_expr(&args[1])?;
@@ -2617,13 +2878,13 @@ impl<'a> FnEmitter<'a> {
                             &mut self.code,
                             res_ptr_loc,
                             tmp_src_loc,
-                            opt.payload_size,
+                            payload_size,
                         );
                         self.code.push(0x0B); // end
                         self.control_depth -= 1;
                         self.emit_local_get(res_ptr_loc);
                     } else {
-                        let wt = wasm_val_type(opt.payload_ty)?.ok_or_else(|| {
+                        let wt = wasm_val_type(payload_ty)?.ok_or_else(|| {
                             WasmError::Unsupported(
                                 "unwrap_or con payload Unit no soportado".to_string(),
                             )
@@ -2634,8 +2895,8 @@ impl<'a> FnEmitter<'a> {
                         aggregates::emit_load_scalar(
                             self,
                             opt_ptr_loc,
-                            opt.payload_offset,
-                            opt.payload_ty,
+                            payload_offset,
+                            payload_ty,
                         )?;
                         self.code.push(0x05); // else (lazy default!)
                         self.emit_expr(&args[1])?;

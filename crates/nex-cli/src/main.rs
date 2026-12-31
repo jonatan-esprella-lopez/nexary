@@ -5,6 +5,7 @@
 
 mod compliance;
 mod docgen;
+mod native_fast;
 mod repl;
 
 use nex_arena::{
@@ -47,7 +48,9 @@ use nex_verify::{
     certify_mir_proofs, run_all_invariants, verify_contracts_bounded, ContractCheckReport,
     VerifyReport,
 };
-use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wit_interface};
+use nex_wasm::{
+    emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wasm_component_bytes, emit_wit_interface,
+};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::env;
@@ -130,7 +133,7 @@ fn print_help() {
          USO:\n\
            nexary new <dir> [--template counter|inventory|app|workspace] [--json]\n\
            nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--strict-contracts] [--json]\n\
-           nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
+           nexary build [file.nex | project_dir | nexary.toml] [-o out.rs|out.exe] [--app] [--compile] [--native-fast] [--proven-fast] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-component out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
            nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--allow-fs] [--db rel_name.db] [-- args...]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
@@ -1182,6 +1185,90 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             &human,
         );
         return 0;
+    }
+
+    // Direct W3C WASI 0.2 Component Model binary emission (`\0asm\x0d\x00\x01\x00`)
+    if let Some(comp_path) = flag_value(args, "--emit-component") {
+        let pkg_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexary_component");
+        let emitted = match emit_wasm_component_bytes(&mir, pkg_name, pkg_name) {
+            Ok(e) => e,
+            Err(e) => {
+                emit_err("build", json_mode, vec![], e.to_string());
+                return 1;
+            }
+        };
+        if let Err(e) = fs::write(comp_path, &emitted.bytes) {
+            emit_err("build", json_mode, vec![], e.to_string());
+            return 2;
+        }
+        let comp_sha256 = sha256_hex(&emitted.bytes);
+        #[derive(Serialize)]
+        struct ComponentBuildOut {
+            source: String,
+            component_output: String,
+            component_bytes: usize,
+            core_wasm_bytes: usize,
+            component_sha256: String,
+            exported_functions: Vec<String>,
+            exported_types: Vec<String>,
+        }
+        let human = format!(
+            "Built WASI 0.2 component {file} -> {comp_path} ({} bytes, core={} bytes, exports={:?})",
+            emitted.bytes.len(),
+            emitted.core_wasm_bytes,
+            emitted.exported_functions,
+        );
+        emit_ok(
+            "build",
+            json_mode,
+            ComponentBuildOut {
+                source: file.to_string(),
+                component_output: comp_path.to_string(),
+                component_bytes: emitted.bytes.len(),
+                core_wasm_bytes: emitted.core_wasm_bytes,
+                component_sha256: comp_sha256,
+                exported_functions: emitted.exported_functions,
+                exported_types: emitted.exported_types,
+            },
+            &human,
+        );
+        return 0;
+    }
+
+    // Autonomous sub-100ms native executable build via Cranelift + libnex_rt (zero rustc!)
+    if args.iter().any(|a| a == "--native-fast") {
+        let mod_name = Path::new(file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexary_app");
+        let out_exe = flag_value(args, "-o")
+            .or_else(|| flag_value(args, "--output"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let ext = if cfg!(windows) { "exe" } else { "out" };
+                Path::new(file).with_extension(ext)
+            });
+        match native_fast::build_native_fast(&mir, mod_name, &out_exe) {
+            Ok(report) => {
+                let human = format!(
+                    "Built native-fast {file} -> {} ({} bytes, cranelift={:.2} ms, link={:.2} ms, total={:.2} ms, rustc=false)",
+                    report.output,
+                    report.binary_bytes,
+                    report.cranelift_ms,
+                    report.link_ms,
+                    report.total_ms,
+                );
+                emit_ok("build", json_mode, report, &human);
+                return 0;
+            }
+            Err(e) => {
+                emit_err("build", json_mode, vec![], e);
+                return 1;
+            }
+        }
     }
 
     // Direct Cranelift AOT native object emission (COFF .obj / ELF .o, zero rustc dependency)
@@ -4178,6 +4265,88 @@ fn scalar_bench(iters: i64) -> i64 {
     };
 
     #[derive(Serialize)]
+    struct NativeFastBenchReport {
+        cranelift_ms: f64,
+        link_ms: f64,
+        total_ms: f64,
+        binary_bytes: usize,
+        invoked_rustc: bool,
+        executed_stdout_matches_mir: bool,
+    }
+    let e15_native_fast_build = {
+        let e15_src = r#"
+trait Scorable { fn score(self) -> i64; }
+struct Boxed<T> { val: T }
+struct Item { w: i64, tag: String }
+impl Scorable for Item { fn score(self) -> i64 { return self.w * 10 + len(self.tag); } }
+fn measure<T: Scorable>(x: T) -> i64 { return x.score(); }
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 { return Err("div0"); }
+    return Ok(a / b);
+}
+async fn calc(x: i64) -> i64 {
+    await async_yield();
+    return x * 2 + 1;
+}
+let b: Boxed<i64> = Boxed { val: 4 };
+let sc = measure(Item { w: b.val, tag: "nx" });
+let q = unwrap_or(safe_div(40, 4), 0);
+let (a, c) = await async_join2(calc(3), calc(5));
+print(sc + q + a + c);
+"#;
+        let mir15 = parse(e15_src)
+            .ok()
+            .and_then(|a| analyze(&a).ok())
+            .and_then(|h| lower_and_check(&h).ok());
+        let expected_out = mir15
+            .as_ref()
+            .and_then(|m| evaluate(m).ok())
+            .map(|v| v.join("\n"))
+            .unwrap_or_default();
+        let tmp_dir = std::env::temp_dir().join("nexary_e15_native_fast");
+        let _ = fs::create_dir_all(&tmp_dir);
+        let exe_path = tmp_dir.join(if cfg!(windows) {
+            "e15_demo.exe"
+        } else {
+            "e15_demo"
+        });
+        // Warmup once so OS DLL copy & linker binary page cache are primed.
+        if let Some(m) = mir15.as_ref() {
+            let _ = native_fast::build_native_fast(m, "e15_warm", &exe_path);
+        }
+        let report = mir15
+            .as_ref()
+            .and_then(|m| native_fast::build_native_fast(m, "e15_demo", &exe_path).ok());
+        if let Some(rep) = report {
+            let exec_ok = std::process::Command::new(&exe_path)
+                .output()
+                .ok()
+                .is_some_and(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout).trim() == expected_out.trim()
+                });
+            let _ = fs::remove_file(&exe_path);
+            NativeFastBenchReport {
+                cranelift_ms: rep.cranelift_ms,
+                link_ms: rep.link_ms,
+                total_ms: rep.total_ms,
+                binary_bytes: rep.binary_bytes,
+                invoked_rustc: rep.invoked_rustc,
+                executed_stdout_matches_mir: exec_ok,
+            }
+        } else {
+            NativeFastBenchReport {
+                cranelift_ms: 0.0,
+                link_ms: 0.0,
+                total_ms: 0.0,
+                binary_bytes: 0,
+                invoked_rustc: false,
+                executed_stdout_matches_mir: false,
+            }
+        }
+    };
+
+    #[derive(Serialize)]
     struct ExperimentsBundle {
         e04_perceus_arenas: E04Report,
         e04_perceus_collections: PerceusCollectionBenchReport,
@@ -4186,6 +4355,7 @@ fn scalar_bench(iters: i64) -> i64 {
         e11_cranelift_native: E11BackendReport,
         e13_proof_elision: ProofElisionBenchReport,
         e14_simd_and_reactor: SimdAndReactorBenchReport,
+        e15_native_fast_build: NativeFastBenchReport,
     }
 
     let bundle = ExperimentsBundle {
@@ -4196,6 +4366,7 @@ fn scalar_bench(iters: i64) -> i64 {
         e11_cranelift_native: e11,
         e13_proof_elision,
         e14_simd_and_reactor,
+        e15_native_fast_build,
     };
     let summary = format!(
         "Experimentos E04/E07/E10/E11 completados — E04 colecciones FBIP (reuses={}, cow={}, list={:.2}x, bytes={:.2}x, str={:.2}x, ok={}, cow_ok={}; usa --json para métricas crudas)",

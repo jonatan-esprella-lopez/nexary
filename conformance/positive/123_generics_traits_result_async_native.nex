@@ -1,0 +1,84 @@
+struct Boxed<T> {
+    value: T,
+}
+
+struct Artifact {
+    weight: i64,
+    tag: String,
+}
+
+// Conformance 123 (Etapa 6): Generics, Traits, Result + ?, Map, async/await & native-fast / WASI 0.2 Component
+trait Scorable {
+    fn score(self) -> i64;
+}
+
+impl<T> Boxed<T> {
+    fn unbox(self) -> T {
+        return self.value;
+    }
+}
+
+impl Scorable for Artifact {
+    fn score(self) -> i64 {
+        return (self.weight * 10) + len(self.tag);
+    }
+}
+
+fn measure<T: Scorable>(item: T) -> i64 {
+    return item.score();
+}
+
+fn safe_div(a: i64, b: i64) -> Result<i64, String> {
+    if b == 0 {
+        return Err("division_by_zero");
+    }
+    return Ok(a / b);
+}
+
+fn chained_div(a: i64, b: i64) -> Result<i64, String> {
+    let q = safe_div(a, b)?;
+    return Ok((q * 3) + 1);
+}
+
+async fn async_scale(x: i64) -> i64 {
+    await async_yield();
+    return (x * 2) + 5;
+}
+
+async fn async_combine(a: i64, b: i64) -> i64 {
+    let fa = async_scale(a);
+    let fb = async_scale(b);
+    let (va, vb) = await async_join2(fa, fb);
+    return va + vb;
+}
+
+async fn stage6_driver(div: i64) -> i64 {
+    let boxed: Boxed<i64> = Boxed { value: 6 };
+    let art = Artifact { weight: boxed.unbox(), tag: "nexary" };
+    let sc = measure(art);
+    let r = chained_div(36, div);
+    let rv = match r { Ok(v) => v, Err(msg) => len(msg) };
+    let ok_err = if is_ok(safe_div(8, 2)) && is_err(safe_div(8, 0)) { 1 } else { 0 };
+    let fallback = unwrap_or(safe_div(8, 0), 42);
+    let mut counts: Map<String, i64> = map { "a": 10, "b": 20 };
+    counts["c"] = 5;
+    assert_eq(counts["c"], Some(5));
+    assert_eq(counts["z"], None);
+    assert(map_contains_key(counts, "a"));
+    let msum = map_sum_values_i64(counts) + map_get_or(counts, "missing", 7);
+    let atot = await async_combine(3, 4);
+    let txt = "res=" + to_string(rv);
+    return (((((sc + rv) + ok_err) + fallback) + msum) + atot) + len(txt);
+}
+
+test "stage6 generics traits result map and async parity" {
+    assert_eq(await stage6_driver(6), 200);
+    assert_eq(await stage6_driver(0), 197);
+}
+
+let ok_out = await stage6_driver(6);
+let err_out = await stage6_driver(0);
+assert_eq(ok_out, 200);
+assert_eq(err_out, 197);
+print(ok_out);
+print(err_out);

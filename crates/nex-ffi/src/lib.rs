@@ -10,6 +10,8 @@
 use nex_core::abi::{
     abi_version, check_abi_compatible, HandleTable, NexAbiVersion, NexHandle, NexStatus,
 };
+
+pub mod rt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
