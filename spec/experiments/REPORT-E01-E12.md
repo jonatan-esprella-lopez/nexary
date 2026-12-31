@@ -1,4 +1,4 @@
-﻿# Informe Empírico de Experimentos NEXARY (E01–E12, NX-030)
+# Informe Empírico de Experimentos NEXARY (E01–E12, NX-030)
 
 - **Fecha**: 2026-12-27
 - **Entorno**: Windows (`x86_64-pc-windows-msvc`), `rustc 1.100.1`, perfil `--release` (`lto = "thin"`, `codegen-units = 1`), GPU host `NVIDIA GeForce RTX 3060 Laptop GPU` (Vulkan vía `wgpu 24.0.5`).
@@ -100,6 +100,14 @@ Misma carga exacta (`sum_squares(1_000_000) = 333333833333500000` con aritmétic
   - `crates/nex-wasm/src/heap.rs` + `aggregates.rs` + `lib.rs`: bump-heap W3C Wasm 1.0 MVP autónomo (`$hp` Global 1, `memory.grow 0`, Data Section `0x0B` `.rodata`, guarda de piso de pila `65536`, 26 helpers internos no exportados, **0 host imports**, `#![forbid(unsafe_code)]`, **36/36** tests).
   - `crates/nex-verify/src/lib.rs`: `verify_four_way_heap_differential()` (**6** programas 4-vías `MIR0 == MIR256 == Cranelift == Wasm` -> **266** Wasm totales, **39/39** `nex-verify`) + `conformance/positive/118_native_heap_list_bytes_string.nex` (reproducible bit-a-bit en Rust AOT, Wasm y `.obj`) + fix `.as_slice()` en `crates/nex-codegen-rust/src/builtins.rs`.
 - **Métricas verificadas**: **296/296** tests únicos, **118/118** pos (`rustc_verified: true`), **105/105** neg, **31/31** contratos universales (`1,174` casos), `5/5` reruns de pila 1 MB Windows, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
+
+## Etapa 2 (Plan Rattle/Blood/Rust) — Elisión de chequeos guiada por prueba formal (`E13`, `--proven-fast`)
+- **Alcance**: certificado `ProofAnnotations` en `nex-mir` generado por `nex-verify::certify_mir_proofs` (probador relacional SSA+DBM + cotas de listas `0..len(xs)` e `if i >= 0 && i < len(xs)`) y consumido por `nex-cranelift`, `nex-wasm` y `nex-codegen-rust` (`--proven-fast`), manteniendo `requires(...)`/`ensures(...)` y todos los sitios no probados estrictamente comprobados.
+- **Medición empírica `e13_proof_elision` (`proven_sum_sq(1000)` × 1,000, `nexary experiments --json`)**:
+  - **Cranelift nativo x86_64**: `1,080.2 µs` (checked) → **`723.8 µs`** (elided) = **1.49× más rápido** (`2` chequeos elididos, resultado idéntico `333833500`).
+  - **W3C WebAssembly 1.0**: `231 B` (checked) → **`141 B`** (elided) = **-90 B (-38.96 % de tamaño)** (`2` chequeos elididos).
+  - **Rust AOT `--proven-fast`**: `2` chequeos elididos (`wrapping_*`, 100 % `#![forbid(unsafe_code)]`, `assert!` de contrato preservado).
+- **Métricas verificadas**: **298/298** tests únicos (`40/40` `nex-verify`, `10/10` `nex-codegen-rust`, `37/37` `nex-cranelift`, `36/36` `nex-wasm`), **119/119** pos (`rustc_verified: true`), **105/105** neg, **271** Wasm totales (`5` suites 5-vías de elisión incl. test negativo de sanidad), **31/31** contratos universales (`1,174` casos), `5/5` reruns de pila 1 MB Windows, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
 
 ## Release Gate Checklist (`estandares/02_controles.md`)
 - [x] `cargo fmt --all -- --check` y `cargo clippy --workspace --locked -- -D warnings` (0 warnings).

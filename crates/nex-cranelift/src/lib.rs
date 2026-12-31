@@ -26,12 +26,12 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use nex_mir::MirProgram;
+use nex_mir::{MirProgram, ProofAnnotations};
 use nex_sema::{
     BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind,
     SymbolId, TypeId,
 };
-use nex_syntax::{BinaryOp, UnaryOp};
+use nex_syntax::{BinaryOp, Span, UnaryOp};
 use runtime::{
     emit_checked_out_call, emit_checked_status_call, emit_heap_eq, emit_string_lit,
     expr_references_symbol, is_heap_handle_type, lower_heap_builtin, RuntimeFuncIds,
@@ -75,6 +75,7 @@ pub struct CompiledNullaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 impl fmt::Debug for CompiledNullaryI64 {
@@ -103,6 +104,7 @@ pub struct CompiledUnaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 impl fmt::Debug for CompiledUnaryI64 {
@@ -131,6 +133,7 @@ pub struct CompiledBinaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 impl fmt::Debug for CompiledBinaryI64 {
@@ -159,6 +162,7 @@ pub struct CompiledTernaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 impl fmt::Debug for CompiledTernaryI64 {
@@ -187,6 +191,7 @@ pub struct CompiledQuaternaryI64 {
     _module: JITModule,
     code_ptr: *const u8,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 impl fmt::Debug for CompiledQuaternaryI64 {
@@ -352,7 +357,7 @@ fn declare_and_define_numeric_module<M: Module>(
     mir: &MirProgram,
     export_all: bool,
     export_target: Option<FnId>,
-) -> Result<(DeclaredFns, Vec<String>), CraneliftError> {
+) -> Result<(DeclaredFns, Vec<String>, usize), CraneliftError> {
     let ptr_type = module.target_config().pointer_type();
     let layouts = LayoutTable::from_hir(&mir.hir);
     let by_id: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
@@ -450,6 +455,7 @@ fn declare_and_define_numeric_module<M: Module>(
     };
 
     // 2. Define every selected native function in the module.
+    let mut total_elided_checks: usize = 0;
     let mut ctx = Box::new(module.make_context());
     for f in native_fns {
         let (fid, ret_ty) = declared[&f.id];
@@ -495,6 +501,10 @@ fn declare_and_define_numeric_module<M: Module>(
                 unit_vars: HashSet::new(),
                 hir: &mir.hir,
                 layouts: &layouts,
+                current_fn_id: f.id,
+                proofs: &mir.proofs,
+                in_contract: false,
+                elided_checks: 0,
                 next_var: 0,
                 out_ptr,
                 ptr_type,
@@ -530,7 +540,20 @@ fn declare_and_define_numeric_module<M: Module>(
                 }
             }
 
+            // Enforce `requires(...)` preconditions at function entry (always checked!)
+            // so proof-driven check elision inside `f.body` remains 100% sound on direct calls.
+            lowerer.in_contract = true;
+            for req in &f.requires {
+                let rv = lowerer.lower_expr(req)?;
+                let ok_bb = lowerer.builder.create_block();
+                lowerer.builder.ins().brif(rv, ok_bb, &[], overflow_bb, &[]);
+                lowerer.builder.switch_to_block(ok_bb);
+                lowerer.builder.seal_block(ok_bb);
+            }
+            lowerer.in_contract = false;
+
             lowerer.lower_stmts(&f.body)?;
+            total_elided_checks += lowerer.elided_checks;
             if !lowerer.terminated {
                 if is_aggregate_type(ret_ty) {
                     let layout = lowerer.layouts.layout_of(ret_ty)?;
@@ -570,7 +593,7 @@ fn declare_and_define_numeric_module<M: Module>(
         module.clear_context(&mut ctx);
     }
 
-    Ok((declared, exported_symbols))
+    Ok((declared, exported_symbols, total_elided_checks))
 }
 
 /// Native AOT relocatable object file (COFF `.obj` on Windows, ELF `.o` on Linux, Mach-O `.o` on macOS)
@@ -581,6 +604,7 @@ pub struct EmittedObject {
     pub exported_symbols: Vec<String>,
     pub target_triple: String,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 /// Compiles all numeric functions in `mir` directly to a native host object file (`.obj`/`.o`).
@@ -597,7 +621,8 @@ pub fn emit_object_bytes(
             .map_err(|e| CraneliftError::Backend(e.to_string()))?;
     let mut module = ObjectModule::new(obj_builder);
 
-    let (_, exported_symbols) = declare_and_define_numeric_module(&mut module, mir, true, None)?;
+    let (_, exported_symbols, elided_checks) =
+        declare_and_define_numeric_module(&mut module, mir, true, None)?;
     if exported_symbols.is_empty() {
         return Err(CraneliftError::UnsupportedFeature(
             "el programa no contiene funciones numéricas (i64/f64/bool) exportables a objeto nativo"
@@ -616,6 +641,7 @@ pub fn emit_object_bytes(
         exported_symbols,
         target_triple,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -624,7 +650,7 @@ fn compile_target_fn(
     fn_name: &str,
     expected_params: &[TypeId],
     expected_ret: TypeId,
-) -> Result<(JITModule, *const u8, f64), CraneliftError> {
+) -> Result<(JITModule, *const u8, f64, usize), CraneliftError> {
     let t0 = Instant::now();
     let target_hir = mir
         .hir
@@ -653,7 +679,7 @@ fn compile_target_fn(
     runtime::register_runtime_symbols(&mut jit_builder);
     let mut module = JITModule::new(jit_builder);
 
-    let (declared, _) =
+    let (declared, _, elided_checks) =
         declare_and_define_numeric_module(&mut module, mir, false, Some(target_hir.id))?;
     module
         .finalize_definitions()
@@ -662,7 +688,7 @@ fn compile_target_fn(
     let (target_fid, _) = declared[&target_hir.id];
     let code_ptr = module.get_finalized_function(target_fid);
     let compile_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-    Ok((module, code_ptr, compile_us))
+    Ok((module, code_ptr, compile_us, elided_checks))
 }
 
 /// Compiles a `fn() -> i64` (plus any helper/recursive numeric functions it calls) to native code.
@@ -670,11 +696,13 @@ pub fn compile_nullary_i64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledNullaryI64, CraneliftError> {
-    let (module, code_ptr, compile_us) = compile_target_fn(mir, fn_name, &[], TypeId::I64)?;
+    let (module, code_ptr, compile_us, elided_checks) =
+        compile_target_fn(mir, fn_name, &[], TypeId::I64)?;
     Ok(CompiledNullaryI64 {
         _module: module,
         code_ptr,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -683,12 +711,13 @@ pub fn compile_unary_i64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledUnaryI64, CraneliftError> {
-    let (module, code_ptr, compile_us) =
+    let (module, code_ptr, compile_us, elided_checks) =
         compile_target_fn(mir, fn_name, &[TypeId::I64], TypeId::I64)?;
     Ok(CompiledUnaryI64 {
         _module: module,
         code_ptr,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -697,12 +726,13 @@ pub fn compile_binary_i64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledBinaryI64, CraneliftError> {
-    let (module, code_ptr, compile_us) =
+    let (module, code_ptr, compile_us, elided_checks) =
         compile_target_fn(mir, fn_name, &[TypeId::I64, TypeId::I64], TypeId::I64)?;
     Ok(CompiledBinaryI64 {
         _module: module,
         code_ptr,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -711,7 +741,7 @@ pub fn compile_ternary_i64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledTernaryI64, CraneliftError> {
-    let (module, code_ptr, compile_us) = compile_target_fn(
+    let (module, code_ptr, compile_us, elided_checks) = compile_target_fn(
         mir,
         fn_name,
         &[TypeId::I64, TypeId::I64, TypeId::I64],
@@ -721,6 +751,7 @@ pub fn compile_ternary_i64_fn(
         _module: module,
         code_ptr,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -729,7 +760,7 @@ pub fn compile_quaternary_i64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledQuaternaryI64, CraneliftError> {
-    let (module, code_ptr, compile_us) = compile_target_fn(
+    let (module, code_ptr, compile_us, elided_checks) = compile_target_fn(
         mir,
         fn_name,
         &[TypeId::I64, TypeId::I64, TypeId::I64, TypeId::I64],
@@ -739,6 +770,7 @@ pub fn compile_quaternary_i64_fn(
         _module: module,
         code_ptr,
         compile_us,
+        elided_checks,
     })
 }
 
@@ -747,7 +779,7 @@ pub fn compile_unary_f64_fn(
     mir: &MirProgram,
     fn_name: &str,
 ) -> Result<CompiledUnaryF64, CraneliftError> {
-    let (module, code_ptr, compile_us) =
+    let (module, code_ptr, compile_us, _) =
         compile_target_fn(mir, fn_name, &[TypeId::F64], TypeId::F64)?;
     Ok(CompiledUnaryF64 {
         _module: module,
@@ -766,6 +798,10 @@ pub(crate) struct Lowerer<'a, 'b> {
     pub(crate) unit_vars: HashSet<SymbolId>,
     pub(crate) hir: &'a HirProgram,
     pub(crate) layouts: &'a LayoutTable,
+    pub(crate) current_fn_id: FnId,
+    pub(crate) proofs: &'a ProofAnnotations,
+    pub(crate) in_contract: bool,
+    pub(crate) elided_checks: usize,
     pub(crate) next_var: u32,
     pub(crate) out_ptr: Value,
     pub(crate) ptr_type: Type,
@@ -779,6 +815,18 @@ pub(crate) struct Lowerer<'a, 'b> {
 }
 
 impl<'a, 'b> Lowerer<'a, 'b> {
+    fn arith_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_arith_proven_safe(self.current_fn_id, span)
+    }
+
+    fn div_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_div_proven_safe(self.current_fn_id, span)
+    }
+
+    fn index_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_index_proven_safe(self.current_fn_id, span)
+    }
+
     pub(crate) fn declare_var(
         &mut self,
         sym: SymbolId,
@@ -951,7 +999,14 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 };
                 let idx = self.lower_expr(index)?;
                 let val = self.lower_expr(expr)?;
-                emit_checked_status_call(self, rt.list_set, &[h, idx, val]);
+                if self.index_elided(stmt.span) {
+                    self.elided_checks += 1;
+                    self.builder
+                        .ins()
+                        .call(rt.list_set_unchecked, &[h, idx, val]);
+                } else {
+                    emit_checked_status_call(self, rt.list_set, &[h, idx, val]);
+                }
             }
             HirStmtKind::For {
                 var, iter, body, ..
@@ -1395,12 +1450,18 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 })?;
                 let h = self.lower_expr(target)?;
                 let idx = self.lower_expr(index)?;
-                Ok(ClifVal::Scalar(emit_checked_out_call(
-                    self,
-                    rt.list_get,
-                    &[h, idx],
-                    types::I64,
-                )))
+                if self.index_elided(expr.span) {
+                    self.elided_checks += 1;
+                    let inst = self.builder.ins().call(rt.list_get_unchecked, &[h, idx]);
+                    Ok(ClifVal::Scalar(self.builder.inst_results(inst)[0]))
+                } else {
+                    Ok(ClifVal::Scalar(emit_checked_out_call(
+                        self,
+                        rt.list_get,
+                        &[h, idx],
+                        types::I64,
+                    )))
+                }
             }
             HirExprKind::Len(inner) if is_heap_handle_type(inner.ty) => {
                 let rt = self.rt.ok_or_else(|| {
@@ -1519,15 +1580,25 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         if expr.ty.is_float() {
                             self.builder.ins().fneg(v)
                         } else if expr.ty == TypeId::I64 {
-                            let zero = self.builder.ins().iconst(types::I64, 0);
-                            let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
-                            self.branch_if_overflow(ov);
-                            res
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.builder.ins().ineg(v)
+                            } else {
+                                let zero = self.builder.ins().iconst(types::I64, 0);
+                                let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
+                                self.branch_if_overflow(ov);
+                                res
+                            }
                         } else if matches!(expr.ty, TypeId::I8 | TypeId::I16 | TypeId::I32) {
-                            let w = self.widen_to_i64(v, expr.ty);
-                            let zero = self.builder.ins().iconst(types::I64, 0);
-                            let res = self.builder.ins().isub(zero, w);
-                            self.check_i64_in_bounds_and_reduce(res, expr.ty)?
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.builder.ins().ineg(v)
+                            } else {
+                                let w = self.widen_to_i64(v, expr.ty);
+                                let zero = self.builder.ins().iconst(types::I64, 0);
+                                let res = self.builder.ins().isub(zero, w);
+                                self.check_i64_in_bounds_and_reduce(res, expr.ty)?
+                            }
                         } else {
                             return Err(CraneliftError::UnsupportedFeature(format!(
                                 "negación unaria no soportada para '{}'",
@@ -1653,35 +1724,45 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let is_unsigned = left.ty.is_unsigned_int();
                     let res = match op {
                         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
-                            let lw = self.widen_to_i64(l, left.ty);
-                            let rw = self.widen_to_i64(r, right.ty);
-                            match op {
-                                BinaryOp::Add => {
-                                    let res = self.builder.ins().iadd(lw, rw);
-                                    self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                match op {
+                                    BinaryOp::Add => self.builder.ins().iadd(l, r),
+                                    BinaryOp::Sub => self.builder.ins().isub(l, r),
+                                    _ => self.builder.ins().imul(l, r),
                                 }
-                                BinaryOp::Sub => {
-                                    let res = self.builder.ins().isub(lw, rw);
-                                    self.check_i64_in_bounds_and_reduce(res, left.ty)?
-                                }
-                                _ => {
-                                    let res = self.builder.ins().imul(lw, rw);
-                                    if is_unsigned {
-                                        let Some((_, hi)) = left.ty.int_bounds() else {
-                                            return Err(CraneliftError::Backend(
-                                                "tipo entero sin cotas".to_string(),
-                                            ));
-                                        };
-                                        let hi_v = self.builder.ins().iconst(types::I64, hi as i64);
-                                        let ov = self.builder.ins().icmp(
-                                            IntCC::UnsignedGreaterThan,
-                                            res,
-                                            hi_v,
-                                        );
-                                        self.branch_if_overflow(ov);
-                                        self.builder.ins().ireduce(clif_type(left.ty)?, res)
-                                    } else {
+                            } else {
+                                let lw = self.widen_to_i64(l, left.ty);
+                                let rw = self.widen_to_i64(r, right.ty);
+                                match op {
+                                    BinaryOp::Add => {
+                                        let res = self.builder.ins().iadd(lw, rw);
                                         self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                                    }
+                                    BinaryOp::Sub => {
+                                        let res = self.builder.ins().isub(lw, rw);
+                                        self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                                    }
+                                    _ => {
+                                        let res = self.builder.ins().imul(lw, rw);
+                                        if is_unsigned {
+                                            let Some((_, hi)) = left.ty.int_bounds() else {
+                                                return Err(CraneliftError::Backend(
+                                                    "tipo entero sin cotas".to_string(),
+                                                ));
+                                            };
+                                            let hi_v =
+                                                self.builder.ins().iconst(types::I64, hi as i64);
+                                            let ov = self.builder.ins().icmp(
+                                                IntCC::UnsignedGreaterThan,
+                                                res,
+                                                hi_v,
+                                            );
+                                            self.branch_if_overflow(ov);
+                                            self.builder.ins().ireduce(clif_type(left.ty)?, res)
+                                        } else {
+                                            self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                                        }
                                     }
                                 }
                             }
@@ -1689,45 +1770,57 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         BinaryOp::Div | BinaryOp::Rem => {
                             let lw = self.widen_to_i64(l, left.ty);
                             let rw = self.widen_to_i64(r, right.ty);
-                            let zero = self.builder.ins().iconst(types::I64, 0);
-                            let is_zero = self.builder.ins().icmp(IntCC::Equal, rw, zero);
-                            let non_zero_bb = self.builder.create_block();
-                            self.builder.ins().brif(
-                                is_zero,
-                                self.div_zero_bb,
-                                &[],
-                                non_zero_bb,
-                                &[],
-                            );
-                            self.builder.switch_to_block(non_zero_bb);
-                            self.builder.seal_block(non_zero_bb);
-
-                            if is_unsigned {
-                                let res = if *op == BinaryOp::Div {
-                                    self.builder.ins().udiv(lw, rw)
-                                } else {
-                                    self.builder.ins().urem(lw, rw)
+                            if self.div_elided(expr.span) {
+                                self.elided_checks += 1;
+                                let res = match (is_unsigned, op) {
+                                    (true, BinaryOp::Div) => self.builder.ins().udiv(lw, rw),
+                                    (true, _) => self.builder.ins().urem(lw, rw),
+                                    (false, BinaryOp::Div) => self.builder.ins().sdiv(lw, rw),
+                                    (false, _) => self.builder.ins().srem(lw, rw),
                                 };
                                 self.builder.ins().ireduce(clif_type(left.ty)?, res)
                             } else {
-                                let Some((lo, _)) = left.ty.int_bounds() else {
-                                    return Err(CraneliftError::Backend(
-                                        "tipo entero sin cotas".to_string(),
-                                    ));
-                                };
-                                let min_v = self.builder.ins().iconst(types::I64, lo as i64);
-                                let neg_one = self.builder.ins().iconst(types::I64, -1);
-                                let is_min = self.builder.ins().icmp(IntCC::Equal, lw, min_v);
-                                let is_neg1 = self.builder.ins().icmp(IntCC::Equal, rw, neg_one);
-                                let is_min_ov = self.builder.ins().band(is_min, is_neg1);
-                                self.branch_if_overflow(is_min_ov);
+                                let zero = self.builder.ins().iconst(types::I64, 0);
+                                let is_zero = self.builder.ins().icmp(IntCC::Equal, rw, zero);
+                                let non_zero_bb = self.builder.create_block();
+                                self.builder.ins().brif(
+                                    is_zero,
+                                    self.div_zero_bb,
+                                    &[],
+                                    non_zero_bb,
+                                    &[],
+                                );
+                                self.builder.switch_to_block(non_zero_bb);
+                                self.builder.seal_block(non_zero_bb);
 
-                                let res = if *op == BinaryOp::Div {
-                                    self.builder.ins().sdiv(lw, rw)
+                                if is_unsigned {
+                                    let res = if *op == BinaryOp::Div {
+                                        self.builder.ins().udiv(lw, rw)
+                                    } else {
+                                        self.builder.ins().urem(lw, rw)
+                                    };
+                                    self.builder.ins().ireduce(clif_type(left.ty)?, res)
                                 } else {
-                                    self.builder.ins().srem(lw, rw)
-                                };
-                                self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                                    let Some((lo, _)) = left.ty.int_bounds() else {
+                                        return Err(CraneliftError::Backend(
+                                            "tipo entero sin cotas".to_string(),
+                                        ));
+                                    };
+                                    let min_v = self.builder.ins().iconst(types::I64, lo as i64);
+                                    let neg_one = self.builder.ins().iconst(types::I64, -1);
+                                    let is_min = self.builder.ins().icmp(IntCC::Equal, lw, min_v);
+                                    let is_neg1 =
+                                        self.builder.ins().icmp(IntCC::Equal, rw, neg_one);
+                                    let is_min_ov = self.builder.ins().band(is_min, is_neg1);
+                                    self.branch_if_overflow(is_min_ov);
+
+                                    let res = if *op == BinaryOp::Div {
+                                        self.builder.ins().sdiv(lw, rw)
+                                    } else {
+                                        self.builder.ins().srem(lw, rw)
+                                    };
+                                    self.check_i64_in_bounds_and_reduce(res, left.ty)?
+                                }
                             }
                         }
                         BinaryOp::Eq => self.builder.ins().icmp(IntCC::Equal, l, r),
@@ -1781,36 +1874,55 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 if left.ty == TypeId::U64 {
                     let res = match op {
                         BinaryOp::Add => {
-                            let sum = self.builder.ins().iadd(l, r);
-                            let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, sum, l);
-                            self.branch_if_overflow(ov);
-                            sum
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.builder.ins().iadd(l, r)
+                            } else {
+                                let sum = self.builder.ins().iadd(l, r);
+                                let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, sum, l);
+                                self.branch_if_overflow(ov);
+                                sum
+                            }
                         }
                         BinaryOp::Sub => {
-                            let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
-                            self.branch_if_overflow(ov);
-                            self.builder.ins().isub(l, r)
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.builder.ins().isub(l, r)
+                            } else {
+                                let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
+                                self.branch_if_overflow(ov);
+                                self.builder.ins().isub(l, r)
+                            }
                         }
                         BinaryOp::Mul => {
-                            let hi = self.builder.ins().umulhi(l, r);
-                            let zero = self.builder.ins().iconst(types::I64, 0);
-                            let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, zero);
-                            self.branch_if_overflow(ov);
-                            self.builder.ins().imul(l, r)
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.builder.ins().imul(l, r)
+                            } else {
+                                let hi = self.builder.ins().umulhi(l, r);
+                                let zero = self.builder.ins().iconst(types::I64, 0);
+                                let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, zero);
+                                self.branch_if_overflow(ov);
+                                self.builder.ins().imul(l, r)
+                            }
                         }
                         BinaryOp::Div | BinaryOp::Rem => {
-                            let zero = self.builder.ins().iconst(types::I64, 0);
-                            let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
-                            let non_zero_bb = self.builder.create_block();
-                            self.builder.ins().brif(
-                                is_zero,
-                                self.div_zero_bb,
-                                &[],
-                                non_zero_bb,
-                                &[],
-                            );
-                            self.builder.switch_to_block(non_zero_bb);
-                            self.builder.seal_block(non_zero_bb);
+                            if self.div_elided(expr.span) {
+                                self.elided_checks += 1;
+                            } else {
+                                let zero = self.builder.ins().iconst(types::I64, 0);
+                                let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
+                                let non_zero_bb = self.builder.create_block();
+                                self.builder.ins().brif(
+                                    is_zero,
+                                    self.div_zero_bb,
+                                    &[],
+                                    non_zero_bb,
+                                    &[],
+                                );
+                                self.builder.switch_to_block(non_zero_bb);
+                                self.builder.seal_block(non_zero_bb);
+                            }
                             if *op == BinaryOp::Div {
                                 self.builder.ins().udiv(l, r)
                             } else {
@@ -1842,38 +1954,61 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 let res = match op {
                     BinaryOp::Add => {
-                        let (res, ov) = self.builder.ins().sadd_overflow(l, r);
-                        self.branch_if_overflow(ov);
-                        res
+                        if self.arith_elided(expr.span) {
+                            self.elided_checks += 1;
+                            self.builder.ins().iadd(l, r)
+                        } else {
+                            let (res, ov) = self.builder.ins().sadd_overflow(l, r);
+                            self.branch_if_overflow(ov);
+                            res
+                        }
                     }
                     BinaryOp::Sub => {
-                        let (res, ov) = self.builder.ins().ssub_overflow(l, r);
-                        self.branch_if_overflow(ov);
-                        res
+                        if self.arith_elided(expr.span) {
+                            self.elided_checks += 1;
+                            self.builder.ins().isub(l, r)
+                        } else {
+                            let (res, ov) = self.builder.ins().ssub_overflow(l, r);
+                            self.branch_if_overflow(ov);
+                            res
+                        }
                     }
                     BinaryOp::Mul => {
-                        let (res, ov) = self.builder.ins().smul_overflow(l, r);
-                        self.branch_if_overflow(ov);
-                        res
+                        if self.arith_elided(expr.span) {
+                            self.elided_checks += 1;
+                            self.builder.ins().imul(l, r)
+                        } else {
+                            let (res, ov) = self.builder.ins().smul_overflow(l, r);
+                            self.branch_if_overflow(ov);
+                            res
+                        }
                     }
                     BinaryOp::Div | BinaryOp::Rem => {
-                        // Guard rhs == 0
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
-                        let non_zero_bb = self.builder.create_block();
-                        self.builder
-                            .ins()
-                            .brif(is_zero, self.div_zero_bb, &[], non_zero_bb, &[]);
-                        self.builder.switch_to_block(non_zero_bb);
-                        self.builder.seal_block(non_zero_bb);
+                        if self.div_elided(expr.span) {
+                            self.elided_checks += 1;
+                        } else {
+                            // Guard rhs == 0
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
+                            let non_zero_bb = self.builder.create_block();
+                            self.builder.ins().brif(
+                                is_zero,
+                                self.div_zero_bb,
+                                &[],
+                                non_zero_bb,
+                                &[],
+                            );
+                            self.builder.switch_to_block(non_zero_bb);
+                            self.builder.seal_block(non_zero_bb);
 
-                        // Guard i64::MIN / -1 overflow
-                        let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
-                        let neg_one = self.builder.ins().iconst(types::I64, -1);
-                        let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_v);
-                        let is_neg1 = self.builder.ins().icmp(IntCC::Equal, r, neg_one);
-                        let is_min_ov = self.builder.ins().band(is_min, is_neg1);
-                        self.branch_if_overflow(is_min_ov);
+                            // Guard i64::MIN / -1 overflow
+                            let min_v = self.builder.ins().iconst(types::I64, i64::MIN);
+                            let neg_one = self.builder.ins().iconst(types::I64, -1);
+                            let is_min = self.builder.ins().icmp(IntCC::Equal, l, min_v);
+                            let is_neg1 = self.builder.ins().icmp(IntCC::Equal, r, neg_one);
+                            let is_min_ov = self.builder.ins().band(is_min, is_neg1);
+                            self.branch_if_overflow(is_min_ov);
+                        }
 
                         if *op == BinaryOp::Div {
                             self.builder.ins().sdiv(l, r)

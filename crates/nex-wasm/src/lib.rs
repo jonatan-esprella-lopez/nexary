@@ -14,12 +14,12 @@ mod heap;
 
 use aggregates::{is_aggregate_type, LayoutTable};
 use heap::{expr_references_symbol, is_heap_handle_type, HeapHelpers, RodataPool};
-use nex_mir::MirProgram;
+use nex_mir::{MirProgram, ProofAnnotations};
 use nex_sema::{
     BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
     HirStmtKind, StructId, SymbolId, TypeId,
 };
-use nex_syntax::{BinaryOp, UnaryOp};
+use nex_syntax::{BinaryOp, Span, UnaryOp};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Instant;
@@ -54,6 +54,7 @@ pub struct EmittedWasm {
     pub bytes: Vec<u8>,
     pub exported_functions: Vec<String>,
     pub compile_us: f64,
+    pub elided_checks: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -399,7 +400,7 @@ fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
 /// Compiles all functions in `mir` directly into a standalone W3C WebAssembly 1.0 binary module.
 pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
     let funcs: Vec<&HirFn> = mir.hir.functions.iter().collect();
-    emit_wasm_bytes_subset(&funcs, &mir.hir)
+    emit_wasm_bytes_subset(&funcs, &mir.hir, &mir.proofs)
 }
 
 /// Compiles `target_fn` and only the helper functions transitively reachable from it into a
@@ -439,7 +440,7 @@ pub fn emit_wasm_bytes_for_fn(mir: &MirProgram, target_fn: &str) -> Result<Emitt
         .iter()
         .filter(|f| reachable.contains(&f.id))
         .collect();
-    emit_wasm_bytes_subset(&funcs, &mir.hir)
+    emit_wasm_bytes_subset(&funcs, &mir.hir, &mir.proofs)
 }
 
 fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
@@ -599,7 +600,11 @@ fn collect_expr_callees(expr: &HirExpr, out: &mut Vec<FnId>) {
     }
 }
 
-fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedWasm, WasmError> {
+fn emit_wasm_bytes_subset(
+    funcs: &[&HirFn],
+    hir: &HirProgram,
+    proofs: &ProofAnnotations,
+) -> Result<EmittedWasm, WasmError> {
     let t0 = Instant::now();
     if funcs.is_empty() {
         return Err(WasmError::NoExportableFunctions);
@@ -704,8 +709,17 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
         hh.emit_types_and_funcs(&mut type_sec, &mut func_sec);
     }
 
+    let mut total_elided_checks: usize = 0;
     for func in funcs {
-        let body = compile_fn_body(func, &fn_indices, &layouts, heap_helpers, rodata.as_ref())?;
+        let (body, elided) = compile_fn_body(
+            func,
+            &fn_indices,
+            &layouts,
+            proofs,
+            heap_helpers,
+            rodata.as_ref(),
+        )?;
+        total_elided_checks += elided;
         write_uleb128(&mut code_sec, body.len() as u64);
         code_sec.extend_from_slice(&body);
     }
@@ -762,12 +776,17 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
         bytes: wasm,
         exported_functions,
         compile_us: t0.elapsed().as_secs_f64() * 1_000_000.0,
+        elided_checks: total_elided_checks,
     })
 }
 
 pub(crate) struct FnEmitter<'a> {
     fn_indices: &'a HashMap<FnId, u32>,
     pub(crate) layouts: &'a LayoutTable,
+    current_fn_id: FnId,
+    proofs: &'a ProofAnnotations,
+    in_contract: bool,
+    elided_checks: usize,
     pub(crate) heap: Option<HeapHelpers>,
     rodata: Option<&'a RodataPool>,
     pub(crate) locals: HashMap<SymbolId, u32>,
@@ -790,6 +809,18 @@ pub(crate) struct FnEmitter<'a> {
 }
 
 impl<'a> FnEmitter<'a> {
+    fn arith_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_arith_proven_safe(self.current_fn_id, span)
+    }
+
+    fn div_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_div_proven_safe(self.current_fn_id, span)
+    }
+
+    fn index_elided(&self, span: Span) -> bool {
+        !self.in_contract && self.proofs.is_index_proven_safe(self.current_fn_id, span)
+    }
+
     pub(crate) fn alloc_local(&mut self, wasm_ty: u8) -> u32 {
         let idx = self.param_count + self.extra_locals.len() as u32;
         self.extra_locals.push(wasm_ty);
@@ -1271,10 +1302,25 @@ impl<'a> FnEmitter<'a> {
                             "variable de lista no encontrada en IndexAssign".to_string(),
                         ));
                     }
-                    self.emit_expr(index)?;
-                    self.emit_expr(expr)?;
-                    self.code.push(0x10);
-                    write_uleb128(&mut self.code, u64::from(hh.idx.list_set));
+                    if self.index_elided(stmt.span) {
+                        self.elided_checks += 1;
+                        // Inline unchecked store: data_ptr + (i32.wrap_i64(idx) << 3)
+                        self.code.push(0x28); // i32.load 8 (data_ptr)
+                        aggregates::write_memarg(&mut self.code, 8);
+                        self.emit_expr(index)?;
+                        self.code.push(0xA7); // i32.wrap_i64
+                        self.emit_i32_const(3);
+                        self.code.push(0x74); // i32.shl
+                        self.code.push(0x6A); // i32.add
+                        self.emit_expr(expr)?;
+                        self.code.push(0x37); // i64.store 0
+                        aggregates::write_memarg(&mut self.code, 0);
+                    } else {
+                        self.emit_expr(index)?;
+                        self.emit_expr(expr)?;
+                        self.code.push(0x10);
+                        write_uleb128(&mut self.code, u64::from(hh.idx.list_set));
+                    }
                 }
                 HirStmtKind::For {
                     var, iter, body, ..
@@ -1454,6 +1500,7 @@ impl<'a> FnEmitter<'a> {
                                 tl.size,
                             );
                         }
+                        self.in_contract = true;
                         for ens in self.ensures {
                             self.emit_expr(ens)?;
                             self.code.push(0x45); // i32.eqz
@@ -1462,6 +1509,7 @@ impl<'a> FnEmitter<'a> {
                             self.code.push(0x00); // unreachable
                             self.code.push(0x0B); // end
                         }
+                        self.in_contract = false;
                         self.emit_epilogue_restore();
                         self.code.push(0x0F); // return
                     } else {
@@ -1472,6 +1520,7 @@ impl<'a> FnEmitter<'a> {
                             if let Some(rloc) = self.result_local {
                                 self.emit_local_set(rloc);
                             }
+                            self.in_contract = true;
                             for ens in self.ensures {
                                 self.emit_expr(ens)?;
                                 self.code.push(0x45); // i32.eqz
@@ -1480,6 +1529,7 @@ impl<'a> FnEmitter<'a> {
                                 self.code.push(0x00); // unreachable
                                 self.code.push(0x0B); // end
                             }
+                            self.in_contract = false;
                             if let Some(rloc) = self.result_local {
                                 self.emit_local_get(rloc);
                             }
@@ -1668,10 +1718,24 @@ impl<'a> FnEmitter<'a> {
                         "runtime heap no inicializado para Index".to_string(),
                     ));
                 };
-                self.emit_expr(target)?;
-                self.emit_expr(index)?;
-                self.code.push(0x10); // call list_get
-                write_uleb128(&mut self.code, u64::from(hh.idx.list_get));
+                if self.index_elided(expr.span) {
+                    self.elided_checks += 1;
+                    self.emit_expr(target)?;
+                    self.code.push(0x28); // i32.load 8 (data_ptr)
+                    aggregates::write_memarg(&mut self.code, 8);
+                    self.emit_expr(index)?;
+                    self.code.push(0xA7); // i32.wrap_i64
+                    self.emit_i32_const(3);
+                    self.code.push(0x74); // i32.shl
+                    self.code.push(0x6A); // i32.add
+                    self.code.push(0x29); // i64.load 0
+                    aggregates::write_memarg(&mut self.code, 0);
+                } else {
+                    self.emit_expr(target)?;
+                    self.emit_expr(index)?;
+                    self.code.push(0x10); // call list_get
+                    write_uleb128(&mut self.code, u64::from(hh.idx.list_get));
+                }
             }
             HirExprKind::Len(inner) if is_heap_handle_type(inner.ty) => {
                 self.emit_expr(inner)?;
@@ -1864,14 +1928,33 @@ impl<'a> FnEmitter<'a> {
             HirExprKind::Unary { op, operand } => {
                 self.emit_expr(operand)?;
                 match (op, expr.ty) {
-                    (UnaryOp::Neg, TypeId::I64) => self.emit_checked_i64_neg(),
+                    (UnaryOp::Neg, TypeId::I64) => {
+                        if self.arith_elided(expr.span) {
+                            self.elided_checks += 1;
+                            self.emit_local_set(self.tmp_i64_a);
+                            self.emit_i64_const(0);
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.code.push(0x7D); // i64.sub
+                        } else {
+                            self.emit_checked_i64_neg();
+                        }
+                    }
                     (UnaryOp::Neg, ty @ (TypeId::I8 | TypeId::I16 | TypeId::I32)) => {
-                        self.code.push(0xAC); // i64.extend_i32_s
-                        self.emit_local_set(self.tmp_i64_a);
-                        self.emit_i64_const(0);
-                        self.emit_local_get(self.tmp_i64_a);
-                        self.code.push(0x7D); // i64.sub
-                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                        if self.arith_elided(expr.span) {
+                            self.elided_checks += 1;
+                            let tmp = self.alloc_local(WASM_I32);
+                            self.emit_local_set(tmp);
+                            self.emit_i32_const(0);
+                            self.emit_local_get(tmp);
+                            self.code.push(0x6B); // i32.sub
+                        } else {
+                            self.code.push(0xAC); // i64.extend_i32_s
+                            self.emit_local_set(self.tmp_i64_a);
+                            self.emit_i64_const(0);
+                            self.emit_local_get(self.tmp_i64_a);
+                            self.code.push(0x7D); // i64.sub
+                            self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                        }
                     }
                     (UnaryOp::Neg, TypeId::F32) => self.code.push(0x8C), // f32.neg
                     (UnaryOp::Neg, TypeId::F64) => self.code.push(0x9A), // f64.neg
@@ -1956,12 +2039,40 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(left)?;
                     self.emit_expr(right)?;
                     match (left.ty, op) {
-                        (TypeId::I64, BinaryOp::Add) => self.emit_checked_i64_add(),
-                        (TypeId::I64, BinaryOp::Sub) => self.emit_checked_i64_sub(),
-                        (TypeId::I64, BinaryOp::Mul) => self.emit_checked_i64_mul(),
+                        (TypeId::I64, BinaryOp::Add) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7C); // i64.add (proven overflow-free!)
+                            } else {
+                                self.emit_checked_i64_add();
+                            }
+                        }
+                        (TypeId::I64, BinaryOp::Sub) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7D); // i64.sub
+                            } else {
+                                self.emit_checked_i64_sub();
+                            }
+                        }
+                        (TypeId::I64, BinaryOp::Mul) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7E); // i64.mul
+                            } else {
+                                self.emit_checked_i64_mul();
+                            }
+                        }
                         // Wasm `i64.div_s` traps on div-by-zero and i64::MIN / -1 per W3C spec
                         (TypeId::I64, BinaryOp::Div) => self.code.push(0x7F),
-                        (TypeId::I64, BinaryOp::Rem) => self.emit_checked_i64_rem(),
+                        (TypeId::I64, BinaryOp::Rem) => {
+                            if self.div_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x81); // i64.rem_s (proven safe!)
+                            } else {
+                                self.emit_checked_i64_rem();
+                            }
+                        }
                         (TypeId::I64, BinaryOp::Eq) => self.code.push(0x51),
                         (TypeId::I64, BinaryOp::Ne) => self.code.push(0x52),
                         (TypeId::I64, BinaryOp::Lt) => self.code.push(0x53),
@@ -1969,9 +2080,30 @@ impl<'a> FnEmitter<'a> {
                         (TypeId::I64, BinaryOp::Le) => self.code.push(0x57),
                         (TypeId::I64, BinaryOp::Ge) => self.code.push(0x59),
 
-                        (TypeId::U64, BinaryOp::Add) => self.emit_checked_u64_add(),
-                        (TypeId::U64, BinaryOp::Sub) => self.emit_checked_u64_sub(),
-                        (TypeId::U64, BinaryOp::Mul) => self.emit_checked_u64_mul(),
+                        (TypeId::U64, BinaryOp::Add) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7C); // i64.add
+                            } else {
+                                self.emit_checked_u64_add();
+                            }
+                        }
+                        (TypeId::U64, BinaryOp::Sub) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7D); // i64.sub
+                            } else {
+                                self.emit_checked_u64_sub();
+                            }
+                        }
+                        (TypeId::U64, BinaryOp::Mul) => {
+                            if self.arith_elided(expr.span) {
+                                self.elided_checks += 1;
+                                self.code.push(0x7E); // i64.mul
+                            } else {
+                                self.emit_checked_u64_mul();
+                            }
+                        }
                         (TypeId::U64, BinaryOp::Div) => self.code.push(0x80), // i64.div_u
                         (TypeId::U64, BinaryOp::Rem) => self.code.push(0x82), // i64.rem_u
                         (TypeId::U64, BinaryOp::Eq) => self.code.push(0x51),
@@ -1995,72 +2127,93 @@ impl<'a> FnEmitter<'a> {
                             | BinaryOp::Rem,
                         ) => {
                             let is_unsigned = ty.is_unsigned_int();
-                            let ext_op = if is_unsigned { 0xAD } else { 0xAC }; // i64.extend_i32_u / _s
-                            self.code.push(ext_op);
-                            self.emit_local_set(self.tmp_i64_b);
-                            self.code.push(ext_op);
-                            self.emit_local_set(self.tmp_i64_a);
-                            match op {
-                                BinaryOp::Add => {
-                                    self.emit_local_get(self.tmp_i64_a);
-                                    self.emit_local_get(self.tmp_i64_b);
-                                    self.code.push(0x7C); // i64.add
-                                    self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                            if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul)
+                                && self.arith_elided(expr.span)
+                            {
+                                self.elided_checks += 1;
+                                match op {
+                                    BinaryOp::Add => self.code.push(0x6A), // i32.add
+                                    BinaryOp::Sub => self.code.push(0x6B), // i32.sub
+                                    _ => self.code.push(0x6C),             // i32.mul
                                 }
-                                BinaryOp::Sub => {
-                                    self.emit_local_get(self.tmp_i64_a);
-                                    self.emit_local_get(self.tmp_i64_b);
-                                    self.code.push(0x7D); // i64.sub
-                                    self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                            } else if matches!(op, BinaryOp::Div | BinaryOp::Rem)
+                                && self.div_elided(expr.span)
+                            {
+                                self.elided_checks += 1;
+                                match (is_unsigned, op) {
+                                    (true, BinaryOp::Div) => self.code.push(0x6E), // i32.div_u
+                                    (true, _) => self.code.push(0x70),             // i32.rem_u
+                                    (false, BinaryOp::Div) => self.code.push(0x6D), // i32.div_s
+                                    (false, _) => self.code.push(0x6F),            // i32.rem_s
                                 }
-                                BinaryOp::Mul => {
-                                    self.emit_local_get(self.tmp_i64_a);
-                                    self.emit_local_get(self.tmp_i64_b);
-                                    self.code.push(0x7E); // i64.mul
-                                    if is_unsigned {
-                                        self.emit_check_u64_max_and_wrap(ty)?;
-                                    } else {
+                            } else {
+                                let ext_op = if is_unsigned { 0xAD } else { 0xAC }; // i64.extend_i32_u / _s
+                                self.code.push(ext_op);
+                                self.emit_local_set(self.tmp_i64_b);
+                                self.code.push(ext_op);
+                                self.emit_local_set(self.tmp_i64_a);
+                                match op {
+                                    BinaryOp::Add => {
+                                        self.emit_local_get(self.tmp_i64_a);
+                                        self.emit_local_get(self.tmp_i64_b);
+                                        self.code.push(0x7C); // i64.add
                                         self.emit_check_i64_in_bounds_and_wrap(ty)?;
                                     }
-                                }
-                                BinaryOp::Div => {
-                                    self.emit_local_get(self.tmp_i64_a);
-                                    self.emit_local_get(self.tmp_i64_b);
-                                    if is_unsigned {
-                                        self.code.push(0x80); // i64.div_u
-                                        self.code.push(0xA7); // i32.wrap_i64
-                                    } else {
-                                        self.code.push(0x7F); // i64.div_s
+                                    BinaryOp::Sub => {
+                                        self.emit_local_get(self.tmp_i64_a);
+                                        self.emit_local_get(self.tmp_i64_b);
+                                        self.code.push(0x7D); // i64.sub
                                         self.emit_check_i64_in_bounds_and_wrap(ty)?;
                                     }
-                                }
-                                _ => {
-                                    if is_unsigned {
+                                    BinaryOp::Mul => {
                                         self.emit_local_get(self.tmp_i64_a);
                                         self.emit_local_get(self.tmp_i64_b);
-                                        self.code.push(0x82); // i64.rem_u
-                                        self.code.push(0xA7); // i32.wrap_i64
-                                    } else {
-                                        let Some((lo, _)) = ty.int_bounds() else {
-                                            return Err(WasmError::Unsupported(
-                                                "tipo entero sin cotas".to_string(),
-                                            ));
-                                        };
-                                        self.emit_local_get(self.tmp_i64_a);
-                                        self.emit_i64_const(lo as i64);
-                                        self.code.push(0x51); // i64.eq
-                                        self.emit_local_get(self.tmp_i64_b);
-                                        self.emit_i64_const(-1);
-                                        self.code.push(0x51); // i64.eq
-                                        self.code.push(0x71); // i32.and
-                                        self.code.push(0x04); // if
-                                        self.code.push(WASM_EMPTY);
-                                        self.code.push(0x00); // unreachable
-                                        self.code.push(0x0B); // end
+                                        self.code.push(0x7E); // i64.mul
+                                        if is_unsigned {
+                                            self.emit_check_u64_max_and_wrap(ty)?;
+                                        } else {
+                                            self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                        }
+                                    }
+                                    BinaryOp::Div => {
                                         self.emit_local_get(self.tmp_i64_a);
                                         self.emit_local_get(self.tmp_i64_b);
-                                        self.code.push(0x81); // i64.rem_s
-                                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                        if is_unsigned {
+                                            self.code.push(0x80); // i64.div_u
+                                            self.code.push(0xA7); // i32.wrap_i64
+                                        } else {
+                                            self.code.push(0x7F); // i64.div_s
+                                            self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                        }
+                                    }
+                                    _ => {
+                                        if is_unsigned {
+                                            self.emit_local_get(self.tmp_i64_a);
+                                            self.emit_local_get(self.tmp_i64_b);
+                                            self.code.push(0x82); // i64.rem_u
+                                            self.code.push(0xA7); // i32.wrap_i64
+                                        } else {
+                                            let Some((lo, _)) = ty.int_bounds() else {
+                                                return Err(WasmError::Unsupported(
+                                                    "tipo entero sin cotas".to_string(),
+                                                ));
+                                            };
+                                            self.emit_local_get(self.tmp_i64_a);
+                                            self.emit_i64_const(lo as i64);
+                                            self.code.push(0x51); // i64.eq
+                                            self.emit_local_get(self.tmp_i64_b);
+                                            self.emit_i64_const(-1);
+                                            self.code.push(0x51); // i64.eq
+                                            self.code.push(0x71); // i32.and
+                                            self.code.push(0x04); // if
+                                            self.code.push(WASM_EMPTY);
+                                            self.code.push(0x00); // unreachable
+                                            self.code.push(0x0B); // end
+                                            self.emit_local_get(self.tmp_i64_a);
+                                            self.emit_local_get(self.tmp_i64_b);
+                                            self.code.push(0x81); // i64.rem_s
+                                            self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                        }
                                     }
                                 }
                             }
@@ -5121,9 +5274,10 @@ fn compile_fn_body(
     func: &HirFn,
     fn_indices: &HashMap<FnId, u32>,
     layouts: &LayoutTable,
+    proofs: &ProofAnnotations,
     heap: Option<HeapHelpers>,
     rodata: Option<&RodataPool>,
-) -> Result<Vec<u8>, WasmError> {
+) -> Result<(Vec<u8>, usize), WasmError> {
     let fn_uses_memory = aggregates::fn_needs_memory(func);
     let returns_agg = is_aggregate_type(func.return_type);
     let out_ptr_local = if returns_agg {
@@ -5137,6 +5291,10 @@ fn compile_fn_body(
     let mut emitter = FnEmitter {
         fn_indices,
         layouts,
+        current_fn_id: func.id,
+        proofs,
+        in_contract: false,
+        elided_checks: 0,
         heap,
         rodata,
         locals: HashMap::new(),
@@ -5198,6 +5356,7 @@ fn compile_fn_body(
     }
 
     emitter.collect_locals(&func.body)?;
+    emitter.in_contract = true;
     for req in &func.requires {
         emitter.emit_expr(req)?;
         emitter.code.push(0x45); // i32.eqz
@@ -5206,6 +5365,7 @@ fn compile_fn_body(
         emitter.code.push(0x00); // unreachable
         emitter.code.push(0x0B); // end
     }
+    emitter.in_contract = false;
     emitter.emit_stmts(&func.body)?;
     if func.return_type != TypeId::Unit {
         // Explicit trap if control ever falls off non-Unit function (sema guarantees return)
@@ -5289,7 +5449,7 @@ fn compile_fn_body(
     }
 
     body.extend_from_slice(&emitter.code);
-    Ok(body)
+    Ok((body, emitter.elided_checks))
 }
 
 fn write_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {

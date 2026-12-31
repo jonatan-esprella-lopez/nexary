@@ -187,6 +187,30 @@ extern "C" fn nex_rt_list_i64_set(h: i64, idx: i64, val: i64) -> i64 {
     )
 }
 
+extern "C" fn nex_rt_list_i64_get_unchecked(h: i64, idx: i64) -> i64 {
+    let Ok(u) = usize::try_from(idx) else {
+        return 0;
+    };
+    with_arena(
+        |a| a.get_list(h).and_then(|xs| xs.get(u)).copied().unwrap_or(0),
+        0,
+    )
+}
+
+extern "C" fn nex_rt_list_i64_set_unchecked(h: i64, idx: i64, val: i64) {
+    let Ok(u) = usize::try_from(idx) else {
+        return;
+    };
+    with_arena(
+        |a| {
+            if let Some(slot) = a.get_list_mut(h).and_then(|xs| xs.get_mut(u)) {
+                *slot = val;
+            }
+        },
+        (),
+    );
+}
+
 unsafe extern "C" fn nex_rt_list_i64_sum(h: i64, out_val: *mut i64) -> i64 {
     if out_val.is_null() {
         return STATUS_OVERFLOW;
@@ -537,6 +561,14 @@ pub(crate) fn register_runtime_symbols(builder: &mut JITBuilder) {
     builder.symbol("nex_rt_list_i64_len", nex_rt_list_i64_len as *const u8);
     builder.symbol("nex_rt_list_i64_get", nex_rt_list_i64_get as *const u8);
     builder.symbol("nex_rt_list_i64_set", nex_rt_list_i64_set as *const u8);
+    builder.symbol(
+        "nex_rt_list_i64_get_unchecked",
+        nex_rt_list_i64_get_unchecked as *const u8,
+    );
+    builder.symbol(
+        "nex_rt_list_i64_set_unchecked",
+        nex_rt_list_i64_set_unchecked as *const u8,
+    );
     builder.symbol("nex_rt_list_i64_sum", nex_rt_list_i64_sum as *const u8);
     builder.symbol(
         "nex_rt_list_i64_concat",
@@ -599,6 +631,8 @@ pub(crate) struct RuntimeFuncIds {
     pub list_len: FuncId,
     pub list_get: FuncId,
     pub list_set: FuncId,
+    pub list_get_unchecked: FuncId,
+    pub list_set_unchecked: FuncId,
     pub list_sum: FuncId,
     pub list_concat: FuncId,
     pub list_reverse: FuncId,
@@ -634,6 +668,8 @@ pub(crate) struct RuntimeFuncRefs {
     pub list_len: FuncRef,
     pub list_get: FuncRef,
     pub list_set: FuncRef,
+    pub list_get_unchecked: FuncRef,
+    pub list_set_unchecked: FuncRef,
     pub list_sum: FuncRef,
     pub list_concat: FuncRef,
     pub list_reverse: FuncRef,
@@ -715,6 +751,18 @@ impl RuntimeFuncIds {
                 "nex_rt_list_i64_set",
                 &[types::I64, types::I64, types::I64],
                 Some(types::I64),
+            )?,
+            list_get_unchecked: declare_import(
+                module,
+                "nex_rt_list_i64_get_unchecked",
+                &[types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            list_set_unchecked: declare_import(
+                module,
+                "nex_rt_list_i64_set_unchecked",
+                &[types::I64, types::I64, types::I64],
+                None,
             )?,
             list_sum: declare_import(
                 module,
@@ -866,6 +914,8 @@ impl RuntimeFuncIds {
             list_len: module.declare_func_in_func(self.list_len, func),
             list_get: module.declare_func_in_func(self.list_get, func),
             list_set: module.declare_func_in_func(self.list_set, func),
+            list_get_unchecked: module.declare_func_in_func(self.list_get_unchecked, func),
+            list_set_unchecked: module.declare_func_in_func(self.list_set_unchecked, func),
             list_sum: module.declare_func_in_func(self.list_sum, func),
             list_concat: module.declare_func_in_func(self.list_concat, func),
             list_reverse: module.declare_func_in_func(self.list_reverse, func),

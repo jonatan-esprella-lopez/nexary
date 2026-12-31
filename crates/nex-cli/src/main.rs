@@ -11,7 +11,7 @@ use nex_arena::{
     run_e04_experiment, run_perceus_collection_benchmark, E04Report, PerceusCollectionBenchReport,
 };
 use nex_bench::{run_suite, samples_to_csv};
-use nex_codegen_rust::{emit_rust, emit_rust_app};
+use nex_codegen_rust::{emit_rust, emit_rust_app, emit_rust_proven_fast};
 use nex_core::http::{CancelToken, HttpMethod, HttpRequest, HttpTransport, LiveHttpsClient};
 use nex_core::storage::SqliteKvStore;
 use nex_cranelift::{
@@ -42,7 +42,10 @@ use nex_shield::{
 use nex_syntax::{format_source, load_program_with_package_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
-use nex_verify::{run_all_invariants, verify_contracts_bounded, ContractCheckReport, VerifyReport};
+use nex_verify::{
+    certify_mir_proofs, run_all_invariants, verify_contracts_bounded, ContractCheckReport,
+    VerifyReport,
+};
 use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wit_interface};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -1001,13 +1004,17 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
     };
     let file_owned = file_path.display().to_string();
     let file = file_owned.as_str();
-    let mir = match compile_file(&file_path, &policy) {
+    let mut mir = match compile_file(&file_path, &policy) {
         Ok(m) => m,
         Err((diags, msg)) => {
             emit_err("build", json_mode, diags, msg);
             return 1;
         }
     };
+    let proven_fast = args.iter().any(|a| a == "--proven-fast");
+    if proven_fast {
+        let _ = certify_mir_proofs(&mut mir);
+    }
 
     // Direct W3C WebAssembly 1.0 binary and/or WASI 0.2 Component Model WIT emission
     let emit_wasm_arg = flag_value(args, "--emit-wasm");
@@ -1023,6 +1030,7 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
         let mut wasm_sha256: Option<String> = None;
         let mut exported_functions: Vec<String> = Vec::new();
         let mut compile_us: f64 = 0.0;
+        let mut elided_checks: usize = 0;
 
         if let Some(wasm_path) = emit_wasm_arg {
             let emitted = match emit_wasm_bytes(&mir) {
@@ -1047,6 +1055,7 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             wasm_sha256 = Some(sha256_hex(&emitted.bytes));
             exported_functions = emitted.exported_functions;
             compile_us = emitted.compile_us;
+            elided_checks = emitted.elided_checks;
         }
 
         let mut wit_output: Option<String> = None;
@@ -1100,6 +1109,7 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             wit_types: Vec<String>,
             exported_functions: Vec<String>,
             compile_us: f64,
+            elided_checks: usize,
         }
         let human = match (&wasm_output, &wit_output) {
             (Some(wp), Some(wtp)) => format!(
@@ -1130,6 +1140,7 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
                 wit_types,
                 exported_functions,
                 compile_us,
+                elided_checks,
             },
             &human,
         );
@@ -1163,12 +1174,14 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
             exported_symbols: Vec<String>,
             target_triple: String,
             compile_us: f64,
+            elided_checks: usize,
         }
         let human = format!(
-            "Built native object {file} -> {obj_path} ({} bytes, target={}, symbols={:?}, {:.1} us)",
+            "Built native object {file} -> {obj_path} ({} bytes, target={}, symbols={:?}, elided_checks={}, {:.1} us)",
             emitted.bytes.len(),
             emitted.target_triple,
             emitted.exported_symbols,
+            emitted.elided_checks,
             emitted.compile_us
         );
         emit_ok(
@@ -1182,6 +1195,7 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
                 exported_symbols: emitted.exported_symbols,
                 target_triple: emitted.target_triple,
                 compile_us: emitted.compile_us,
+                elided_checks: emitted.elided_checks,
             },
             &human,
         );
@@ -1197,6 +1211,8 @@ fn cmd_build(args: &[String], json_mode: bool) -> u8 {
                 return 1;
             }
         }
+    } else if proven_fast {
+        emit_rust_proven_fast(&mir).0
     } else {
         emit_rust(&mir)
     };
@@ -1451,7 +1467,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
-    let mir = match compile_file(&file_path, &policy) {
+    let mut mir = match compile_file(&file_path, &policy) {
         Ok(m) => m,
         Err((diags, msg)) => {
             emit_err("run", json_mode, diags, msg);
@@ -1459,6 +1475,10 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
         }
     };
 
+    let proven_fast = args.iter().any(|a| a == "--proven-fast");
+    if proven_fast {
+        let _ = certify_mir_proofs(&mut mir);
+    }
     let native_mode = args.iter().any(|a| a == "--native");
     let cranelift_mode = args.iter().any(|a| a == "--cranelift");
     let wasm_mode = args.iter().any(|a| a == "--wasm");
@@ -1516,10 +1536,10 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
 
         if cranelift_mode {
             let t_exec = std::time::Instant::now();
-            let (compile_us, value) = match fn_args.as_slice() {
+            let (compile_us, elided_checks, value) = match fn_args.as_slice() {
                 [] => match compile_nullary_i64_fn(&mir, &func.name) {
                     Ok(c) => match c.call() {
-                        Ok(v) => (c.compile_us, v),
+                        Ok(v) => (c.compile_us, c.elided_checks, v),
                         Err(e) => {
                             emit_err("run", json_mode, vec![], e.to_string());
                             return 1;
@@ -1532,7 +1552,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 },
                 [a] => match compile_unary_i64_fn(&mir, &func.name) {
                     Ok(c) => match c.call(*a) {
-                        Ok(v) => (c.compile_us, v),
+                        Ok(v) => (c.compile_us, c.elided_checks, v),
                         Err(e) => {
                             emit_err("run", json_mode, vec![], e.to_string());
                             return 1;
@@ -1545,7 +1565,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 },
                 [a, b] => match compile_binary_i64_fn(&mir, &func.name) {
                     Ok(c) => match c.call(*a, *b) {
-                        Ok(v) => (c.compile_us, v),
+                        Ok(v) => (c.compile_us, c.elided_checks, v),
                         Err(e) => {
                             emit_err("run", json_mode, vec![], e.to_string());
                             return 1;
@@ -1558,7 +1578,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 },
                 [a, b, c] => match compile_ternary_i64_fn(&mir, &func.name) {
                     Ok(compiled) => match compiled.call(*a, *b, *c) {
-                        Ok(v) => (compiled.compile_us, v),
+                        Ok(v) => (compiled.compile_us, compiled.elided_checks, v),
                         Err(e) => {
                             emit_err("run", json_mode, vec![], e.to_string());
                             return 1;
@@ -1571,7 +1591,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 },
                 [a, b, c, d] => match compile_quaternary_i64_fn(&mir, &func.name) {
                     Ok(compiled) => match compiled.call(*a, *b, *c, *d) {
-                        Ok(v) => (compiled.compile_us, v),
+                        Ok(v) => (compiled.compile_us, compiled.elided_checks, v),
                         Err(e) => {
                             emit_err("run", json_mode, vec![], e.to_string());
                             return 1;
@@ -1603,6 +1623,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 return_value: i64,
                 compile_us: f64,
                 exec_us: f64,
+                elided_checks: usize,
             }
             let human = format!("{value}");
             emit_ok(
@@ -1615,6 +1636,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                     return_value: value,
                     compile_us,
                     exec_us,
+                    elided_checks,
                 },
                 &human,
             );
@@ -1652,6 +1674,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
             compile_us: f64,
             exec_us: f64,
             fuel_consumed: u64,
+            elided_checks: usize,
         }
         let human = format!("{value}");
         emit_ok(
@@ -1667,6 +1690,7 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
                 compile_us: emitted.compile_us,
                 exec_us,
                 fuel_consumed,
+                elided_checks: emitted.elided_checks,
             },
             &human,
         );
@@ -1674,7 +1698,11 @@ fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
     }
 
     if native_mode {
-        let rust_code = emit_rust(&mir);
+        let rust_code = if proven_fast {
+            emit_rust_proven_fast(&mir).0
+        } else {
+            emit_rust(&mir)
+        };
         let tmp_dir = env::temp_dir().join("nexary_run");
         let _ = fs::create_dir_all(&tmp_dir);
         let rs_file = tmp_dir.join("prog.rs");
@@ -3715,6 +3743,105 @@ print(sum_squares(1000));
         differential_match: clif_val == mir_val,
     };
 
+    // E13: Proof-driven check elision (Cranelift native latency + Wasm size + Rust --proven-fast)
+    let e13_src = r#"
+fn proven_sum_sq(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0)
+{
+    let mut acc: i64 = 0;
+    for i in 1..=n {
+        acc = acc + i * i;
+    }
+    return acc;
+}
+"#;
+    #[derive(Serialize)]
+    struct ProofElisionBenchReport {
+        cranelift_checked_us: f64,
+        cranelift_elided_us: f64,
+        cranelift_speedup: f64,
+        cranelift_elided_checks: usize,
+        wasm_checked_bytes: usize,
+        wasm_elided_bytes: usize,
+        wasm_bytes_saved: usize,
+        wasm_elided_checks: usize,
+        rust_proven_fast_elided_checks: usize,
+        results_match: bool,
+    }
+    let e13_proof_elision = {
+        let ast13 = parse(e13_src).ok();
+        let mir_chk = ast13
+            .as_ref()
+            .and_then(|a| analyze(a).ok())
+            .and_then(|h| lower_and_check(&h).ok());
+        if let Some(mir_chk) = mir_chk {
+            let mut mir_fast = mir_chk.clone();
+            let _ = certify_mir_proofs(&mut mir_fast);
+            let c_chk = compile_unary_i64_fn(&mir_chk, "proven_sum_sq").ok();
+            let c_fast = compile_unary_i64_fn(&mir_fast, "proven_sum_sq").ok();
+            let w_chk = emit_wasm_bytes_for_fn(&mir_chk, "proven_sum_sq").ok();
+            let w_fast = emit_wasm_bytes_for_fn(&mir_fast, "proven_sum_sq").ok();
+            let (_rs_fast, rs_elided) = emit_rust_proven_fast(&mir_fast);
+            if let (Some(c_chk), Some(c_fast), Some(w_chk), Some(w_fast)) =
+                (c_chk, c_fast, w_chk, w_fast)
+            {
+                let iters = 1_000usize;
+                let mut v_chk = 0i64;
+                let t0 = Instant::now();
+                for _ in 0..iters {
+                    v_chk = c_chk.call(1000).unwrap_or(-1);
+                }
+                let chk_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+
+                let mut v_fast = 0i64;
+                let t1 = Instant::now();
+                for _ in 0..iters {
+                    v_fast = c_fast.call(1000).unwrap_or(-2);
+                }
+                let fast_us = t1.elapsed().as_secs_f64() * 1_000_000.0;
+                ProofElisionBenchReport {
+                    cranelift_checked_us: chk_us,
+                    cranelift_elided_us: fast_us,
+                    cranelift_speedup: if fast_us > 0.0 { chk_us / fast_us } else { 1.0 },
+                    cranelift_elided_checks: c_fast.elided_checks,
+                    wasm_checked_bytes: w_chk.bytes.len(),
+                    wasm_elided_bytes: w_fast.bytes.len(),
+                    wasm_bytes_saved: w_chk.bytes.len().saturating_sub(w_fast.bytes.len()),
+                    wasm_elided_checks: w_fast.elided_checks,
+                    rust_proven_fast_elided_checks: rs_elided,
+                    results_match: v_chk == v_fast && v_chk == 333_833_500,
+                }
+            } else {
+                ProofElisionBenchReport {
+                    cranelift_checked_us: 0.0,
+                    cranelift_elided_us: 0.0,
+                    cranelift_speedup: 0.0,
+                    cranelift_elided_checks: 0,
+                    wasm_checked_bytes: 0,
+                    wasm_elided_bytes: 0,
+                    wasm_bytes_saved: 0,
+                    wasm_elided_checks: 0,
+                    rust_proven_fast_elided_checks: 0,
+                    results_match: false,
+                }
+            }
+        } else {
+            ProofElisionBenchReport {
+                cranelift_checked_us: 0.0,
+                cranelift_elided_us: 0.0,
+                cranelift_speedup: 0.0,
+                cranelift_elided_checks: 0,
+                wasm_checked_bytes: 0,
+                wasm_elided_bytes: 0,
+                wasm_bytes_saved: 0,
+                wasm_elided_checks: 0,
+                rust_proven_fast_elided_checks: 0,
+                results_match: false,
+            }
+        }
+    };
+
     #[derive(Serialize)]
     struct ExperimentsBundle {
         e04_perceus_arenas: E04Report,
@@ -3722,6 +3849,7 @@ print(sum_squares(1000));
         e07_gpu_parity: Vec<E07ParityResult>,
         e10_incremental_cache: Vec<E10ScalingReport>,
         e11_cranelift_native: E11BackendReport,
+        e13_proof_elision: ProofElisionBenchReport,
     }
 
     let bundle = ExperimentsBundle {
@@ -3730,6 +3858,7 @@ print(sum_squares(1000));
         e07_gpu_parity: vec![e07_64, e07_512, e07_1024],
         e10_incremental_cache: vec![e10_100, e10_1000],
         e11_cranelift_native: e11,
+        e13_proof_elision,
     };
     let summary = format!(
         "Experimentos E04/E07/E10/E11 completados — E04 colecciones FBIP (reuses={}, cow={}, list={:.2}x, bytes={:.2}x, str={:.2}x, ok={}, cow_ok={}; usa --json para métricas crudas)",

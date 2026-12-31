@@ -1,4 +1,4 @@
-﻿# Estado del Backlog NEXARY (trazabilidad contra `../plan/02_backlog.csv`)
+# Estado del Backlog NEXARY (trazabilidad contra `../plan/02_backlog.csv`)
 
 | ID | Prioridad | Área | Estado | Implementación / Evidencia |
 |---|---|---|---|---|
@@ -33,6 +33,13 @@
 | NX-030 | P2 | QA | Reporte publicado | `spec/experiments/REPORT-E01-E12.md` + `spec/adr/MASTER-PLAN-V1.md` + `nexary audit` + `nexary compliance` (EU CRA/NIST SSDF/SLSA/CISA/ISO 24772/OWASP/WCAG; **Sprint 41**: evidencias actualizadas `SLSA-1.1` y `WCAG-2.2-UAX`, manteniendo `partial` y `certified: false` para requisitos externos) + `nexary verify [--deep|--contracts|--reproducible]` (métricas estimadas **Sprint 41**, binarios `--release`: `nexary.exe 17,172,480 B / nexary-lsp.exe 2,136,576 B`: `279/279` unique tests, `27/27` `nex-ui-ir`, `115/115` pos incl. `#115`, `88/88` neg incl. `87–88`, `31/31` universal ref contracts, `35/35` AOT apps, `22/24` `#![forbid(unsafe_code)]`, `certified: false`; base verificada Sprint 39: `259/259` unique tests, `5/5` `nex-arena`, `7/7` `nex-codegen-rust`, `10/10` `nex-mir`, `3/3` `nex-bench`, `33/33` `nex-verify`, `114/114` pos, `86/86` neg, `10` programas diferenciales 4-vías ADT / `260` Wasm totales, `30/30` LSP, `34/34` Cranelift, `33/33` Wasm; Sprint 35: blindaje permanente de pila Windows 1 MB en `nex-syntax`/`nex-sema`/`nex-codegen-rust`/`nex-mir`/`nex-verify`/`nex-ui-ir` y modularización) + `nexary experiments` (`e04_perceus_collections`) |
 | NX-031 | P3 | Cloud | Completado (local) | `crates/nex-hub` (`BuildCoordinator`: cuotas por tenant, aislamiento caché PR/Release, idempotencia, DLQ, 1k jobs) |
 | NX-032 | P3 | Product | Completado (local) | `crates/nex-hub` (`PackageRegistry` inmutable persistente SemVer + yank sin borrar historial conectado a `nexary pkg publish|resolve|yank|list`) + `crates/nex-query` (caché DAG persistente E10 con aislamiento por target/policy + proyectos, `[dependencies]` SemVer, imports inter-paquete `@pkg/...` con invalidación transitiva y workspaces multi-paquete `nexary.toml` en `apps/workspace_demo`) |
+
+## Hito Etapa 2 (Plan Rattle/Blood/Rust) — Elisión de chequeos guiada por prueba formal (`--proven-fast`)
+- **Cerrado**: elisión sana de ramas de overflow, división por cero y cotas de `List<i64>` guiada por certificado formal `ProofAnnotations` en **los 3 backends**:
+  - `crates/nex-mir/src/lib.rs` + `crates/nex-verify/src/proof_elision.rs`: `ProofAnnotations`, `certify_mir_proofs(&mut mir)` (probador relacional SSA+DBM + pase sano de cotas `for i in 0..len(xs)` / `if i >= 0 && i < len(xs)`) y `verify_proof_elision_differential()` (**5** suites incl. test negativo de sanidad -> **271** Wasm totales, **40/40** `nex-verify`).
+  - `crates/nex-cranelift/src/{lib,runtime}.rs`, `crates/nex-wasm/src/lib.rs`, `crates/nex-codegen-rust/src/lib.rs` (`emit_rust_proven_fast`, **10/10** tests): aplicación exclusiva en cuerpos certificados manteniendo `requires`/`ensures` y sitios no probados estrictamente comprobados.
+  - `crates/nex-cli/src/main.rs`: `--proven-fast` en `build`/`run` + experimento `e13_proof_elision` (**1.49×** speedup Cranelift `1,080.2 → 723.8 µs`, **-38.96 %** tamaño Wasm `231 → 141 B`) + conformidad `#119` (`119_proof_driven_check_elision.nex`, reproducible 3-targets).
+- **Métricas empíricas verificadas**: **298/298** tests únicos, **119/119** pos (`rustc_verified: true`), **105/105** neg, **31/31** contratos universales (`1,174` casos), `5/5` reruns pila 1 MB Windows, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
 
 ## Hito Etapa 1 (Plan Rattle/Blood/Rust) — Runtime nativo de heap en Cranelift & Wasm 1.0
 - **Cerrado**: `List<i64>`, `Bytes`, `String`, `Option<String>` y `struct`/tuplas/`Option`/`enum` con campos heap directamente en **ambos backends sin `rustc`**:

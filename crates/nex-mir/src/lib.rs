@@ -13,10 +13,81 @@ use nex_sema::{
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
+
+/// Summary metrics of mathematically certified check elisions attached to a [`MirProgram`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofElisionStats {
+    pub proven_overflow_free_fns: usize,
+    pub proven_arith_sites: usize,
+    pub proven_div_sites: usize,
+    pub proven_bounds_sites: usize,
+}
+
+/// Sound formal proof certificate produced by `nex-verify::certify_mir_proofs` and consumed
+/// by `nex-cranelift`, `nex-wasm`, and `nex-codegen-rust` (`--proven-fast`) to elide redundant
+/// runtime overflow, division-by-zero, and bounds checks without introducing UB.
+///
+/// Safety invariant: backends MUST still enforce `requires(...)` preconditions at function entry
+/// and MUST NEVER elide checks inside contract expressions (`requires`/`ensures`) or unproven sites.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofAnnotations {
+    /// Functions whose entire body has been universally proven free of integer overflow and
+    /// division/remainder traps over all inputs satisfying `requires(...)`.
+    pub proven_overflow_free_fns: BTreeSet<FnId>,
+    /// Per-function expression spans `(start, end)` proven free of integer overflow (`+`, `-`, `*`, neg).
+    pub proven_no_overflow_spans: BTreeMap<FnId, BTreeSet<(usize, usize)>>,
+    /// Per-function expression spans `(start, end)` proven free of div-by-zero and `MIN / -1` (`/` / `%`).
+    pub proven_non_zero_div_spans: BTreeMap<FnId, BTreeSet<(usize, usize)>>,
+    /// Per-function expression/statement spans `(start, end)` where `List<i64>` index is proven `0 <= idx < len`.
+    pub proven_in_bounds_index_spans: BTreeMap<FnId, BTreeSet<(usize, usize)>>,
+    pub stats: ProofElisionStats,
+}
+
+impl ProofAnnotations {
+    pub fn is_empty(&self) -> bool {
+        self.proven_overflow_free_fns.is_empty()
+            && self.proven_no_overflow_spans.is_empty()
+            && self.proven_non_zero_div_spans.is_empty()
+            && self.proven_in_bounds_index_spans.is_empty()
+    }
+
+    pub fn is_arith_proven_safe(&self, fn_id: FnId, span: Span) -> bool {
+        if self.proven_overflow_free_fns.contains(&fn_id) {
+            return true;
+        }
+        if span.end > span.start {
+            if let Some(set) = self.proven_no_overflow_spans.get(&fn_id) {
+                return set.contains(&(span.start, span.end));
+            }
+        }
+        false
+    }
+
+    pub fn is_div_proven_safe(&self, fn_id: FnId, span: Span) -> bool {
+        if self.proven_overflow_free_fns.contains(&fn_id) {
+            return true;
+        }
+        if span.end > span.start {
+            if let Some(set) = self.proven_non_zero_div_spans.get(&fn_id) {
+                return set.contains(&(span.start, span.end));
+            }
+        }
+        false
+    }
+
+    pub fn is_index_proven_safe(&self, fn_id: FnId, span: Span) -> bool {
+        if span.end > span.start {
+            if let Some(set) = self.proven_in_bounds_index_spans.get(&fn_id) {
+                return set.contains(&(span.start, span.end));
+            }
+        }
+        false
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirProgram {
@@ -24,6 +95,8 @@ pub struct MirProgram {
     pub main_cfg: MirCfg,
     pub hir: HirProgram,
     pub opt_stats: OptStats,
+    #[serde(default)]
+    pub proofs: ProofAnnotations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +339,7 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
         main_cfg,
         hir: optimized_hir,
         opt_stats,
+        proofs: ProofAnnotations::default(),
     })
 }
 

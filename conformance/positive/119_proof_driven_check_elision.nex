@@ -1,0 +1,56 @@
+// Conformance #119: Proof-Driven Check Elision (Etapa 2 — Rattle-killer)
+// Mathematically proven overflow-free arithmetic, non-zero division/remainder, and in-bounds
+// List<i64> indexing verified bit-for-bit identically across MIR, Rust (--proven-fast),
+// Cranelift native x86_64/AArch64, and standalone W3C Wasm 1.0.
+
+fn proven_sum_squares(n: i64) -> i64
+    requires(n >= 0 && n <= 1000)
+    ensures(result >= 0)
+{
+    let mut acc: i64 = 0;
+    for i in 1..=n {
+        acc = acc + i * i;
+    }
+    return acc;
+}
+
+fn proven_div_accum(n: i64) -> i64
+    requires(n >= 1 && n <= 500)
+    ensures(result >= 0)
+{
+    let mut i: i64 = 0;
+    let mut acc: i64 = 0;
+    while i < n
+        invariant(i >= 0 && i <= n && acc >= 0 && acc <= i * 500)
+        decreases(n - i)
+    {
+        acc = acc + i;
+        i = i + 1;
+    }
+    return (acc / n) + (acc % n);
+}
+
+fn proven_list_scan(probe: i64) -> i64 {
+    let mut xs: List<i64> = [10, 20, 30, 40];
+    let mut total: i64 = 0;
+    for i in 0..len(xs) {
+        xs[i] = xs[i] + 5;
+        total = total + xs[i];
+    }
+    if probe >= 0 && probe < len(xs) {
+        return total + xs[probe];
+    }
+    return total;
+}
+
+print(proven_sum_squares(10));
+print(proven_sum_squares(100));
+print(proven_div_accum(10));
+print(proven_list_scan(2));
+
+test "proof-driven check elision arithmetic, div/rem and list bounds" {
+    assert_eq(proven_sum_squares(10), 385);
+    assert_eq(proven_sum_squares(100), 338350);
+    assert_eq(proven_div_accum(10), 9);
+    assert_eq(proven_list_scan(2), 155);
+}
