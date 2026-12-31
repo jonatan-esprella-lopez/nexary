@@ -1,0 +1,10 @@
+fn f(x: i64) -> bool {
+    print(x);
+    return true;
+}
+fn g(x: i64) -> i64
+    requires(f(x))
+{
+    return x;
+}
+print(g(1));

@@ -162,6 +162,9 @@ impl Parser {
                 span: open.span.merge(close.span),
             });
         }
+        if self.peek().kind == TokenKind::Fn {
+            return self.parse_fn_type(depth);
+        }
         let (name, mut span) = self.expect_ident("tipo")?;
         let mut args = Vec::new();
         if self.peek().kind == TokenKind::Lt {
@@ -178,6 +181,56 @@ impl Parser {
             span = span.merge(gt.span);
         }
         Ok(TypeRef { name, args, span })
+    }
+
+    /// `fn(A, ref B) -> R`, stored as a type named `fn` with arguments `[A, __Ref<B>, R]`.
+    fn parse_fn_type(&mut self, depth: usize) -> Result<TypeRef, Diagnostic> {
+        let start = self.bump().span;
+        self.expect(TokenKind::LParen, "'('")?;
+        let mut args = Vec::new();
+        while self.peek().kind != TokenKind::RParen {
+            let ref_span = self.peek().span;
+            let (is_inout, is_ref) = self.parse_param_mode();
+            if is_inout {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    ref_span,
+                    "los tipos de función no admiten parámetros 'inout'",
+                ));
+            }
+            let ty = self.parse_type_ref(depth + 1)?;
+            args.push(if is_ref {
+                TypeRef {
+                    name: "__Ref".to_string(),
+                    span: ref_span.merge(ty.span),
+                    args: vec![ty],
+                }
+            } else {
+                ty
+            });
+            if self.peek().kind != TokenKind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        let close = self.expect(TokenKind::RParen, "')'")?;
+        let ret = if self.peek().kind == TokenKind::Arrow {
+            self.bump();
+            self.parse_type_ref(depth + 1)?
+        } else {
+            TypeRef {
+                name: "Unit".to_string(),
+                args: Vec::new(),
+                span: close.span,
+            }
+        };
+        let span = start.merge(ret.span);
+        args.push(ret);
+        Ok(TypeRef {
+            name: "fn".to_string(),
+            args,
+            span,
+        })
     }
 
     fn parse_int_pattern_lit(&mut self) -> Result<(String, Span), Diagnostic> {
@@ -2761,6 +2814,7 @@ impl Parser {
             TokenKind::Match => self.parse_match_expr(tok.span, depth)?,
             TokenKind::LBracket => self.parse_list_lit(tok.span, depth)?,
             TokenKind::Pipe => self.parse_closure(tok.span, depth)?,
+            TokenKind::OrOr => self.parse_closure_body(tok.span, Vec::new(), depth)?,
             TokenKind::Inout => {
                 let (vname, vspan) = self.expect_ident("variable mutable tras 'inout'")?;
                 Expr {
@@ -3026,6 +3080,15 @@ impl Parser {
             }
         }
         self.expect(TokenKind::Pipe, "'|'")?;
+        self.parse_closure_body(start, params, depth)
+    }
+
+    fn parse_closure_body(
+        &mut self,
+        start: Span,
+        params: Vec<String>,
+        depth: usize,
+    ) -> Result<Expr, Diagnostic> {
         let body = self.parse_expr(0, depth + 1)?;
         let span = start.merge(body.span);
         Ok(Expr {

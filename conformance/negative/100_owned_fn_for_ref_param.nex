@@ -1,0 +1,7 @@
+fn probe(ref s: String, f: fn(ref String) -> bool) -> bool {
+    return f(s);
+}
+fn eat(s: String) -> bool {
+    return len(s) > 0;
+}
+print(probe("x", eat));

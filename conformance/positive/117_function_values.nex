@@ -1,0 +1,102 @@
+// Funciones como valor: nombres de función, closures con captura, genéricos y recursión.
+struct Item {
+    name: String,
+    qty: i64,
+}
+
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 {
+    return f(x);
+}
+
+fn double(x: i64) -> i64 {
+    return x * 2;
+}
+
+fn identity<T>(x: T) -> T {
+    return x;
+}
+
+fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C, x: A) -> C {
+    return g(f(x));
+}
+
+fn transform<T, U>(ref xs: List<T>, f: fn(T) -> U, empty: List<U>) -> List<U> {
+    let mut out = empty;
+    for x in xs {
+        out = append(out, f(x));
+    }
+    return out;
+}
+
+fn keep<T>(ref xs: List<T>, pred: fn(ref T) -> bool, empty: List<T>) -> List<T> {
+    let mut out = empty;
+    for x in xs {
+        if pred(x) {
+            out = append(out, x);
+        }
+    }
+    return out;
+}
+
+fn repeat(n: i64, x: i64, f: fn(i64) -> i64) -> i64 {
+    if n == 0 {
+        return x;
+    }
+    return repeat(n - 1, f(x), f);
+}
+
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 {
+    return apply(|y| f(f(y)), x);
+}
+
+fn each(ref xs: List<String>, f: fn(ref String)) {
+    for x in xs {
+        f(x);
+    }
+}
+
+fn show(ref s: String) {
+    print("> " + s);
+}
+
+fn supply(f: fn() -> i64) -> i64 {
+    return f() + f();
+}
+
+fn long(ref s: String) -> bool {
+    return len(s) > 3;
+}
+
+fn scale_all(ref xs: List<i64>, k: i64) -> List<i64> {
+    let none: List<i64> = [];
+    return transform(xs, |x| x * k, none);
+}
+
+print(apply(double, 4));
+print(apply(identity, 9));
+let k = 10;
+let tag = "#";
+print(apply(|x| (x * k) + len(tag), 3));
+print(tag);
+print(compose(double, |x| to_string(x) + tag, 21));
+print(compose(|s| len(s), |n| n > 2, "hola"));
+let words = ["sol", "luna", "marte"];
+let no_words: List<String> = [];
+print(keep(words, long, no_words));
+print(keep(words, |w| contains(w, "a") && !contains(w, "u"), []));
+let no_ints: List<i64> = [];
+print(transform(words, |w| len(w) + k, no_ints));
+print(scale_all([1, 2, 3], k));
+print(repeat(5, 1, double));
+print(repeat(3, 1, |x| x + k));
+print(twice(|x| x + k, 1));
+each(words, show);
+print(supply(|| k));
+let items = [Item { name: "a", qty: 1 }, Item { name: "b", qty: 5 }];
+let no_items: List<Item> = [];
+let big = keep(items, |i| i.qty > 2, no_items);
+print(len(big));
+print(big[0].name);
+print(list_map([1, 2, 3], double));
+print(list_map([1, 2, 3], |x| apply(|y| (x * y) + k, x)));
+print(list_filter(words, long));

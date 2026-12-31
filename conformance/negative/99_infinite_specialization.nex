@@ -1,0 +1,7 @@
+fn grow(n: i64, f: fn(i64) -> i64) -> i64 {
+    if n == 0 {
+        return f(n);
+    }
+    return grow(n - 1, |x| f(x) + 1);
+}
+print(grow(3, |x| x));

@@ -8,13 +8,17 @@ use nex_syntax::{
     MatchExprArm, Param, Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef,
     UnaryOp, ViewDecl, ViewItem, ViewItemKind,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 mod hir;
 pub use hir::*;
 mod builtins;
+mod fn_values;
+mod purity;
 mod views;
 use builtins::KNOWN_BUILTINS;
+use fn_values::{is_fn_type, merged_captures, takes_functions, FnBinding, FnBindings};
+use purity::{check_contract_purity, propagate_effects, visit_expr};
 pub const KNOWN_TARGETS: &[&str] = &[
     "windows",
     "linux",
@@ -119,6 +123,12 @@ pub fn analyze_with_policy(
         fn_sigs: HashMap::new(),
         generic_fns: HashMap::new(),
         fn_instantiations: HashMap::new(),
+        fn_bindings: HashMap::new(),
+        closure_sigs: Vec::new(),
+        fn_effects: HashMap::new(),
+        in_closure: false,
+        pending_instances: VecDeque::new(),
+        specialization_depth: 0,
         hir_functions: Vec::new(),
         method_sigs: HashMap::new(),
         generic_impls: Vec::new(),
@@ -339,7 +349,7 @@ pub fn analyze_with_policy(
                 format!("función duplicada: '{}'", f.name),
             ));
         }
-        if !f.type_params.is_empty() {
+        if !f.type_params.is_empty() || takes_functions(f) {
             ctx.generic_fns.insert(f.name.clone(), f.clone());
             continue;
         }
@@ -589,6 +599,9 @@ pub fn analyze_with_policy(
     // 5. Analyze top-level statements
     let mut main_stmts = Vec::with_capacity(program.statements.len());
     ctx.analyze_stmts_into(&program.statements, None, &mut main_stmts)?;
+    while let Some(instance) = ctx.pending_instances.pop_front() {
+        ctx.analyze_instance(instance)?;
+    }
 
     // 6. Verify all inferred effects against policy (NX500)
     for eff in &ctx.inferred_effects.effects {
@@ -606,6 +619,13 @@ pub fn analyze_with_policy(
 
     let uninstantiated_contract_fns = uninstantiated_contract_fns(program, &ctx);
     let hir_functions: Vec<HirFn> = ctx.hir_functions.into_iter().flatten().collect();
+    propagate_effects(&hir_functions, &mut ctx.fn_effects);
+    let test_blocks = hir_tests.iter().map(|t| t.body.as_slice());
+    check_contract_purity(
+        &hir_functions,
+        test_blocks.chain([main_stmts.as_slice()]),
+        &ctx.fn_effects,
+    )?;
 
     Ok(HirProgram {
         declared_capabilities,
@@ -627,7 +647,7 @@ fn uninstantiated_contract_fns(program: &Program, ctx: &SemaCtx) -> Vec<String> 
     let used_fns: HashSet<&str> = ctx
         .fn_instantiations
         .keys()
-        .map(|(name, _)| name.as_str())
+        .map(|(name, _, _)| name.as_str())
         .collect();
     let used_impls: HashSet<usize> = ctx
         .generic_impl_instantiated
@@ -638,7 +658,9 @@ fn uninstantiated_contract_fns(program: &Program, ctx: &SemaCtx) -> Vec<String> 
         .functions
         .iter()
         .filter(|f| {
-            !f.type_params.is_empty() && has_contract(f) && !used_fns.contains(f.name.as_str())
+            ctx.generic_fns.contains_key(&f.name)
+                && has_contract(f)
+                && !used_fns.contains(f.name.as_str())
         })
         .map(|f| f.name.clone());
     let methods = ctx
@@ -754,91 +776,11 @@ fn stmts_definitely_return(stmts: &[HirStmt]) -> bool {
 }
 
 fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
-    match &expr.kind {
-        HirExprKind::Var(sid) | HirExprKind::InoutVar(sid) => {
-            out.insert(*sid);
+    visit_expr(expr, &mut |e| {
+        if let HirExprKind::Var(sid) | HirExprKind::InoutVar(sid) = e.kind {
+            out.insert(sid);
         }
-        HirExprKind::Unary { operand, .. }
-        | HirExprKind::Some(operand)
-        | HirExprKind::Ok(operand)
-        | HirExprKind::Err(operand)
-        | HirExprKind::Len(operand)
-        | HirExprKind::ToString(operand)
-        | HirExprKind::DbGet(operand)
-        | HirExprKind::HttpStatus(operand)
-        | HirExprKind::FieldAccess {
-            target: operand, ..
-        }
-        | HirExprKind::Try(operand)
-        | HirExprKind::Await(operand) => collect_hir_expr_vars(operand, out),
-        HirExprKind::Binary { left, right, .. }
-        | HirExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | HirExprKind::DbPut {
-            key: left,
-            value: right,
-        } => {
-            collect_hir_expr_vars(left, out);
-            collect_hir_expr_vars(right, out);
-        }
-        HirExprKind::Call { args, .. }
-        | HirExprKind::Builtin { args, .. }
-        | HirExprKind::ListLit(args) => {
-            for a in args {
-                collect_hir_expr_vars(a, out);
-            }
-        }
-        HirExprKind::ListMap { list, body, .. }
-        | HirExprKind::ListFilter { list, body, .. }
-        | HirExprKind::ListAny { list, body, .. }
-        | HirExprKind::ListAll { list, body, .. }
-        | HirExprKind::ListFind { list, body, .. } => {
-            collect_hir_expr_vars(list, out);
-            collect_hir_expr_vars(body, out);
-        }
-        HirExprKind::ListFold {
-            list, init, body, ..
-        } => {
-            collect_hir_expr_vars(list, out);
-            collect_hir_expr_vars(init, out);
-            collect_hir_expr_vars(body, out);
-        }
-        HirExprKind::MapLit(entries) => {
-            for (k, v) in entries {
-                collect_hir_expr_vars(k, out);
-                collect_hir_expr_vars(v, out);
-            }
-        }
-        HirExprKind::StructInit { fields, .. } => {
-            for (_, f) in fields {
-                collect_hir_expr_vars(f, out);
-            }
-        }
-        HirExprKind::EnumVariant {
-            payload: Some(p), ..
-        } => collect_hir_expr_vars(p, out),
-        HirExprKind::IfExpr {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            collect_hir_expr_vars(cond, out);
-            collect_hir_expr_vars(then_expr, out);
-            collect_hir_expr_vars(else_expr, out);
-        }
-        HirExprKind::MatchExpr { scrutinee, arms } => {
-            collect_hir_expr_vars(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_hir_expr_vars(g, out);
-                }
-                collect_hir_expr_vars(&arm.body, out);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 #[derive(Debug, Clone)]
@@ -1098,6 +1040,17 @@ fn parse_f64_literal(raw: &str) -> Option<f64> {
     clean.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// A copy of a function for concrete types and, if it takes functions, concrete functions.
+struct FnInstance {
+    decl: FnDecl,
+    sig: FnSig,
+    full_name: String,
+    bindings: FnBindings,
+    captures: Vec<(SymbolId, TypeId)>,
+    type_subst: HashMap<String, TypeId>,
+    depth: usize,
+}
+
 struct SemaCtx<'a> {
     symbols: Vec<SymbolInfo>,
     type_aliases: HashMap<String, TypeRef>,
@@ -1117,7 +1070,19 @@ struct SemaCtx<'a> {
     implemented_traits: HashSet<(TypeId, String)>,
     fn_sigs: HashMap<String, FnSig>,
     generic_fns: HashMap<String, FnDecl>,
-    fn_instantiations: HashMap<(String, Vec<TypeId>), FnSig>,
+    /// Keyed by name, type arguments and the functions bound to `fn(...)` parameters.
+    fn_instantiations: HashMap<(String, Vec<TypeId>, Vec<FnId>), FnSig>,
+    /// `fn(...)` parameters of the function being analyzed.
+    fn_bindings: HashMap<String, FnBinding>,
+    closure_sigs: Vec<FnSig>,
+    /// Effects found in the body of each function.
+    fn_effects: HashMap<FnId, EffectSet>,
+    in_closure: bool,
+    /// Copies of functions that take functions, analyzed one after another at the end so that
+    /// long chains of them do not nest.
+    pending_instances: VecDeque<FnInstance>,
+    /// How many of those copies led to the one being analyzed.
+    specialization_depth: usize,
     hir_functions: Vec<Option<HirFn>>,
     method_sigs: HashMap<(TypeId, String), FnSig>,
     generic_impls: Vec<ImplDecl>,
@@ -1591,6 +1556,11 @@ impl<'a> SemaCtx<'a> {
             ("Bytes", []) => Ok(TypeId::Bytes),
             ("CancelToken", []) => Ok(TypeId::CancelToken),
             ("Unit", []) => Ok(TypeId::Unit),
+            ("fn", _) => Err(Diagnostic::error(
+                "NX300",
+                t.span,
+                "los tipos 'fn(...)' solo se admiten como parámetro directo de una función (no en métodos, structs, listas ni valores de retorno)",
+            )),
             ("__Tuple", elems) if (2..=4).contains(&elems.len()) => {
                 let mut resolved = Vec::with_capacity(elems.len());
                 for e in elems {
@@ -2303,13 +2273,15 @@ impl<'a> SemaCtx<'a> {
         &mut self,
         name: &str,
         type_args: Vec<TypeId>,
+        bindings: FnBindings,
         span: Span,
     ) -> Result<FnSig, Diagnostic> {
-        let key = (name.to_string(), type_args.clone());
+        let bound_ids = bindings.iter().map(|(_, b)| b.id()).collect();
+        let key = (name.to_string(), type_args.clone(), bound_ids);
         if let Some(existing) = self.fn_instantiations.get(&key).cloned() {
             return Ok(existing);
         }
-        let decl = self.generic_fns.get(name).cloned().ok_or_else(|| {
+        let mut decl = self.generic_fns.get(name).cloned().ok_or_else(|| {
             Diagnostic::error(
                 "NX300",
                 span,
@@ -2327,6 +2299,8 @@ impl<'a> SemaCtx<'a> {
                 ),
             ));
         }
+        decl.params.retain(|p| !is_fn_type(&p.ty));
+        let captures = merged_captures(&bindings);
         let mut next_subst = HashMap::new();
         for (tp, &ty) in decl.type_params.iter().zip(type_args.iter()) {
             if let Some(ref bound) = tp.bound {
@@ -2373,7 +2347,7 @@ impl<'a> SemaCtx<'a> {
             self.type_subst = saved_subst;
             return Err(d);
         }
-        let effects = match self.parse_effects(name, &decl.effects, decl.span) {
+        let mut effects = match self.parse_effects(name, &decl.effects, decl.span) {
             Ok(e) => e,
             Err(d) => {
                 self.type_subst = saved_subst;
@@ -2381,38 +2355,73 @@ impl<'a> SemaCtx<'a> {
             }
         };
 
+        for (_, bound) in &bindings {
+            effects.union_with(bound.effects());
+        }
+        let mut param_refs: Vec<bool> = decl.params.iter().map(|p| p.is_ref).collect();
+        for (_, ty) in &captures {
+            params.push(*ty);
+            param_inouts.push(false);
+            param_refs.push(!ty.is_copy());
+        }
+
         let fn_id = FnId(self.hir_functions.len() as u32);
         self.hir_functions.push(None);
         let sig = FnSig {
             id: fn_id,
             params,
             param_inouts,
-            param_refs: decl.params.iter().map(|p| p.is_ref).collect(),
+            param_refs,
             return_type,
             effects,
             is_async: decl.is_async,
         };
         self.fn_instantiations.insert(key, sig.clone());
+        let has_bindings = !bindings.is_empty();
+        let instance = FnInstance {
+            full_name: format!("{name}__mono_{}", fn_id.0),
+            decl,
+            sig: sig.clone(),
+            bindings,
+            captures,
+            type_subst: std::mem::replace(&mut self.type_subst, saved_subst),
+            depth: self.specialization_depth + 1,
+        };
+        if has_bindings {
+            self.pending_instances.push_back(instance);
+        } else {
+            self.analyze_instance(instance)?;
+        }
+        Ok(sig)
+    }
 
+    fn analyze_instance(&mut self, instance: FnInstance) -> Result<(), Diagnostic> {
+        let index = instance.sig.id.0 as usize;
+        let saved_subst = std::mem::replace(&mut self.type_subst, instance.type_subst);
         let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
-        let saved_loop = self.loop_depth;
-        let saved_scope_depth = self.scope_depth;
-        let saved_spawn_floor = self.spawn_symbol_floor;
-        self.loop_depth = 0;
-        self.scope_depth = 0;
-        self.spawn_symbol_floor = None;
-        let full_name = format!("{name}__mono_{}", fn_id.0);
-        let res = self.analyze_fn_with_sig(&decl, sig.clone(), full_name);
-        self.loop_depth = saved_loop;
-        self.scope_depth = saved_scope_depth;
+        let saved_loop = std::mem::replace(&mut self.loop_depth, 0);
+        let saved_scope_depth = std::mem::replace(&mut self.scope_depth, 0);
+        let saved_spawn_floor = self.spawn_symbol_floor.take();
+        let saved_depth = std::mem::replace(&mut self.specialization_depth, instance.depth);
+        let res = self.analyze_fn_with_bindings(
+            &instance.decl,
+            instance.sig,
+            instance.full_name,
+            instance.bindings,
+        );
+        self.specialization_depth = saved_depth;
         self.spawn_symbol_floor = saved_spawn_floor;
+        self.scope_depth = saved_scope_depth;
+        self.loop_depth = saved_loop;
         self.scopes = saved_scopes;
         self.type_subst = saved_subst;
 
-        let hir_fn = res?;
-        self.hir_functions[fn_id.0 as usize] = Some(hir_fn);
-        Ok(sig)
+        let mut hir_fn = res?;
+        hir_fn.params.extend(instance.captures);
+        self.hir_functions[index] = Some(hir_fn);
+        Ok(())
     }
+
     fn check_no_spawn_mutation(&self, sid: SymbolId, span: Span) -> Result<(), Diagnostic> {
         if let Some(floor) = self.spawn_symbol_floor {
             if sid.0 < floor {
@@ -2588,9 +2597,29 @@ impl<'a> SemaCtx<'a> {
         sig: FnSig,
         display_name: String,
     ) -> Result<HirFn, Diagnostic> {
+        self.analyze_fn_with_bindings(f, sig, display_name, FnBindings::new())
+    }
+
+    fn analyze_fn_with_bindings(
+        &mut self,
+        f: &FnDecl,
+        sig: FnSig,
+        display_name: String,
+        bindings: FnBindings,
+    ) -> Result<HirFn, Diagnostic> {
         let saved_async = self.in_async_context;
         self.in_async_context = f.is_async;
+        let saved_closure = std::mem::replace(&mut self.in_closure, false);
+        let bindings = bindings.into_iter().collect();
+        let saved_bindings = std::mem::replace(&mut self.fn_bindings, bindings);
+        let id = sig.id;
+        let outer_effects = std::mem::take(&mut self.inferred_effects);
         let res = self.analyze_fn_with_sig_inner(f, sig, display_name);
+        let own_effects = std::mem::replace(&mut self.inferred_effects, outer_effects);
+        self.inferred_effects.union_with(&own_effects);
+        self.fn_effects.insert(id, own_effects);
+        self.fn_bindings = saved_bindings;
+        self.in_closure = saved_closure;
         self.in_async_context = saved_async;
         res
     }
@@ -3311,6 +3340,7 @@ impl<'a> SemaCtx<'a> {
                     .values()
                     .chain(self.method_sigs.values())
                     .chain(self.fn_instantiations.values())
+                    .chain(&self.closure_sigs)
                 {
                     if sig.id == *callee {
                         if let Some(&eff) = sig.effects.effects.iter().find(|&&e| e != Effect::Ui) {
@@ -5781,7 +5811,9 @@ impl<'a> SemaCtx<'a> {
                 ));
             }
             ExprKind::Call { callee, args } => {
-                if let Some(sig) = self.fn_sigs.get(callee).cloned() {
+                if let Some(call) = self.analyze_bound_fn_call(callee, args, expr.span) {
+                    call?
+                } else if let Some(sig) = self.fn_sigs.get(callee).cloned() {
                     if args.len() != sig.params.len() {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -5853,6 +5885,15 @@ impl<'a> SemaCtx<'a> {
                         call_ty,
                     )
                 } else if let Some(gdecl) = self.generic_fns.get(callee).cloned() {
+                    if takes_functions(&gdecl) {
+                        let call =
+                            self.analyze_higher_order_call(callee, &gdecl, args, expr.span)?;
+                        return Ok(HirExpr {
+                            kind: call.0,
+                            ty: call.1,
+                            span: expr.span,
+                        });
+                    }
                     if args.len() != gdecl.params.len() {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -5889,7 +5930,12 @@ impl<'a> SemaCtx<'a> {
                         };
                         type_args.push(ty);
                     }
-                    let sig = self.instantiate_generic_fn(callee, type_args, expr.span)?;
+                    let sig = self.instantiate_generic_fn(
+                        callee,
+                        type_args,
+                        FnBindings::new(),
+                        expr.span,
+                    )?;
                     for (ha, (&expected, &exp_inout)) in hir_args
                         .iter()
                         .zip(sig.params.iter().zip(sig.param_inouts.iter()))
@@ -6947,6 +6993,13 @@ impl<'a> SemaCtx<'a> {
                 (HirExprKind::Await(Box::new(hi)), inner_ty)
             }
             ExprKind::InoutArg(name) => {
+                if self.in_closure {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        expr.span,
+                        format!("un closure solo puede leer las variables de fuera: no puede prestar '{name}' como 'inout'"),
+                    ));
+                }
                 if self.in_app_view {
                     return Err(Diagnostic::error(
                         "NX500",
@@ -6974,7 +7027,7 @@ impl<'a> SemaCtx<'a> {
                 return Err(Diagnostic::error(
                     "NX300",
                     expr.span,
-                    "en v0.2 los closures '|x| ...' se pasan directamente a list_map, list_filter, list_fold, list_any, list_all o list_find",
+                    "los closures '|x| ...' solo pueden pasarse como argumento, no guardarse ni devolverse",
                 ));
             }
             ExprKind::EnumVariant {

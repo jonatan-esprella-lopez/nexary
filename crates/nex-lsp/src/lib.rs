@@ -391,7 +391,7 @@ impl LspServer {
                         "value": format!(
                             "```nex\ntype {} = {};\n```",
                             ta.name,
-                            format_type_ref_lsp(&ta.target)
+                            nex_syntax::type_ref_to_string(&ta.target)
                         )
                     }
                 }));
@@ -407,7 +407,7 @@ impl LspServer {
                         "value": format!(
                             "```nex\nconst {}: {} = {};\n```",
                             c.name,
-                            format_type_ref_lsp(&c.ty),
+                            nex_syntax::type_ref_to_string(&c.ty),
                             val_snip
                         )
                     }
@@ -432,7 +432,7 @@ impl LspServer {
                             "value": format!(
                                 "```nex\nconst {}: {} = {};\n```",
                                 c.name,
-                                format_type_ref_lsp(&c.ty),
+                                nex_syntax::type_ref_to_string(&c.ty),
                                 val_snip
                             )
                         }
@@ -461,7 +461,7 @@ impl LspServer {
                         items.push(json!({
                             "label": ta.name,
                             "kind": 25,
-                            "detail": format!("type {}", format_type_ref_lsp(&ta.target))
+                            "detail": format!("type {}", nex_syntax::type_ref_to_string(&ta.target))
                         }));
                     }
                     for c in entry_ast
@@ -472,7 +472,7 @@ impl LspServer {
                         items.push(json!({
                             "label": c.name,
                             "kind": 21,
-                            "detail": format!("const {}", format_type_ref_lsp(&c.ty))
+                            "detail": format!("const {}", nex_syntax::type_ref_to_string(&c.ty))
                         }));
                     }
                 }
@@ -1404,7 +1404,7 @@ impl LspServer {
             symbols.push(json!({
                 "name": ta.name,
                 "kind": 26,
-                "detail": format_type_ref_lsp(&ta.target),
+                "detail": nex_syntax::type_ref_to_string(&ta.target),
                 "range": r,
                 "selectionRange": r
             }));
@@ -1414,7 +1414,7 @@ impl LspServer {
             symbols.push(json!({
                 "name": c.name,
                 "kind": 14,
-                "detail": format_type_ref_lsp(&c.ty),
+                "detail": nex_syntax::type_ref_to_string(&c.ty),
                 "range": r,
                 "selectionRange": r
             }));
@@ -1990,11 +1990,15 @@ impl LspServer {
                         } else {
                             ""
                         };
-                        format!("{prefix}{}: {}", p.name, format_type_ref_lsp(&p.ty))
+                        format!(
+                            "{prefix}{}: {}",
+                            p.name,
+                            nex_syntax::type_ref_to_string(&p.ty)
+                        )
                     })
                     .collect();
                 let ret = match &f.return_type {
-                    Some(rt) => format!(" -> {}", format_type_ref_lsp(rt)),
+                    Some(rt) => format!(" -> {}", nex_syntax::type_ref_to_string(rt)),
                     None => String::new(),
                 };
                 let label = format!("fn {}({}){}", f.name, param_labels.join(", "), ret);
@@ -3170,19 +3174,6 @@ fn canonical_uri_key(uri: &str) -> String {
 
 fn uris_refer_same_file(a: &str, b: &str) -> bool {
     canonical_uri_key(a) == canonical_uri_key(b)
-}
-
-fn format_type_ref_lsp(tr: &nex_syntax::TypeRef) -> String {
-    if tr.name == "__Tuple" {
-        let args: Vec<String> = tr.args.iter().map(format_type_ref_lsp).collect();
-        return format!("({})", args.join(", "));
-    }
-    if tr.args.is_empty() {
-        tr.name.clone()
-    } else {
-        let args: Vec<String> = tr.args.iter().map(format_type_ref_lsp).collect();
-        format!("{}<{}>", tr.name, args.join(", "))
-    }
 }
 
 /// Walks backward from `col` on a source line to find the innermost enclosing call `callee(...`

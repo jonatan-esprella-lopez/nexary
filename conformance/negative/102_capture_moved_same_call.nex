@@ -1,0 +1,5 @@
+fn both(s: String, f: fn(i64) -> i64) -> i64 {
+    return len(s) + f(1);
+}
+let s = "abc";
+print(both(s, |x| x + len(s)));

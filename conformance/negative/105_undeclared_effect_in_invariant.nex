@@ -1,0 +1,20 @@
+fn noisy(x: i64) -> bool {
+    print(x);
+    return true;
+}
+
+fn wrapper(x: i64) -> bool {
+    return noisy(x);
+}
+
+fn count(n: i64) -> i64 {
+    let mut i = 0;
+    while i < n
+        invariant(wrapper(i))
+    {
+        i = i + 1;
+    }
+    return i;
+}
+
+print(count(2));

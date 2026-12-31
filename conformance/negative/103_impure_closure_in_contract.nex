@@ -1,0 +1,9 @@
+fn check(f: fn(i64) -> bool, x: i64) -> bool {
+    return f(x);
+}
+fn g(x: i64) -> i64
+    requires(check(|y| len(args()) > y, x))
+{
+    return x;
+}
+print(g(0));

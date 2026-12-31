@@ -2015,7 +2015,35 @@ fn format_type_params(params: &[TypeParam], out: &mut String) {
     out.push('>');
 }
 
+/// Source form of a type.
+pub fn type_ref_to_string(t: &TypeRef) -> String {
+    let mut out = String::new();
+    format_type_ref(t, &mut out);
+    out
+}
+
 fn format_type_ref(t: &TypeRef, out: &mut String) {
+    if let ("fn", Some((ret, params))) = (t.name.as_str(), t.args.split_last()) {
+        out.push_str("fn(");
+        for (i, p) in params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            match p.args.as_slice() {
+                [inner] if p.name == "__Ref" => {
+                    out.push_str("ref ");
+                    format_type_ref(inner, out);
+                }
+                _ => format_type_ref(p, out),
+            }
+        }
+        out.push(')');
+        if ret.name != "Unit" {
+            out.push_str(" -> ");
+            format_type_ref(ret, out);
+        }
+        return;
+    }
     if t.name == "__Tuple" {
         out.push('(');
         for (i, a) in t.args.iter().enumerate() {

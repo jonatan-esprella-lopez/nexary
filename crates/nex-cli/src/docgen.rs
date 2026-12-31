@@ -4,7 +4,9 @@
 //! documentation generator for NEXARY source files.
 
 use nex_mir::MirProgram;
-use nex_syntax::{format_program, Expr, FnDecl, Program, Stmt, StmtKind, TypeParam, TypeRef};
+use nex_syntax::{
+    format_program, type_ref_to_string, Expr, FnDecl, Program, Stmt, StmtKind, TypeParam,
+};
 use nex_verify::{verify_contracts_bounded, ContractFnSummary};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -125,19 +127,6 @@ fn format_type_params(tps: &[TypeParam]) -> String {
     format!("<{}>", parts.join(", "))
 }
 
-fn format_type_ref(tr: &TypeRef) -> String {
-    if tr.name == "__Tuple" {
-        let args: Vec<String> = tr.args.iter().map(format_type_ref).collect();
-        return format!("({})", args.join(", "));
-    }
-    if tr.args.is_empty() {
-        tr.name.clone()
-    } else {
-        let args: Vec<String> = tr.args.iter().map(format_type_ref).collect();
-        format!("{}<{}>", tr.name, args.join(", "))
-    }
-}
-
 fn format_expr_canonical(expr: &Expr) -> String {
     let p = Program {
         imports: Vec::new(),
@@ -172,11 +161,11 @@ fn format_fn_signature(f: &FnDecl) -> String {
             } else {
                 ""
             };
-            format!("{prefix}{}: {}", p.name, format_type_ref(&p.ty))
+            format!("{prefix}{}: {}", p.name, type_ref_to_string(&p.ty))
         })
         .collect();
     let ret = match &f.return_type {
-        Some(rt) => format!(" -> {}", format_type_ref(rt)),
+        Some(rt) => format!(" -> {}", type_ref_to_string(rt)),
         None => String::new(),
     };
     let effs = if f.effects.is_empty() {
@@ -273,7 +262,7 @@ pub fn generate_markdown_doc(
                 md,
                 "- `type {} = {};`",
                 ta.name,
-                format_type_ref(&ta.target)
+                type_ref_to_string(&ta.target)
             );
         }
         md.push('\n');
@@ -286,7 +275,7 @@ pub fn generate_markdown_doc(
                 md,
                 "- `const {}: {} = {};`",
                 c.name,
-                format_type_ref(&c.ty),
+                type_ref_to_string(&c.ty),
                 format_expr_canonical(&c.value)
             );
         }
@@ -303,7 +292,12 @@ pub fn generate_markdown_doc(
                 format_type_params(&st.type_params)
             );
             for field in &st.fields {
-                let _ = writeln!(md, "- `{}`: `{}`", field.name, format_type_ref(&field.ty));
+                let _ = writeln!(
+                    md,
+                    "- `{}`: `{}`",
+                    field.name,
+                    type_ref_to_string(&field.ty)
+                );
             }
             md.push('\n');
         }
@@ -321,7 +315,7 @@ pub fn generate_markdown_doc(
             for v in &en.variants {
                 match &v.payload {
                     Some(pty) => {
-                        let _ = writeln!(md, "- `{}({})`", v.name, format_type_ref(pty));
+                        let _ = writeln!(md, "- `{}({})`", v.name, type_ref_to_string(pty));
                     }
                     None => {
                         let _ = writeln!(md, "- `{}`", v.name);
@@ -340,10 +334,10 @@ pub fn generate_markdown_doc(
                 let params: Vec<String> = m
                     .params
                     .iter()
-                    .map(|p| format!("{}: {}", p.name, format_type_ref(&p.ty)))
+                    .map(|p| format!("{}: {}", p.name, type_ref_to_string(&p.ty)))
                     .collect();
                 let ret = match &m.return_type {
-                    Some(rt) => format!(" -> {}", format_type_ref(rt)),
+                    Some(rt) => format!(" -> {}", type_ref_to_string(rt)),
                     None => String::new(),
                 };
                 let _ = writeln!(md, "- `fn {}({}){}`", m.name, params.join(", "), ret);
@@ -358,7 +352,11 @@ pub fn generate_markdown_doc(
             let targs = if imp.target_type_args.is_empty() {
                 String::new()
             } else {
-                let a: Vec<String> = imp.target_type_args.iter().map(format_type_ref).collect();
+                let a: Vec<String> = imp
+                    .target_type_args
+                    .iter()
+                    .map(type_ref_to_string)
+                    .collect();
                 format!("<{}>", a.join(", "))
             };
             let header = match &imp.trait_name {
@@ -412,7 +410,7 @@ pub fn generate_markdown_doc(
             if !app.states.is_empty() {
                 let _ = writeln!(md, "**State**:");
                 for st in &app.states {
-                    let _ = writeln!(md, "- `{}`: `{}`", st.name, format_type_ref(&st.ty));
+                    let _ = writeln!(md, "- `{}`: `{}`", st.name, type_ref_to_string(&st.ty));
                 }
                 md.push('\n');
             }

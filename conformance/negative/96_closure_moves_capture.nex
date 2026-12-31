@@ -1,0 +1,8 @@
+fn apply(f: fn(i64) -> String, x: i64) -> String {
+    return f(x);
+}
+fn take(s: String) -> String {
+    return s;
+}
+let s = "x";
+print(apply(|n| take(s), 1));

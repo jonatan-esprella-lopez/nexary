@@ -4274,6 +4274,8 @@ impl<'a> SemaCtx<'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        let expanded = self.expand_function_names(args);
+        let args = expanded.as_slice();
         match callee {
             "list_map" => {
                 if args.len() != 2 {
