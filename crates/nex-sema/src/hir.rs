@@ -1344,6 +1344,12 @@ pub enum BuiltinOp {
     ReadStdin,
     Args,
     ClockNow,
+    /// Pure RFC 8259 JSON object field extractors backing `@derive(Json)`.
+    JsonGetStr,
+    JsonGetI64,
+    JsonGetF64,
+    JsonGetBool,
+    JsonGetRaw,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

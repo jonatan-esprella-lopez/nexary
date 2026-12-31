@@ -261,6 +261,9 @@ impl<'a> SemaCtx<'a> {
             "read_file" | "write_file" | "read_stdin" | "args" | "clock_now" => {
                 self.analyze_builtin_call_host_io(callee, args, span)
             }
+            "json_get_str" | "json_get_i64" | "json_get_f64" | "json_get_bool" | "json_get_raw" => {
+                self.analyze_builtin_call_json(callee, args, span)
+            }
             _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
         }
     }
@@ -287,15 +290,28 @@ impl<'a> SemaCtx<'a> {
             ));
         }
         if !self.has_capability(effect) {
-            return Err(Diagnostic::error(
+            let eff_name = effect.as_str();
+            let mut diag = Diagnostic::error(
                 "NX500",
                 span,
                 format!(
-                    "{callee} requiere capacidad '{}' autorizada en manifest.json (deny-by-default)",
-                    effect.as_str()
+                    "{callee} requiere capacidad '{eff_name}' autorizada en manifest.json (deny-by-default)"
                 ),
             )
-            .with_help("declara la capacidad en manifest.json o usa mocks en bloques test"));
+            .with_help(format!(
+                "declara 'capability {eff_name};' y autorízala en manifest.json (o usa mocks en bloques test)"
+            ))
+            .with_patch(nex_syntax::DiagnosticPatch {
+                file: None,
+                start: 0,
+                end: 0,
+                replacement: format!("capability {eff_name};\n"),
+                description: format!("Declarar capability {eff_name}"),
+            });
+            if effect == Effect::Fs {
+                diag = diag.with_suggested_command("nexary check <file> --allow-fs --json");
+            }
+            return Err(diag);
         }
         if args.len() != arity {
             return Err(Diagnostic::error(
@@ -324,6 +340,45 @@ impl<'a> SemaCtx<'a> {
         }
         self.record_effect(effect);
         Ok((HirExprKind::Builtin { op, args: hir_args }, ty))
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_json(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        if args.len() != 2 {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("{callee} espera 2 argumentos (json: String, key: String)"),
+            ));
+        }
+        let h_json = self.analyze_expr(&args[0])?;
+        let h_key = self.analyze_expr(&args[1])?;
+        if h_json.ty != TypeId::String || h_key.ty != TypeId::String {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!("{callee} requiere argumentos (String, String)"),
+            ));
+        }
+        let (op, ret_ty) = match callee {
+            "json_get_str" => (BuiltinOp::JsonGetStr, TypeId::ResultString),
+            "json_get_i64" => (BuiltinOp::JsonGetI64, TypeId::ResultI64),
+            "json_get_f64" => (BuiltinOp::JsonGetF64, TypeId::ResultF64),
+            "json_get_bool" => (BuiltinOp::JsonGetBool, TypeId::ResultBool),
+            _ => (BuiltinOp::JsonGetRaw, TypeId::ResultString),
+        };
+        Ok((
+            HirExprKind::Builtin {
+                op,
+                args: vec![h_json, h_key],
+            },
+            ret_ty,
+        ))
     }
 
     #[inline(never)]
@@ -7429,4 +7484,10 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "read_stdin",
     "args",
     "clock_now",
+    "json_get_str",
+    "json_get_i64",
+    "json_get_f64",
+    "json_get_bool",
+    "json_get_raw",
+    "to_json",
 ];

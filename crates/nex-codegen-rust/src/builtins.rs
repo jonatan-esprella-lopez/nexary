@@ -9,6 +9,31 @@ pub(super) fn emit_builtin(
 ) -> String {
     match op {
         BuiltinOp::ClockNow => "nex_clock_now()".to_string(),
+        BuiltinOp::JsonGetStr => format!(
+            "nex_json_get_str({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
+        BuiltinOp::JsonGetI64 => format!(
+            "nex_json_get_i64({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
+        BuiltinOp::JsonGetF64 => format!(
+            "nex_json_get_f64({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
+        BuiltinOp::JsonGetBool => format!(
+            "nex_json_get_bool({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
+        BuiltinOp::JsonGetRaw => format!(
+            "nex_json_get_raw({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
         BuiltinOp::ReadFile => format!("nex_read_file({})", emit_ref(&args[0], ctx)),
         BuiltinOp::WriteFile => format!(
             "nex_write_file({}, {})",
@@ -1254,8 +1279,8 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
             format!("{{ let __a = {a}; let __b = {b}; let mut __rev: Vec<char> = __a.chars().rev().zip(__b.chars().rev()).take_while(|(__ca, __cb)| __ca == __cb).map(|(__ca, _)| __ca).collect(); __rev.reverse(); __rev.into_iter().collect::<String>() }}")
         }
         BuiltinOp::StrEscapeJson => {
-            let s = emit_expr(&args[0], true, ctx);
-            format!("{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); for __c in __s.chars() {{ match __c {{ '\"' => __out.push_str(\"\\\\\\\"\"), '\\\\' => __out.push_str(\"\\\\\\\\\"), '\\n' => __out.push_str(\"\\\\n\"), '\\r' => __out.push_str(\"\\\\r\"), '\\t' => __out.push_str(\"\\\\t\"), '\\u{{08}}' => __out.push_str(\"\\\\b\"), '\\u{{0C}}' => __out.push_str(\"\\\\f\"), _ if (__c as u32) < 0x20 => __out.push_str(&format!(\"\\\\u{{:04x}}\", __c as u32)), _ => __out.push(__c), }} }} __out }}")
+            let s = emit_ref(&args[0], ctx);
+            format!("{{ let __s: &str = {s}; let mut __out = String::with_capacity(__s.len()); for __c in __s.chars() {{ match __c {{ '\"' => __out.push_str(\"\\\\\\\"\"), '\\\\' => __out.push_str(\"\\\\\\\\\"), '\\n' => __out.push_str(\"\\\\n\"), '\\r' => __out.push_str(\"\\\\r\"), '\\t' => __out.push_str(\"\\\\t\"), '\\u{{08}}' => __out.push_str(\"\\\\b\"), '\\u{{0C}}' => __out.push_str(\"\\\\f\"), _ if (__c as u32) < 0x20 => __out.push_str(&format!(\"\\\\u{{:04x}}\", __c as u32)), _ => __out.push(__c), }} }} __out }}")
         }
         BuiltinOp::ListArgmaxI64 => {
             let xs = emit_expr(&args[0], true, ctx);

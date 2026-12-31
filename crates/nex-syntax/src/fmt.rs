@@ -65,6 +65,9 @@ pub fn format_program(prog: &Program) -> String {
         out.push('\n');
     }
     for st in &prog.structs {
+        if !st.derives.is_empty() {
+            out.push_str(&format!("@derive({})\n", st.derives.join(", ")));
+        }
         out.push_str(&format!("struct {}", st.name));
         format_type_params(&st.type_params, &mut out);
         out.push_str(" {\n");

@@ -1,0 +1,61 @@
+@derive(Json, Debug, Eq, Default)
+struct Endpoint {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+@derive(Json, Debug, Eq, Default)
+struct ServiceConfig {
+    name: String,
+    workers: i64,
+    ratio: f64,
+    label: Option<String>,
+    endpoint: Endpoint,
+}
+
+fn roundtrip_ok(cfg: ServiceConfig) -> bool {
+    let encoded = cfg.to_json();
+    let encoded2 = to_json(cfg);
+    if encoded != encoded2 {
+        return false;
+    }
+    match ServiceConfig::from_json(encoded) {
+        Ok(decoded) => {
+            return cfg.equals(decoded);
+        }
+        Err(_) => {
+            return false;
+        }
+    }
+}
+
+test "derive default debug eq and json roundtrip" {
+    let d = ServiceConfig::default();
+    assert_eq(d.workers, 0);
+    assert(is_none(d.label));
+    assert_eq(d.endpoint.tls, false);
+    assert(contains(d.to_debug(), "ServiceConfig"));
+    assert(roundtrip_ok(d));
+    assert(is_err(ServiceConfig::from_json("{\"name\":\"incomplete\"}")));
+}
+
+property "endpoint json roundtrip preserves port and tls" (p: u16 in 1..=65535, tls: bool) {
+    let ep = Endpoint { host: "127.0.0.1", port: p, tls: tls };
+    let raw = ep.to_json();
+    match Endpoint::from_json(raw) {
+        Ok(ep2) => {
+            assert(ep.equals(ep2));
+        }
+        Err(_) => {
+            assert(false);
+        }
+    }
+}
+
+let cfg = ServiceConfig { name: "nexary-\"core\"", workers: 8, ratio: 0.75, label: Some("prod\\edge"), endpoint: Endpoint { host: "api.nexary.dev", port: to_u16(443), tls: true } };
+let json_str = cfg.to_json();
+print(json_str);
+print(roundtrip_ok(cfg));
+let def_ep = Endpoint::default();
+print(def_ep.to_debug());

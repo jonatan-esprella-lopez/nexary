@@ -80,6 +80,183 @@ fn nex_http_status(_url: &str) -> Result<i64, String> {
 }
 "#;
 
+const JSON_RUNTIME: &str = r#"
+#[allow(dead_code)]
+mod nex_json {
+    fn unescape(s: &str) -> Result<String, String> {
+        let bytes = s.as_bytes();
+        if bytes.len() < 2 || bytes[0] != b'"' || bytes[bytes.len() - 1] != b'"' {
+            return Err(format!("json: se esperaba string, recibido '{s}'"));
+        }
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('b') => out.push('\u{0008}'),
+                Some('f') => out.push('\u{000C}'),
+                Some('u') => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        match chars.next() {
+                            Some(h) if h.is_ascii_hexdigit() => hex.push(h),
+                            _ => return Err("json: escape \\uXXXX inválido".to_string()),
+                        }
+                    }
+                    let code = u32::from_str_radix(&hex, 16)
+                        .map_err(|_| "json: escape \\uXXXX inválido".to_string())?;
+                    let ch = char::from_u32(code)
+                        .ok_or_else(|| "json: código Unicode inválido".to_string())?;
+                    out.push(ch);
+                }
+                _ => return Err("json: secuencia de escape inválida".to_string()),
+            }
+        }
+        Ok(out)
+    }
+    fn skip_ws(b: &[u8], mut i: usize) -> usize {
+        while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+            i += 1;
+        }
+        i
+    }
+    fn scan_string(b: &[u8], start: usize) -> Result<usize, String> {
+        if start >= b.len() || b[start] != b'"' {
+            return Err("json: se esperaba '\"'".to_string());
+        }
+        let mut i = start + 1;
+        while i < b.len() {
+            match b[i] {
+                b'\\' => i += 2,
+                b'"' => return Ok(i + 1),
+                _ => i += 1,
+            }
+        }
+        Err("json: string sin cerrar".to_string())
+    }
+    fn scan_value(b: &[u8], start: usize) -> Result<usize, String> {
+        if start >= b.len() {
+            return Err("json: valor inesperado al final".to_string());
+        }
+        match b[start] {
+            b'"' => scan_string(b, start),
+            b'{' | b'[' => {
+                let mut depth = 0usize;
+                let mut i = start;
+                while i < b.len() {
+                    match b[i] {
+                        b'"' => {
+                            i = scan_string(b, i)?;
+                            continue;
+                        }
+                        b'{' | b'[' => depth += 1,
+                        b'}' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                return Ok(i + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                Err("json: objeto o arreglo sin cerrar".to_string())
+            }
+            _ => {
+                let mut i = start;
+                while i < b.len()
+                    && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+                {
+                    i += 1;
+                }
+                if i == start {
+                    Err("json: valor vacío".to_string())
+                } else {
+                    Ok(i)
+                }
+            }
+        }
+    }
+    fn find_field<'a>(raw: &'a str, key: &str) -> Result<&'a str, String> {
+        let trimmed = raw.trim();
+        let b = trimmed.as_bytes();
+        if b.len() < 2 || b[0] != b'{' || b[b.len() - 1] != b'}' {
+            return Err("json: se esperaba objeto '{...}'".to_string());
+        }
+        let mut i = 1usize;
+        loop {
+            i = skip_ws(b, i);
+            if i >= b.len() || b[i] == b'}' {
+                break;
+            }
+            let k_end = scan_string(b, i)?;
+            let k_str = unescape(&trimmed[i..k_end])?;
+            i = skip_ws(b, k_end);
+            if i >= b.len() || b[i] != b':' {
+                return Err("json: se esperaba ':' tras clave".to_string());
+            }
+            i = skip_ws(b, i + 1);
+            let v_end = scan_value(b, i)?;
+            if k_str == key {
+                return Ok(trimmed[i..v_end].trim());
+            }
+            i = skip_ws(b, v_end);
+            if i < b.len() && b[i] == b',' {
+                i += 1;
+                continue;
+            }
+            if i < b.len() && b[i] == b'}' {
+                break;
+            }
+            return Err("json: se esperaba ',' o '}'".to_string());
+        }
+        Err(format!("json: clave no encontrada '{key}'"))
+    }
+    pub fn nex_json_get_raw(raw: &str, key: &str) -> Result<String, String> {
+        find_field(raw, key).map(ToString::to_string)
+    }
+    pub fn nex_json_get_str(raw: &str, key: &str) -> Result<String, String> {
+        unescape(find_field(raw, key)?)
+    }
+    pub fn nex_json_get_i64(raw: &str, key: &str) -> Result<i64, String> {
+        let val = find_field(raw, key)?;
+        val.parse::<i64>()
+            .map_err(|_| format!("json: entero i64 inválido para '{key}': '{val}'"))
+    }
+    pub fn nex_json_get_f64(raw: &str, key: &str) -> Result<f64, String> {
+        let val = find_field(raw, key)?;
+        let parsed = val
+            .parse::<f64>()
+            .map_err(|_| format!("json: número f64 inválido para '{key}': '{val}'"))?;
+        if !parsed.is_finite() {
+            return Err(format!("json: número no finito para '{key}'"));
+        }
+        Ok(parsed)
+    }
+    pub fn nex_json_get_bool(raw: &str, key: &str) -> Result<bool, String> {
+        match find_field(raw, key)? {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            val => Err(format!("json: booleano inválido para '{key}': '{val}'")),
+        }
+    }
+}
+#[allow(unused_imports)]
+use nex_json::{
+    nex_json_get_bool, nex_json_get_f64, nex_json_get_i64, nex_json_get_raw, nex_json_get_str,
+};
+"#;
+
 #[derive(Default, Clone)]
 struct EmitCtx {
     state_symbols: HashSet<SymbolId>,
@@ -1729,6 +1906,9 @@ fn emit_rust_internal(mir: &MirProgram, proven_fast: bool) -> (String, FbipStats
     }
     if out.contains("nex_http_status(") {
         out.push_str(HTTP_RUNTIME);
+    }
+    if out.contains("nex_json_get_") {
+        out.push_str(JSON_RUNTIME);
     }
     let stats = FbipStats {
         in_place_rewrites: ctx.fbip_rewrites.get(),

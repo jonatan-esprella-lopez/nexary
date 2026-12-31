@@ -116,6 +116,7 @@ pub enum TokenKind {
     Pipe,
     Bang,
     Question,
+    At,
 
     Eof,
 }
@@ -523,6 +524,11 @@ pub fn lex_with_limits(source: &str, limits: LexLimits) -> Result<Vec<Token>, Di
                 pos += 1;
                 col += 1;
                 TokenKind::RBracket
+            }
+            b'@' => {
+                pos += 1;
+                col += 1;
+                TokenKind::At
             }
             _ => {
                 return Err(Diagnostic::error(

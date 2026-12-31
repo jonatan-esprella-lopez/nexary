@@ -14,7 +14,7 @@ pub mod parser;
 
 pub use ast::*;
 pub use comments::format_source;
-pub use diagnostic::{Diagnostic, Severity, Span};
+pub use diagnostic::{Diagnostic, DiagnosticPatch, Severity, Span};
 pub use fmt::{format_program, type_ref_to_string};
 pub use lexer::{lex, LexLimits, Token, TokenKind};
 pub use loader::{

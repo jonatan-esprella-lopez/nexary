@@ -5,9 +5,13 @@
 //! resolución de proyectos y workspaces `nexary.toml`.
 //! Nunca reutiliza artefactos de otro target ni deja artefactos obsoletos (*stale*).
 
+mod changed;
 mod functions;
 pub mod project;
 
+pub use changed::{
+    plan_changed_tests, save_test_snapshot, ChangedTestsPlan, TestDependencySnapshot,
+};
 pub use project::{
     check_workspace_incremental, discover_package_roots_for_file, parse_nexary_toml,
     project_compile_policy, project_package_roots, resolve_project_or_file, MemberCheckReport,
@@ -313,10 +317,6 @@ pub fn check_file_dag_incremental_with_packages(
 
     let environment = check_environment(policy, policy_fingerprint);
     let target = policy.target.as_deref().unwrap_or("default");
-    let mut disk_cache: BTreeMap<String, CachedCheck> = fs::read_to_string(cache_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
 
     // Compute topological order (leaves first) and content-addressed transitive digests
     let mut temp = BTreeSet::new();
@@ -344,7 +344,28 @@ pub fn check_file_dag_incremental_with_packages(
 
     let root_digest = digests.get(&root_id).cloned().unwrap_or_default();
     let cache_key = format!("{target}|{policy_fingerprint}|{root_id}");
-    let previous = disk_cache.remove(&cache_key);
+    // O(1) sharded directory mode (when `cache_path` is not a `.json` file) avoids deserializing
+    // multi-megabyte monolithic caches on warm incremental hits (< 5 ms target).
+    let sharded_mode = cache_path.extension().and_then(|e| e.to_str()) != Some("json");
+    let shard_file = if sharded_mode {
+        let key_hash = sha256_hex(cache_key.as_bytes());
+        Some(cache_path.join(format!("{}.json", &key_hash[..24])))
+    } else {
+        None
+    };
+
+    let mut disk_cache: BTreeMap<String, CachedCheck> = BTreeMap::new();
+    let previous = if let Some(ref sf) = shard_file {
+        fs::read_to_string(sf)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<CachedCheck>(&raw).ok())
+    } else {
+        disk_cache = fs::read_to_string(cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        disk_cache.remove(&cache_key)
+    };
     // Dependencies come first in `order`.
     let mut unchanged: BTreeSet<&str> = BTreeSet::new();
     if let Some(p) = previous.as_ref().filter(|p| p.environment == environment) {
@@ -396,20 +417,25 @@ pub fn check_file_dag_incremental_with_packages(
         .map(|e| e.as_str().to_string())
         .collect();
 
-    if disk_cache.len() > 64 {
-        disk_cache.clear();
-    }
-    disk_cache.insert(
-        cache_key,
-        CachedCheck {
-            environment,
-            functions: check.functions,
-            effects: effects.clone(),
-            checked: check.checked,
-        },
-    );
-    if let Ok(serialized) = serde_json::to_string(&disk_cache) {
-        let _ = fs::write(cache_path, serialized);
+    let entry_cached = CachedCheck {
+        environment,
+        functions: check.functions,
+        effects: effects.clone(),
+        checked: check.checked,
+    };
+    if let Some(ref sf) = shard_file {
+        let _ = fs::create_dir_all(cache_path);
+        if let Ok(serialized) = serde_json::to_string(&entry_cached) {
+            let _ = fs::write(sf, serialized);
+        }
+    } else {
+        if disk_cache.len() > 64 {
+            disk_cache.clear();
+        }
+        disk_cache.insert(cache_key, entry_cached);
+        if let Ok(serialized) = serde_json::to_string(&disk_cache) {
+            let _ = fs::write(cache_path, serialized);
+        }
     }
 
     Ok(IncrementalCheckReport {

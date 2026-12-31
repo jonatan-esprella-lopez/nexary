@@ -1056,7 +1056,12 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesPushU8
                     | BuiltinOp::BytesReadU16Be
                     | BuiltinOp::BytesReadU32Be
-                    | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
+                    | BuiltinOp::Sha256Hex
+                    | BuiltinOp::JsonGetStr
+                    | BuiltinOp::JsonGetI64
+                    | BuiltinOp::JsonGetF64
+                    | BuiltinOp::JsonGetBool
+                    | BuiltinOp::JsonGetRaw => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
                 for a in args {
@@ -6657,6 +6662,64 @@ print(1);
                 ("x".to_string(), "10".to_string()),
                 ("y".to_string(), "5".to_string()),
                 ("flag".to_string(), "false".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn mir_native_derive_json_debug_eq_default_roundtrip_and_nested() {
+        let src = r#"
+@derive(Json, Debug, Eq, Default)
+struct Tag {
+    key: String,
+    weight: i64,
+}
+
+@derive(Json, Debug, Eq, Default)
+struct User {
+    name: String,
+    age: i64,
+    active: bool,
+    note: Option<String>,
+    tag: Tag,
+}
+
+let empty = User::default();
+print(empty.to_debug());
+
+let u = User {
+    name: "Ada \"Lovelace\"",
+    age: 36,
+    active: true,
+    note: Some("math\nengine"),
+    tag: Tag { key: "core", weight: 9 },
+};
+let raw = u.to_json();
+assert_eq(raw, to_json(u));
+let decoded = User::from_json(raw);
+match decoded {
+    Ok(u2) => {
+        assert(u.equals(u2));
+        print(u2.name);
+        print(u2.tag.key);
+        print(u2.tag.weight);
+    }
+    Err(e) => {
+        print("ERR:" + e);
+    }
+}
+assert(is_err(User::from_json("{\"name\":\"broken\"}")));
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let mir = lower_and_check(&hir).expect("mir");
+        let out = evaluate(&mir).expect("eval");
+        assert_eq!(
+            out,
+            vec![
+                "User { name: \"\", age: 0, active: false, note: None, tag: Tag { key: \"\", weight: 0 } }",
+                "Ada \"Lovelace\"",
+                "core",
+                "9",
             ]
         );
     }

@@ -294,6 +294,41 @@ pub(super) const BUILTIN_COMPLETIONS: &[(&str, u32, &str)] = &[
         14,
         "Mock inyectable de reloj Unix para test: mock_clock(timestamp_i64)",
     ),
+    (
+        "derive",
+        14,
+        "Generación nativa O(1) en compilación: @derive(Json, Debug, Eq, Default)",
+    ),
+    (
+        "to_json",
+        3,
+        "Serializa a JSON RFC 8259 un struct con @derive(Json) -> String",
+    ),
+    (
+        "json_get_str",
+        3,
+        "Extrae campo String de objeto JSON RFC 8259 -> Result<String, String>",
+    ),
+    (
+        "json_get_i64",
+        3,
+        "Extrae campo i64 de objeto JSON RFC 8259 -> Result<i64, String>",
+    ),
+    (
+        "json_get_f64",
+        3,
+        "Extrae campo f64 de objeto JSON RFC 8259 -> Result<f64, String>",
+    ),
+    (
+        "json_get_bool",
+        3,
+        "Extrae campo bool de objeto JSON RFC 8259 -> Result<bool, String>",
+    ),
+    (
+        "json_get_raw",
+        3,
+        "Extrae valor JSON crudo de una clave -> Result<String, String>",
+    ),
     ("print", 3, "Salida estándar (efecto io)"),
     (
         "assert",
@@ -1916,6 +1951,13 @@ pub(super) fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "mock_net" => Some("```nex\ntest \"...\" with mock_net(\"https://...\" => 200) { ... }\n```\nInyecta respuestas HTTP deterministas en memoria sin conceder `capability net` global."),
         "mock_fs" => Some("```nex\ntest \"...\" with mock_fs(\"/cfg\" => \"k=v\") { ... }\n```\nInyecta un sistema de archivos determinista en memoria sin conceder `capability fs` global."),
         "mock_clock" => Some("```nex\ntest \"...\" with mock_clock(1700000000) { ... }\n```\nInyecta un reloj determinista fijo para `clock_now()` sin conceder `capability clock` global."),
+        "derive" => Some("```nex\n@derive(Json, Debug, Eq, Default)\nstruct User { name: String, age: i64 }\n```\nSintetiza en O(1) dentro de `nex-sema` (sin proc-macros) `User::default()`, `u.to_debug()`, `u.equals(v)`, `u.to_json()`/`to_json(u)` y `User::from_json(raw)`."),
+        "to_json" => Some("```nex\nfn to_json(val: Struct) -> String [pure]\n```\nSerializa a JSON RFC 8259 cualquier `struct` anotado con `@derive(Json)`."),
+        "json_get_str" => Some("```nex\nfn json_get_str(json: String, key: String) -> Result<String, String> [pure]\n```\nExtrae y desescapa un campo String de un objeto JSON RFC 8259."),
+        "json_get_i64" => Some("```nex\nfn json_get_i64(json: String, key: String) -> Result<i64, String> [pure]\n```\nExtrae un campo entero `i64` de un objeto JSON RFC 8259."),
+        "json_get_f64" => Some("```nex\nfn json_get_f64(json: String, key: String) -> Result<f64, String> [pure]\n```\nExtrae un campo flotante `f64` finito de un objeto JSON RFC 8259."),
+        "json_get_bool" => Some("```nex\nfn json_get_bool(json: String, key: String) -> Result<bool, String> [pure]\n```\nExtrae un campo booleano de un objeto JSON RFC 8259."),
+        "json_get_raw" => Some("```nex\nfn json_get_raw(json: String, key: String) -> Result<String, String> [pure]\n```\nExtrae el texto JSON crudo del valor asociado a `key`."),
         "read_stdin" => Some("```nex\nfn read_stdin() -> Result<String, String> [io]\n```\nLee toda la entrada estándar."),
         "args" => Some("```nex\nfn args() -> List<String> [io]\n```\nArgumentos del programa: `nexary run app.nex -- uno dos`."),
         "inout" => Some("```nex\nfn mutate(inout target: T) { ... } // llamada: mutate(inout x)\n```\nSemántica de valores mutables (MVS): préstamo mutable exclusivo sin anotaciones de lifetime, con verificación estática anti-alias `NX400`."),
@@ -4246,6 +4288,31 @@ pub(super) fn builtin_signature_info(
             "fn clock_now() -> i64",
             "Devuelve el timestamp Unix en segundos bajo capability clock (o mock_clock en tests).",
             &[],
+        )),
+        "json_get_str" => Some((
+            "fn json_get_str(json: String, key: String) -> Result<String, String>",
+            "Extrae un campo String de un objeto JSON RFC 8259.",
+            &["json: String", "key: String"],
+        )),
+        "json_get_i64" => Some((
+            "fn json_get_i64(json: String, key: String) -> Result<i64, String>",
+            "Extrae un campo i64 de un objeto JSON RFC 8259.",
+            &["json: String", "key: String"],
+        )),
+        "json_get_f64" => Some((
+            "fn json_get_f64(json: String, key: String) -> Result<f64, String>",
+            "Extrae un campo f64 de un objeto JSON RFC 8259.",
+            &["json: String", "key: String"],
+        )),
+        "json_get_bool" => Some((
+            "fn json_get_bool(json: String, key: String) -> Result<bool, String>",
+            "Extrae un campo bool de un objeto JSON RFC 8259.",
+            &["json: String", "key: String"],
+        )),
+        "json_get_raw" => Some((
+            "fn json_get_raw(json: String, key: String) -> Result<String, String>",
+            "Extrae el valor JSON crudo asociado a key.",
+            &["json: String", "key: String"],
         )),
         "read_stdin" => Some((
             "fn read_stdin() -> Result<String, String>",

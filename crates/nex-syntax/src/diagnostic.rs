@@ -57,6 +57,26 @@ pub enum Severity {
     Note,
 }
 
+/// Machine-applicable exact text replacement for 1-turn AI agent and editor auto-fix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+    pub description: String,
+}
+
+/// Optional machine-actionable fix payload boxed out-of-line to keep `Diagnostic` < 128 bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticFix {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<DiagnosticPatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_command: Option<String>,
+}
+
 /// Structured compiler diagnostic with stable code (`NX100`..`NX700`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
@@ -66,6 +86,8 @@ pub struct Diagnostic {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Box<DiagnosticFix>>,
 }
 
 impl Diagnostic {
@@ -76,12 +98,47 @@ impl Diagnostic {
             span,
             message: message.into(),
             help: None,
+            fix: None,
         }
     }
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help = Some(help.into());
         self
+    }
+
+    pub fn with_patch(mut self, patch: DiagnosticPatch) -> Self {
+        self.fix
+            .get_or_insert_with(|| Box::new(DiagnosticFix::default()))
+            .patch = Some(patch);
+        self
+    }
+
+    pub fn with_suggested_command(mut self, cmd: impl Into<String>) -> Self {
+        self.fix
+            .get_or_insert_with(|| Box::new(DiagnosticFix::default()))
+            .suggested_command = Some(cmd.into());
+        self
+    }
+
+    pub fn patch(&self) -> Option<&DiagnosticPatch> {
+        self.fix.as_deref().and_then(|f| f.patch.as_ref())
+    }
+
+    pub fn suggested_command(&self) -> Option<&str> {
+        self.fix
+            .as_deref()
+            .and_then(|f| f.suggested_command.as_deref())
+    }
+
+    pub fn set_patch_file(&mut self, file: impl Into<String>) {
+        if let Some(fix) = self.fix.as_deref_mut() {
+            if let Some(patch) = fix.patch.as_mut() {
+                if patch.file.is_none() {
+                    patch.file = Some(file.into());
+                }
+            }
+        }
     }
 }
 

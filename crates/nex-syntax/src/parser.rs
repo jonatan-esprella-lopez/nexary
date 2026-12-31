@@ -454,6 +454,21 @@ impl Parser {
                 properties.push(self.parse_property(0)?);
                 continue;
             }
+            if self.peek().kind == TokenKind::At {
+                let (derives, attr_span) = self.parse_derive_attrs()?;
+                if self.peek().kind != TokenKind::Struct {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        self.peek().span,
+                        "el atributo '@derive(...)' solo puede aplicarse a declaraciones 'struct'",
+                    ));
+                }
+                let mut st = self.parse_struct(0)?;
+                st.derives = derives;
+                st.span = attr_span.merge(st.span);
+                structs.push(st);
+                continue;
+            }
             match self.peek().kind {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
@@ -834,6 +849,44 @@ impl Parser {
         Ok(params)
     }
 
+    fn parse_derive_attrs(&mut self) -> Result<(Vec<String>, Span), Diagnostic> {
+        let first_span = self.peek().span;
+        let mut derives = Vec::new();
+        while self.peek().kind == TokenKind::At {
+            let at = self.bump();
+            let (attr_name, nspan) = self.expect_ident("nombre de atributo (p. ej. 'derive')")?;
+            if attr_name != "derive" {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    at.span.merge(nspan),
+                    format!("atributo desconocido '@{attr_name}'; soportado: '@derive(Json, Debug, Eq, Default)'"),
+                ));
+            }
+            self.expect(TokenKind::LParen, "'('")?;
+            if self.peek().kind == TokenKind::RParen {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "'@derive(...)' requiere al menos un trait (Json, Debug, Eq, Default)",
+                ));
+            }
+            loop {
+                let (trait_name, _) = self.expect_ident("nombre de trait en @derive")?;
+                derives.push(trait_name);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.peek().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen, "')'")?;
+        }
+        Ok((derives, first_span))
+    }
+
     fn parse_struct(&mut self, depth: usize) -> Result<StructDecl, Diagnostic> {
         let kw = self.bump();
         let (name, _) = self.expect_ident("nombre de struct")?;
@@ -860,6 +913,7 @@ impl Parser {
         Ok(StructDecl {
             name,
             type_params,
+            derives: Vec::new(),
             fields,
             span: kw.span.merge(close.span),
         })
@@ -3479,9 +3533,20 @@ impl Parser {
                 self.expect(TokenKind::Gt, "'>'")?;
                 self.expect(TokenKind::ColonColon, "'::'")?;
             }
-            let (variant, mut end_span) = self.expect_ident("nombre de variante de enum")?;
+            let (variant, mut end_span) =
+                self.expect_ident("nombre de variante o método asociado")?;
             let payload = if self.peek().kind == TokenKind::LParen {
                 self.bump();
+                if self.peek().kind == TokenKind::RParen && type_args.is_empty() {
+                    let close = self.bump();
+                    return Ok(Expr {
+                        kind: ExprKind::Call {
+                            callee: format!("{name}::{variant}"),
+                            args: Vec::new(),
+                        },
+                        span: start.merge(close.span),
+                    });
+                }
                 let val = self.parse_expr(0, depth + 1)?;
                 let close = self.expect(TokenKind::RParen, "')'")?;
                 end_span = close.span;

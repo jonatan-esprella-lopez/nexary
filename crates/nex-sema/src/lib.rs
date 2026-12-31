@@ -13,6 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 mod hir;
 pub use hir::*;
 mod builtins;
+mod derive;
 mod fn_values;
 mod purity;
 mod views;
@@ -555,6 +556,9 @@ pub fn analyze_reusing(
         }
     }
 
+    // 3c. Pre-register O(1) native @derive(Json, Debug, Eq, Default) signatures
+    let derived_structs = ctx.preregister_derives(program)?;
+
     // Instantiate generic impls for any generic structs/enums already instantiated in signatures
     let pre_instantiated: Vec<TypeId> = ctx
         .struct_instantiation_args
@@ -586,6 +590,7 @@ pub fn analyze_reusing(
         let hir_fn = ctx.analyze_fn_with_sig(m, sig, full_name)?;
         ctx.hir_functions[slot] = Some(hir_fn);
     }
+    ctx.synthesize_derives(&derived_structs)?;
 
     // 4b. Analyze declarative UI views (FR-03: render must be pure, no I/O/net/fs effects!)
     let mut hir_views = Vec::with_capacity(program.views.len());
@@ -2690,7 +2695,7 @@ impl<'a> SemaCtx<'a> {
             .flat_map(|s| s.keys().map(String::as_str))
             .chain(self.consts.keys().map(String::as_str));
         if let Some(cand) = did_you_mean(name, candidates) {
-            diag.with_help(format!("¿quisiste decir '{cand}'?"))
+            Self::attach_typo_patch(diag, span, &cand)
         } else {
             diag
         }
@@ -2705,7 +2710,7 @@ impl<'a> SemaCtx<'a> {
             .chain(self.generic_fns.keys().map(String::as_str))
             .chain(KNOWN_BUILTINS.iter().copied());
         if let Some(cand) = did_you_mean(callee, candidates) {
-            diag.with_help(format!("¿quisiste decir '{cand}'?"))
+            Self::attach_typo_patch(diag, span, &cand)
         } else {
             diag
         }
@@ -6077,6 +6082,30 @@ impl<'a> SemaCtx<'a> {
                         },
                         call_ty,
                     )
+                } else if callee == "to_json" && args.len() == 1 {
+                    let ha = self.analyze_expr(&args[0])?;
+                    if let Some(sig) = self
+                        .method_sigs
+                        .get(&(ha.ty, "to_json".to_string()))
+                        .cloned()
+                    {
+                        (
+                            HirExprKind::Call {
+                                callee: sig.id,
+                                args: vec![ha],
+                            },
+                            sig.return_type,
+                        )
+                    } else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!(
+                                "to_json(...) requiere un struct con '@derive(Json)' (recibido '{}')",
+                                ha.ty.display_name()
+                            ),
+                        ));
+                    }
                 } else if let Some(gdecl) = self.generic_fns.get(callee).cloned() {
                     if takes_functions(&gdecl) {
                         let call =
@@ -7255,6 +7284,52 @@ impl<'a> SemaCtx<'a> {
         expected: Option<TypeId>,
         span: Span,
     ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        if !self.enum_names.contains_key(enum_name)
+            && !self.generic_enums.contains_key(enum_name)
+            && type_args.is_empty()
+        {
+            let assoc = format!("{enum_name}::{variant}");
+            if let Some(sig) = self.fn_sigs.get(&assoc).cloned() {
+                let mut hir_args = Vec::new();
+                if let Some(p) = payload {
+                    let mut ha = self.analyze_expr_with_hint(p, sig.params.first().copied())?;
+                    if let Some(&exp) = sig.params.first() {
+                        coerce_contextual_expr(&mut ha, exp);
+                        if ha.ty != exp {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                p.span,
+                                format!(
+                                    "argumento incompatible para '{assoc}': se esperaba '{}', se encontró '{}'",
+                                    exp.display_name(),
+                                    ha.ty.display_name()
+                                ),
+                            ));
+                        }
+                    }
+                    hir_args.push(ha);
+                }
+                if hir_args.len() != sig.params.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "función '{assoc}' espera {} argumentos, se recibieron {}",
+                            sig.params.len(),
+                            hir_args.len()
+                        ),
+                    ));
+                }
+                self.inferred_effects.union_with(&sig.effects);
+                return Ok((
+                    HirExprKind::Call {
+                        callee: sig.id,
+                        args: hir_args,
+                    },
+                    sig.return_type,
+                ));
+            }
+        }
         let (eid, pre_payload) = if let Some(&eid) = self.enum_names.get(enum_name) {
             if !type_args.is_empty() {
                 return Err(Diagnostic::error(
@@ -8589,5 +8664,27 @@ fn bad() -> i64 { return await fetch(); }
         let mut net_policy = CompilePolicy::default();
         net_policy.allowed_capabilities.insert(Effect::Net);
         assert!(analyze_with_policy(&net_ok, &net_policy).is_ok());
+    }
+
+    #[test]
+    fn emits_machine_applicable_patches_for_typos_and_capabilities() {
+        let typo_src = "let counter = 1;\nprint(countr);\n";
+        let err = analyze(&parse(typo_src).expect("parse")).expect_err("must report typo");
+        assert_eq!(err.code, "NX300");
+        let patch = err.patch().expect("must emit DiagnosticPatch for typo");
+        assert_eq!(patch.replacement, "counter");
+        assert_eq!(&typo_src[patch.start..patch.end], "countr");
+
+        let cap_src = "let r = read_file(\"a.txt\");\n";
+        let cap_err = analyze(&parse(cap_src).expect("parse")).expect_err("must report NX500");
+        assert_eq!(cap_err.code, "NX500");
+        let cap_patch = cap_err
+            .patch()
+            .expect("must emit DiagnosticPatch for NX500");
+        assert_eq!(cap_patch.start, 0);
+        assert_eq!(cap_patch.replacement, "capability fs;\n");
+        assert!(cap_err
+            .suggested_command()
+            .is_some_and(|c| c.contains("--allow-fs")));
     }
 }

@@ -29,8 +29,9 @@ use nex_mir::{
 use nex_platform::TargetOs;
 use nex_query::{
     check_file_dag_incremental_with_packages, check_workspace_incremental,
-    discover_package_roots_for_file, project_compile_policy, resolve_project_or_file,
-    run_e10_scaling, BuildStats, E10ScalingReport, ResolvedTarget,
+    discover_package_roots_for_file, plan_changed_tests, project_compile_policy,
+    resolve_project_or_file, run_e10_scaling, save_test_snapshot, BuildStats, E10ScalingReport,
+    ResolvedTarget,
 };
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64, run_signed_sandboxed_i64};
 use nex_sema::{analyze, analyze_with_policy, CompilePolicy, Effect};
@@ -192,6 +193,7 @@ fn first_positional(args: &[String]) -> Option<&str> {
                 | "--publisher"
                 | "--lockfile"
                 | "--out"
+                | "--cache"
         ) {
             skip_next = true;
             continue;
@@ -217,6 +219,30 @@ fn emit_ok<T: Serialize>(cmd: &str, json_mode: bool, data: T, human: &str) {
         }
     } else if !human.is_empty() {
         println!("{human}");
+    }
+}
+
+fn enrich_diagnostics(diags: &mut [Diagnostic], file: Option<&str>) {
+    for d in diags.iter_mut() {
+        if let Some(f) = file {
+            d.set_patch_file(f);
+            if d.suggested_command().is_none() {
+                let cmd = if d.code == "NX500" && d.message.contains("'fs'") {
+                    format!("nexary check {f} --allow-fs --json")
+                } else if d.code == "NX100" || d.code == "NX200" {
+                    format!("nexary fmt {f}")
+                } else {
+                    format!("nexary check {f} --incremental --json")
+                };
+                *d = d.clone().with_suggested_command(cmd);
+            } else if let Some(existing) = d.suggested_command().map(ToString::to_string) {
+                if existing.contains("<file>") {
+                    *d = d
+                        .clone()
+                        .with_suggested_command(existing.replace("<file>", f));
+                }
+            }
+        }
     }
 }
 
@@ -772,6 +798,7 @@ fn enforce_strict_contracts(label: &str, mir: &MirProgram) -> Result<(usize, usi
 }
 
 fn cmd_check(args: &[String], json_mode: bool) -> u8 {
+    let check_t0 = std::time::Instant::now();
     let raw_target = first_positional(args).map(PathBuf::from).or_else(|| {
         Path::new("nexary.toml")
             .is_file()
@@ -795,7 +822,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     };
     let target_flag = flag_value(args, "--target").map(ToString::to_string);
     let strict_contracts = args.iter().any(|a| a == "--strict-contracts");
-    let cache_path = env::temp_dir().join("nexary_dag_incremental_cache_v2.json");
+    let cache_path = env::temp_dir().join("nexary_dag_cache_v3");
 
     if let ResolvedTarget::Workspace(ws) = resolved {
         return match check_workspace_incremental(&ws, target_flag.clone(), &cache_path) {
@@ -888,6 +915,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
         dag_digest: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         dag_stats: Option<BuildStats>,
+        elapsed_ms: f64,
     }
 
     if incremental {
@@ -924,6 +952,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 } else {
                     "OK (DAG compiled)"
                 };
+                let elapsed_ms = check_t0.elapsed().as_secs_f64() * 1000.0;
                 emit_ok(
                     "check",
                     json_mode,
@@ -936,9 +965,10 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                         cache_hit: rep.cache_hit,
                         dag_digest: Some(rep.dag_digest),
                         dag_stats: Some(rep.stats),
+                        elapsed_ms,
                     },
                     &format!(
-                        "{tag}: {file} (modules={}, unchanged={}, functions={}, reused={}, effects: [{}])",
+                        "{tag}: {file} (modules={}, unchanged={}, functions={}, reused={}, {elapsed_ms:.2} ms, effects: [{}])",
                         rep.stats.total_modules,
                         rep.stats.cache_hits,
                         rep.functions,
@@ -948,7 +978,8 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 );
                 0
             }
-            Err((diags, msg)) => {
+            Err((mut diags, msg)) => {
+                enrich_diagnostics(&mut diags, Some(&file));
                 emit_err("check", json_mode, diags, msg);
                 1
             }
@@ -970,6 +1001,7 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 .iter()
                 .map(|e| e.as_str().to_string())
                 .collect();
+            let elapsed_ms = check_t0.elapsed().as_secs_f64() * 1000.0;
             emit_ok(
                 "check",
                 json_mode,
@@ -982,12 +1014,17 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                     cache_hit: false,
                     dag_digest: None,
                     dag_stats: None,
+                    elapsed_ms,
                 },
-                &format!("OK: {file} (effects: [{}])", effects.join(", ")),
+                &format!(
+                    "OK: {file} ({elapsed_ms:.2} ms, effects: [{}])",
+                    effects.join(", ")
+                ),
             );
             0
         }
-        Err((diags, msg)) => {
+        Err((mut diags, msg)) => {
+            enrich_diagnostics(&mut diags, Some(&file));
             emit_err("check", json_mode, diags, msg);
             1
         }
@@ -2420,6 +2457,11 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
         return if failed == 0 { 0 } else { 1 };
     }
     if target.is_file() && target.extension().is_some_and(|e| e == "nex") {
+        let test_t0 = std::time::Instant::now();
+        let changed_only = args.iter().any(|a| a == "--changed");
+        let changed_cache = flag_value(args, "--cache")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::temp_dir().join("nexary_test_changed_cache_v1.json"));
         let policy = match load_policy(args) {
             Ok(p) => p,
             Err(e) => {
@@ -2427,13 +2469,96 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
                 return 1;
             }
         };
-        let mir = match compile_file(&target, &policy) {
+
+        let mut changed_plan = None;
+        if changed_only {
+            let source = match fs::read_to_string(&target) {
+                Ok(s) => s,
+                Err(e) => {
+                    emit_err(
+                        "test",
+                        json_mode,
+                        vec![],
+                        format!("error leyendo {}: {e}", target.display()),
+                    );
+                    return 1;
+                }
+            };
+            let ast = match parse(&source) {
+                Ok(a) => a,
+                Err(d) => {
+                    let mut diags = vec![d.clone()];
+                    enrich_diagnostics(&mut diags, Some(&target.display().to_string()));
+                    emit_err("test", json_mode, diags, d.to_string());
+                    return 1;
+                }
+            };
+            let plan = plan_changed_tests(&target, &source, &ast, &changed_cache);
+            if plan.selected_unit_tests.is_empty() && plan.selected_properties.is_empty() {
+                let elapsed_ms = test_t0.elapsed().as_secs_f64() * 1000.0;
+                #[derive(Serialize)]
+                struct ChangedZeroOut {
+                    file: String,
+                    changed_only: bool,
+                    passed: usize,
+                    failed: usize,
+                    skipped: usize,
+                    changed_definitions: Vec<String>,
+                    elapsed_ms: f64,
+                }
+                let skipped = plan.skipped_unit_tests.len() + plan.skipped_properties.len();
+                emit_ok(
+                    "test",
+                    json_mode,
+                    ChangedZeroOut {
+                        file: target.display().to_string(),
+                        changed_only: true,
+                        passed: 0,
+                        failed: 0,
+                        skipped,
+                        changed_definitions: plan.changed_definitions,
+                        elapsed_ms,
+                    },
+                    &format!(
+                        "NEXARY test --changed ({}): 0 affected, {skipped} skipped ({elapsed_ms:.2} ms)",
+                        target.display()
+                    ),
+                );
+                return 0;
+            }
+            changed_plan = Some(plan);
+        }
+
+        let mut mir = match compile_file(&target, &policy) {
             Ok(m) => m,
-            Err((diags, msg)) => {
+            Err((mut diags, msg)) => {
+                enrich_diagnostics(&mut diags, Some(&target.display().to_string()));
                 emit_err("test", json_mode, diags, msg);
                 return 1;
             }
         };
+
+        let mut skipped_count = 0usize;
+        let mut changed_defs = Vec::new();
+        if let Some(ref plan) = changed_plan {
+            let sel_u: std::collections::HashSet<&str> = plan
+                .selected_unit_tests
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let sel_p: std::collections::HashSet<&str> = plan
+                .selected_properties
+                .iter()
+                .map(String::as_str)
+                .collect();
+            mir.hir.tests.retain(|t| sel_u.contains(t.name.as_str()));
+            mir.hir
+                .properties
+                .retain(|p| sel_p.contains(p.name.as_str()));
+            skipped_count = plan.skipped_unit_tests.len() + plan.skipped_properties.len();
+            changed_defs = plan.changed_definitions.clone();
+        }
+
         let results = run_unit_tests(&mir);
         let property_tests = run_property_tests(&mir, 64, 0x005E_ED44);
         let unit_passed = results.iter().filter(|r| r.passed).count();
@@ -2442,27 +2567,44 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
         let property_failed = property_tests.len().saturating_sub(property_passed);
         let passed = unit_passed + property_passed;
         let failed = unit_failed + property_failed;
+        let elapsed_ms = test_t0.elapsed().as_secs_f64() * 1000.0;
         #[derive(Serialize)]
         struct NexUnitTestOut {
             file: String,
             passed: usize,
             failed: usize,
+            #[serde(skip_serializing_if = "is_zero")]
+            skipped: usize,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            changed_definitions: Vec<String>,
+            elapsed_ms: f64,
             results: Vec<UnitTestResult>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             property_tests: Vec<PropertyTestResult>,
         }
-        let summary = if property_tests.is_empty() {
+        fn is_zero(n: &usize) -> bool {
+            *n == 0
+        }
+        let summary = if changed_only {
             format!(
-                "NEXARY unit tests ({}): {unit_passed} passed, {unit_failed} failed",
+                "NEXARY test --changed ({}): {unit_passed} unit + {property_passed} property passed, {skipped_count} skipped, {failed} failed ({elapsed_ms:.2} ms)",
+                target.display()
+            )
+        } else if property_tests.is_empty() {
+            format!(
+                "NEXARY unit tests ({}): {unit_passed} passed, {unit_failed} failed ({elapsed_ms:.2} ms)",
                 target.display()
             )
         } else {
             format!(
-                "NEXARY tests ({}): {unit_passed} unit + {property_passed} property passed, {failed} failed",
+                "NEXARY tests ({}): {unit_passed} unit + {property_passed} property passed, {failed} failed ({elapsed_ms:.2} ms)",
                 target.display()
             )
         };
         if failed == 0 {
+            if let Some(ref plan) = changed_plan {
+                save_test_snapshot(&target, &plan.snapshot, &changed_cache);
+            }
             emit_ok(
                 "test",
                 json_mode,
@@ -2470,6 +2612,9 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
                     file: target.display().to_string(),
                     passed,
                     failed,
+                    skipped: skipped_count,
+                    changed_definitions: changed_defs,
+                    elapsed_ms,
                     results,
                     property_tests,
                 },

@@ -120,6 +120,8 @@ pub struct TypeParam {
 pub struct StructDecl {
     pub name: String,
     pub type_params: Vec<TypeParam>,
+    #[serde(default)]
+    pub derives: Vec<String>,
     pub fields: Vec<StructFieldDecl>,
     pub span: Span,
 }
