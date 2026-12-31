@@ -304,21 +304,10 @@ Las tablas completas, el consumo de memoria y la comparación con C, .NET, Blood
 
 ## Cómo funciona
 
-```mermaid
-flowchart LR
-    A["Código .nex"] --> B["Sintaxis"]
-    B --> C["Tipos, efectos y permisos"]
-    C --> D["Representación intermedia"]
-    C --> V["Demostrador de contratos"]
-    D --> R["Rust seguro → nativo"]
-    D --> K["Cranelift → nativo"]
-    D --> W["WebAssembly"]
-    D --> E["Intérprete"]
-    classDef marca fill:#6C3BFF,stroke:#A78BFA,color:#FFFFFF
-    classDef base fill:#0B1026,stroke:#6C3BFF,color:#FFFFFF
-    class A,V marca
-    class B,C,D,R,K,W,E base
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/arquitectura-oscuro.svg">
+  <img src="assets/arquitectura-claro.svg" alt="El código .nex pasa por la sintaxis y por la revisión de tipos y permisos, donde el demostrador comprueba los contratos. Después se convierte en un código común del que salen Rust seguro, Cranelift, WebAssembly y el intérprete." width="100%">
+</picture>
 
 La vía principal es Rust. Cranelift y WebAssembly no necesitan `rustc`, pero admiten un subconjunto del lenguaje. La suite de verificación ejecuta los mismos programas por varias vías y exige el mismo resultado.
 

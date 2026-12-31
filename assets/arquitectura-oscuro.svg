@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 372" width="960" height="372" role="img" font-family="Manrope, 'Segoe UI', system-ui, -apple-system, sans-serif">
+<title>Recorrido de un programa por el compilador de NEXARY</title>
+<defs><marker id="f" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#A78BFA"/></marker></defs>
+<rect width="960" height="372" rx="20" fill="#0B1026"/>
+<g fill="none" stroke="#A78BFA" stroke-width="2" marker-end="url(#f)">
+<path d="M160 186H193"/>
+<path d="M332 186H365"/>
+<path d="M536 186H569"/>
+<path d="M708 186C728 186 728 54 749 54"/>
+<path d="M708 186C728 186 728 142 749 142"/>
+<path d="M708 186C728 186 728 230 749 230"/>
+<path d="M708 186C728 186 728 318 749 318"/>
+<path d="M452 216V281"/></g>
+<rect x="24" y="156" width="136" height="60" rx="12" fill="#6C3BFF" stroke="#6C3BFF"/>
+<text x="92" y="183" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Código .nex</text>
+<text x="92" y="202" text-anchor="middle" font-size="12.5" fill="#EDE7FF">tu programa</text>
+<rect x="196" y="156" width="136" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="264" y="183" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Sintaxis</text>
+<text x="264" y="202" text-anchor="middle" font-size="12.5" fill="#B9C2DA">lee y ordena</text>
+<rect x="368" y="156" width="168" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="452" y="183" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Tipos y permisos</text>
+<text x="452" y="202" text-anchor="middle" font-size="12.5" fill="#B9C2DA">también efectos</text>
+<rect x="572" y="156" width="136" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="640" y="183" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Código común</text>
+<text x="640" y="202" text-anchor="middle" font-size="12.5" fill="#B9C2DA">se optimiza</text>
+<rect x="352" y="284" width="200" height="60" rx="12" fill="#6C3BFF" stroke="#6C3BFF"/>
+<text x="452" y="311" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Demostrador</text>
+<text x="452" y="330" text-anchor="middle" font-size="12.5" fill="#EDE7FF">contratos y contraejemplos</text>
+<rect x="752" y="24" width="184" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="844" y="51" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Rust seguro</text>
+<text x="844" y="70" text-anchor="middle" font-size="12.5" fill="#B9C2DA">nativo, todo el lenguaje</text>
+<rect x="752" y="112" width="184" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="844" y="139" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Cranelift</text>
+<text x="844" y="158" text-anchor="middle" font-size="12.5" fill="#B9C2DA">nativo, compila antes</text>
+<rect x="752" y="200" width="184" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="844" y="227" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">WebAssembly</text>
+<text x="844" y="246" text-anchor="middle" font-size="12.5" fill="#B9C2DA">sin dependencias</text>
+<rect x="752" y="288" width="184" height="60" rx="12" fill="#131A38" stroke="#33406F"/>
+<text x="844" y="315" text-anchor="middle" font-size="15" font-weight="700" fill="#FFFFFF">Intérprete</text>
+<text x="844" y="334" text-anchor="middle" font-size="12.5" fill="#B9C2DA">pruebas y consola</text>
+</svg>
