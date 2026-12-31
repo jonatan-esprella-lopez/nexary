@@ -1258,3 +1258,121 @@ fn range_bar_and_segment_control_emit_semantics_rtl_and_arrow_nav() {
     assert!(find_seg_x(&dl_rtl, "Gain") > find_seg_x(&dl_ltr, "Gain"));
     assert!(find_seg_x(&dl_rtl, "Noise") < find_seg_x(&dl_ltr, "Noise"));
 }
+
+#[test]
+fn candlestick_and_radio_group_emit_semantics_rtl_and_arrow_nav() {
+    let tree = UiNode::column(
+        "root",
+        vec![
+            UiNode::candlestick(
+                "cs",
+                "Price Action",
+                vec![
+                    "09:00|100|112|96|108".to_string(),
+                    "10:00|108|115|102|104".to_string(),
+                    "11:00|104|120|103|118".to_string(),
+                ],
+            ),
+            UiNode::radio_group(
+                "rg",
+                "Order Type",
+                vec![
+                    "Limit|Passive book".to_string(),
+                    "Market|Immediate fill".to_string(),
+                    "Stop|Trigger price".to_string(),
+                ],
+                0,
+                "ord_",
+            ),
+        ],
+    );
+    let dl_ltr = build_scene(&tree, 680.0, 480.0, &Theme::default(), Some("rg_rad_0"));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Price Action"
+            && n.value.as_deref() == Some("3 candles")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "09:00"
+            && n.value.as_deref() == Some("O=100 H=112 L=96 C=108:bull")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "10:00"
+            && n.value.as_deref() == Some("O=108 H=115 L=102 C=104:bear")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Order Type"
+            && n.value.as_deref() == Some("3 options active=0")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::RadioButton
+            && n.key == "rg_rad_0"
+            && n.name == "Limit"
+            && n.focused
+            && n.value.as_deref() == Some("Passive book:selected")
+    }));
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("rg_rad_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "rg_rad_1".to_string(),
+            action_id: "ord_1".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("rg_rad_0"), false),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "rg_rad_2".to_string(),
+            action_id: "ord_2".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_vertical_arrow_key(&dl_ltr.semantics, Some("rg_rad_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "rg_rad_1".to_string(),
+            action_id: "ord_1".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_vertical_arrow_key(&dl_ltr.semantics, Some("rg_rad_0"), false),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "rg_rad_2".to_string(),
+            action_id: "ord_2".to_string(),
+        }
+    );
+
+    let mut rtl = Theme::default();
+    rtl.direction = TextDirection::Rtl;
+    let dl_rtl = build_scene(&tree, 680.0, 480.0, &rtl, Some("rg_rad_0"));
+
+    let find_candle_x = |dl: &DisplayList, label: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ListItem && n.name == label)
+            .expect("candlestick item")
+            .bounds
+            .x
+    };
+    assert!(find_candle_x(&dl_rtl, "09:00") > find_candle_x(&dl_ltr, "09:00"));
+    assert!(find_candle_x(&dl_rtl, "11:00") < find_candle_x(&dl_ltr, "11:00"));
+
+    let find_radio_dot_x = |dl: &DisplayList| -> f32 {
+        dl.commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::FillRect { rect, color }
+                    if *color == Theme::default().primary
+                        && (rect.w - 6.0).abs() < 0.5
+                        && (rect.h - 6.0).abs() < 0.5 =>
+                {
+                    Some(rect.x)
+                }
+                _ => None,
+            })
+            .expect("radio active dot")
+    };
+    assert!(find_radio_dot_x(&dl_rtl) > find_radio_dot_x(&dl_ltr));
+}

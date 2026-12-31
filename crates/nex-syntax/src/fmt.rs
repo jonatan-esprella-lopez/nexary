@@ -951,6 +951,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::Candlestick { title, candles } => {
+            out.push_str(&pad);
+            out.push_str("candlestick(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(candles, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::RadioGroup {
+            title,
+            options,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("radio_group(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(options, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,
@@ -1731,7 +1756,34 @@ fn format_expr(expr: &Expr, out: &mut String) {
             out.push_str(" { ");
             format_expr(then_expr, out);
             out.push_str(" } else ");
-            if matches!(else_expr.kind, ExprKind::IfExpr { .. }) {
+            if matches!(
+                else_expr.kind,
+                ExprKind::IfExpr { .. } | ExprKind::IfLetExpr { .. }
+            ) {
+                format_expr(else_expr, out);
+            } else {
+                out.push_str("{ ");
+                format_expr(else_expr, out);
+                out.push_str(" }");
+            }
+        }
+        ExprKind::IfLetExpr {
+            pattern,
+            expr,
+            then_expr,
+            else_expr,
+        } => {
+            out.push_str("if let ");
+            format_pattern(pattern, out);
+            out.push_str(" = ");
+            format_expr(expr, out);
+            out.push_str(" { ");
+            format_expr(then_expr, out);
+            out.push_str(" } else ");
+            if matches!(
+                else_expr.kind,
+                ExprKind::IfExpr { .. } | ExprKind::IfLetExpr { .. }
+            ) {
                 format_expr(else_expr, out);
             } else {
                 out.push_str("{ ");

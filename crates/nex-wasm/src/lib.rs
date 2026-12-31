@@ -2291,6 +2291,92 @@ impl<'a> FnEmitter<'a> {
                     self.emit_i64_const(1);
                     self.code.push(0x83); // i64.and
                 }
+                (BuiltinOp::BitExtractSigned, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let start_loc = self.alloc_local(WASM_I64);
+                    let width_loc = self.alloc_local(WASM_I64);
+                    let sum_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(start_loc);
+                    self.emit_expr(&args[2])?;
+                    self.emit_local_set(width_loc);
+                    // Guard start < 0 || start > 63 || width < 1 || width > 64
+                    self.emit_local_get(start_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(start_loc);
+                    self.emit_i64_const(63);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x72); // i32.or
+                    self.emit_local_get(width_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x72); // i32.or
+                    self.emit_local_get(width_loc);
+                    self.emit_i64_const(64);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // Guard start + width > 64
+                    self.emit_local_get(start_loc);
+                    self.emit_local_get(width_loc);
+                    self.code.push(0x7C); // i64.add
+                    self.emit_local_set(sum_loc);
+                    self.emit_local_get(sum_loc);
+                    self.emit_i64_const(64);
+                    self.code.push(0x55); // i64.gt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // (x << (64 - (start + width))) >>_s (64 - width)
+                    self.emit_local_get(x_loc);
+                    self.emit_i64_const(64);
+                    self.emit_local_get(sum_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x86); // i64.shl
+                    self.emit_i64_const(64);
+                    self.emit_local_get(width_loc);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x87); // i64.shr_s
+                }
+                (BuiltinOp::IsPow2OrZero, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    // (x >= 0) && ((x & (x - 1)) == 0)
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.code.push(0x59); // i64.ge_s
+                    self.emit_local_get(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x83); // i64.and
+                    self.code.push(0x50); // i64.eqz
+                    self.code.push(0x71); // i32.and
+                }
+                (BuiltinOp::CheckedMulAdd, TypeId::I64) => {
+                    let a_loc = self.alloc_local(WASM_I64);
+                    let b_loc = self.alloc_local(WASM_I64);
+                    let c_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(a_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(b_loc);
+                    self.emit_expr(&args[2])?;
+                    self.emit_local_set(c_loc);
+                    self.emit_local_get(a_loc);
+                    self.emit_local_get(b_loc);
+                    self.emit_checked_i64_mul();
+                    self.emit_local_get(c_loc);
+                    self.emit_checked_i64_add();
+                }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
                     let b_loc = self.alloc_local(WASM_I64);
@@ -4859,5 +4945,111 @@ fn bp(x: i64) -> i64 {
         assert_eq!(fbp.call(&mut store, -1).expect("bp5"), 0);
         assert_eq!(fbp.call(&mut store, i64::MIN).expect("bp6"), 1);
         assert_eq!(fbp.call(&mut store, i64::MAX).expect("bp7"), 1);
+    }
+
+    #[test]
+    fn wasm_executes_bit_extract_signed_pow2_or_zero_and_checked_mul_add() {
+        let src = r#"
+fn bes(x: i64, start: i64, width: i64) -> i64 {
+    return bit_extract_signed(x, start, width);
+}
+
+fn p2(x: i64) -> bool {
+    return is_pow2_or_zero(x);
+}
+
+fn cma(a: i64, b: i64, c: i64) -> i64 {
+    return checked_mul_add(a, b, c);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let fbes = instance
+            .get_typed_func::<(i64, i64, i64), i64>(&store, "bes")
+            .expect("bes");
+        assert_eq!(fbes.call(&mut store, (0b101100, 2, 4)).expect("bes1"), -5);
+        assert_eq!(fbes.call(&mut store, (0b011100, 2, 4)).expect("bes2"), 7);
+        assert_eq!(fbes.call(&mut store, (0xABCD, 4, 8)).expect("bes3"), -68);
+        assert_eq!(fbes.call(&mut store, (0, 0, 1)).expect("bes4"), 0);
+        assert_eq!(fbes.call(&mut store, (1, 0, 1)).expect("bes5"), -1);
+        assert_eq!(fbes.call(&mut store, (-1, 0, 1)).expect("bes6"), -1);
+        assert_eq!(fbes.call(&mut store, (i64::MIN, 63, 1)).expect("bes7"), -1);
+        assert_eq!(fbes.call(&mut store, (i64::MAX, 63, 1)).expect("bes8"), 0);
+        assert_eq!(
+            fbes.call(&mut store, (0x0123_4567_89AB_CDEF, 0, 64))
+                .expect("bes9"),
+            0x0123_4567_89AB_CDEF
+        );
+        assert_eq!(
+            fbes.call(&mut store, (i64::MIN, 0, 64)).expect("bes10"),
+            i64::MIN
+        );
+        assert_eq!(fbes.call(&mut store, (-1, 0, 64)).expect("bes11"), -1);
+        assert!(fbes.call(&mut store, (0, -1, 1)).is_err());
+        assert!(fbes.call(&mut store, (0, 64, 1)).is_err());
+        assert!(fbes.call(&mut store, (0, 0, 0)).is_err());
+        assert!(fbes.call(&mut store, (0, 0, -1)).is_err());
+        assert!(fbes.call(&mut store, (0, 0, 65)).is_err());
+        assert!(fbes.call(&mut store, (0, 63, 2)).is_err());
+        assert!(fbes.call(&mut store, (0, 32, 33)).is_err());
+
+        let fp2 = instance
+            .get_typed_func::<i64, i32>(&store, "p2")
+            .expect("p2");
+        assert_eq!(fp2.call(&mut store, 0).expect("p2_0"), 1);
+        assert_eq!(fp2.call(&mut store, 1).expect("p2_1"), 1);
+        assert_eq!(fp2.call(&mut store, 2).expect("p2_2"), 1);
+        assert_eq!(fp2.call(&mut store, 3).expect("p2_3"), 0);
+        assert_eq!(fp2.call(&mut store, 4).expect("p2_4"), 1);
+        assert_eq!(fp2.call(&mut store, 1i64 << 62).expect("p2_62"), 1);
+        assert_eq!(fp2.call(&mut store, (1i64 << 62) + 1).expect("p2_62p"), 0);
+        assert_eq!(fp2.call(&mut store, i64::MAX).expect("p2_max"), 0);
+        assert_eq!(fp2.call(&mut store, -1).expect("p2_m1"), 0);
+        assert_eq!(fp2.call(&mut store, -2).expect("p2_m2"), 0);
+        assert_eq!(fp2.call(&mut store, i64::MIN).expect("p2_min"), 0);
+
+        let fcma = instance
+            .get_typed_func::<(i64, i64, i64), i64>(&store, "cma")
+            .expect("cma");
+        assert_eq!(fcma.call(&mut store, (3, 4, 5)).expect("cma1"), 17);
+        assert_eq!(fcma.call(&mut store, (-3, 4, 5)).expect("cma2"), -7);
+        assert_eq!(fcma.call(&mut store, (-3, -4, -5)).expect("cma3"), 7);
+        assert_eq!(
+            fcma.call(&mut store, (0, i64::MAX, i64::MIN))
+                .expect("cma4"),
+            i64::MIN
+        );
+        assert_eq!(
+            fcma.call(&mut store, (i64::MAX, 1, 0)).expect("cma5"),
+            i64::MAX
+        );
+        assert_eq!(
+            fcma.call(&mut store, (i64::MIN, 1, i64::MAX))
+                .expect("cma6"),
+            -1
+        );
+        assert_eq!(
+            fcma.call(&mut store, (-(1i64 << 32), 1i64 << 31, 0))
+                .expect("cma7"),
+            i64::MIN
+        );
+        assert!(fcma.call(&mut store, (i64::MAX, 2, 0)).is_err());
+        assert!(fcma.call(&mut store, (i64::MIN, -1, 0)).is_err());
+        assert!(fcma.call(&mut store, (1i64 << 32, 1i64 << 31, 0)).is_err());
+        assert!(fcma.call(&mut store, (i64::MAX, 1, 1)).is_err());
+        assert!(fcma.call(&mut store, (i64::MIN, 1, -1)).is_err());
+        assert!(fcma
+            .call(&mut store, (-(1i64 << 32), 1i64 << 31, -1))
+            .is_err());
+        assert!(fcma.call(&mut store, (i64::MAX, 2, -i64::MAX)).is_err());
     }
 }

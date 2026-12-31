@@ -677,5 +677,26 @@
       "segment_control(\"${1:Modo}\", [\"${2:CPU}|${3:x64}\", \"${4:Wasm}|${5:mvp}\"], ${6:seg_idx}, \"${7:seg_}\");"
     ],
     "description": "Control segmentado interactivo accesible ('Etiqueta|valor', ArrowLeft/ArrowRight, soporte RTL) en view"
+  },
+  "NEXARY If-Let Expression": {
+    "prefix": "if-let-expr",
+    "body": [
+      "let ${1:val} = if let ${2:Some(v)} = ${3:opt_expr} { ${4:v} } else { ${5:0} };"
+    ],
+    "description": "Expresión condicional exhaustiva if let <pattern> = expr { then_expr } else { else_expr }"
+  },
+  "NEXARY Accessible Candlestick Chart": {
+    "prefix": "candlestick",
+    "body": [
+      "candlestick(\"${1:Velas}\", [\"${2:09:00}|${3:100}|${4:110}|${5:95}|${6:105}\", \"${7:10:00}|${8:105}|${9:112}|${10:102}|${11:108}\"]);"
+    ],
+    "description": "Gráfico financiero/telemetría de velas accesible ('Etiqueta|open|high|low|close', 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Radio Group": {
+    "prefix": "radiogroup",
+    "body": [
+      "radio_group(\"${1:Perfil}\", [\"${2:Rapido}|${3:low}\", \"${4:Seguro}|${5:strict}\"], ${6:radio_idx}, \"${7:rad_}\");"
+    ],
+    "description": "Grupo interactivo de botones de radio accesible (Role::RadioGroup + Role::RadioButton, navegación con flechas, soporte RTL) en view"
   }
 }

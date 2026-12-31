@@ -471,6 +471,22 @@ pub mod signal_lab {
     include!(concat!(env!("OUT_DIR"), "/signal_lab.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::manual_unwrap_or_default
+)]
+pub mod market_desk {
+    include!(concat!(env!("OUT_DIR"), "/market_desk.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2735,5 +2751,96 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_seg_x(&session, "Gain") > seg_ltr);
         assert!(find_range_x(&session, "PhaseA") > range_ltr);
+    }
+
+    #[test]
+    fn aot_market_desk_candlestick_radio_group_rtl_if_let_expr_and_tier25() {
+        let mut session = HeadlessSession::new(market_desk::MarketDeskApp::default(), 920, 820);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Market Desk"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Tipo de Orden"
+                && n.value.as_deref() == Some("3 options active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::RadioButton
+                && n.name == "Limit"
+                && n.value.as_deref() == Some("Maker fee:selected")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Accion de Precio"
+                && n.value.as_deref() == Some("3 candles")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "09:00"
+                && n.value.as_deref() == Some("O=100 H=112 L=96 C=108:bull")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Order"
+                && n.value.as_deref() == Some("mode=limit bps=12 mac=50")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Codec"
+                && n.value.as_deref() == Some("shared=1 rle=AAABBBCC")
+        }));
+
+        // Focus first radio_group item via Tab, press ArrowRight -> switches to Market & updates candlestick!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Tipo de Orden"
+                && n.value.as_deref() == Some("3 options active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "10:00"
+                && n.value.as_deref() == Some("O=104 H=118 L=101 C=115:bull")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Order"
+                && n.value.as_deref() == Some("mode=market bps=25 mac=50")
+        }));
+
+        // Toggle RTL -> radio active dot flips right AND candlestick 10:00 slot flips right!
+        let find_radio_dot_x = |s: &HeadlessSession<market_desk::MarketDeskApp>| -> f32 {
+            s.last_scene
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    nex_ui_ir::DrawCmd::FillRect { rect, color }
+                        if *color == nex_ui_ir::Theme::default().primary
+                            && (rect.w - 6.0).abs() < 0.5
+                            && (rect.h - 6.0).abs() < 0.5 =>
+                    {
+                        Some(rect.x)
+                    }
+                    _ => None,
+                })
+                .expect("radio active dot")
+        };
+        let find_candle_x = |s: &HeadlessSession<market_desk::MarketDeskApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                .expect("candlestick item")
+                .bounds
+                .x
+        };
+        let dot_ltr = find_radio_dot_x(&session);
+        let candle_ltr = find_candle_x(&session, "10:00");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_radio_dot_x(&session) > dot_ltr);
+        assert!(find_candle_x(&session, "10:00") > candle_ltr);
     }
 }

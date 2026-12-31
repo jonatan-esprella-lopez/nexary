@@ -530,6 +530,9 @@ pub(super) fn eval_rel_builtin(
         BuiltinOp::Ilog2Ceil | BuiltinOp::MidpointCeil | BuiltinOp::BitParity => {
             eval_rel_builtin_tier25(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::BitExtractSigned | BuiltinOp::IsPow2OrZero | BuiltinOp::CheckedMulAdd => {
+            eval_rel_builtin_tier26(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -2041,6 +2044,192 @@ fn eval_rel_builtin_tier25(
         }
         _ => None,
     }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier26(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::BitExtractSigned => {
+            if args.len() != 3
+                || args[0].ty != TypeId::I64
+                || args[1].ty != TypeId::I64
+                || args[2].ty != TypeId::I64
+            {
+                return None;
+            }
+            let (x_iv, x_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (s_iv, _) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let (w_iv, _) = eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness: require proven 0 <= start <= 63, 1 <= width <= 64, start + width <= 64.
+            if !x_iv.fits_i64()
+                || s_iv.lo < 0
+                || s_iv.hi > 63
+                || w_iv.lo < 1
+                || w_iv.hi > 64
+                || s_iv.hi + w_iv.hi > 64
+            {
+                return None;
+            }
+            if w_iv.lo == 64 && w_iv.hi == 64 {
+                return Some((x_iv, x_lin));
+            }
+            if x_iv.lo == x_iv.hi && s_iv.lo == s_iv.hi && w_iv.lo == w_iv.hi {
+                let x_u = x_iv.lo as i64 as u64;
+                let start = s_iv.lo as u32;
+                let width = w_iv.lo as u32;
+                let shift_up = 64 - width;
+                let exact = ((x_u >> start) << shift_up) as i64 >> shift_up;
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            if s_iv.lo == 0 && s_iv.hi == 0 && w_iv.lo == w_iv.hi && w_iv.lo <= 63 {
+                let half = 1i128 << ((w_iv.lo as u32) - 1);
+                if x_iv.lo >= -half && x_iv.hi < half {
+                    return Some((x_iv, x_lin));
+                }
+            }
+            let res_iv = if w_iv.hi <= 63 {
+                let half = 1i128 << ((w_iv.hi as u32) - 1);
+                Interval {
+                    lo: -half,
+                    hi: half - 1,
+                }
+            } else {
+                Interval::full_i64()
+            };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::IsPow2OrZero => {
+            if args.len() != 1 || args[0].ty != TypeId::I64 {
+                return None;
+            }
+            let (x_iv, _) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            if !x_iv.fits_i64() {
+                return None;
+            }
+            let known = if x_iv.hi < 0 || x_iv.lo > (1i128 << 62) {
+                Some(false)
+            } else if x_iv.lo == x_iv.hi {
+                let v = x_iv.lo;
+                Some(v == 0 || (v > 0 && (v & (v - 1)) == 0))
+            } else if x_iv.lo >= 0 && x_iv.hi <= 2 {
+                Some(true)
+            } else {
+                None
+            };
+            match known {
+                Some(true) => Some((Interval::point(1), Some(LinearExpr::from_const(1)))),
+                Some(false) => Some((Interval::point(0), Some(LinearExpr::from_const(0)))),
+                None => {
+                    let res_iv = Interval { lo: 0, hi: 1 };
+                    let rk = state.fresh_key(res_iv);
+                    Some((res_iv, Some(LinearExpr::from_key(rk))))
+                }
+            }
+        }
+        BuiltinOp::CheckedMulAdd => {
+            if args.len() != 3
+                || args[0].ty != TypeId::I64
+                || args[1].ty != TypeId::I64
+                || args[2].ty != TypeId::I64
+            {
+                return None;
+            }
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            let (c_iv, c_lin) =
+                eval_rel_expr(&args[2], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() || !b_iv.fits_i64() || !c_iv.fits_i64() {
+                return None;
+            }
+            // Soundness: all 4 corner i128 products must fit in [i64::MIN..=i64::MAX].
+            let p1 = a_iv.lo.checked_mul(b_iv.lo)?;
+            let p2 = a_iv.lo.checked_mul(b_iv.hi)?;
+            let p3 = a_iv.hi.checked_mul(b_iv.lo)?;
+            let p4 = a_iv.hi.checked_mul(b_iv.hi)?;
+            let prod_lo = p1.min(p2).min(p3).min(p4);
+            let prod_hi = p1.max(p2).max(p3).max(p4);
+            let prod_iv = Interval {
+                lo: prod_lo,
+                hi: prod_hi,
+            };
+            if !prod_iv.fits_i64() {
+                return None;
+            }
+            // Soundness: [prod_lo + c_lo, prod_hi + c_hi] must not overflow i128 or i64.
+            let res_iv = Interval {
+                lo: prod_lo.checked_add(c_iv.lo)?,
+                hi: prod_hi.checked_add(c_iv.hi)?,
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            let exact_lin = if a_iv.lo == a_iv.hi {
+                match (b_lin, c_lin) {
+                    (Some(bl), Some(cl)) => bl.scale(a_iv.lo).and_then(|s| s.add(&cl)),
+                    _ => None,
+                }
+            } else if b_iv.lo == b_iv.hi {
+                match (a_lin, c_lin) {
+                    (Some(al), Some(cl)) => al.scale(b_iv.lo).and_then(|s| s.add(&cl)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let final_lin =
+                exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
+            Some((res_iv, final_lin))
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+pub(super) fn eval_rel_is_pow2_or_zero(a_expr: &HirExpr, state: &RelState) -> Option<bool> {
+    let eval_arg = |expr: &HirExpr| -> Option<Interval> {
+        if let Some(lin) = eval_linear_expr(expr, state) {
+            if let Some(iv) = lin.bound_in(state) {
+                return Some(iv);
+            }
+        }
+        let empty_fns = HashMap::new();
+        let empty_proved = HashMap::new();
+        let mut st = state.clone();
+        let mut term_dummy = true;
+        eval_rel_expr(expr, &mut st, &empty_fns, &empty_proved, &mut term_dummy).map(|(iv, _)| iv)
+    };
+    let a_iv = eval_arg(a_expr)?;
+    if !a_iv.fits_i64() {
+        return None;
+    }
+    if a_iv.hi < 0 || a_iv.lo > (1i128 << 62) {
+        return Some(false);
+    }
+    if a_iv.lo == a_iv.hi {
+        let v = a_iv.lo;
+        return Some(v == 0 || (v > 0 && (v & (v - 1)) == 0));
+    }
+    if a_iv.lo >= 0 && a_iv.hi <= 2 {
+        return Some(true);
+    }
+    None
 }
 
 #[inline(never)]

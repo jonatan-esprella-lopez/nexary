@@ -263,5 +263,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "signal_lab.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../market_desk.nex",
+        None,
+        "market_desk.rs",
+    )?;
     Ok(())
 }

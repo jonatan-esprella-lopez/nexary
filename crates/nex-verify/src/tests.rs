@@ -8,7 +8,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.wasm_programs_checked, 250);
     assert!(rep.contracts_cases_verified >= 100);
-    assert_eq!(rep.contracts_universally_proven, 27);
+    assert_eq!(rep.contracts_universally_proven, 28);
     assert_eq!(rep.capability_matrix_checked, 160);
     assert!(rep.path_traversal_cases_blocked >= 12);
     assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2169,7 +2169,7 @@ fn bad_lcm_pair(a: i64, b: i64) -> i64
 #[test]
 fn ilog2_ceil_midpoint_ceil_and_parity_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 27);
+    assert_eq!(ref_rep.1, 28);
 
     let src = r#"
 fn ilog2_ceil_bounds_and_exact(x: i64) -> i64
@@ -2276,5 +2276,133 @@ fn bad_ilog2_ceil_nonneg(x: i64) -> i64
     assert!(
         !ov3 && !univ3,
         "ilog2_ceil(x) with x >= 0 allows 0 and MUST NOT prove"
+    );
+}
+
+#[test]
+fn bit_extract_signed_pow2_or_zero_and_mul_add_prover() {
+    let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
+    assert_eq!(ref_rep.1, 28);
+
+    let src = r#"
+fn bit_extract_signed_bounds_and_idempotence(x: i64, start: i64) -> i64
+    requires(start >= 0 && start <= 56)
+    ensures(result >= -128 && result <= 127)
+{
+    assert_eq(bit_extract_signed(255, 0, 8), -1);
+    assert_eq(bit_extract_signed(127, 0, 8), 127);
+    assert_eq(bit_extract_signed(128, 0, 8), -128);
+    assert_eq(bit_extract_signed(240, 4, 4), -1);
+    assert_eq(bit_extract_signed(112, 4, 4), 7);
+    assert_eq(bit_extract_signed(128, 7, 1), -1);
+    assert_eq(bit_extract_signed(127, 7, 1), 0);
+    assert_eq(bit_extract_signed(x, 0, 64), x);
+    let s8 = bit_extract_signed(x, start, 8);
+    assert(s8 >= -128 && s8 <= 127);
+    assert_eq(bit_extract_signed(s8, 0, 8), s8);
+    return s8;
+}
+
+fn is_pow2_or_zero_total_laws(neg: i64, small: i64) -> i64
+    requires(neg <= -1 && small >= 0 && small <= 2)
+    ensures(result == 1)
+{
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(1));
+    assert(is_pow2_or_zero(2));
+    assert(is_pow2_or_zero(16));
+    assert(!is_pow2_or_zero(3));
+    assert(!is_pow2_or_zero(-1));
+    assert(!is_pow2_or_zero(neg));
+    assert(is_pow2_or_zero(small));
+    return 1;
+}
+
+fn checked_mul_add_bounded_and_linear(a: i64, b: i64, c: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000 && c >= -500 && c <= 500)
+    ensures(result >= -1000500 && result <= 1000500)
+{
+    assert_eq(checked_mul_add(3, 4, 5), 17);
+    assert_eq(checked_mul_add(-3, 4, 5), -7);
+    assert_eq(checked_mul_add(a, 2, c), a * 2 + c);
+    let ma = checked_mul_add(a, b, c);
+    assert(ma >= -1000500 && ma <= 1000500);
+    return ma;
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-26 contracts must verify");
+    assert_eq!(rep.functions_checked, 3);
+    assert_eq!(rep.universally_proven_functions, 3);
+    assert_eq!(rep.termination_proven_functions, 3);
+    for f in &rep.functions {
+        assert_eq!(
+            f.proof_level, "universally_proven",
+            "{} must be universally proven (notes: {:?})",
+            f.name, f.proof_notes
+        );
+        assert!(f.overflow_free_proven);
+        assert!(f.termination_proven);
+    }
+
+    // Soundness: bit_extract_signed(x, 60, 8) exceeds 64 bits and MUST NOT prove!
+    let bad_oob = r#"
+fn bad_bit_extract_signed_oob(x: i64) -> i64
+    ensures(result >= -128 && result <= 127)
+{
+    return bit_extract_signed(x, 60, 8);
+}
+"#;
+    let b1 = lower_and_check(&analyze(&parse(bad_oob).expect("p")).expect("s")).expect("m");
+    let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+    assert!(
+        !ov1 && !univ1,
+        "bit_extract_signed(x, 60, 8) traps and MUST NOT prove"
+    );
+
+    // Soundness: bit_extract_signed(x, 0, 0) has zero width and MUST NOT prove!
+    let bad_zero_w = r#"
+fn bad_bit_extract_signed_zero_w(x: i64) -> i64
+    ensures(result == 0)
+{
+    return bit_extract_signed(x, 0, 0);
+}
+"#;
+    let b2 = lower_and_check(&analyze(&parse(bad_zero_w).expect("p")).expect("s")).expect("m");
+    let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+    assert!(
+        !ov2 && !univ2,
+        "bit_extract_signed(x, 0, 0) traps and MUST NOT prove"
+    );
+
+    // Soundness: unchecked checked_mul_add(a, b, c) can overflow and MUST NOT prove!
+    let bad_cma = r#"
+fn bad_checked_mul_add_overflow(a: i64, b: i64, c: i64) -> i64
+    ensures(result >= 0 || result < 0)
+{
+    return checked_mul_add(a, b, c);
+}
+"#;
+    let b3 = lower_and_check(&analyze(&parse(bad_cma).expect("p")).expect("s")).expect("m");
+    let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+    assert!(
+        !ov3 && !univ3,
+        "unchecked checked_mul_add(a, b, c) overflows and MUST NOT prove"
+    );
+
+    // Soundness: checked_mul_add where a * b fits i64 but + c overflows MUST NOT prove!
+    let bad_cma_add = r#"
+fn bad_checked_mul_add_sum_overflow(a: i64, c: i64) -> i64
+    requires(a >= 9223372036854775800 && c >= 100)
+    ensures(result >= 0 || result < 0)
+{
+    return checked_mul_add(a, 1, c);
+}
+"#;
+    let b4 = lower_and_check(&analyze(&parse(bad_cma_add).expect("p")).expect("s")).expect("m");
+    let (ov4, univ4, _) = prove_fn_intervals_universally(&b4.hir.functions[0]);
+    assert!(
+        !ov4 && !univ4,
+        "checked_mul_add addition overflow MUST NOT prove"
     );
 }

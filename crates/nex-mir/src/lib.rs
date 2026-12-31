@@ -766,6 +766,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesToBase64Url
                     | BuiltinOp::BytesFromBase64Url
                     | BuiltinOp::BytesXorRepeat
+                    | BuiltinOp::BytesRleEncode
+                    | BuiltinOp::BytesRleDecode
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -791,6 +793,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrIsNumeric
                     | BuiltinOp::StrHamming
                     | BuiltinOp::StrTruncateWords
+                    | BuiltinOp::StrIsAsciiAlnum
+                    | BuiltinOp::StrCollapseSpaces
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -817,6 +821,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListIsSortedI64
                     | BuiltinOp::ListIsStrictlySortedI64
                     | BuiltinOp::ListUniqueI64
+                    | BuiltinOp::ListCountGtI64
+                    | BuiltinOp::ListZipSumI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -835,6 +841,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapRenameKeyStr
                     | BuiltinOp::MapFilterValuesGtI64
                     | BuiltinOp::MapDiffKeysStr
+                    | BuiltinOp::MapIntersectKeysStr
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -2367,6 +2374,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::Candlestick { title, candles } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(cndls) = rt.eval_expr(candles, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        candles.span,
+                        "candlestick(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::Candlestick {
+                    title: t,
+                    candles: cndls,
+                });
+            }
+            HirViewItem::RadioGroup {
+                title,
+                options,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(opts) = rt.eval_expr(options, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        options.span,
+                        "radio_group(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "radio_group(...) requiere i64 en opción activa",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::RadioGroup {
+                    title: t,
+                    options: opts,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2638,6 +2688,16 @@ pub enum RenderedViewItem {
     SegmentControl {
         title: String,
         segments: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
+    Candlestick {
+        title: String,
+        candles: Vec<String>,
+    },
+    RadioGroup {
+        title: String,
+        options: Vec<String>,
         active_idx: usize,
         action_prefix: String,
     },

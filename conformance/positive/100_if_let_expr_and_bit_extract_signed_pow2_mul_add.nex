@@ -1,0 +1,88 @@
+struct Point {
+    px: i64,
+    py: i64,
+}
+
+enum Envelope {
+    Empty,
+    Pair((i64, i64)),
+    Coord(Point),
+}
+
+fn eval_opt(opt: Option<i64>) -> i64 {
+    return if let Some(v) = opt { v + 10 } else { -1 };
+}
+
+fn eval_res(res: Result<i64, String>) -> i64 {
+    return if let Ok(n) = res { n * 2 } else { 0 };
+}
+
+fn eval_chain(primary: Option<i64>, fallback: Option<i64>) -> i64 {
+    return if let Some(a) = primary { a } else if let Some(b) = fallback { b + 100 } else { -99 };
+}
+
+fn eval_envelope_pair(env: Envelope) -> i64 {
+    return if let Envelope::Pair((a, b)) = env { a + b } else { 0 };
+}
+
+fn eval_envelope_coord(env: Envelope) -> i64 {
+    return if let Envelope::Coord(Point { px, py }) = env { px * py } else { 0 };
+}
+
+fn extract_signed_byte(val: i64) -> i64 {
+    return bit_extract_signed(val, 0, 8);
+}
+
+fn check_mul_add_i64(a: i64, b: i64, c: i64) -> i64 {
+    return checked_mul_add(a, b, c);
+}
+
+fn main() -> i64 {
+    let r1 = eval_opt(Some(5));
+    let r2 = eval_chain(None, Some(7));
+    let r3 = eval_envelope_pair(Envelope::Pair((12, 30)));
+    let r4 = extract_signed_byte(255);
+    let r5 = is_pow2_or_zero(0);
+    let r6 = check_mul_add_i64(6, 7, 1);
+    print(r1);
+    print(r2);
+    print(r3);
+    print(r4);
+    print(r5);
+    print(r6);
+    return 0;
+}
+test "if let expr and bit_extract_signed is_pow2_or_zero checked_mul_add" {
+    assert_eq(eval_opt(Some(5)), 15);
+    assert_eq(eval_opt(None), -1);
+    assert_eq(eval_res(parse_i64("21")), 42);
+    assert_eq(eval_res(parse_i64("bad")), 0);
+    assert_eq(eval_chain(Some(3), Some(9)), 3);
+    assert_eq(eval_chain(None, Some(9)), 109);
+    assert_eq(eval_chain(None, None), -99);
+    assert_eq(eval_envelope_pair(Envelope::Pair((10, 20))), 30);
+    assert_eq(eval_envelope_pair(Envelope::Empty), 0);
+    assert_eq(eval_envelope_coord(Envelope::Coord(Point { px: 4, py: 9 })), 36);
+    assert_eq(eval_envelope_coord(Envelope::Empty), 0);
+    let nested_ok = if let Ok(v) = parse_i64("8") { if let Some(d) = checked_mul(v, 5) { d } else { -1 } } else { -2 };
+    assert_eq(nested_ok, 40);
+    assert_eq(bit_extract_signed(240, 4, 4), -1);
+    assert_eq(bit_extract_signed(112, 4, 4), 7);
+    assert_eq(bit_extract_signed(255, 0, 8), -1);
+    assert_eq(bit_extract_signed(127, 0, 8), 127);
+    assert_eq(bit_extract_signed(-1, 0, 1), -1);
+    assert_eq(bit_extract_signed(4, 0, 1), 0);
+    assert_eq(bit_extract_signed(-42, 0, 64), -42);
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(1));
+    assert(is_pow2_or_zero(2));
+    assert(is_pow2_or_zero(16));
+    assert(!is_pow2_or_zero(3));
+    assert(!is_pow2_or_zero(12));
+    assert(!is_pow2_or_zero(-1));
+    assert(!is_pow2_or_zero(-8));
+    assert_eq(checked_mul_add(6, 7, 1), 43);
+    assert_eq(checked_mul_add(-3, 4, 20), 8);
+    assert_eq(checked_mul_add(0, 999999, -5), -5);
+}
+

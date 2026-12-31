@@ -80,6 +80,7 @@ pub fn map_role(role: SemanticRole) -> Role {
         SemanticRole::Navigation => Role::Navigation,
         SemanticRole::Tree => Role::Tree,
         SemanticRole::TreeItem => Role::TreeItem,
+        SemanticRole::RadioButton => Role::RadioButton,
     }
 }
 

@@ -1017,6 +1017,43 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible OHLC candlestick chart (`Role::List` + `Role::ListItem`,
+    /// RTL-aware, single-pass DrawCmds). Each candle uses `"label|open|high|low|close"`.
+    pub fn candlestick(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        candles: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::Candlestick {
+                title: title.into(),
+                candles,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive radio button group (`Role::List` + focusable `Role::RadioButton`,
+    /// `ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown` navigation via `_rad_` keys, RTL-aware).
+    /// Each option uses `"label|detail"` or `"label"`.
+    pub fn radio_group(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        options: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::RadioGroup {
+                title: title.into(),
+                options,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1333,6 +1370,18 @@ pub enum UiNodeKind {
         active_idx: usize,
         action_prefix: String,
     },
+    /// Accessible OHLC candlestick chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    Candlestick {
+        title: String,
+        candles: Vec<String>,
+    },
+    /// Accessible interactive radio button group (`Role::List` + focusable `Role::RadioButton`, RTL-aware).
+    RadioGroup {
+        title: String,
+        options: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1397,6 +1446,7 @@ pub enum SemanticRole {
     Navigation,
     Tree,
     TreeItem,
+    RadioButton,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1571,6 +1621,44 @@ pub fn resolve_arrow_key(
                 KeyNavOutcome::None
             }
         }
+        SemanticRole::RadioButton if cur_key.contains("_rad_") => {
+            let marker = "_rad_";
+            let prefix = cur_key
+                .rsplit_once(marker)
+                .map(|(p, _)| format!("{p}{marker}"));
+            let siblings: Vec<&SemanticNode> = semantics
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.role == SemanticRole::RadioButton
+                        && n.enabled
+                        && match &prefix {
+                            Some(p) => n.key.starts_with(p),
+                            None => true,
+                        }
+                })
+                .collect();
+            if siblings.is_empty() {
+                return KeyNavOutcome::None;
+            }
+            let cur_idx = siblings.iter().position(|n| n.key == cur_key).unwrap_or(0);
+            let next_idx = if is_right {
+                (cur_idx + 1) % siblings.len()
+            } else if cur_idx == 0 {
+                siblings.len() - 1
+            } else {
+                cur_idx - 1
+            };
+            let target = siblings[next_idx];
+            if let Some(ref aid) = target.action_id {
+                KeyNavOutcome::FocusAndAction {
+                    focus_key: target.key.clone(),
+                    action_id: aid.clone(),
+                }
+            } else {
+                KeyNavOutcome::None
+            }
+        }
         SemanticRole::ComboBox => {
             if is_right {
                 cur_node
@@ -1606,7 +1694,7 @@ pub fn resolve_vertical_arrow_key(
     else {
         return KeyNavOutcome::None;
     };
-    if cur_node.role == SemanticRole::ComboBox {
+    if cur_node.role == SemanticRole::ComboBox || cur_node.role == SemanticRole::RadioButton {
         resolve_arrow_key(semantics, focused_key, is_down)
     } else if cur_node.role == SemanticRole::TreeItem
         || (cur_node.role == SemanticRole::ListItem

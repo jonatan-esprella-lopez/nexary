@@ -196,7 +196,9 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::MatrixGrid { .. }
                 | ViewItemKind::ActionBar { .. }
                 | ViewItemKind::RangeBar { .. }
-                | ViewItemKind::SegmentControl { .. } => {
+                | ViewItemKind::SegmentControl { .. }
+                | ViewItemKind::Candlestick { .. }
+                | ViewItemKind::RadioGroup { .. } => {
                     self.analyze_view_item_rich(&item.kind, item.span)?
                 }
             };
@@ -1764,6 +1766,83 @@ impl<'a> SemaCtx<'a> {
                 HirViewItem::SegmentControl {
                     title: htitle,
                     segments: hsegments,
+                    active_idx: Box::new(hactive),
+                    action_prefix: Box::new(hpref),
+                }
+            }
+            ViewItemKind::Candlestick { title, candles } => {
+                let htitle = self.analyze_expr(title)?;
+                let hcandles = self.analyze_expr(candles)?;
+                for e in [&htitle, &hcandles] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "candlestick(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if hcandles.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        candles.span,
+                        format!(
+                            "candlestick(...) requiere List<String> (recibido '{}')",
+                            hcandles.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::Candlestick {
+                    title: htitle,
+                    candles: hcandles,
+                }
+            }
+            ViewItemKind::RadioGroup {
+                title,
+                options,
+                active_idx,
+                action_prefix,
+            } => {
+                let htitle = self.analyze_expr(title)?;
+                let hoptions = self.analyze_expr(options)?;
+                let hactive = self.analyze_expr(active_idx)?;
+                let hpref = self.analyze_expr(action_prefix)?;
+                for e in [&htitle, &hoptions, &hactive, &hpref] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "radio_group(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if hoptions.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        options.span,
+                        format!(
+                            "radio_group(...) requiere List<String> (recibido '{}')",
+                            hoptions.ty.display_name()
+                        ),
+                    ));
+                }
+                if hactive.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        format!(
+                            "radio_group(...) requiere i64 en opción activa (recibido '{}')",
+                            hactive.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::RadioGroup {
+                    title: htitle,
+                    options: hoptions,
                     active_idx: Box::new(hactive),
                     action_prefix: Box::new(hpref),
                 }

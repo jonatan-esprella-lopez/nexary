@@ -3118,6 +3118,15 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::segment_control(key, title, segments, active_idx, action_prefix),
+        RenderedViewItem::Candlestick { title, candles } => {
+            UiNode::candlestick(key, title, candles)
+        }
+        RenderedViewItem::RadioGroup {
+            title,
+            options,
+            active_idx,
+            action_prefix,
+        } => UiNode::radio_group(key, title, options, active_idx, action_prefix),
     }
 }
 

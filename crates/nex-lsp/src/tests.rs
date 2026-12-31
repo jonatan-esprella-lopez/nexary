@@ -3293,3 +3293,241 @@ fn bad_let_else(opt: Option<i64>) -> i64 {
     assert_eq!(edit["range"]["start"]["character"], json!(0));
     assert_eq!(edit["range"]["end"]["character"], json!(0));
 }
+
+#[test]
+fn lsp_if_let_expr_inlay_hints_missing_else_quickfix_and_sprint33_docs() {
+    let uri = "file:///sprint33_demo.nex";
+    let src = "\
+fn bump_val(n: i64) -> i64 {
+    return n + 1;
+}
+
+fn demo(opt: Option<i64>, pair_opt: Option<(i64, String)>) -> i64 {
+    let base = if let Some(val) = opt { bump_val(val) } else { 0 };
+    let bonus = if let Some((code, tag)) = pair_opt {
+        code + len(tag)
+    } else {
+        0
+    };
+    let _bes = bit_extract_signed(-16, 0, 8);
+    let _p2 = is_pow2_or_zero(16);
+    let _cma = checked_mul_add(3, 4, 5);
+    let _hyp = f64_hypot(3.0, 4.0);
+    let _l1p = f64_log1p(0.5);
+    let _em1 = f64_expm1(0.5);
+    let _aln = str_is_ascii_alnum(\"Nex33\");
+    let _csp = str_collapse_spaces(\"a   b\");
+    let _cgt = list_count_gt_i64([1, 5, 8], 4);
+    let _zsm = list_zip_sum_i64([1, 2], [3, 4]);
+    let _mik = map_intersect_keys_str(map { \"a\": \"1\", \"b\": \"2\" }, map { \"b\": \"9\" });
+    let _rle_enc = bytes_rle_encode(bytes_from_str(\"aaab\"));
+    let _rle_dec = bytes_rle_decode(_rle_enc);
+    if is_ok(_rle_dec) && _p2 && _aln {
+        return base + bonus + _bes + _cma + _cgt + len(_zsm) + len(_mik) + len(_csp);
+    }
+    return base + bonus;
+}
+
+app ChartMini {
+    state sel: i64 = 0;
+    view {
+        candlestick(\"BTC\", [\"09:00|100|110|95|105\", \"10:00|105|112|102|108\"]);
+        radio_group(\"Perfil\", [\"Fast|low\", \"Safe|strict\"], sel, \"rad_\");
+    }
+}
+";
+    let mut server = LspServer::new();
+    let open = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+    assert_eq!(
+        open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+        Some(0),
+        "sprint33_demo should produce 0 diagnostics: {:?}",
+        open[0]
+    );
+
+    // 1. inlayHint emits `: i64` and `: String` for bindings in `if let` expressions + call-site param `n:`
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":4,"character":0},"end":{"line":10,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+            && h["label"] == json!(": i64")
+            && h["kind"] == json!(1)),
+        "expected `: i64` hint on line 5 (`base` / `val`), got {h_arr:?}"
+    );
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+            && h["label"] == json!("n:")
+            && h["kind"] == json!(2)),
+        "expected parameter hint `n:` inside `if let` expression on line 5, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `bonus` / `code` in if-let-expr tuple, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": String")),
+        "expected `: String` hint for `tag` in if-let-expr tuple, got {h_arr:?}"
+    );
+
+    // 2. Hover, go-to-definition, and references on `val` bound inside `if let` expression
+    let line5 = src.lines().nth(5).expect("line 5");
+    let val_use_col = line5.find("bump_val(val)").expect("call") + "bump_val(".len();
+    let val_hover = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":10,"method":"textDocument/hover",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col}}
+    }));
+    assert!(
+        val_hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("let val: i64"),
+        "hover on `val` must show `let val: i64`: {:?}",
+        val_hover[0]
+    );
+    let val_def = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":11,"method":"textDocument/definition",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col}}
+    }));
+    assert_eq!(val_def[0]["result"]["range"]["start"]["line"], json!(5));
+    let val_refs = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":12,"method":"textDocument/references",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col},"context":{"includeDeclaration":true}}
+    }));
+    assert_eq!(
+        val_refs[0]["result"].as_array().map(|a| a.len()),
+        Some(2),
+        "expected 2 references for `val` inside if-let-expr"
+    );
+
+    // 3. Hover docs on all 15 Sprint 33 symbols with exact signatures
+    for (line_idx, needle, expect_sub) in [
+        (11usize, "bit_extract_signed", "fn bit_extract_signed(x: i64, start: i64, width: i64) -> i64"),
+        (12, "is_pow2_or_zero", "fn is_pow2_or_zero(x: i64) -> bool"),
+        (13, "checked_mul_add", "fn checked_mul_add(a: i64, b: i64, c: i64) -> i64"),
+        (14, "f64_hypot", "fn f64_hypot(x: f64, y: f64) -> f64"),
+        (15, "f64_log1p", "fn f64_log1p(x: f64) -> f64"),
+        (16, "f64_expm1", "fn f64_expm1(x: f64) -> f64"),
+        (17, "str_is_ascii_alnum", "fn str_is_ascii_alnum(s: String) -> bool"),
+        (18, "str_collapse_spaces", "fn str_collapse_spaces(s: String) -> String"),
+        (19, "list_count_gt_i64", "fn list_count_gt_i64(xs: List<i64>, threshold: i64) -> i64"),
+        (20, "list_zip_sum_i64", "fn list_zip_sum_i64(a: List<i64>, b: List<i64>) -> List<i64>"),
+        (21, "map_intersect_keys_str", "fn map_intersect_keys_str(a: Map<String, String>, b: Map<String, String>) -> List<String>"),
+        (22, "bytes_rle_encode", "fn bytes_rle_encode(data: Bytes) -> Bytes"),
+        (23, "bytes_rle_decode", "fn bytes_rle_decode(data: Bytes) -> Result<Bytes, String>"),
+        (33, "candlestick", "candlestick(title: String, candles: List<String>)"),
+        (34, "radio_group", "radio_group(title: String, options: List<String>, active_idx: i64, action_prefix: String)"),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}"
+        );
+    }
+
+    // 4. signatureHelp on `radio_group` and `candlestick`
+    let line34 = src.lines().nth(34).expect("line 34");
+    let rad_col = line34.find("sel,").expect("arg3 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":34,"character":rad_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!("radio_group(title: String, options: List<String>, active_idx: i64, action_prefix: String)")
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+    let line33 = src.lines().nth(33).expect("line 33");
+    let cnd_col = line33.find("[\"09:00").expect("arg2 col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":33,"character":cnd_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("candlestick(title: String, candles: List<String>)")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    // 5. Completion includes all 15 Sprint 33 symbols
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":11,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "bit_extract_signed",
+        "is_pow2_or_zero",
+        "checked_mul_add",
+        "f64_hypot",
+        "f64_log1p",
+        "f64_expm1",
+        "str_is_ascii_alnum",
+        "str_collapse_spaces",
+        "list_count_gt_i64",
+        "list_zip_sum_i64",
+        "map_intersect_keys_str",
+        "bytes_rle_encode",
+        "bytes_rle_decode",
+        "candlestick",
+        "radio_group",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 6. Missing `else` in `if let` expression preferred quick-fix `codeAction`
+    let bad_uri = "file:///sprint33_if_let_qf.nex";
+    let bad_src = "\
+fn bad_if_let(opt: Option<i64>) -> i64 {
+    let x = if let Some(v) = opt { v };
+    return x;
+}
+";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":bad_uri,"languageId":"nexary","version":1,"text":bad_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":bad_uri},
+            "range":{"start":{"line":1,"character":4},"end":{"line":1,"character":39}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    let qf = actions
+        .iter()
+        .find(|a| a["title"] == json!("Añadir ' else { 0 }' a la expresión 'if let'"))
+        .expect("expected missing else in if-let expr quickfix");
+    assert_eq!(qf["isPreferred"], json!(true));
+    let edit = &qf["edit"]["changes"][bad_uri][0];
+    assert_eq!(edit["newText"], json!(" else { 0 }"));
+    assert_eq!(edit["range"]["start"]["line"], json!(1));
+    assert_eq!(edit["range"]["start"]["character"], json!(38));
+    assert_eq!(edit["range"]["end"]["character"], json!(38));
+}

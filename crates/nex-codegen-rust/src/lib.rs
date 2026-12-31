@@ -1996,6 +1996,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::segment_control(format!(\"seg_{idx}_{{__nex_key_seq}}\"), {t}, {segs}, ({act}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::Candlestick { title, candles } => {
+                let t = emit_display_string(title, ctx);
+                let cndls = emit_expr(candles, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::candlestick(format!(\"cdl_{idx}_{{__nex_key_seq}}\"), {t}, {cndls}));\n"
+                ));
+            }
+            HirViewItem::RadioGroup {
+                title,
+                options,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let opts = emit_expr(options, false, ctx);
+                let act = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::radio_group(format!(\"rgrp_{idx}_{{__nex_key_seq}}\"), {t}, {opts}, ({act}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

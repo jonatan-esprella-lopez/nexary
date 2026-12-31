@@ -1,0 +1,110 @@
+fn parse_order_bps(idx: i64) -> Option<i64> {
+    if idx == 0 {
+        return Some(12);
+    } else {
+        if idx == 1 {
+            return Some(25);
+        } else {
+            if idx == 2 {
+                return Some(40);
+            }
+        }
+    }
+    return None;
+}
+
+fn resolve_bps(idx: i64) -> i64 {
+    return if let Some(bps_val) = parse_order_bps(idx) { bps_val } else { 0 };
+}
+
+fn build_orders() -> List<String> {
+    return ["Limit|Maker fee", "Market|Instant fill", "Stop|Trigger gate"];
+}
+
+fn build_candles(mode: i64) -> List<String> {
+    let bps_val = resolve_bps(mode);
+    if mode == 1 {
+        return ["10:00|104|118|101|115", "10:15|115|119|109|111", "10:30|111|126|110|" + to_string(100 + bps_val)];
+    } else {
+        if mode == 2 {
+            return ["11:00|98|106|94|102", "11:15|102|110|97|99", "11:30|99|124|96|" + to_string(80 + bps_val)];
+        } else {
+            return ["09:00|100|112|96|108", "09:15|108|115|102|104", "09:30|104|120|103|" + to_string(100 + bps_val)];
+        }
+    }
+}
+
+fn build_diag_rows(mode: i64) -> List<String> {
+    let bps_val = resolve_bps(mode);
+    let mac = checked_mul_add(6, 7, 8);
+    let sgn = bit_extract_signed(0xF8, 0, 8);
+    let pow_ok = (is_pow2_or_zero(0) && is_pow2_or_zero(16)) && !is_pow2_or_zero(10);
+    let hyp = f64_hypot(3.0, 4.0);
+    let label_clean = str_collapse_spaces("  BTC   USD   desk  ");
+    let hi_cnt = list_count_gt_i64([10, 40, 25, 80], 30);
+    let zipped = list_zip_sum_i64([1, 2, 3], [10, 20, 30]);
+    let shared = map_intersect_keys_str(map { "a": "1", "b": "2" }, map { "b": "9", "c": "3" });
+    let enc = bytes_rle_encode(bytes_from_str("AAABBBCC"));
+    let dec = if let Ok(bs) = bytes_rle_decode(enc) { unwrap_or(bytes_to_str(bs), "err") } else { "err" };
+    let mode_lbl = if mode == 1 { "market" } else if mode == 2 { "stop" } else { "limit" };
+    let pow_tag = if pow_ok { "ok" } else { "bad" };
+    let hyp_tag = if hyp == 5.0 { "5.0" } else { "bad" };
+    return [((("Order|mode=" + mode_lbl) + " bps=") + to_string(bps_val)) + (" mac=" + to_string(mac)), ((("Bits|sgn=" + to_string(sgn)) + " pow2=") + pow_tag) + (" hyp=" + hyp_tag), ((("Data|lbl=" + label_clean) + " gt=") + to_string(hi_cnt)) + (" zip0=" + to_string(zipped[0])), (("Codec|shared=" + to_string(len(shared))) + " rle=") + dec];
+}
+app MarketDesk {
+    theme rtl(is_rtl);
+    state ord_idx: i64 = 0;
+    state is_rtl: bool = false;
+    on "ord_0" {
+        ord_idx = 0;
+    }
+    on "ord_1" {
+        ord_idx = 1;
+    }
+    on "ord_2" {
+        ord_idx = 2;
+    }
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+    view {
+        heading("NEXARY Market Desk");
+        radio_group("Tipo de Orden", build_orders(), ord_idx, "ord_");
+        candlestick("Accion de Precio", build_candles(ord_idx));
+        key_value_list("Telemetria Tier-25", build_diag_rows(ord_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "market desk if let expr math helpers and tier25 stdlib" {
+    assert_eq(resolve_bps(0), 12);
+    assert_eq(resolve_bps(1), 25);
+    assert_eq(resolve_bps(2), 40);
+    assert_eq(resolve_bps(99), 0);
+    assert_eq(bit_extract_signed(0xF8, 0, 8), -8);
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(16));
+    assert(!is_pow2_or_zero(10));
+    let mac = checked_mul_add(6, 7, 8);
+    assert_eq(mac, 50);
+    assert_eq(f64_hypot(3.0, 4.0), 5.0);
+    assert_eq(str_collapse_spaces("  BTC   USD   desk  "), "BTC USD desk");
+    assert_eq(list_count_gt_i64([10, 40, 25, 80], 30), 2);
+    let zipped = list_zip_sum_i64([1, 2, 3], [10, 20, 30]);
+    assert_eq(len(zipped), 3);
+    assert_eq(zipped[0], 11);
+    assert_eq(zipped[1], 22);
+    assert_eq(zipped[2], 33);
+    let shared = map_intersect_keys_str(map { "a": "1", "b": "2" }, map { "b": "9", "c": "3" });
+    assert_eq(len(shared), 1);
+    let enc = bytes_rle_encode(bytes_from_str("AAABBBCC"));
+    let dec_txt = if let Ok(bs) = bytes_rle_decode(enc) { unwrap_or(bytes_to_str(bs), "err") } else { "err" };
+    assert_eq(dec_txt, "AAABBBCC");
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "Order|mode=limit bps=12 mac=50");
+    assert_eq(rows[1], "Bits|sgn=-8 pow2=ok hyp=5.0");
+    assert_eq(rows[2], "Data|lbl=BTC USD desk gt=2 zip0=11");
+    assert_eq(rows[3], "Codec|shared=1 rle=AAABBBCC");
+}
+

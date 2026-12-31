@@ -1393,6 +1393,27 @@ impl Parser {
                     action_prefix: Box::new(action_prefix),
                 }
             }
+            "candlestick" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let candles = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::Candlestick { title, candles }
+            }
+            "radio_group" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let options = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_idx = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::RadioGroup {
+                    title,
+                    options,
+                    active_idx: Box::new(active_idx),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;
@@ -2788,6 +2809,36 @@ impl Parser {
 
     #[inline(never)]
     fn parse_if_expr(&mut self, start: Span, depth: usize) -> Result<Expr, Diagnostic> {
+        if self.peek().kind == TokenKind::Let {
+            self.bump();
+            let (pattern, _) = self.parse_pattern()?;
+            self.expect(TokenKind::Assign, "'='")?;
+            let expr = self.parse_expr_no_struct_lit(depth + 1)?;
+            self.expect(TokenKind::LBrace, "'{'")?;
+            let then_expr = self.parse_expr(0, depth + 1)?;
+            self.expect(TokenKind::RBrace, "'}'")?;
+            self.expect(TokenKind::Else, "'else' en expresión condicional 'if let'")?;
+            let (else_expr, end_span) = if self.peek().kind == TokenKind::If {
+                let else_if_sp = self.bump().span;
+                let nested = self.parse_if_expr(else_if_sp, depth + 1)?;
+                let sp = nested.span;
+                (nested, sp)
+            } else {
+                self.expect(TokenKind::LBrace, "'{'")?;
+                let e = self.parse_expr(0, depth + 1)?;
+                let close = self.expect(TokenKind::RBrace, "'}'")?;
+                (e, close.span)
+            };
+            return Ok(Expr {
+                kind: ExprKind::IfLetExpr {
+                    pattern,
+                    expr: Box::new(expr),
+                    then_expr: Box::new(then_expr),
+                    else_expr: Box::new(else_expr),
+                },
+                span: start.merge(end_span),
+            });
+        }
         let cond = self.parse_expr_no_struct_lit(depth + 1)?;
         self.expect(TokenKind::LBrace, "'{'")?;
         let then_expr = self.parse_expr(0, depth + 1)?;

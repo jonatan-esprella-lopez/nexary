@@ -1834,6 +1834,29 @@ impl LspServer {
                     }
                 }
             }
+            if matches!(d.code.as_str(), "NX100" | "NX200")
+                && d.message
+                    .contains("'else' en expresión condicional 'if let'")
+            {
+                if let Some((ins_line, ins_col)) = find_if_let_else_insert(src, d.span) {
+                    actions.push(json!({
+                        "title": "Añadir ' else { 0 }' a la expresión 'if let'",
+                        "kind": "quickfix",
+                        "isPreferred": true,
+                        "edit": {
+                            "changes": {
+                                uri: [{
+                                    "range": {
+                                        "start": { "line": ins_line, "character": ins_col },
+                                        "end": { "line": ins_line, "character": ins_col }
+                                    },
+                                    "newText": " else { 0 }"
+                                }]
+                            }
+                        }
+                    }));
+                }
+            }
         }
 
         if let Ok(ast) = parse(src) {
@@ -2593,6 +2616,9 @@ fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
                 if should_collect_match_arm_pattern(&arm.pattern) {
                     collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
                 }
+                if let Some(guard) = &arm.guard {
+                    collect_unannotated_lets_expr(guard, out);
+                }
                 collect_unannotated_lets_expr(&arm.body, out);
             }
         }
@@ -2605,7 +2631,81 @@ fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
             collect_unannotated_lets_expr(then_expr, out);
             collect_unannotated_lets_expr(else_expr, out);
         }
-        _ => {}
+        ExprKind::IfLetExpr {
+            pattern,
+            expr: scrutinee,
+            then_expr,
+            else_expr,
+        } => {
+            collect_unannotated_pattern_binds(pattern, expr.span, out);
+            collect_unannotated_lets_expr(scrutinee, out);
+            collect_unannotated_lets_expr(then_expr, out);
+            collect_unannotated_lets_expr(else_expr, out);
+        }
+        ExprKind::Unary { operand, .. }
+        | ExprKind::Some(operand)
+        | ExprKind::Ok(operand)
+        | ExprKind::Err(operand)
+        | ExprKind::Len(operand)
+        | ExprKind::ToString(operand)
+        | ExprKind::DbGet(operand)
+        | ExprKind::HttpStatus(operand)
+        | ExprKind::Try(operand)
+        | ExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | ExprKind::Closure { body: operand, .. } => collect_unannotated_lets_expr(operand, out),
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | ExprKind::DbPut {
+            key: left,
+            value: right,
+        } => {
+            collect_unannotated_lets_expr(left, out);
+            collect_unannotated_lets_expr(right, out);
+        }
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                collect_unannotated_lets_expr(a, out);
+            }
+        }
+        ExprKind::MethodCall { receiver, args, .. } => {
+            collect_unannotated_lets_expr(receiver, out);
+            for a in args {
+                collect_unannotated_lets_expr(a, out);
+            }
+        }
+        ExprKind::ListLit(xs) | ExprKind::TupleLit(xs) => {
+            for x in xs {
+                collect_unannotated_lets_expr(x, out);
+            }
+        }
+        ExprKind::MapLit(pairs) => {
+            for (k, v) in pairs {
+                collect_unannotated_lets_expr(k, out);
+                collect_unannotated_lets_expr(v, out);
+            }
+        }
+        ExprKind::StructInit { fields, .. } => {
+            for (_, v) in fields {
+                collect_unannotated_lets_expr(v, out);
+            }
+        }
+        ExprKind::EnumVariant { payload, .. } => {
+            if let Some(p) = payload {
+                collect_unannotated_lets_expr(p, out);
+            }
+        }
+        ExprKind::IntLit(_)
+        | ExprKind::FloatLit(_)
+        | ExprKind::BoolLit(_)
+        | ExprKind::StringLit(_)
+        | ExprKind::Ident(_)
+        | ExprKind::NoneLit
+        | ExprKind::InoutArg(_) => {}
     }
 }
 
@@ -2643,14 +2743,28 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 }
                 collect_unannotated_lets_expr(expr, out);
             }
-            StmtKind::Return(Some(expr)) | StmtKind::Expr(expr) => {
+            StmtKind::Assign { expr, .. }
+            | StmtKind::FieldAssign { expr, .. }
+            | StmtKind::Print(expr)
+            | StmtKind::Assert(expr)
+            | StmtKind::Return(Some(expr))
+            | StmtKind::Expr(expr) => {
                 collect_unannotated_lets_expr(expr, out);
             }
+            StmtKind::IndexAssign { index, expr, .. } => {
+                collect_unannotated_lets_expr(index, out);
+                collect_unannotated_lets_expr(expr, out);
+            }
+            StmtKind::AssertEq { left, right } => {
+                collect_unannotated_lets_expr(left, out);
+                collect_unannotated_lets_expr(right, out);
+            }
             StmtKind::If {
+                cond,
                 then_block,
                 else_block,
-                ..
             } => {
+                collect_unannotated_lets_expr(cond, out);
                 collect_unannotated_lets_block(then_block, out);
                 if let Some(eb) = else_block {
                     collect_unannotated_lets_block(eb, out);
@@ -2658,11 +2772,12 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
             }
             StmtKind::IfLet {
                 pattern,
+                expr,
                 then_block,
                 else_block,
-                ..
             } => {
                 collect_unannotated_pattern_binds(pattern, stmt.span, out);
+                collect_unannotated_lets_expr(expr, out);
                 collect_unannotated_lets_block(then_block, out);
                 if let Some(eb) = else_block {
                     collect_unannotated_lets_block(eb, out);
@@ -2684,18 +2799,35 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 }
                 collect_unannotated_lets_block(body, out);
             }
-            StmtKind::WhileLet { pattern, body, .. } => {
+            StmtKind::WhileLet {
+                pattern,
+                expr,
+                body,
+            } => {
                 collect_unannotated_pattern_binds(pattern, stmt.span, out);
+                collect_unannotated_lets_expr(expr, out);
                 collect_unannotated_lets_block(body, out);
             }
-            StmtKind::While { body, .. }
-            | StmtKind::For { body, .. }
-            | StmtKind::ForRange { body, .. }
-            | StmtKind::Scope(body)
-            | StmtKind::Spawn(body) => {
+            StmtKind::While { cond, body, .. } => {
+                collect_unannotated_lets_expr(cond, out);
                 collect_unannotated_lets_block(body, out);
             }
-            StmtKind::Match { arms, .. } => {
+            StmtKind::For { iter, body, .. } => {
+                collect_unannotated_lets_expr(iter, out);
+                collect_unannotated_lets_block(body, out);
+            }
+            StmtKind::ForRange {
+                start, end, body, ..
+            } => {
+                collect_unannotated_lets_expr(start, out);
+                collect_unannotated_lets_expr(end, out);
+                collect_unannotated_lets_block(body, out);
+            }
+            StmtKind::Scope(body) | StmtKind::Spawn(body) => {
+                collect_unannotated_lets_block(body, out);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                collect_unannotated_lets_expr(scrutinee, out);
                 for arm in arms {
                     if should_collect_match_arm_pattern(&arm.pattern) {
                         collect_unannotated_pattern_binds(&arm.pattern, arm.span, out);
@@ -2703,7 +2835,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                     collect_unannotated_lets_block(&arm.body, out);
                 }
             }
-            _ => {}
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
         }
     }
 }
@@ -3396,6 +3528,107 @@ fn find_let_else_return_insert(
     }
 }
 
+fn find_if_let_else_insert(src: &str, span: Span) -> Option<(u32, u32)> {
+    let bytes = src.as_bytes();
+    let err_byte = if span.start > 0 || (span.line <= 1 && span.col <= 1) {
+        span.start.min(bytes.len())
+    } else {
+        let target_line = span.line.saturating_sub(1);
+        let mut line_start = 0usize;
+        let mut cur_line = 0usize;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if cur_line == target_line {
+                line_start = idx;
+                break;
+            }
+            if b == b'\n' {
+                cur_line += 1;
+                if cur_line == target_line {
+                    line_start = idx + 1;
+                    break;
+                }
+            }
+        }
+        (line_start + span.col.saturating_sub(1)).min(bytes.len())
+    };
+
+    let mut back = err_byte;
+    while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+        back -= 1;
+    }
+    let insert_byte = if back > 0 && bytes[back - 1] == b'}' {
+        back
+    } else {
+        let mut i = err_byte;
+        let mut saw_eq = false;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut in_str = false;
+        let mut escape = false;
+        let mut found_close = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if !saw_eq {
+                match b {
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth = paren_depth.saturating_sub(1),
+                    b'[' => bracket_depth += 1,
+                    b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                    b'{' => brace_depth += 1,
+                    b'}' => brace_depth = brace_depth.saturating_sub(1),
+                    b'=' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                        if bytes.get(i + 1) != Some(&b'=') && bytes.get(i + 1) != Some(&b'>') {
+                            saw_eq = true;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            } else if b == b'{' {
+                brace_depth += 1;
+            } else if b == b'}' && brace_depth > 0 {
+                brace_depth -= 1;
+                if brace_depth == 0 {
+                    found_close = Some(i + 1);
+                    break;
+                }
+            }
+            i += 1;
+        }
+        found_close?
+    };
+
+    let prefix = &src[..insert_byte];
+    let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let last_nl = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let ins_col = src[last_nl..insert_byte].encode_utf16().count() as u32;
+    Some((ins_line, ins_col))
+}
+
 fn find_enum_variant_end_col(
     src: &str,
     line_1based: usize,
@@ -3694,6 +3927,16 @@ fn collect_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
             collect_calls_in_expr(then_expr, out);
             collect_calls_in_expr(else_expr, out);
         }
+        ExprKind::IfLetExpr {
+            expr: scrutinee,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_calls_in_expr(scrutinee, out);
+            collect_calls_in_expr(then_expr, out);
+            collect_calls_in_expr(else_expr, out);
+        }
         ExprKind::MatchExpr { scrutinee, arms } => {
             collect_calls_in_expr(scrutinee, out);
             for arm in arms {
@@ -3868,6 +4111,16 @@ fn collect_call_sites_in_expr(expr: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
             else_expr,
         } => {
             collect_call_sites_in_expr(cond, out);
+            collect_call_sites_in_expr(then_expr, out);
+            collect_call_sites_in_expr(else_expr, out);
+        }
+        ExprKind::IfLetExpr {
+            expr: scrutinee,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_call_sites_in_expr(scrutinee, out);
             collect_call_sites_in_expr(then_expr, out);
             collect_call_sites_in_expr(else_expr, out);
         }
@@ -4266,6 +4519,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
             } => {
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(segments, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::Candlestick { title, candles } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(candles, out);
+            }
+            ViewItemKind::RadioGroup {
+                title,
+                options,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(options, out);
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }

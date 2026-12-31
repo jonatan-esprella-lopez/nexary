@@ -1,0 +1,10 @@
+let res = bytes_rle_decode(bytes_from_hex("0041"));
+match res {
+    Ok(bs) => {
+        print(len(bs));
+    }
+    Err(msg) => {
+        print(msg);
+        assert(false);
+    }
+}

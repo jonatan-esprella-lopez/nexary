@@ -1,0 +1,69 @@
+fn safe_extract_signed_byte(val: i64, start: i64) -> i64 requires((start >= 0) && (start <= 56)) ensures((result >= -128) && (result <= 127)) {
+    let ext = bit_extract_signed(val, start, 8);
+    assert((ext >= -128) && (ext <= 127));
+    assert_eq(bit_extract_signed(255, 0, 8), -1);
+    assert_eq(bit_extract_signed(127, 0, 8), 127);
+    assert_eq(bit_extract_signed(ext, 0, 8), ext);
+    assert_eq(bit_extract_signed(val, 0, 64), val);
+    return ext;
+}
+
+fn pow2_or_zero_laws(neg: i64, small: i64) -> i64 requires(((neg <= -1) && (small >= 0)) && (small <= 2)) ensures(result == 1) {
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(1));
+    assert(is_pow2_or_zero(2));
+    assert(is_pow2_or_zero(16));
+    assert(!is_pow2_or_zero(3));
+    assert(!is_pow2_or_zero(-4));
+    assert(!is_pow2_or_zero(neg));
+    assert(is_pow2_or_zero(small));
+    return 1;
+}
+
+fn safe_mul_add_bounded(a: i64, b: i64, c: i64) -> i64 requires((((((a >= -1000) && (a <= 1000)) && (b >= -1000)) && (b <= 1000)) && (c >= -500)) && (c <= 500)) ensures((result >= -1000500) && (result <= 1000500)) {
+    let ma = checked_mul_add(a, b, c);
+    assert((ma >= -1000500) && (ma <= 1000500));
+    assert_eq(checked_mul_add(a, 2, c), (a * 2) + c);
+    assert_eq(checked_mul_add(3, 4, 5), 17);
+    return ma;
+}
+
+fn main() -> i64 {
+    let r1 = safe_extract_signed_byte(255, 0);
+    let r2 = pow2_or_zero_laws(-1, 2);
+    let r3 = safe_mul_add_bounded(3, 4, 5);
+    print(r1);
+    print(r2);
+    print(r3);
+    return 0;
+}
+test "bit_extract_signed is_pow2_or_zero and checked_mul_add contracts" {
+    assert_eq(safe_extract_signed_byte(0, 0), 0);
+    assert_eq(safe_extract_signed_byte(127, 0), 127);
+    assert_eq(safe_extract_signed_byte(128, 0), -128);
+    assert_eq(safe_extract_signed_byte(255, 0), -1);
+    assert_eq(safe_extract_signed_byte(240, 4), 15);
+    assert_eq(safe_extract_signed_byte(2048, 4), -128);
+    assert_eq(bit_extract_signed(240, 4, 4), -1);
+    assert_eq(bit_extract_signed(112, 4, 4), 7);
+    assert_eq(bit_extract_signed(128, 7, 1), -1);
+    assert_eq(bit_extract_signed(127, 7, 1), 0);
+    assert_eq(bit_extract_signed(-42, 0, 64), -42);
+    assert_eq(pow2_or_zero_laws(-10, 0), 1);
+    assert_eq(pow2_or_zero_laws(-1, 1), 1);
+    assert_eq(pow2_or_zero_laws(-128, 2), 1);
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(1));
+    assert(is_pow2_or_zero(2));
+    assert(is_pow2_or_zero(4));
+    assert(is_pow2_or_zero(1024));
+    assert(!is_pow2_or_zero(3));
+    assert(!is_pow2_or_zero(5));
+    assert(!is_pow2_or_zero(6));
+    assert(!is_pow2_or_zero(-1));
+    assert_eq(safe_mul_add_bounded(3, 4, 5), 17);
+    assert_eq(safe_mul_add_bounded(-3, 4, 5), -7);
+    assert_eq(safe_mul_add_bounded(-10, -20, -5), 195);
+    assert_eq(safe_mul_add_bounded(0, 1000, -500), -500);
+}
+

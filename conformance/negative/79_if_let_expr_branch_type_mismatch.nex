@@ -1,0 +1,6 @@
+fn main() -> i64 {
+    let opt: Option<i64> = Some(42);
+    let bad = if let Some(v) = opt { v } else { "wrong" };
+    print(bad);
+    return 0;
+}

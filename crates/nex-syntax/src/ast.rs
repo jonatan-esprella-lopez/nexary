@@ -408,6 +408,16 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    Candlestick {
+        title: Expr,
+        candles: Expr,
+    },
+    RadioGroup {
+        title: Expr,
+        options: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -682,6 +692,12 @@ pub enum ExprKind {
     },
     IfExpr {
         cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
+    IfLetExpr {
+        pattern: Pattern,
+        expr: Box<Expr>,
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
     },

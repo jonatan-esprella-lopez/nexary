@@ -523,6 +523,16 @@ pub enum HirViewItem {
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    Candlestick {
+        title: HirExpr,
+        candles: HirExpr,
+    },
+    RadioGroup {
+        title: HirExpr,
+        options: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1061,6 +1071,19 @@ pub enum BuiltinOp {
     MapFilterValuesGtI64,
     MapDiffKeysStr,
     BytesXorRepeat,
+    BitExtractSigned,
+    IsPow2OrZero,
+    CheckedMulAdd,
+    F64Hypot,
+    F64Log1p,
+    F64Expm1,
+    StrIsAsciiAlnum,
+    StrCollapseSpaces,
+    ListCountGtI64,
+    ListZipSumI64,
+    MapIntersectKeysStr,
+    BytesRleEncode,
+    BytesRleDecode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -6883,6 +6906,66 @@ impl<'a> SemaCtx<'a> {
                         cond: Box::new(hcond),
                         then_expr: Box::new(hthen),
                         else_expr: Box::new(helse),
+                    },
+                    ty,
+                )
+            }
+            ExprKind::IfLetExpr {
+                pattern,
+                expr: scrutinee,
+                then_expr,
+                else_expr,
+            } => {
+                let hs = self.analyze_expr(scrutinee)?;
+                self.push_scope();
+                let mut bound_names = HashSet::new();
+                let (hpat, is_irrefutable) =
+                    match self.analyze_subpattern(pattern, hs.ty, expr.span, &mut bound_names) {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
+                let hthen_res = self.analyze_expr_with_hint(then_expr, expected);
+                self.pop_scope();
+                let mut hthen = hthen_res?;
+                let mut helse =
+                    self.analyze_expr_with_hint(else_expr, expected.or(Some(hthen.ty)))?;
+                if hthen.ty != helse.ty {
+                    coerce_contextual_expr(&mut hthen, helse.ty);
+                    coerce_contextual_expr(&mut helse, hthen.ty);
+                }
+                if hthen.ty != helse.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "las ramas de 'if let' deben devolver el mismo tipo: '{}' vs '{}'",
+                            hthen.ty.display_name(),
+                            helse.ty.display_name()
+                        ),
+                    ));
+                }
+                let ty = hthen.ty;
+                let mut arms = vec![HirMatchExprArm {
+                    pattern: hpat,
+                    guard: None,
+                    body: hthen,
+                    span: then_expr.span,
+                }];
+                if !is_irrefutable {
+                    arms.push(HirMatchExprArm {
+                        pattern: HirPattern::Wildcard,
+                        guard: None,
+                        body: helse,
+                        span: else_expr.span,
+                    });
+                }
+                (
+                    HirExprKind::MatchExpr {
+                        scrutinee: Box::new(hs),
+                        arms,
                     },
                     ty,
                 )

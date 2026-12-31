@@ -24,7 +24,7 @@ use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
 mod prover_builtins;
-use prover_builtins::{eval_rel_builtin, eval_rel_is_multiple_of};
+use prover_builtins::{eval_rel_builtin, eval_rel_is_multiple_of, eval_rel_is_pow2_or_zero};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractFnSummary {
@@ -1675,7 +1675,7 @@ fn eval_rel_pred_safe(
                 && eval_rel_expr(right, &mut st_r, fn_map, proved, &mut term_dummy).is_some()
         }
         HirExprKind::Builtin {
-            op: BuiltinOp::IsPowerOfTwo,
+            op: BuiltinOp::IsPowerOfTwo | BuiltinOp::IsPow2OrZero,
             args,
         } if args.len() == 1 && args[0].ty == TypeId::I64 => {
             let mut st_a = state.clone();
@@ -1782,6 +1782,15 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
                 }
             }
             if let HirExprKind::Builtin {
+                op: BuiltinOp::IsPow2OrZero,
+                args,
+            } = &operand.kind
+            {
+                if args.len() == 1 && args[0].ty == TypeId::I64 {
+                    return eval_rel_is_pow2_or_zero(&args[0], state) == Some(false);
+                }
+            }
+            if let HirExprKind::Builtin {
                 op: BuiltinOp::IsMultipleOf,
                 args,
             } = &operand.kind
@@ -1803,6 +1812,12 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
                 }
             }
             false
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsPow2OrZero,
+            args,
+        } if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            eval_rel_is_pow2_or_zero(&args[0], state) == Some(true)
         }
         HirExprKind::Builtin {
             op: BuiltinOp::IsMultipleOf,
@@ -1921,6 +1936,39 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
             {
                 if iv.lo == iv.hi && iv.lo > 0 && (iv.lo & (iv.lo - 1)) == 0 {
                     out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            return out;
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsPow2OrZero,
+            args,
+        } if args.len() == 1 && args[0].ty == TypeId::I64 => {
+            const MAX_POW2: i128 = 1i128 << 62;
+            if let Some(known) = eval_rel_is_pow2_or_zero(&args[0], &out) {
+                if known != assume_true {
+                    out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            if assume_true {
+                if let Some(al) = eval_linear_expr(&args[0], &out) {
+                    if let Some(d_ge0) = LinearExpr::from_const(0).sub(&al) {
+                        out.assume_linear_le_zero(&d_ge0);
+                    }
+                    if let Some(d_le_max) = al.sub(&LinearExpr::from_const(MAX_POW2)) {
+                        out.assume_linear_le_zero(&d_le_max);
+                    }
+                }
+                if let HirExprKind::Var(sid) = args[0].kind {
+                    if let Some(&cur) = out.var_iv.get(&sid) {
+                        out.var_iv.insert(
+                            sid,
+                            cur.intersect(Interval {
+                                lo: 0,
+                                hi: MAX_POW2,
+                            }),
+                        );
+                    }
                 }
             }
             return out;
@@ -4101,18 +4149,40 @@ fn ilog2_ceil_midpoint_ceil_and_parity_laws(x: i64, a: i64, b: i64) -> i64
     assert_eq(bit_parity(6), 0);
     return lc + m + p;
 }
+
+fn bit_extract_signed_pow2_or_zero_and_mul_add_laws(x: i64, a: i64, b: i64) -> i64
+    requires(a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000)
+    ensures(result >= -1000128 && result <= 1000127)
+{
+    let s8 = bit_extract_signed(x, 0, 8);
+    assert(s8 >= -128 && s8 <= 127);
+    assert_eq(bit_extract_signed(255, 0, 8), -1);
+    assert_eq(bit_extract_signed(127, 0, 8), 127);
+    assert_eq(bit_extract_signed(s8, 0, 8), s8);
+    assert_eq(bit_extract_signed(x, 0, 64), x);
+    assert(is_pow2_or_zero(0));
+    assert(is_pow2_or_zero(1));
+    assert(is_pow2_or_zero(2));
+    assert(is_pow2_or_zero(8));
+    assert(!is_pow2_or_zero(3));
+    assert(!is_pow2_or_zero(-1));
+    let ma = checked_mul_add(a, b, s8);
+    assert(ma >= -1000128 && ma <= 1000127);
+    assert_eq(checked_mul_add(3, 4, 5), 17);
+    return ma;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 27
+    if rep.functions_checked != 28
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 27
-        || rep.termination_proven_functions != 27
+        || rep.universally_proven_functions != 28
+        || rep.termination_proven_functions != 28
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 27 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 28 funciones de referencia"
                 .to_string(),
         );
     }

@@ -312,6 +312,17 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let bar_h = (36.0 * scale).max(32.0);
             header_h + bar_h + 10.0
         }
+        UiNodeKind::Candlestick { .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let chart_h = (110.0 * scale).max(90.0);
+            let label_h = (20.0 * scale).max(18.0);
+            header_h + chart_h + label_h + 12.0
+        }
+        UiNodeKind::RadioGroup { options, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (28.0 * scale).max(26.0);
+            header_h + (options.len().clamp(1, 24) as f32) * row_h + 10.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

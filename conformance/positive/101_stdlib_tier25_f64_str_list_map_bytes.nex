@@ -1,0 +1,96 @@
+fn main() -> i64 {
+    let hyp = f64_hypot(3.0, 4.0);
+    let lp = f64_log1p(0.0);
+    let em = f64_expm1(0.0);
+    let alnum = str_is_ascii_alnum("Nex2026");
+    let collapsed = str_collapse_spaces("  alpha\t\tbeta\n gamma  ");
+    let cnt = list_count_gt_i64([1, 5, 10, 3, 8], 4);
+    let zipped = list_zip_sum_i64([1, 2, 3, 4], [10, 20, 30]);
+    let common = map_intersect_keys_str(map { "z": "1", "a": "2", "m": "3" }, map { "m": "x", "a": "y", "q": "w" });
+    let enc = bytes_rle_encode(bytes_from_hex("aaaabbbbcc"));
+    let dec_res = bytes_rle_decode(enc);
+    let dec_hex = if let Ok(bs) = dec_res { bytes_to_hex(bs) } else { "ERR" };
+    print(hyp);
+    print(lp);
+    print(em);
+    print(alnum);
+    print(collapsed);
+    print(cnt);
+    print(len(zipped));
+    print(common[0]);
+    print(dec_hex);
+    return 0;
+}
+test "stdlib tier 25 f64 str list map bytes" {
+    assert_eq(f64_hypot(3.0, 4.0), 5.0);
+    assert_eq(f64_hypot(0.0, 7.0), 7.0);
+    assert_eq(f64_log1p(0.0), 0.0);
+    assert(abs_f64(f64_expm1(f64_log1p(0.25)) - 0.25) < 0.000000001);
+    assert_eq(f64_expm1(0.0), 0.0);
+    assert(str_is_ascii_alnum("abc123XYZ"));
+    assert(!str_is_ascii_alnum(""));
+    assert(!str_is_ascii_alnum("abc 123"));
+    assert(!str_is_ascii_alnum("abc_123"));
+    assert(!str_is_ascii_alnum("café"));
+    assert_eq(str_collapse_spaces("  hello   world\t\nfoo  "), "hello world foo");
+    assert_eq(str_collapse_spaces("   "), "");
+    assert_eq(str_collapse_spaces("single"), "single");
+    assert_eq(list_count_gt_i64([1, 5, 10, 3, 8], 4), 3);
+    assert_eq(list_count_gt_i64([], 0), 0);
+    assert_eq(list_count_gt_i64([5, 5, 5], 5), 0);
+    let zs = list_zip_sum_i64([1, 2, 3, 99], [10, 20, 30]);
+    assert_eq(len(zs), 3);
+    assert_eq(zs[0], 11);
+    assert_eq(zs[1], 22);
+    assert_eq(zs[2], 33);
+    assert_eq(len(list_zip_sum_i64([], [1, 2])), 0);
+    let left_tbl = map { "z": "1", "a": "2", "m": "3" };
+    let right_tbl = map { "m": "x", "a": "y", "q": "w" };
+    let inter = map_intersect_keys_str(left_tbl, right_tbl);
+    assert_eq(len(inter), 2);
+    assert_eq(inter[0], "a");
+    assert_eq(inter[1], "m");
+    let empty_enc = bytes_rle_encode(bytes_new());
+    assert_eq(len(empty_enc), 0);
+    let empty_dec = bytes_rle_decode(empty_enc);
+    assert(is_ok(empty_dec));
+    match empty_dec {
+        Ok(bs) => {
+            assert_eq(len(bs), 0);
+        }
+        Err(_) => {
+            assert(false);
+        }
+    }
+    let sample = bytes_from_hex("414141424343");
+    let sample_enc = bytes_rle_encode(sample);
+    assert_eq(bytes_to_hex(sample_enc), "034101420243");
+    let sample_dec = bytes_rle_decode(sample_enc);
+    assert(is_ok(sample_dec));
+    match sample_dec {
+        Ok(bs) => {
+            assert(bytes_eq(bs, sample));
+        }
+        Err(_) => {
+            assert(false);
+        }
+    }
+    let long_run = bytes_repeat(bytes_from_hex("41"), 260);
+    let long_enc = bytes_rle_encode(long_run);
+    assert_eq(bytes_to_hex(long_enc), "ff410541");
+    let long_dec = bytes_rle_decode(long_enc);
+    assert(is_ok(long_dec));
+    match long_dec {
+        Ok(bs) => {
+            assert(bytes_eq(bs, long_run));
+        }
+        Err(_) => {
+            assert(false);
+        }
+    }
+    let odd_err = bytes_rle_decode(bytes_from_hex("014102"));
+    assert(is_err(odd_err));
+    let zero_err = bytes_rle_decode(bytes_from_hex("0041"));
+    assert(is_err(zero_err));
+}
+

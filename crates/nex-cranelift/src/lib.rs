@@ -2303,6 +2303,58 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let cnt = self.builder.ins().popcnt(x);
                 Ok(self.builder.ins().band_imm(cnt, 1))
             }
+            BuiltinOp::BitExtractSigned => {
+                let x = self.lower_expr(&args[0])?;
+                let start = self.lower_expr(&args[1])?;
+                let width = self.lower_expr(&args[2])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let c1 = self.builder.ins().iconst(types::I64, 1);
+                let c63 = self.builder.ins().iconst(types::I64, 63);
+                let c64 = self.builder.ins().iconst(types::I64, 64);
+                let s_lo = self.builder.ins().icmp(IntCC::SignedLessThan, start, zero);
+                let s_hi = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThan, start, c63);
+                let w_lo = self.builder.ins().icmp(IntCC::SignedLessThan, width, c1);
+                let w_hi = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThan, width, c64);
+                let b1 = self.builder.ins().bor(s_lo, s_hi);
+                let b2 = self.builder.ins().bor(w_lo, w_hi);
+                let bad_rng = self.builder.ins().bor(b1, b2);
+                self.branch_if_overflow(bad_rng);
+                let sum = self.builder.ins().iadd(start, width);
+                let bad_sum = self.builder.ins().icmp(IntCC::SignedGreaterThan, sum, c64);
+                self.branch_if_overflow(bad_sum);
+                let lsh = self.builder.ins().isub(c64, sum);
+                let rsh = self.builder.ins().isub(c64, width);
+                let shifted = self.builder.ins().ishl(x, lsh);
+                Ok(self.builder.ins().sshr(shifted, rsh))
+            }
+            BuiltinOp::IsPow2OrZero => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let is_non_neg = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, x, zero);
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                let masked = self.builder.ins().band(x, xm1);
+                let is_zero = self.builder.ins().icmp(IntCC::Equal, masked, zero);
+                Ok(self.builder.ins().band(is_non_neg, is_zero))
+            }
+            BuiltinOp::CheckedMulAdd => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let c = self.lower_expr(&args[2])?;
+                let (prod, ov_mul) = self.builder.ins().smul_overflow(a, b);
+                self.branch_if_overflow(ov_mul);
+                let (res, ov_add) = self.builder.ins().sadd_overflow(prod, c);
+                self.branch_if_overflow(ov_add);
+                Ok(res)
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
             ))),
@@ -3717,5 +3769,100 @@ fn bp(x: i64) -> i64 {
         assert_eq!(fbp.call(-1), Ok(0));
         assert_eq!(fbp.call(i64::MIN), Ok(1));
         assert_eq!(fbp.call(i64::MAX), Ok(1));
+    }
+
+    #[test]
+    fn cranelift_executes_bit_extract_signed_pow2_or_zero_and_checked_mul_add() {
+        let src = r#"
+fn bes(x: i64, start: i64, width: i64) -> i64 {
+    return bit_extract_signed(x, start, width);
+}
+
+fn p2(x: i64) -> i64 {
+    if is_pow2_or_zero(x) {
+        return 1;
+    }
+    return 0;
+}
+
+fn cma(a: i64, b: i64, c: i64) -> i64 {
+    return checked_mul_add(a, b, c);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+
+        let fbes = compile_ternary_i64_fn(&mir, "bes").expect("bes");
+        assert_eq!(fbes.call(0b101100, 2, 4), Ok(-5));
+        assert_eq!(fbes.call(0b011100, 2, 4), Ok(7));
+        assert_eq!(fbes.call(0xABCD, 4, 8), Ok(-68));
+        assert_eq!(fbes.call(0, 0, 1), Ok(0));
+        assert_eq!(fbes.call(1, 0, 1), Ok(-1));
+        assert_eq!(fbes.call(-1, 0, 1), Ok(-1));
+        assert_eq!(fbes.call(i64::MIN, 63, 1), Ok(-1));
+        assert_eq!(fbes.call(i64::MAX, 63, 1), Ok(0));
+        assert_eq!(
+            fbes.call(0x0123_4567_89AB_CDEF, 0, 64),
+            Ok(0x0123_4567_89AB_CDEF)
+        );
+        assert_eq!(fbes.call(i64::MIN, 0, 64), Ok(i64::MIN));
+        assert_eq!(fbes.call(-1, 0, 64), Ok(-1));
+        assert_eq!(fbes.call(0, -1, 1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 64, 1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 0, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 0, -1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 0, 65), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 63, 2), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fbes.call(0, 32, 33), Err(CraneliftError::RuntimeOverflow));
+
+        let fp2 = compile_unary_i64_fn(&mir, "p2").expect("p2");
+        assert_eq!(fp2.call(0), Ok(1));
+        assert_eq!(fp2.call(1), Ok(1));
+        assert_eq!(fp2.call(2), Ok(1));
+        assert_eq!(fp2.call(3), Ok(0));
+        assert_eq!(fp2.call(4), Ok(1));
+        assert_eq!(fp2.call(1i64 << 62), Ok(1));
+        assert_eq!(fp2.call((1i64 << 62) + 1), Ok(0));
+        assert_eq!(fp2.call(i64::MAX), Ok(0));
+        assert_eq!(fp2.call(-1), Ok(0));
+        assert_eq!(fp2.call(-2), Ok(0));
+        assert_eq!(fp2.call(i64::MIN), Ok(0));
+
+        let fcma = compile_ternary_i64_fn(&mir, "cma").expect("cma");
+        assert_eq!(fcma.call(3, 4, 5), Ok(17));
+        assert_eq!(fcma.call(-3, 4, 5), Ok(-7));
+        assert_eq!(fcma.call(-3, -4, -5), Ok(7));
+        assert_eq!(fcma.call(0, i64::MAX, i64::MIN), Ok(i64::MIN));
+        assert_eq!(fcma.call(i64::MAX, 1, 0), Ok(i64::MAX));
+        assert_eq!(fcma.call(i64::MIN, 1, i64::MAX), Ok(-1));
+        assert_eq!(fcma.call(-(1i64 << 32), 1i64 << 31, 0), Ok(i64::MIN));
+        assert_eq!(
+            fcma.call(i64::MAX, 2, 0),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(i64::MIN, -1, 0),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(1i64 << 32, 1i64 << 31, 0),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(i64::MAX, 1, 1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(i64::MIN, 1, -1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(-(1i64 << 32), 1i64 << 31, -1),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+        assert_eq!(
+            fcma.call(i64::MAX, 2, -i64::MAX),
+            Err(CraneliftError::RuntimeOverflow)
+        );
     }
 }

@@ -156,6 +156,19 @@ pub(super) fn emit_builtin(
         | BuiltinOp::MapFilterValuesGtI64
         | BuiltinOp::MapDiffKeysStr
         | BuiltinOp::BytesXorRepeat => emit_builtin_tier24(op, args, ctx),
+        BuiltinOp::BitExtractSigned
+        | BuiltinOp::IsPow2OrZero
+        | BuiltinOp::CheckedMulAdd
+        | BuiltinOp::F64Hypot
+        | BuiltinOp::F64Log1p
+        | BuiltinOp::F64Expm1
+        | BuiltinOp::StrIsAsciiAlnum
+        | BuiltinOp::StrCollapseSpaces
+        | BuiltinOp::ListCountGtI64
+        | BuiltinOp::ListZipSumI64
+        | BuiltinOp::MapIntersectKeysStr
+        | BuiltinOp::BytesRleEncode
+        | BuiltinOp::BytesRleDecode => emit_builtin_tier25(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -1898,6 +1911,91 @@ fn emit_builtin_tier24(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let key = emit_expr(&args[1], true, ctx);
             format!(
                 "{{ let __d = {data}; let __k = {key}; if __k.is_empty() {{ Err::<Vec<u8>, String>(String::from(\"bytes_xor_repeat: clave vacia\")) }} else {{ Ok(__d.iter().enumerate().map(|(__i, &__b)| __b ^ __k[__i % __k.len()]).collect::<Vec<u8>>()) }} }}"
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_tier25(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
+        BuiltinOp::BitExtractSigned => {
+            let x = emit_expr(&args[0], false, ctx);
+            let start = emit_expr(&args[1], false, ctx);
+            let width = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __s: i64 = ({start}); let __w: i64 = ({width}); assert!((0..=63).contains(&__s) && (1..=64).contains(&__w) && __s + __w <= 64, \"bit_extract_signed invalid range\"); let __shl = (64 - __s - __w) as u32; let __shr = (64 - __w) as u32; (((__x as u64) << __shl) as i64) >> __shr }}"
+            )
+        }
+        BuiltinOp::IsPow2OrZero => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); __x >= 0 && (__x & __x.wrapping_sub(1)) == 0 }}")
+        }
+        BuiltinOp::CheckedMulAdd => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            let c = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); let __c: i64 = ({c}); match __a.checked_mul(__b).and_then(|__p| __p.checked_add(__c)) {{ Some(__v) => __v, None => panic!(\"checked_mul_add overflow\") }} }}"
+            )
+        }
+        BuiltinOp::F64Hypot => {
+            let x = emit_expr(&args[0], false, ctx);
+            let y = emit_expr(&args[1], false, ctx);
+            format!("(({x}).hypot({y}))")
+        }
+        BuiltinOp::F64Log1p => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).ln_1p())")
+        }
+        BuiltinOp::F64Expm1 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).exp_m1())")
+        }
+        BuiltinOp::StrIsAsciiAlnum => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; !__s.is_empty() && __s.bytes().all(|__b| __b.is_ascii_alphanumeric()) }}"
+            )
+        }
+        BuiltinOp::StrCollapseSpaces => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; __s.split_whitespace().collect::<Vec<&str>>().join(\" \") }}"
+            )
+        }
+        BuiltinOp::ListCountGtI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let threshold = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __xs = {xs}; let __t: i64 = ({threshold}); __xs.iter().filter(|&&__v| __v > __t).count() as i64 }}"
+            )
+        }
+        BuiltinOp::ListZipSumI64 => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __a = {a}; let __b = {b}; let mut __out = Vec::<i64>::with_capacity(__a.len().min(__b.len())); for (&__x, &__y) in __a.iter().zip(__b.iter()) {{ match __x.checked_add(__y) {{ Some(__s) => __out.push(__s), None => panic!(\"list_zip_sum_i64 overflow\"), }} }} __out }}"
+            )
+        }
+        BuiltinOp::MapIntersectKeysStr => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __a = {a}; let __b = {b}; __a.keys().filter(|__k| __b.contains_key(__k.as_str())).cloned().collect::<Vec<String>>() }}"
+            )
+        }
+        BuiltinOp::BytesRleEncode => {
+            let data = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __d = {data}; let mut __out = Vec::<u8>::new(); let mut __i: usize = 0; while __i < __d.len() {{ let __b = __d[__i]; let mut __c: u8 = 1; while __i + (__c as usize) < __d.len() && __d[__i + (__c as usize)] == __b && __c < 255 {{ __c += 1; }} __out.push(__c); __out.push(__b); __i += __c as usize; }} __out }}"
+            )
+        }
+        BuiltinOp::BytesRleDecode => {
+            let data = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __d = {data}; if __d.len() % 2 != 0 {{ Err::<Vec<u8>, String>(String::from(\"bytes_rle_decode: longitud impar\")) }} else {{ let mut __out = Vec::<u8>::new(); let mut __total: usize = 0; let mut __err: Option<String> = None; for &[__c, __b] in __d.as_chunks::<2>().0.iter() {{ if __c == 0 {{ __err = Some(String::from(\"bytes_rle_decode: conteo cero\")); break; }} __total = __total.saturating_add(__c as usize); if __total > 16_777_216 {{ __err = Some(String::from(\"bytes_rle_decode: tamano maximo excedido\")); break; }} __out.resize(__total, __b); }} match __err {{ Some(__e) => Err::<Vec<u8>, String>(__e), None => Ok(__out) }} }} }}"
             )
         }
         _ => unreachable!(),
