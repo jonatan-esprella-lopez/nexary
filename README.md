@@ -78,7 +78,9 @@ También trae formateador, documentación, consola interactiva, servidor LSP y [
 
 <img src="assets/brand/mascota-programando.png" alt="" width="170" align="right">
 
-Necesitas [Rust estable](https://rustup.rs), también para compilar tus programas a código nativo.
+**[Descarga la versión 0.1.0](https://github.com/jonatan-esprella-lopez/nexary/releases/tag/v0.1.0)** para Windows, Linux o macOS, o compílala tú.
+
+En ambos casos necesitas [Rust estable](https://rustup.rs) para convertir tus programas en código nativo.
 
 ```sh
 git clone https://github.com/jonatan-esprella-lopez/nexary
