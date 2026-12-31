@@ -1,0 +1,141 @@
+struct Header {
+    ver: u8,
+    port: u16,
+    gain: f32,
+    seq: i64,
+}
+
+struct Vec2 {
+    vx: i64,
+    vy: i64,
+}
+
+struct Rect {
+    origin: Vec2,
+    size: Vec2,
+}
+
+struct Counter {
+    val: i64,
+    steps: i64,
+}
+
+struct Sample {
+    weight: f32,
+    score: f64,
+    code: i64,
+}
+
+fn make_header(raw: i64) -> Header {
+    let v: u8 = as_u8_wrap(raw);
+    let p: u16 = as_u16_wrap((raw * 3) + 17);
+    let g: f32 = if (raw % 2) == 0 { 1.5 } else { 2.5 };
+    return Header { ver: v, port: p, gain: g, seq: raw * 10 };
+}
+
+fn make_rect(seed: i64) -> Rect {
+    return Rect {
+        origin: Vec2 { vx: seed, vy: seed + 1 },
+        size: Vec2 { vx: seed + 2, vy: 5 },
+    };
+}
+
+fn score_pair(pair: (i64, i64)) -> i64 {
+    return match pair {
+        (0, b) => b + 100,
+        (a, b) => (a * 3) + b,
+        _ => 0,
+    };
+}
+
+fn score_flag(tag: (i64, bool)) -> i64 {
+    return match tag {
+        (n, true) => n * 2,
+        (n, false) => n - 10,
+        _ => 0,
+    };
+}
+
+fn bump_counter(inout target: Counter, delta: i64) {
+    target.val = target.val + delta;
+    target.steps = target.steps + 1;
+}
+
+fn mutate_isolated_copy(src: Counter, delta: i64) -> i64 {
+    let mut local_copy = src;
+    local_copy.val = local_copy.val + delta;
+    local_copy.steps = local_copy.steps + 10;
+    return local_copy.val + local_copy.steps;
+}
+
+fn main() -> i64 {
+    let hdr = make_header(7);
+    let hdr_same = make_header(7);
+    let hdr_diff = make_header(8);
+    assert(hdr == hdr_same);
+    assert(hdr != hdr_diff);
+    assert_eq(to_i64(hdr.ver), 7);
+    assert_eq(to_i64(hdr.port), 38);
+    assert_eq(hdr.gain, 2.5);
+    assert_eq(hdr.seq, 70);
+    assert_eq(hdr, hdr_same);
+
+    let rect = make_rect(4);
+    let pair: (i64, i64) = (rect.origin.vx, rect.origin.vy + rect.size.vx);
+    let flag_pair: (i64, bool) = (rect.size.vy + 4, true);
+    let (px, py) = pair;
+    assert_eq(px, 4);
+    assert_eq(py, 11);
+    assert_eq(score_pair((px, py)), 23);
+    assert_eq(score_pair((0, 9)), 109);
+    assert_eq(score_flag(flag_pair), 18);
+    assert_eq(score_flag((12, false)), 2);
+
+    let mut ctr = Counter { val: 10, steps: 0 };
+    bump_counter(inout ctr, 5);
+    assert_eq(ctr.val, 15);
+    assert_eq(ctr.steps, 1);
+    let snapshot = Counter { val: ctr.val, steps: ctr.steps };
+    let isolated_res = mutate_isolated_copy(snapshot, 100);
+    assert_eq(isolated_res, 126);
+    assert_eq(ctr.val, 15);
+    assert_eq(ctr.steps, 1);
+
+    let s1 = Sample { weight: 1.5, score: 2.25, code: 42 };
+    let s2 = Sample { weight: 1.5, score: 2.25, code: 42 };
+    let s3 = Sample { weight: 2.5, score: 2.25, code: 42 };
+    assert(s1 == s2);
+    assert(s1 != s3);
+    assert_eq(s1, s2);
+
+    print(to_i64(hdr_diff.port));
+    print(score_pair((4, 11)));
+    print(isolated_res);
+    print(ctr.val);
+    return 0;
+}
+
+test "native adts structs tuples inout isolation and equality" {
+    let h1 = make_header(0);
+    let h2 = make_header(0);
+    assert_eq(to_i64(h1.ver), 0);
+    assert_eq(to_i64(h1.port), 17);
+    assert_eq(h1.gain, 1.5);
+    assert_eq(h1, h2);
+    assert_eq(score_pair((0, 7)), 107);
+    assert_eq(score_pair((3, 5)), 14);
+    assert_eq(score_flag((6, true)), 12);
+    assert_eq(score_flag((6, false)), -4);
+    let mut c = Counter { val: 2, steps: 0 };
+    bump_counter(inout c, 8);
+    let copy_val = mutate_isolated_copy(Counter { val: c.val, steps: c.steps }, 50);
+    assert_eq(copy_val, 71);
+    assert_eq(c.val, 10);
+    assert_eq(c.steps, 1);
+    let a = Sample { weight: 1.25, score: 3.5, code: 9 };
+    let b = Sample { weight: 1.25, score: 3.5, code: 9 };
+    let d = Sample { weight: 1.25, score: 4.5, code: 9 };
+    assert(a == b);
+    assert(a != d);
+    assert_eq(a, b);
+}

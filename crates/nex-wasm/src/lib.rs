@@ -9,10 +9,13 @@
 //! - Lógica cortocircuito (`&&`, `||`), control de flujo estructurado (`if`/`else`, `while`, `break`, `continue`),
 //!   recursión y llamadas entre funciones exportadas.
 
+mod aggregates;
+
+use aggregates::{is_aggregate_type, LayoutTable};
 use nex_mir::MirProgram;
 use nex_sema::{
-    BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind,
-    StructId, SymbolId, TypeId,
+    BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
+    HirStmtKind, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use std::collections::{HashMap, HashSet};
@@ -140,7 +143,15 @@ fn wit_type_name(
     enum_names: &HashMap<EnumId, String>,
 ) -> Result<String, WasmError> {
     match ty {
+        TypeId::I8 => Ok("s8".to_string()),
+        TypeId::I16 => Ok("s16".to_string()),
+        TypeId::I32 => Ok("s32".to_string()),
         TypeId::I64 => Ok("s64".to_string()),
+        TypeId::U8 => Ok("u8".to_string()),
+        TypeId::U16 => Ok("u16".to_string()),
+        TypeId::U32 => Ok("u32".to_string()),
+        TypeId::U64 => Ok("u64".to_string()),
+        TypeId::F32 => Ok("f32".to_string()),
         TypeId::F64 => Ok("f64".to_string()),
         TypeId::Bool => Ok("bool".to_string()),
         TypeId::String => Ok("string".to_string()),
@@ -383,7 +394,7 @@ fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
 /// Compiles all functions in `mir` directly into a standalone W3C WebAssembly 1.0 binary module.
 pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
     let funcs: Vec<&HirFn> = mir.hir.functions.iter().collect();
-    emit_wasm_bytes_subset(&funcs)
+    emit_wasm_bytes_subset(&funcs, &mir.hir)
 }
 
 /// Compiles `target_fn` and only the helper functions transitively reachable from it into a
@@ -423,7 +434,7 @@ pub fn emit_wasm_bytes_for_fn(mir: &MirProgram, target_fn: &str) -> Result<Emitt
         .iter()
         .filter(|f| reachable.contains(&f.id))
         .collect();
-    emit_wasm_bytes_subset(&funcs)
+    emit_wasm_bytes_subset(&funcs, &mir.hir)
 }
 
 fn collect_stmts_callees(stmts: &[HirStmt], out: &mut Vec<FnId>) {
@@ -582,11 +593,14 @@ fn collect_expr_callees(expr: &HirExpr, out: &mut Vec<FnId>) {
     }
 }
 
-fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
+fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedWasm, WasmError> {
     let t0 = Instant::now();
     if funcs.is_empty() {
         return Err(WasmError::NoExportableFunctions);
     }
+
+    let layouts = LayoutTable::from_hir(hir);
+    let needs_memory = funcs.iter().any(|f| aggregates::fn_needs_memory(f));
 
     let mut fn_indices: HashMap<FnId, u32> = HashMap::new();
     let mut exported_functions = Vec::with_capacity(funcs.len());
@@ -602,36 +616,56 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
     write_uleb128(&mut code_sec, funcs.len() as u64);
 
     for (idx, func) in funcs.iter().enumerate() {
-        if func.param_inouts.iter().any(|&b| b) {
-            return Err(WasmError::Unsupported(format!(
-                "parámetros 'inout' en '{}' aún no soportados en nex-wasm",
-                func.name
-            )));
-        }
         let fidx = idx as u32;
         fn_indices.insert(func.id, fidx);
         exported_functions.push(func.name.clone());
 
         // Type entry: 0x60 <params> <results>
         type_sec.push(0x60);
-        let mut param_types = Vec::with_capacity(func.params.len());
-        for (_, pty) in &func.params {
-            let Some(wt) = wasm_val_type(*pty)? else {
-                return Err(WasmError::Unsupported(
-                    "parámetro Unit no soportado en Wasm".to_string(),
-                ));
-            };
-            param_types.push(wt);
+        let mut param_types = Vec::with_capacity(func.params.len() + 1);
+        for (pidx, (_, pty)) in func.params.iter().enumerate() {
+            let is_inout = func.param_inouts.get(pidx).copied().unwrap_or(false);
+            if is_inout || is_aggregate_type(*pty) {
+                if !layouts.is_native_type(*pty) {
+                    return Err(WasmError::Unsupported(format!(
+                        "tipo '{}' aún no soportado en emisión directa Wasm",
+                        pty.display_name()
+                    )));
+                }
+                param_types.push(WASM_I32);
+            } else {
+                let Some(wt) = wasm_val_type(*pty)? else {
+                    return Err(WasmError::Unsupported(
+                        "parámetro Unit no soportado en Wasm".to_string(),
+                    ));
+                };
+                param_types.push(wt);
+            }
+        }
+        let returns_agg = is_aggregate_type(func.return_type);
+        if returns_agg {
+            if !layouts.is_native_type(func.return_type) {
+                return Err(WasmError::Unsupported(format!(
+                    "tipo de retorno '{}' aún no soportado en emisión directa Wasm",
+                    func.return_type.display_name()
+                )));
+            }
+            // Append final hidden `out_ptr: i32` parameter (sret ABI).
+            param_types.push(WASM_I32);
         }
         write_uleb128(&mut type_sec, param_types.len() as u64);
         type_sec.extend_from_slice(&param_types);
 
-        match wasm_val_type(func.return_type)? {
-            Some(rt) => {
-                write_uleb128(&mut type_sec, 1);
-                type_sec.push(rt);
+        if returns_agg {
+            write_uleb128(&mut type_sec, 0);
+        } else {
+            match wasm_val_type(func.return_type)? {
+                Some(rt) => {
+                    write_uleb128(&mut type_sec, 1);
+                    type_sec.push(rt);
+                }
+                None => write_uleb128(&mut type_sec, 0),
             }
-            None => write_uleb128(&mut type_sec, 0),
         }
 
         // Function entry -> type index
@@ -644,7 +678,7 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
     }
 
     for func in funcs {
-        let body = compile_fn_body(func, &fn_indices)?;
+        let body = compile_fn_body(func, &fn_indices, &layouts)?;
         write_uleb128(&mut code_sec, body.len() as u64);
         code_sec.extend_from_slice(&body);
     }
@@ -654,6 +688,26 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
     wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]);
     write_section(&mut wasm, 0x01, &type_sec);
     write_section(&mut wasm, 0x03, &func_sec);
+    if needs_memory {
+        // Memory section (0x05): 1 linear memory, flags=0x01 (min+max), min=4 pages (256 KiB), max=16 pages (1 MiB).
+        let mem_sec = [
+            0x01,
+            0x01,
+            aggregates::WASM_SHADOW_STACK_MIN_PAGES,
+            aggregates::WASM_SHADOW_STACK_MAX_PAGES,
+        ];
+        write_section(&mut wasm, 0x05, &mem_sec);
+
+        // Global section (0x06): mutable i32 shadow stack pointer initialized to 262144.
+        let mut global_sec = Vec::new();
+        write_uleb128(&mut global_sec, 1);
+        global_sec.push(WASM_I32);
+        global_sec.push(0x01); // mut
+        global_sec.push(0x41); // i32.const
+        write_sleb128_i32(&mut global_sec, aggregates::WASM_SHADOW_STACK_TOP);
+        global_sec.push(0x0B); // end
+        write_section(&mut wasm, 0x06, &global_sec);
+    }
     write_section(&mut wasm, 0x07, &export_sec);
     write_section(&mut wasm, 0x0A, &code_sec);
 
@@ -664,39 +718,90 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn]) -> Result<EmittedWasm, WasmError> {
     })
 }
 
-struct FnEmitter<'a> {
+pub(crate) struct FnEmitter<'a> {
     fn_indices: &'a HashMap<FnId, u32>,
-    locals: HashMap<SymbolId, u32>,
+    pub(crate) layouts: &'a LayoutTable,
+    pub(crate) locals: HashMap<SymbolId, u32>,
+    inout_scalar_ptrs: HashMap<SymbolId, (u32, TypeId)>,
     extra_locals: Vec<u8>,
     param_count: u32,
     tmp_i64_a: u32,
     tmp_i64_b: u32,
     tmp_i64_r: u32,
+    saved_sp_local: Option<u32>,
+    out_ptr_local: Option<u32>,
+    frame_cursor: u32,
+    slot_ptr_inits: Vec<(u32, u32)>,
+    return_type: TypeId,
     ensures: &'a [HirExpr],
     result_local: Option<u32>,
-    code: Vec<u8>,
-    control_depth: u32,
+    pub(crate) code: Vec<u8>,
+    pub(crate) control_depth: u32,
     loop_stack: Vec<(u32, u32)>,
 }
 
 impl<'a> FnEmitter<'a> {
-    fn alloc_local(&mut self, wasm_ty: u8) -> u32 {
+    pub(crate) fn alloc_local(&mut self, wasm_ty: u8) -> u32 {
         let idx = self.param_count + self.extra_locals.len() as u32;
         self.extra_locals.push(wasm_ty);
         idx
+    }
+
+    pub(crate) fn alloc_frame_slot(&mut self, size: u32, align: u32) -> u32 {
+        let off = aggregates::align_up(self.frame_cursor, align);
+        self.frame_cursor = off + size;
+        off
+    }
+
+    pub(crate) fn alloc_slot_ptr_local(&mut self, size: u32, align: u32) -> u32 {
+        let off = self.alloc_frame_slot(size, align);
+        let loc = self.alloc_local(WASM_I32);
+        self.slot_ptr_inits.push((loc, off));
+        loc
+    }
+
+    pub(crate) fn emit_i32_const(&mut self, v: i32) {
+        self.code.push(0x41);
+        write_sleb128_i32(&mut self.code, v);
+    }
+
+    pub(crate) fn emit_ptr_add_into(&mut self, base_ptr_loc: u32, offset: u32, dst_loc: u32) {
+        self.emit_local_get(base_ptr_loc);
+        if offset != 0 {
+            self.emit_i32_const(offset as i32);
+            self.code.push(0x6A); // i32.add
+        }
+        self.emit_local_set(dst_loc);
+    }
+
+    fn emit_epilogue_restore(&mut self) {
+        if let Some(saved_sp) = self.saved_sp_local {
+            self.emit_local_get(saved_sp);
+            self.code.push(0x24); // global.set 0
+            write_uleb128(&mut self.code, 0);
+        }
     }
 
     fn collect_locals(&mut self, stmts: &[HirStmt]) -> Result<(), WasmError> {
         for stmt in stmts {
             match &stmt.kind {
                 HirStmtKind::Let { symbol, ty, .. } => {
-                    let Some(wt) = wasm_val_type(*ty)? else {
-                        return Err(WasmError::Unsupported(
-                            "variable local Unit no soportada".to_string(),
-                        ));
-                    };
-                    let idx = self.alloc_local(wt);
-                    self.locals.insert(*symbol, idx);
+                    if *ty == TypeId::Unit {
+                        continue;
+                    }
+                    if is_aggregate_type(*ty) {
+                        let tl = self.layouts.type_layout(*ty)?;
+                        let ptr_loc = self.alloc_slot_ptr_local(tl.size, tl.align);
+                        self.locals.insert(*symbol, ptr_loc);
+                    } else {
+                        let Some(wt) = wasm_val_type(*ty)? else {
+                            return Err(WasmError::Unsupported(
+                                "variable local Unit no soportada".to_string(),
+                            ));
+                        };
+                        let idx = self.alloc_local(wt);
+                        self.locals.insert(*symbol, idx);
+                    }
                 }
                 HirStmtKind::If {
                     then_stmts,
@@ -706,7 +811,7 @@ impl<'a> FnEmitter<'a> {
                     self.collect_locals(then_stmts)?;
                     self.collect_locals(else_stmts)?;
                 }
-                HirStmtKind::While { body, .. } => {
+                HirStmtKind::While { body, .. } | HirStmtKind::Scope(body) => {
                     self.collect_locals(body)?;
                 }
                 HirStmtKind::ForRange { var, body, .. } => {
@@ -725,18 +830,136 @@ impl<'a> FnEmitter<'a> {
         Ok(())
     }
 
+    #[inline(never)]
     fn emit_stmts(&mut self, stmts: &[HirStmt]) -> Result<(), WasmError> {
         for stmt in stmts {
             match &stmt.kind {
-                HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
-                    self.emit_expr(expr)?;
-                    let Some(&idx) = self.locals.get(symbol) else {
+                HirStmtKind::Let {
+                    symbol, ty, expr, ..
+                } => {
+                    if *ty == TypeId::Unit {
+                        self.emit_expr(expr)?;
+                    } else if is_aggregate_type(*ty) {
+                        let tl = self.layouts.type_layout(*ty)?;
+                        let Some(&dst_ptr_loc) = self.locals.get(symbol) else {
+                            return Err(WasmError::Unsupported(
+                                "slot local agregado no asignado".to_string(),
+                            ));
+                        };
+                        let src_ptr_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(expr)?;
+                        self.emit_local_set(src_ptr_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_ptr_loc,
+                            src_ptr_loc,
+                            tl.size,
+                        );
+                    } else {
+                        self.emit_expr(expr)?;
+                        let Some(&idx) = self.locals.get(symbol) else {
+                            return Err(WasmError::Unsupported(
+                                "símbolo local no asignado".to_string(),
+                            ));
+                        };
+                        self.code.push(0x21); // local.set
+                        write_uleb128(&mut self.code, u64::from(idx));
+                    }
+                }
+                HirStmtKind::Assign { symbol, expr } => {
+                    if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(symbol) {
+                        let Some(wt) = wasm_val_type(ty)? else {
+                            return Err(WasmError::Unsupported(
+                                "asignación inout Unit no soportada".to_string(),
+                            ));
+                        };
+                        let val_loc = self.alloc_local(wt);
+                        self.emit_expr(expr)?;
+                        self.emit_local_set(val_loc);
+                        aggregates::emit_store_scalar(self, ptr_loc, 0, val_loc, ty)?;
+                    } else if expr.ty == TypeId::Unit {
+                        self.emit_expr(expr)?;
+                    } else if is_aggregate_type(expr.ty) {
+                        let tl = self.layouts.type_layout(expr.ty)?;
+                        let Some(&dst_ptr_loc) = self.locals.get(symbol) else {
+                            return Err(WasmError::Unsupported(
+                                "símbolo agregado no asignado".to_string(),
+                            ));
+                        };
+                        let src_ptr_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(expr)?;
+                        self.emit_local_set(src_ptr_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_ptr_loc,
+                            src_ptr_loc,
+                            tl.size,
+                        );
+                    } else {
+                        self.emit_expr(expr)?;
+                        let Some(&idx) = self.locals.get(symbol) else {
+                            return Err(WasmError::Unsupported(
+                                "símbolo local no asignado".to_string(),
+                            ));
+                        };
+                        self.code.push(0x21); // local.set
+                        write_uleb128(&mut self.code, u64::from(idx));
+                    }
+                }
+                HirStmtKind::FieldAssign {
+                    symbol,
+                    struct_id,
+                    field,
+                    expr,
+                } => {
+                    let Some(&base_ptr_loc) = self.locals.get(symbol) else {
                         return Err(WasmError::Unsupported(
-                            "símbolo local no asignado".to_string(),
+                            "variable struct no encontrada en FieldAssign".to_string(),
                         ));
                     };
-                    self.code.push(0x21); // local.set
-                    write_uleb128(&mut self.code, u64::from(idx));
+                    let (field_ty, field_offset, field_size) = {
+                        let st = self.layouts.struct_layout(*struct_id)?;
+                        let fl = st.fields.iter().find(|f| f.name == *field).ok_or_else(|| {
+                            WasmError::Unsupported(format!(
+                                "campo '{field}' no encontrado en FieldAssign"
+                            ))
+                        })?;
+                        (fl.ty, fl.offset, fl.size)
+                    };
+                    if field_ty == TypeId::Unit {
+                        self.emit_expr(expr)?;
+                    } else if is_aggregate_type(field_ty) {
+                        let src_ptr_loc = self.alloc_local(WASM_I32);
+                        let dst_field_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(expr)?;
+                        self.emit_local_set(src_ptr_loc);
+                        self.emit_ptr_add_into(base_ptr_loc, field_offset, dst_field_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_field_loc,
+                            src_ptr_loc,
+                            field_size,
+                        );
+                    } else {
+                        let Some(wt) = wasm_val_type(field_ty)? else {
+                            return Err(WasmError::Unsupported(
+                                "campo Unit no soportado".to_string(),
+                            ));
+                        };
+                        let val_loc = self.alloc_local(wt);
+                        self.emit_expr(expr)?;
+                        self.emit_local_set(val_loc);
+                        aggregates::emit_store_scalar(
+                            self,
+                            base_ptr_loc,
+                            field_offset,
+                            val_loc,
+                            field_ty,
+                        )?;
+                    }
+                }
+                HirStmtKind::Scope(body) => {
+                    self.emit_stmts(body)?;
                 }
                 HirStmtKind::If {
                     cond,
@@ -824,17 +1047,26 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end block
                     self.control_depth -= 1;
                 }
-                HirStmtKind::Match { scrutinee, arms }
-                    if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
-                {
-                    let sc_wt = if scrutinee.ty == TypeId::Bool {
-                        WASM_I32
+                HirStmtKind::Match { scrutinee, arms } => {
+                    let sc_loc = if is_aggregate_type(scrutinee.ty) {
+                        let loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(scrutinee)?;
+                        self.emit_local_set(loc);
+                        loc
+                    } else if scrutinee.ty == TypeId::Unit {
+                        self.emit_expr(scrutinee)?;
+                        0
                     } else {
-                        WASM_I64
+                        let sc_wt = wasm_val_type(scrutinee.ty)?.ok_or_else(|| {
+                            WasmError::Unsupported(
+                                "scrutinee de match no soportado en nex-wasm".to_string(),
+                            )
+                        })?;
+                        let loc = self.alloc_local(sc_wt);
+                        self.emit_expr(scrutinee)?;
+                        self.emit_local_set(loc);
+                        loc
                     };
-                    let sc_loc = self.alloc_local(sc_wt);
-                    self.emit_expr(scrutinee)?;
-                    self.emit_local_set(sc_loc);
                     self.code.push(0x02); // outer block (exit after matched arm)
                     self.code.push(WASM_EMPTY);
                     self.control_depth += 1;
@@ -859,7 +1091,12 @@ impl<'a> FnEmitter<'a> {
                                 self.control_depth -= 1;
                             }
                             (false, None) => {
-                                self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                                aggregates::emit_pattern_match(
+                                    self,
+                                    sc_loc,
+                                    &arm.pattern,
+                                    scrutinee.ty,
+                                )?;
                                 self.code.push(0x04); // if
                                 self.code.push(WASM_EMPTY);
                                 self.control_depth += 1;
@@ -870,7 +1107,12 @@ impl<'a> FnEmitter<'a> {
                                 self.control_depth -= 1;
                             }
                             (false, Some(g)) => {
-                                self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                                aggregates::emit_pattern_match(
+                                    self,
+                                    sc_loc,
+                                    &arm.pattern,
+                                    scrutinee.ty,
+                                )?;
                                 self.code.push(0x04); // if pattern matched
                                 self.code.push(WASM_EMPTY);
                                 self.control_depth += 1;
@@ -979,12 +1221,23 @@ impl<'a> FnEmitter<'a> {
                     write_uleb128(&mut self.code, u64::from(self.control_depth - cont_abs));
                 }
                 HirStmtKind::Return(opt) => {
-                    if let Some(e) = opt {
-                        self.emit_expr(e)?;
-                    }
-                    if !self.ensures.is_empty() {
-                        if let Some(rloc) = self.result_local {
-                            self.emit_local_set(rloc);
+                    if is_aggregate_type(self.return_type) {
+                        let tl = self.layouts.type_layout(self.return_type)?;
+                        let Some(out_ptr_loc) = self.out_ptr_local else {
+                            return Err(WasmError::Unsupported(
+                                "falta out_ptr para retorno agregado en nex-wasm".to_string(),
+                            ));
+                        };
+                        if let Some(e) = opt {
+                            let src_ptr_loc = self.alloc_local(WASM_I32);
+                            self.emit_expr(e)?;
+                            self.emit_local_set(src_ptr_loc);
+                            aggregates::emit_mem_copy(
+                                &mut self.code,
+                                out_ptr_loc,
+                                src_ptr_loc,
+                                tl.size,
+                            );
                         }
                         for ens in self.ensures {
                             self.emit_expr(ens)?;
@@ -994,11 +1247,31 @@ impl<'a> FnEmitter<'a> {
                             self.code.push(0x00); // unreachable
                             self.code.push(0x0B); // end
                         }
-                        if let Some(rloc) = self.result_local {
-                            self.emit_local_get(rloc);
+                        self.emit_epilogue_restore();
+                        self.code.push(0x0F); // return
+                    } else {
+                        if let Some(e) = opt {
+                            self.emit_expr(e)?;
                         }
+                        if !self.ensures.is_empty() {
+                            if let Some(rloc) = self.result_local {
+                                self.emit_local_set(rloc);
+                            }
+                            for ens in self.ensures {
+                                self.emit_expr(ens)?;
+                                self.code.push(0x45); // i32.eqz
+                                self.code.push(0x04); // if
+                                self.code.push(WASM_EMPTY);
+                                self.code.push(0x00); // unreachable
+                                self.code.push(0x0B); // end
+                            }
+                            if let Some(rloc) = self.result_local {
+                                self.emit_local_get(rloc);
+                            }
+                        }
+                        self.emit_epilogue_restore();
+                        self.code.push(0x0F); // return
                     }
-                    self.code.push(0x0F); // return
                 }
                 HirStmtKind::Expr(e) => {
                     self.emit_expr(e)?;
@@ -1015,30 +1288,45 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end
                 }
                 HirStmtKind::AssertEq { left, right } => {
-                    self.emit_expr(left)?;
-                    self.emit_expr(right)?;
-                    match left.ty {
-                        TypeId::I64 | TypeId::U64 => self.code.push(0x52), // i64.ne
-                        TypeId::I8
-                        | TypeId::U8
-                        | TypeId::I16
-                        | TypeId::U16
-                        | TypeId::I32
-                        | TypeId::U32
-                        | TypeId::Bool => self.code.push(0x47), // i32.ne
-                        TypeId::F32 => self.code.push(0x5C),               // f32.ne
-                        TypeId::F64 => self.code.push(0x62),               // f64.ne
-                        other => {
-                            return Err(WasmError::Unsupported(format!(
-                                "assert_eq sobre '{}' aún no soportado en nex-wasm",
-                                other.display_name()
-                            )));
+                    if is_aggregate_type(left.ty) {
+                        let lhs_loc = self.alloc_local(WASM_I32);
+                        let rhs_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(left)?;
+                        self.emit_local_set(lhs_loc);
+                        self.emit_expr(right)?;
+                        self.emit_local_set(rhs_loc);
+                        aggregates::emit_agg_eq(self, lhs_loc, rhs_loc, left.ty)?;
+                        self.code.push(0x45); // i32.eqz (trap if not equal)
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                    } else {
+                        self.emit_expr(left)?;
+                        self.emit_expr(right)?;
+                        match left.ty {
+                            TypeId::I64 | TypeId::U64 => self.code.push(0x52), // i64.ne
+                            TypeId::I8
+                            | TypeId::U8
+                            | TypeId::I16
+                            | TypeId::U16
+                            | TypeId::I32
+                            | TypeId::U32
+                            | TypeId::Bool => self.code.push(0x47), // i32.ne
+                            TypeId::F32 => self.code.push(0x5C),               // f32.ne
+                            TypeId::F64 => self.code.push(0x62),               // f64.ne
+                            other => {
+                                return Err(WasmError::Unsupported(format!(
+                                    "assert_eq sobre '{}' aún no soportado en nex-wasm",
+                                    other.display_name()
+                                )));
+                            }
                         }
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
                     }
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
                 }
                 other => {
                     return Err(WasmError::Unsupported(format!(
@@ -1050,6 +1338,7 @@ impl<'a> FnEmitter<'a> {
         Ok(())
     }
 
+    #[inline(never)]
     fn emit_expr(&mut self, expr: &HirExpr) -> Result<(), WasmError> {
         match &expr.kind {
             HirExprKind::IntLit(v) => match expr.ty {
@@ -1109,13 +1398,186 @@ impl<'a> FnEmitter<'a> {
                 write_sleb128_i32(&mut self.code, if *b { 1 } else { 0 });
             }
             HirExprKind::Var(sid) => {
-                let Some(&idx) = self.locals.get(sid) else {
-                    return Err(WasmError::Unsupported(
-                        "variable no encontrada en Wasm".to_string(),
-                    ));
+                if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(sid) {
+                    aggregates::emit_load_scalar(self, ptr_loc, 0, ty)?;
+                } else {
+                    let Some(&idx) = self.locals.get(sid) else {
+                        return Err(WasmError::Unsupported(
+                            "variable no encontrada en Wasm".to_string(),
+                        ));
+                    };
+                    self.code.push(0x20); // local.get
+                    write_uleb128(&mut self.code, u64::from(idx));
+                }
+            }
+            HirExprKind::StructInit { struct_id, fields } => {
+                let (st_size, st_align, field_infos) = {
+                    let st = self.layouts.struct_layout(*struct_id)?;
+                    let infos: Vec<(String, TypeId, u32, u32)> = st
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty, f.offset, f.size))
+                        .collect();
+                    (st.size, st.align, infos)
                 };
-                self.code.push(0x20); // local.get
-                write_uleb128(&mut self.code, u64::from(idx));
+                let dst_ptr_loc = self.alloc_slot_ptr_local(st_size, st_align);
+                for (fname, fexpr) in fields {
+                    let Some((_, fty, foff, fsize)) =
+                        field_infos.iter().find(|(n, _, _, _)| n == fname)
+                    else {
+                        return Err(WasmError::Unsupported(format!(
+                            "campo '{fname}' no encontrado en StructInit"
+                        )));
+                    };
+                    if *fty == TypeId::Unit {
+                        self.emit_expr(fexpr)?;
+                    } else if is_aggregate_type(*fty) {
+                        let src_ptr_loc = self.alloc_local(WASM_I32);
+                        let dst_field_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(fexpr)?;
+                        self.emit_local_set(src_ptr_loc);
+                        self.emit_ptr_add_into(dst_ptr_loc, *foff, dst_field_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_field_loc,
+                            src_ptr_loc,
+                            *fsize,
+                        );
+                    } else {
+                        let Some(wt) = wasm_val_type(*fty)? else {
+                            return Err(WasmError::Unsupported(
+                                "campo Unit no soportado".to_string(),
+                            ));
+                        };
+                        let val_loc = self.alloc_local(wt);
+                        self.emit_expr(fexpr)?;
+                        self.emit_local_set(val_loc);
+                        aggregates::emit_store_scalar(self, dst_ptr_loc, *foff, val_loc, *fty)?;
+                    }
+                }
+                self.emit_local_get(dst_ptr_loc);
+            }
+            HirExprKind::FieldAccess {
+                target,
+                struct_id,
+                field,
+            } => {
+                let (fty, foff) = {
+                    let st = self.layouts.struct_layout(*struct_id)?;
+                    let fl = st.fields.iter().find(|f| f.name == *field).ok_or_else(|| {
+                        WasmError::Unsupported(format!(
+                            "campo '{field}' no encontrado en FieldAccess"
+                        ))
+                    })?;
+                    (fl.ty, fl.offset)
+                };
+                self.emit_expr(target)?;
+                if fty == TypeId::Unit {
+                    self.code.push(0x1A); // drop base ptr
+                } else if is_aggregate_type(fty) {
+                    if foff != 0 {
+                        self.emit_i32_const(foff as i32);
+                        self.code.push(0x6A); // i32.add
+                    }
+                } else {
+                    let base_loc = self.alloc_local(WASM_I32);
+                    self.emit_local_set(base_loc);
+                    aggregates::emit_load_scalar(self, base_loc, foff, fty)?;
+                }
+            }
+            HirExprKind::Some(inner) => {
+                let opt = self.layouts.option_layout(expr.ty)?;
+                let opt_ptr_loc = self.alloc_slot_ptr_local(opt.size, opt.align);
+                aggregates::emit_store_u8_const(self, opt_ptr_loc, 0, 1);
+                if is_aggregate_type(opt.payload_ty) {
+                    let src_ptr_loc = self.alloc_local(WASM_I32);
+                    let dst_payload_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(inner)?;
+                    self.emit_local_set(src_ptr_loc);
+                    self.emit_ptr_add_into(opt_ptr_loc, opt.payload_offset, dst_payload_loc);
+                    aggregates::emit_mem_copy(
+                        &mut self.code,
+                        dst_payload_loc,
+                        src_ptr_loc,
+                        opt.payload_size,
+                    );
+                } else {
+                    let Some(wt) = wasm_val_type(opt.payload_ty)? else {
+                        return Err(WasmError::Unsupported(
+                            "Some con payload Unit no soportado".to_string(),
+                        ));
+                    };
+                    let val_loc = self.alloc_local(wt);
+                    self.emit_expr(inner)?;
+                    self.emit_local_set(val_loc);
+                    aggregates::emit_store_scalar(
+                        self,
+                        opt_ptr_loc,
+                        opt.payload_offset,
+                        val_loc,
+                        opt.payload_ty,
+                    )?;
+                }
+                self.emit_local_get(opt_ptr_loc);
+            }
+            HirExprKind::NoneLit => {
+                let opt = self.layouts.option_layout(expr.ty)?;
+                let opt_ptr_loc = self.alloc_slot_ptr_local(opt.size, opt.align);
+                aggregates::emit_store_u8_const(self, opt_ptr_loc, 0, 0);
+                self.emit_local_get(opt_ptr_loc);
+            }
+            HirExprKind::EnumVariant {
+                enum_id,
+                variant_idx,
+                payload,
+            } => {
+                let (e_size, e_align, payload_offset, payload_ty) = {
+                    let en = self.layouts.enum_layout(*enum_id)?;
+                    let pty = en.variants.get(*variant_idx as usize).copied().flatten();
+                    (en.size, en.align, en.payload_offset, pty)
+                };
+                let enum_ptr_loc = self.alloc_slot_ptr_local(e_size, e_align);
+                aggregates::emit_store_u32_const(self, enum_ptr_loc, 0, *variant_idx);
+                if let Some(pexpr) = payload {
+                    let Some(pty) = payload_ty else {
+                        return Err(WasmError::Unsupported(
+                            "payload inesperado en variante unitaria de enum".to_string(),
+                        ));
+                    };
+                    if pty == TypeId::Unit {
+                        self.emit_expr(pexpr)?;
+                    } else if is_aggregate_type(pty) {
+                        let psize = self.layouts.type_layout(pty)?.size;
+                        let src_ptr_loc = self.alloc_local(WASM_I32);
+                        let dst_payload_loc = self.alloc_local(WASM_I32);
+                        self.emit_expr(pexpr)?;
+                        self.emit_local_set(src_ptr_loc);
+                        self.emit_ptr_add_into(enum_ptr_loc, payload_offset, dst_payload_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            dst_payload_loc,
+                            src_ptr_loc,
+                            psize,
+                        );
+                    } else {
+                        let Some(wt) = wasm_val_type(pty)? else {
+                            return Err(WasmError::Unsupported(
+                                "payload escalar Unit no soportado".to_string(),
+                            ));
+                        };
+                        let val_loc = self.alloc_local(wt);
+                        self.emit_expr(pexpr)?;
+                        self.emit_local_set(val_loc);
+                        aggregates::emit_store_scalar(
+                            self,
+                            enum_ptr_loc,
+                            payload_offset,
+                            val_loc,
+                            pty,
+                        )?;
+                    }
+                }
+                self.emit_local_get(enum_ptr_loc);
             }
             HirExprKind::Unary { op, operand } => {
                 self.emit_expr(operand)?;
@@ -1165,6 +1627,18 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(right)?;
                     self.code.push(0x0B); // end
                     self.control_depth -= 1;
+                }
+                BinaryOp::Eq | BinaryOp::Ne if is_aggregate_type(left.ty) => {
+                    let lhs_loc = self.alloc_local(WASM_I32);
+                    let rhs_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(left)?;
+                    self.emit_local_set(lhs_loc);
+                    self.emit_expr(right)?;
+                    self.emit_local_set(rhs_loc);
+                    aggregates::emit_agg_eq(self, lhs_loc, rhs_loc, left.ty)?;
+                    if *op == BinaryOp::Ne {
+                        self.code.push(0x45); // i32.eqz
+                    }
                 }
                 _ => {
                     self.emit_expr(left)?;
@@ -1357,16 +1831,68 @@ impl<'a> FnEmitter<'a> {
                 }
             },
             HirExprKind::Call { callee, args } => {
+                let mut pending_reloads: Vec<(SymbolId, u32, TypeId)> = Vec::new();
                 for a in args {
-                    self.emit_expr(a)?;
+                    if let HirExprKind::InoutVar(sid) = a.kind {
+                        if is_aggregate_type(a.ty) {
+                            let Some(&ptr_loc) = self.locals.get(&sid) else {
+                                return Err(WasmError::Unsupported(
+                                    "variable inout agregada no encontrada".to_string(),
+                                ));
+                            };
+                            self.emit_local_get(ptr_loc);
+                        } else if let Some(&(ptr_loc, _)) = self.inout_scalar_ptrs.get(&sid) {
+                            self.emit_local_get(ptr_loc);
+                        } else {
+                            let Some(&val_loc) = self.locals.get(&sid) else {
+                                return Err(WasmError::Unsupported(
+                                    "variable inout escalar no encontrada".to_string(),
+                                ));
+                            };
+                            let sl = self.layouts.type_layout(a.ty)?;
+                            let spill_ptr_loc = self.alloc_slot_ptr_local(sl.size, sl.align);
+                            aggregates::emit_store_scalar(self, spill_ptr_loc, 0, val_loc, a.ty)?;
+                            self.emit_local_get(spill_ptr_loc);
+                            pending_reloads.push((sid, spill_ptr_loc, a.ty));
+                        }
+                    } else {
+                        self.emit_expr(a)?;
+                    }
                 }
                 let Some(&fidx) = self.fn_indices.get(callee) else {
                     return Err(WasmError::Unsupported(
                         "función destino desconocida".to_string(),
                     ));
                 };
-                self.code.push(0x10); // call
-                write_uleb128(&mut self.code, u64::from(fidx));
+                if is_aggregate_type(expr.ty) {
+                    let out_layout = self.layouts.type_layout(expr.ty)?;
+                    let out_ptr_loc = self.alloc_slot_ptr_local(out_layout.size, out_layout.align);
+                    self.emit_local_get(out_ptr_loc);
+                    self.code.push(0x10); // call
+                    write_uleb128(&mut self.code, u64::from(fidx));
+                    for (sid, spill_ptr_loc, ty) in pending_reloads {
+                        let Some(&val_loc) = self.locals.get(&sid) else {
+                            return Err(WasmError::Unsupported(
+                                "variable inout escalar perdida tras llamada".to_string(),
+                            ));
+                        };
+                        aggregates::emit_load_scalar(self, spill_ptr_loc, 0, ty)?;
+                        self.emit_local_set(val_loc);
+                    }
+                    self.emit_local_get(out_ptr_loc);
+                } else {
+                    self.code.push(0x10); // call
+                    write_uleb128(&mut self.code, u64::from(fidx));
+                    for (sid, spill_ptr_loc, ty) in pending_reloads {
+                        let Some(&val_loc) = self.locals.get(&sid) else {
+                            return Err(WasmError::Unsupported(
+                                "variable inout escalar perdida tras llamada".to_string(),
+                            ));
+                        };
+                        aggregates::emit_load_scalar(self, spill_ptr_loc, 0, ty)?;
+                        self.emit_local_set(val_loc);
+                    }
+                }
             }
             HirExprKind::Builtin { op, args } => {
                 if matches!(
@@ -1423,6 +1949,82 @@ impl<'a> FnEmitter<'a> {
                         _ => TypeId::I64,
                     };
                     self.emit_wrap_or_bits_cast(arg0, dst_ty)?;
+                    return Ok(());
+                }
+                if matches!(op, BuiltinOp::IsSome | BuiltinOp::IsNone) {
+                    let Some(arg0) = args.first() else {
+                        return Err(WasmError::Unsupported(
+                            "is_some/is_none sin argumento".to_string(),
+                        ));
+                    };
+                    let _ = self.layouts.option_layout(arg0.ty)?;
+                    self.emit_expr(arg0)?;
+                    self.code.push(0x2D); // i32.load8_u
+                    aggregates::write_memarg(&mut self.code, 0);
+                    if *op == BuiltinOp::IsNone {
+                        self.code.push(0x45); // i32.eqz
+                    }
+                    return Ok(());
+                }
+                if *op == BuiltinOp::UnwrapOr {
+                    if args.len() != 2 {
+                        return Err(WasmError::Unsupported(
+                            "unwrap_or espera 2 argumentos".to_string(),
+                        ));
+                    }
+                    let opt = self.layouts.option_layout(args[0].ty)?;
+                    let opt_ptr_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(opt_ptr_loc);
+                    self.emit_local_get(opt_ptr_loc);
+                    self.code.push(0x2D); // i32.load8_u
+                    aggregates::write_memarg(&mut self.code, 0);
+                    if is_aggregate_type(opt.payload_ty) {
+                        let res_ptr_loc =
+                            self.alloc_slot_ptr_local(opt.payload_size, opt.payload_align);
+                        let tmp_src_loc = self.alloc_local(WASM_I32);
+                        self.code.push(0x04); // if (void)
+                        self.code.push(WASM_EMPTY);
+                        self.control_depth += 1;
+                        self.emit_ptr_add_into(opt_ptr_loc, opt.payload_offset, tmp_src_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            res_ptr_loc,
+                            tmp_src_loc,
+                            opt.payload_size,
+                        );
+                        self.code.push(0x05); // else (lazy default!)
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(tmp_src_loc);
+                        aggregates::emit_mem_copy(
+                            &mut self.code,
+                            res_ptr_loc,
+                            tmp_src_loc,
+                            opt.payload_size,
+                        );
+                        self.code.push(0x0B); // end
+                        self.control_depth -= 1;
+                        self.emit_local_get(res_ptr_loc);
+                    } else {
+                        let wt = wasm_val_type(opt.payload_ty)?.ok_or_else(|| {
+                            WasmError::Unsupported(
+                                "unwrap_or con payload Unit no soportado".to_string(),
+                            )
+                        })?;
+                        self.code.push(0x04); // if (result wt)
+                        self.code.push(wt);
+                        self.control_depth += 1;
+                        aggregates::emit_load_scalar(
+                            self,
+                            opt_ptr_loc,
+                            opt.payload_offset,
+                            opt.payload_ty,
+                        )?;
+                        self.code.push(0x05); // else (lazy default!)
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x0B); // end
+                        self.control_depth -= 1;
+                    }
                     return Ok(());
                 }
                 match (op, args[0].ty) {
@@ -3278,38 +3880,90 @@ impl<'a> FnEmitter<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
-                    WasmError::Unsupported(
-                        "expresión 'if' de tipo Unit no soportada en nex-wasm".to_string(),
-                    )
-                })?;
-                self.emit_expr(cond)?;
-                self.code.push(0x04); // if (result wt)
-                self.code.push(wt);
-                self.control_depth += 1;
-                self.emit_expr(then_expr)?;
-                self.code.push(0x05); // else
-                self.emit_expr(else_expr)?;
-                self.code.push(0x0B); // end
-                self.control_depth -= 1;
-            }
-            HirExprKind::MatchExpr { scrutinee, arms }
-                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
-            {
-                let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
-                    WasmError::Unsupported(
-                        "expresión 'match' de tipo Unit no soportada en nex-wasm".to_string(),
-                    )
-                })?;
-                let sc_wt = if scrutinee.ty == TypeId::Bool {
-                    WASM_I32
+                if is_aggregate_type(expr.ty) {
+                    let tl = self.layouts.type_layout(expr.ty)?;
+                    let res_ptr_loc = self.alloc_slot_ptr_local(tl.size, tl.align);
+                    let tmp_src_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(cond)?;
+                    self.code.push(0x04); // if (void)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    self.emit_expr(then_expr)?;
+                    self.emit_local_set(tmp_src_loc);
+                    aggregates::emit_mem_copy(&mut self.code, res_ptr_loc, tmp_src_loc, tl.size);
+                    self.code.push(0x05); // else
+                    self.emit_expr(else_expr)?;
+                    self.emit_local_set(tmp_src_loc);
+                    aggregates::emit_mem_copy(&mut self.code, res_ptr_loc, tmp_src_loc, tl.size);
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
+                    self.emit_local_get(res_ptr_loc);
+                } else if expr.ty == TypeId::Unit {
+                    self.emit_expr(cond)?;
+                    self.code.push(0x04); // if (void)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    self.emit_expr(then_expr)?;
+                    self.code.push(0x05); // else
+                    self.emit_expr(else_expr)?;
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
                 } else {
-                    WASM_I64
+                    let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
+                        WasmError::Unsupported(
+                            "expresión 'if' de tipo no soportado en nex-wasm".to_string(),
+                        )
+                    })?;
+                    self.emit_expr(cond)?;
+                    self.code.push(0x04); // if (result wt)
+                    self.code.push(wt);
+                    self.control_depth += 1;
+                    self.emit_expr(then_expr)?;
+                    self.code.push(0x05); // else
+                    self.emit_expr(else_expr)?;
+                    self.code.push(0x0B); // end
+                    self.control_depth -= 1;
+                }
+            }
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                let sc_loc = if is_aggregate_type(scrutinee.ty) {
+                    let loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(scrutinee)?;
+                    self.emit_local_set(loc);
+                    loc
+                } else if scrutinee.ty == TypeId::Unit {
+                    self.emit_expr(scrutinee)?;
+                    0
+                } else {
+                    let sc_wt = wasm_val_type(scrutinee.ty)?.ok_or_else(|| {
+                        WasmError::Unsupported(
+                            "scrutinee de match no soportado en nex-wasm".to_string(),
+                        )
+                    })?;
+                    let loc = self.alloc_local(sc_wt);
+                    self.emit_expr(scrutinee)?;
+                    self.emit_local_set(loc);
+                    loc
                 };
-                let sc_loc = self.alloc_local(sc_wt);
-                let res_loc = self.alloc_local(wt);
-                self.emit_expr(scrutinee)?;
-                self.emit_local_set(sc_loc);
+                let is_agg_res = is_aggregate_type(expr.ty);
+                let agg_res = if is_agg_res {
+                    let tl = self.layouts.type_layout(expr.ty)?;
+                    let res_ptr_loc = self.alloc_slot_ptr_local(tl.size, tl.align);
+                    let tmp_src_loc = self.alloc_local(WASM_I32);
+                    Some((res_ptr_loc, tmp_src_loc, tl.size))
+                } else {
+                    None
+                };
+                let scalar_res_loc = if !is_agg_res && expr.ty != TypeId::Unit {
+                    let wt = wasm_val_type(expr.ty)?.ok_or_else(|| {
+                        WasmError::Unsupported(
+                            "tipo de resultado de 'match' no soportado en nex-wasm".to_string(),
+                        )
+                    })?;
+                    Some(self.alloc_local(wt))
+                } else {
+                    None
+                };
                 self.code.push(0x02); // outer block
                 self.code.push(WASM_EMPTY);
                 self.control_depth += 1;
@@ -3318,7 +3972,17 @@ impl<'a> FnEmitter<'a> {
                     let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
                     if is_wild && arm.guard.is_none() {
                         self.emit_expr(&arm.body)?;
-                        self.emit_local_set(res_loc);
+                        if let Some((res_ptr_loc, tmp_src_loc, size)) = agg_res {
+                            self.emit_local_set(tmp_src_loc);
+                            aggregates::emit_mem_copy(
+                                &mut self.code,
+                                res_ptr_loc,
+                                tmp_src_loc,
+                                size,
+                            );
+                        } else if let Some(res_loc) = scalar_res_loc {
+                            self.emit_local_set(res_loc);
+                        }
                         self.code.push(0x0C); // br 0
                         write_uleb128(&mut self.code, 0);
                         hit_wildcard = true;
@@ -3331,26 +3995,56 @@ impl<'a> FnEmitter<'a> {
                             self.code.push(WASM_EMPTY);
                             self.control_depth += 1;
                             self.emit_expr(&arm.body)?;
-                            self.emit_local_set(res_loc);
+                            if let Some((res_ptr_loc, tmp_src_loc, size)) = agg_res {
+                                self.emit_local_set(tmp_src_loc);
+                                aggregates::emit_mem_copy(
+                                    &mut self.code,
+                                    res_ptr_loc,
+                                    tmp_src_loc,
+                                    size,
+                                );
+                            } else if let Some(res_loc) = scalar_res_loc {
+                                self.emit_local_set(res_loc);
+                            }
                             self.code.push(0x0C); // br 1 (exit outer block)
                             write_uleb128(&mut self.code, 1);
                             self.code.push(0x0B); // end if
                             self.control_depth -= 1;
                         }
                         (false, None) => {
-                            self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                            aggregates::emit_pattern_match(
+                                self,
+                                sc_loc,
+                                &arm.pattern,
+                                scrutinee.ty,
+                            )?;
                             self.code.push(0x04); // if
                             self.code.push(WASM_EMPTY);
                             self.control_depth += 1;
                             self.emit_expr(&arm.body)?;
-                            self.emit_local_set(res_loc);
+                            if let Some((res_ptr_loc, tmp_src_loc, size)) = agg_res {
+                                self.emit_local_set(tmp_src_loc);
+                                aggregates::emit_mem_copy(
+                                    &mut self.code,
+                                    res_ptr_loc,
+                                    tmp_src_loc,
+                                    size,
+                                );
+                            } else if let Some(res_loc) = scalar_res_loc {
+                                self.emit_local_set(res_loc);
+                            }
                             self.code.push(0x0C); // br 1 (exit outer block)
                             write_uleb128(&mut self.code, 1);
                             self.code.push(0x0B); // end if
                             self.control_depth -= 1;
                         }
                         (false, Some(g)) => {
-                            self.emit_pattern_cond(sc_loc, &arm.pattern, scrutinee.ty)?;
+                            aggregates::emit_pattern_match(
+                                self,
+                                sc_loc,
+                                &arm.pattern,
+                                scrutinee.ty,
+                            )?;
                             self.code.push(0x04); // if pattern matched
                             self.code.push(WASM_EMPTY);
                             self.control_depth += 1;
@@ -3359,7 +4053,17 @@ impl<'a> FnEmitter<'a> {
                             self.code.push(WASM_EMPTY);
                             self.control_depth += 1;
                             self.emit_expr(&arm.body)?;
-                            self.emit_local_set(res_loc);
+                            if let Some((res_ptr_loc, tmp_src_loc, size)) = agg_res {
+                                self.emit_local_set(tmp_src_loc);
+                                aggregates::emit_mem_copy(
+                                    &mut self.code,
+                                    res_ptr_loc,
+                                    tmp_src_loc,
+                                    size,
+                                );
+                            } else if let Some(res_loc) = scalar_res_loc {
+                                self.emit_local_set(res_loc);
+                            }
                             self.code.push(0x0C); // br 2 (exit outer block)
                             write_uleb128(&mut self.code, 2);
                             self.code.push(0x0B); // end guard if
@@ -3375,7 +4079,11 @@ impl<'a> FnEmitter<'a> {
                 }
                 self.code.push(0x0B); // end outer block
                 self.control_depth -= 1;
-                self.emit_local_get(res_loc);
+                if let Some((res_ptr_loc, _, _)) = agg_res {
+                    self.emit_local_get(res_ptr_loc);
+                } else if let Some(res_loc) = scalar_res_loc {
+                    self.emit_local_get(res_loc);
+                }
             }
             other => {
                 return Err(WasmError::Unsupported(format!(
@@ -3384,58 +4092,6 @@ impl<'a> FnEmitter<'a> {
             }
         }
         Ok(())
-    }
-
-    fn emit_pattern_cond(
-        &mut self,
-        sc_loc: u32,
-        pat: &HirPattern,
-        sc_ty: TypeId,
-    ) -> Result<(), WasmError> {
-        match pat {
-            HirPattern::Bool(true) if sc_ty == TypeId::Bool => {
-                self.emit_local_get(sc_loc);
-                Ok(())
-            }
-            HirPattern::Bool(false) if sc_ty == TypeId::Bool => {
-                self.emit_local_get(sc_loc);
-                self.code.push(0x45); // i32.eqz
-                Ok(())
-            }
-            HirPattern::Int(k) if sc_ty == TypeId::I64 => {
-                self.emit_local_get(sc_loc);
-                self.emit_i64_const(*k);
-                self.code.push(0x51); // i64.eq
-                Ok(())
-            }
-            HirPattern::IntRange(lo, hi) if sc_ty == TypeId::I64 => {
-                self.emit_local_get(sc_loc);
-                self.emit_i64_const(*lo);
-                self.code.push(0x59); // i64.ge_s
-                self.emit_local_get(sc_loc);
-                self.emit_i64_const(*hi);
-                self.code.push(0x57); // i64.le_s
-                self.code.push(0x71); // i32.and
-                Ok(())
-            }
-            HirPattern::Or(alts) => {
-                self.code.push(0x41); // i32.const 0
-                self.code.push(0x00);
-                for alt in alts {
-                    self.emit_pattern_cond(sc_loc, alt, sc_ty)?;
-                    self.code.push(0x72); // i32.or
-                }
-                Ok(())
-            }
-            HirPattern::Wildcard => {
-                self.code.push(0x41); // i32.const 1
-                self.code.push(0x01);
-                Ok(())
-            }
-            _ => Err(WasmError::Unsupported(
-                "patrón match no soportado en nex-wasm".to_string(),
-            )),
-        }
     }
 
     fn emit_local_get(&mut self, idx: u32) {
@@ -4020,38 +4676,82 @@ impl<'a> FnEmitter<'a> {
     }
 }
 
-fn compile_fn_body(func: &HirFn, fn_indices: &HashMap<FnId, u32>) -> Result<Vec<u8>, WasmError> {
-    let mut locals = HashMap::new();
-    for (i, (sid, _)) in func.params.iter().enumerate() {
-        locals.insert(*sid, i as u32);
-    }
-    let param_count = func.params.len() as u32;
-    let mut extra_locals = vec![WASM_I64, WASM_I64, WASM_I64];
-    let mut result_local = None;
-    if !func.ensures.is_empty() {
-        if let Some(rsid) = func.result_symbol {
-            if let Some(wt) = wasm_val_type(func.return_type)? {
-                let idx = param_count + extra_locals.len() as u32;
-                extra_locals.push(wt);
-                locals.insert(rsid, idx);
-                result_local = Some(idx);
-            }
-        }
-    }
+fn compile_fn_body(
+    func: &HirFn,
+    fn_indices: &HashMap<FnId, u32>,
+    layouts: &LayoutTable,
+) -> Result<Vec<u8>, WasmError> {
+    let fn_uses_memory = aggregates::fn_needs_memory(func);
+    let returns_agg = is_aggregate_type(func.return_type);
+    let out_ptr_local = if returns_agg {
+        Some(func.params.len() as u32)
+    } else {
+        None
+    };
+    let param_count = func.params.len() as u32 + u32::from(returns_agg);
+    let extra_locals = vec![WASM_I64, WASM_I64, WASM_I64];
+
     let mut emitter = FnEmitter {
         fn_indices,
-        locals,
+        layouts,
+        locals: HashMap::new(),
+        inout_scalar_ptrs: HashMap::new(),
         extra_locals,
         param_count,
         tmp_i64_a: param_count,
         tmp_i64_b: param_count + 1,
         tmp_i64_r: param_count + 2,
+        saved_sp_local: None,
+        out_ptr_local,
+        frame_cursor: 0,
+        slot_ptr_inits: Vec::new(),
+        return_type: func.return_type,
         ensures: &func.ensures,
-        result_local,
+        result_local: None,
         code: Vec::new(),
         control_depth: 0,
         loop_stack: Vec::new(),
     };
+
+    let fp_local = if fn_uses_memory {
+        let saved_sp = emitter.alloc_local(WASM_I32);
+        let fp = emitter.alloc_local(WASM_I32);
+        emitter.saved_sp_local = Some(saved_sp);
+        Some(fp)
+    } else {
+        None
+    };
+
+    let mut agg_param_copies: Vec<(u32, u32, u32)> = Vec::new();
+    for (i, (sid, pty)) in func.params.iter().enumerate() {
+        let is_inout = func.param_inouts.get(i).copied().unwrap_or(false);
+        let param_idx = i as u32;
+        if is_inout && !is_aggregate_type(*pty) {
+            emitter.inout_scalar_ptrs.insert(*sid, (param_idx, *pty));
+        } else if !is_inout && is_aggregate_type(*pty) {
+            let tl = layouts.type_layout(*pty)?;
+            let owned_ptr_loc = emitter.alloc_slot_ptr_local(tl.size, tl.align);
+            emitter.locals.insert(*sid, owned_ptr_loc);
+            agg_param_copies.push((param_idx, owned_ptr_loc, tl.size));
+        } else {
+            emitter.locals.insert(*sid, param_idx);
+        }
+    }
+
+    if !func.ensures.is_empty() {
+        if let Some(rsid) = func.result_symbol {
+            if returns_agg {
+                if let Some(out_ptr) = out_ptr_local {
+                    emitter.locals.insert(rsid, out_ptr);
+                }
+            } else if let Some(wt) = wasm_val_type(func.return_type)? {
+                let idx = emitter.alloc_local(wt);
+                emitter.locals.insert(rsid, idx);
+                emitter.result_local = Some(idx);
+            }
+        }
+    }
+
     emitter.collect_locals(&func.body)?;
     for req in &func.requires {
         emitter.emit_expr(req)?;
@@ -4065,6 +4765,8 @@ fn compile_fn_body(func: &HirFn, fn_indices: &HashMap<FnId, u32>) -> Result<Vec<
     if func.return_type != TypeId::Unit {
         // Explicit trap if control ever falls off non-Unit function (sema guarantees return)
         emitter.code.push(0x00); // unreachable
+    } else {
+        emitter.emit_epilogue_restore();
     }
     emitter.code.push(0x0B); // end fn
 
@@ -4086,6 +4788,56 @@ fn compile_fn_body(func: &HirFn, fn_indices: &HashMap<FnId, u32>) -> Result<Vec<
         write_uleb128(&mut body, u64::from(count));
         body.push(ty);
     }
+
+    if let (Some(saved_sp), Some(fp)) = (emitter.saved_sp_local, fp_local) {
+        let frame_size = aggregates::align_up(emitter.frame_cursor, 8);
+        body.push(0x23); // global.get 0
+        write_uleb128(&mut body, 0);
+        body.push(0x21); // local.set saved_sp
+        write_uleb128(&mut body, u64::from(saved_sp));
+        if frame_size > 0 {
+            // Shadow stack overflow guard: if saved_sp <_u frame_size { unreachable }
+            body.push(0x20); // local.get saved_sp
+            write_uleb128(&mut body, u64::from(saved_sp));
+            body.push(0x41); // i32.const frame_size
+            write_sleb128_i32(&mut body, frame_size as i32);
+            body.push(0x49); // i32.lt_u
+            body.push(0x04); // if
+            body.push(WASM_EMPTY);
+            body.push(0x00); // unreachable
+            body.push(0x0B); // end
+                             // fp = saved_sp - frame_size; global 0 = fp
+            body.push(0x20); // local.get saved_sp
+            write_uleb128(&mut body, u64::from(saved_sp));
+            body.push(0x41); // i32.const frame_size
+            write_sleb128_i32(&mut body, frame_size as i32);
+            body.push(0x6B); // i32.sub
+            body.push(0x22); // local.tee fp
+            write_uleb128(&mut body, u64::from(fp));
+            body.push(0x24); // global.set 0
+            write_uleb128(&mut body, 0);
+        } else {
+            body.push(0x20); // local.get saved_sp
+            write_uleb128(&mut body, u64::from(saved_sp));
+            body.push(0x21); // local.set fp
+            write_uleb128(&mut body, u64::from(fp));
+        }
+        for (ptr_loc, off) in &emitter.slot_ptr_inits {
+            body.push(0x20); // local.get fp
+            write_uleb128(&mut body, u64::from(fp));
+            if *off != 0 {
+                body.push(0x41); // i32.const off
+                write_sleb128_i32(&mut body, *off as i32);
+                body.push(0x6A); // i32.add
+            }
+            body.push(0x21); // local.set ptr_loc
+            write_uleb128(&mut body, u64::from(*ptr_loc));
+        }
+        for (param_idx, dst_ptr_loc, size) in &agg_param_copies {
+            aggregates::emit_mem_copy(&mut body, *dst_ptr_loc, *param_idx, *size);
+        }
+    }
+
     body.extend_from_slice(&emitter.code);
     Ok(body)
 }

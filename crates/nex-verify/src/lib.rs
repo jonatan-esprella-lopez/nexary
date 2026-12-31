@@ -6,7 +6,9 @@
 //! 3. Invariante anti path-traversal sobre rutas hostiles.
 //! 4. Fuzz determinista de 500 entradas adversarias sobre `nex-syntax` sin panics.
 
-use nex_cranelift::{compile_unary_f64_fn, compile_unary_i64_fn, CraneliftError};
+use nex_cranelift::{
+    compile_unary_f64_fn, compile_unary_i64_fn, emit_object_bytes, CraneliftError,
+};
 use nex_mir::{
     eval_fn_contract_case, evaluate, lower_and_check, lower_and_check_with_fuel,
     ContractEvalOutcome, MirProgram, Value,
@@ -17,7 +19,7 @@ use nex_sema::{
 };
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
-use nex_wasm::emit_wasm_bytes;
+use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -59,6 +61,8 @@ pub struct VerifyReport {
     pub three_way_programs_checked: usize,
     pub three_way_f64_programs_checked: usize,
     pub wasm_programs_checked: usize,
+    #[serde(default)]
+    pub four_way_adt_programs_checked: usize,
     pub contracts_cases_verified: usize,
     pub contracts_universally_proven: usize,
     pub capability_matrix_checked: usize,
@@ -276,6 +280,542 @@ pub fn verify_three_way_f64_differential(count: usize) -> Result<usize, String> 
         }
     }
     Ok(count)
+}
+
+/// Runs 4-way differential verification over 10 structured ADT programs:
+/// `MIR(fuel=0)` == `MIR(fuel=256)` == `Cranelift native x86_64` == `W3C Wasm 1.0`.
+#[inline(never)]
+pub fn verify_four_way_adt_differential() -> Result<usize, String> {
+    struct AdtCase {
+        name: &'static str,
+        src: &'static str,
+        args: &'static [i64],
+        emit_obj: bool,
+        expect_trap_arg: Option<i64>,
+    }
+
+    const CASES: [AdtCase; 10] = [
+        AdtCase {
+            name: "flat_struct_exact_widths_f32_helper",
+            src: r#"
+struct Packet {
+    ver: u8,
+    port: u16,
+    gain: f32,
+    seq: i64,
+}
+
+fn make_packet(raw: i64) -> Packet {
+    let v: u8 = as_u8_wrap(raw);
+    let p: u16 = as_u16_wrap((raw * 3) + 17);
+    let g: f32 = if (raw % 2) == 0 { 1.5 } else { 2.5 };
+    return Packet { ver: v, port: p, gain: g, seq: raw * 10 };
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let pkt = make_packet(x);
+    let bonus: i64 = if pkt.gain > 2.0 { 100 } else { 10 };
+    return to_i64(pkt.ver) + to_i64(pkt.port) + pkt.seq + bonus;
+}
+"#,
+            args: &[-5, 0, 7, 256],
+            emit_obj: true,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "nested_structs_tuples_match_destructure",
+            src: r#"
+struct Vec2 {
+    vx: i64,
+    vy: i64,
+}
+
+struct Rect {
+    origin: Vec2,
+    size: Vec2,
+}
+
+fn make_rect(seed: i64) -> Rect {
+    return Rect {
+        origin: Vec2 { vx: seed, vy: seed + 1 },
+        size: Vec2 { vx: seed + 2, vy: 5 },
+    };
+}
+
+fn pair_score(pair: (i64, i64)) -> i64 {
+    return match pair {
+        (0, b) => b + 100,
+        (a, b) => (a * 3) + b,
+        _ => 0,
+    };
+}
+
+fn flag_score(tag: (i64, bool)) -> i64 {
+    return match tag {
+        (n, true) => n * 2,
+        (n, false) => n - 10,
+        _ => 0,
+    };
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let rect = make_rect(x);
+    let p: (i64, i64) = (rect.origin.vx, rect.origin.vy + rect.size.vx);
+    let f: (i64, bool) = (rect.size.vy + x, (x % 2) == 0);
+    return pair_score(p) + flag_score(f);
+}
+"#,
+            args: &[-3, 0, 4],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "field_assign_inout_and_by_value_isolation",
+            src: r#"
+struct Counter {
+    val: i64,
+    steps: i64,
+}
+
+fn bump_inout(inout target: Counter, delta: i64) {
+    target.val = target.val + delta;
+    target.steps = target.steps + 1;
+}
+
+fn mutate_copy(src: Counter, delta: i64) -> i64 {
+    let mut local_copy = src;
+    local_copy.val = local_copy.val + delta;
+    local_copy.steps = local_copy.steps + 10;
+    return local_copy.val + local_copy.steps;
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let mut ctr = Counter { val: x, steps: 0 };
+    bump_inout(inout ctr, 5);
+    let snapshot = Counter { val: ctr.val, steps: ctr.steps };
+    let copy_res = mutate_copy(snapshot, 100);
+    let after_copy = (ctr.val * 10) + ctr.steps;
+    return after_copy + copy_res;
+}
+"#,
+            args: &[-2, 0, 9],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "structural_eq_ne_assert_eq_nested_floats",
+            src: r#"
+struct Sample {
+    weight: f32,
+    score: f64,
+    code: i64,
+}
+
+enum Reading {
+    Empty,
+    Measured(Sample),
+}
+
+struct Frame {
+    hdr: i64,
+    body: Reading,
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let s1 = Sample { weight: 1.5, score: 2.25, code: x };
+    let s2 = Sample { weight: 1.5, score: 2.25, code: x };
+    let s3 = Sample { weight: 2.5, score: 2.25, code: x };
+    let mut acc = 0;
+    if s1 != s3 {
+        acc = acc + 16;
+    }
+    let f1 = Frame { hdr: 7, body: Reading::Measured(s1) };
+    let f2 = Frame { hdr: 7, body: Reading::Measured(s2) };
+    let f3 = Frame { hdr: 7, body: Reading::Measured(s3) };
+    let f4 = Frame { hdr: 7, body: Reading::Empty };
+    if f1 == f2 {
+        acc = acc + 1;
+    }
+    if f1 != f3 {
+        acc = acc + 2;
+    }
+    if f1 != f4 {
+        acc = acc + 4;
+    }
+    if Reading::Empty == Reading::Empty {
+        acc = acc + 8;
+    }
+    assert_eq(f1, f2);
+    return acc + x;
+}
+"#,
+            args: &[0, 12],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "option_i64_some_none_predicates_unwrap_or",
+            src: r#"
+fn maybe_double(raw: i64) -> Option<i64> {
+    if raw >= 0 {
+        return Some(raw * 2);
+    }
+    return None;
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let opt = maybe_double(x);
+    let mut acc = 0;
+    if is_some(opt) {
+        acc = acc + 100;
+    }
+    if is_none(opt) {
+        acc = acc + 200;
+    }
+    let chosen = unwrap_or(opt, -7);
+    return acc + chosen;
+}
+"#,
+            args: &[-3, 0, 5],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "option_struct_option_enum_match_stmt_expr",
+            src: r#"
+struct Item {
+    id: i64,
+    weight: i64,
+}
+
+enum Signal {
+    Idle,
+    Pulse(i64),
+}
+
+fn make_opt_item(x: i64) -> Option<Item> {
+    if x >= 0 {
+        return Some(Item { id: x, weight: x + 3 });
+    }
+    return None;
+}
+
+fn make_opt_signal(x: i64) -> Option<Signal> {
+    if (x % 2) == 0 {
+        return Some(Signal::Pulse(x * 3));
+    }
+    if x > 0 {
+        return Some(Signal::Idle);
+    }
+    return None;
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let oi = make_opt_item(x);
+    let mut from_stmt = 0;
+    match oi {
+        Some(Item { id, weight }) => {
+            from_stmt = id + weight;
+        }
+        None => {
+            from_stmt = -5;
+        }
+    }
+    let os = make_opt_signal(x);
+    let from_expr = match os {
+        Some(Signal::Pulse(v)) => v + 10,
+        Some(Signal::Idle) => 1,
+        _ => -9,
+    };
+    return from_stmt + from_expr;
+}
+"#,
+            args: &[-2, -1, 3, 4],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "unit_payload_enum_match_guards_range_or_u8",
+            src: r#"
+enum Mode {
+    Off,
+    Low,
+    High,
+}
+
+enum Event {
+    Tick,
+    Code(u8),
+    Value(i64),
+}
+
+fn mode_bonus(m: Mode) -> i64 {
+    return match m {
+        Mode::Off => 0,
+        Mode::Low => 5,
+        Mode::High => 15,
+    };
+}
+
+fn classify_byte(b: u8) -> i64 {
+    return match b {
+        0 | 1 => 10,
+        2..=10 => 20,
+        _ if to_i64(b) > 100 => 30,
+        _ => 40,
+    };
+}
+
+fn make_mode(x: i64) -> Mode {
+    if x < 0 {
+        return Mode::Off;
+    }
+    if x < 10 {
+        return Mode::Low;
+    }
+    return Mode::High;
+}
+
+fn make_event(x: i64) -> Event {
+    if x == 0 {
+        return Event::Tick;
+    }
+    if (x > 0) && (x <= 200) {
+        return Event::Code(as_u8_wrap(x));
+    }
+    return Event::Value(x);
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let m = make_mode(x);
+    let ev = make_event(x);
+    let ev_score = match ev {
+        Event::Tick => 1,
+        Event::Code(c) => classify_byte(c),
+        Event::Value(v) if v < -10 => -100,
+        Event::Value(v) => v + 50,
+    };
+    return mode_bonus(m) + ev_score;
+}
+"#,
+            args: &[-20, -5, 0, 1, 7, 50, 150, 250],
+            emit_obj: true,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "if_let_let_else_matches_option_enum",
+            src: r#"
+enum Msg {
+    Quit,
+    Data(i64),
+}
+
+fn make_msg(x: i64) -> Msg {
+    if x > 0 {
+        return Msg::Data(x);
+    }
+    return Msg::Quit;
+}
+
+fn pick_data(m: Msg) -> i64 {
+    let Msg::Data(v) = m else {
+        return -11;
+    };
+    return v + 3;
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let opt: Option<i64> = if x >= 0 { Some(x + 2) } else { None };
+    let mut acc = 0;
+    if let Some(v) = opt {
+        acc = acc + (v * 2);
+    } else {
+        acc = acc - 5;
+    }
+    if matches(opt, Some(_)) {
+        acc = acc + 10;
+    }
+    if matches(make_msg(x), Msg::Data(n) if n > 2) {
+        acc = acc + 100;
+    }
+    return acc + pick_data(make_msg(x));
+}
+"#,
+            args: &[-1, 0, 2, 5],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "while_let_state_struct_returning_option_i64",
+            src: r#"
+struct StepState {
+    cur: i64,
+    limit: i64,
+    acc: i64,
+}
+
+fn next_step(inout st: StepState) -> Option<i64> {
+    if st.cur >= st.limit {
+        return None;
+    }
+    let out = (st.cur * 2) + 1;
+    st.acc = st.acc + out;
+    st.cur = st.cur + 1;
+    return Some(out);
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let lim = if x < 0 { 0 } else if x > 12 { 12 } else { x };
+    let mut st = StepState { cur: 0, limit: lim, acc: 0 };
+    let mut total = 0;
+    while let Some(v) = next_step(inout st) {
+        total = total + v;
+    }
+    return total + st.acc;
+}
+"#,
+            args: &[-1, 0, 4, 15],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        AdtCase {
+            name: "recursive_adt_and_checked_overflow_trap",
+            src: r#"
+struct Accum {
+    n: i64,
+    total: i64,
+}
+
+fn add_checked(a: Accum, b: i64) -> Accum {
+    return Accum { n: a.n - 1, total: a.total + b };
+}
+
+fn rec_sum(cur: Accum) -> Accum {
+    return match cur {
+        Accum { n, total } if n <= 0 => Accum { n: n, total: total },
+        Accum { n, total } => rec_sum(add_checked(Accum { n: n, total: total }, n)),
+        _ => Accum { n: 0, total: 0 },
+    };
+}
+
+fn make_start(x: i64) -> Accum {
+    if x >= 0 {
+        return Accum { n: x, total: 0 };
+    }
+    return Accum { n: 1, total: 9223372036854775807 };
+}
+
+fn adt_kernel(x: i64) -> i64 {
+    let start = make_start(x);
+    let done = rec_sum(start);
+    return done.total;
+}
+"#,
+            args: &[0, 5, -1],
+            emit_obj: false,
+            expect_trap_arg: Some(-1),
+        },
+    ];
+
+    for (idx, case) in CASES.iter().enumerate() {
+        let first_arg = case
+            .args
+            .first()
+            .copied()
+            .ok_or_else(|| format!("adt case {idx} ({}) has no args", case.name))?;
+        let base_src = format!("{}\nprint(adt_kernel({first_arg}));\n", case.src);
+        let base_ast =
+            parse(&base_src).map_err(|d| format!("adt case {idx} ({}) parse: {d}", case.name))?;
+        let base_hir =
+            analyze(&base_ast).map_err(|d| format!("adt case {idx} ({}) sema: {d}", case.name))?;
+        let base_mir = lower_and_check_with_fuel(&base_hir, 256)
+            .map_err(|d| format!("adt case {idx} ({}) mir256: {d}", case.name))?;
+
+        let clif = compile_unary_i64_fn(&base_mir, "adt_kernel")
+            .map_err(|e| format!("adt case {idx} ({}) cranelift compile: {e}", case.name))?;
+        if case.emit_obj {
+            let obj = emit_object_bytes(&base_mir, "nex_adt_check")
+                .map_err(|e| format!("adt case {idx} ({}) cranelift obj emit: {e}", case.name))?;
+            if obj.bytes.is_empty() {
+                return Err(format!(
+                    "adt case {idx} ({}) emitted empty native object",
+                    case.name
+                ));
+            }
+        }
+        let wasm_emitted = emit_wasm_bytes_for_fn(&base_mir, "adt_kernel")
+            .map_err(|e| format!("adt case {idx} ({}) wasm emit: {e}", case.name))?;
+
+        let mut saw_expected_trap = false;
+        for &arg in case.args {
+            let src = format!("{}\nprint(adt_kernel({arg}));\n", case.src);
+            let ast =
+                parse(&src).map_err(|d| format!("adt case {idx} ({}) parse: {d}", case.name))?;
+            let hir =
+                analyze(&ast).map_err(|d| format!("adt case {idx} ({}) sema: {d}", case.name))?;
+            let mir_unopt = lower_and_check_with_fuel(&hir, 0)
+                .map_err(|d| format!("adt case {idx} ({}) mir0: {d}", case.name))?;
+            let mir_opt = lower_and_check_with_fuel(&hir, 256)
+                .map_err(|d| format!("adt case {idx} ({}) mir256: {d}", case.name))?;
+
+            let out_unopt = match evaluate(&mir_unopt) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("adt case {idx} ({}): non-i64 unopt", case.name))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let out_opt = match evaluate(&mir_opt) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("adt case {idx} ({}): non-i64 opt", case.name))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let out_clif = match clif.call(arg) {
+                Ok(v) => Outcome::Ok(v),
+                Err(CraneliftError::RuntimeOverflow | CraneliftError::RuntimeDivByZero) => {
+                    Outcome::Trap
+                }
+                Err(other) => {
+                    return Err(format!(
+                        "adt case {idx} ({}) unexpected cranelift err: {other}",
+                        case.name
+                    ));
+                }
+            };
+            let out_wasm = eval_wasm_unary_i64(&wasm_emitted.bytes, "adt_kernel", arg)
+                .map_err(|e| format!("adt case {idx} ({}) wasm setup: {e}", case.name))?;
+
+            if out_unopt != out_opt || out_opt != out_clif || out_opt != out_wasm {
+                return Err(format!(
+                    "4-way ADT mismatch on case {idx} ({}, arg={arg}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}, wasm={out_wasm:?}",
+                    case.name
+                ));
+            }
+            if case.expect_trap_arg == Some(arg) {
+                if out_opt != Outcome::Trap {
+                    return Err(format!(
+                        "adt case {idx} ({}, arg={arg}): expected 4-way Trap, got {out_opt:?}",
+                        case.name
+                    ));
+                }
+                saw_expected_trap = true;
+            }
+        }
+        if case.expect_trap_arg.is_some() && !saw_expected_trap {
+            return Err(format!(
+                "adt case {idx} ({}): expected trap arg was not tested",
+                case.name
+            ));
+        }
+    }
+
+    Ok(CASES.len())
 }
 
 /// Exhaustively verifies capability soundness across all 2^5 manifest subsets x 5 sensitive capabilities = 160 checks (E12).
@@ -4606,6 +5146,7 @@ fn exact_width_u8_u16_u32_i32_safety(x: i64, y: i64) -> i64
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
+    let four_way_adt = verify_four_way_adt_differential()?;
     let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
@@ -4613,7 +5154,8 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     Ok(VerifyReport {
         three_way_programs_checked: three_way,
         three_way_f64_programs_checked: three_way_f64,
-        wasm_programs_checked: three_way + three_way_f64,
+        wasm_programs_checked: three_way + three_way_f64 + four_way_adt,
+        four_way_adt_programs_checked: four_way_adt,
         contracts_cases_verified: contracts,
         contracts_universally_proven: contracts_univ,
         capability_matrix_checked: cap_matrix,

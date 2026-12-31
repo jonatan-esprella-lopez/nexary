@@ -2105,3 +2105,396 @@ fn trap_u64_to_i64() -> i64 {
         .expect("trap_u64_div0");
     assert!(fdiv64.call(&mut store, 0).is_err());
 }
+
+#[test]
+fn wasm_compiles_structs_tuples_field_mutation_and_inout() {
+    let src = r#"
+struct Inner {
+    tag: u8,
+    count: u16,
+    ratio: f32,
+    val: i64,
+}
+
+struct Outer {
+    inner: Inner,
+    pair: (i64, bool),
+}
+
+fn bump_inout(inout s: Inner, delta: i64) {
+    s.tag = s.tag + to_u8(1);
+    s.count = s.count + to_u16(delta);
+    s.val = s.val + delta;
+}
+
+fn bump_scalar(inout target: i64, delta: i64) {
+    target = target + delta;
+}
+
+fn mutate_copy(s: Inner, delta: i64) -> Inner {
+    let mut local_s = s;
+    local_s.val = local_s.val + delta;
+    return local_s;
+}
+
+fn make_outer(v: i64, flag: bool) -> Outer {
+    return Outer {
+        inner: Inner {
+            tag: to_u8(5),
+            count: to_u16(100),
+            ratio: to_f32(2.5),
+            val: v,
+        },
+        pair: (v, flag),
+    };
+}
+
+fn check_structs_and_inout(v: i64) -> i64 {
+    let mut a = Inner {
+        tag: to_u8(5),
+        count: to_u16(100),
+        ratio: to_f32(2.5),
+        val: v,
+    };
+    let a_copy = Inner {
+        tag: a.tag,
+        count: a.count,
+        ratio: a.ratio,
+        val: a.val,
+    };
+    let b = mutate_copy(a_copy, 50);
+    assert_eq(a.val, v);
+    assert_eq(b.val, v + 50);
+    assert(a != b);
+
+    bump_inout(inout a, 7);
+    let expected = Inner {
+        tag: to_u8(6),
+        count: to_u16(107),
+        ratio: to_f32(2.5),
+        val: v + 7,
+    };
+    assert_eq(a, expected);
+
+    let mut o = make_outer(v, true);
+    o.pair = (v + 1, false);
+    let (pv, pf) = o.pair;
+    assert(!pf);
+
+    return to_i64(a.tag) + to_i64(a.count) + a.val + b.val + pv;
+}
+
+fn check_scalar_inout(v: i64) -> i64 {
+    let mut acc = v;
+    bump_scalar(inout acc, 12);
+    bump_scalar(inout acc, 3);
+    return acc;
+}
+
+assert_eq(check_structs_and_inout(10), 201);
+assert_eq(check_scalar_inout(20), 35);
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    nex_mir::evaluate(&mir).expect("mir eval matches");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    assert_eq!(&emitted.bytes[..8], &[0, b'a', b's', b'm', 1, 0, 0, 0]);
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate");
+
+    let fstruct = instance
+        .get_typed_func::<i64, i64>(&store, "check_structs_and_inout")
+        .expect("check_structs_and_inout");
+    assert_eq!(fstruct.call(&mut store, 10).expect("structs"), 201);
+
+    let fscalar = instance
+        .get_typed_func::<i64, i64>(&store, "check_scalar_inout")
+        .expect("check_scalar_inout");
+    assert_eq!(fscalar.call(&mut store, 20).expect("scalar inout"), 35);
+}
+
+#[test]
+fn wasm_compiles_options_and_unit_payload_enums_with_match_and_guards() {
+    let src = r#"
+struct Pt {
+    x: i64,
+    y: i64,
+}
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+enum Event {
+    Idle,
+    Tick(i64),
+    Move(Pt),
+    Alert(u8),
+}
+
+fn color_code(c: Color) -> i64 {
+    return match c {
+        Color::Red => 1,
+        Color::Green | Color::Blue => 2,
+    };
+}
+
+fn eval_event(ev: Event) -> i64 {
+    return match ev {
+        Event::Idle => 0,
+        Event::Tick(n) if n > 100 => n * 2,
+        Event::Tick(n) => n,
+        Event::Move(Pt { x, y }) => x + y,
+        Event::Alert(code) => match code {
+            1..=10 => 100,
+            _ => to_i64(code),
+        },
+    };
+}
+
+fn check_options(x: i64) -> i64 {
+    let empty_i: Option<i64> = None;
+    let some_i: Option<i64> = Some(10);
+    assert(is_none(empty_i));
+    assert(is_some(some_i));
+    let a = unwrap_or(some_i, 99);
+    let b = unwrap_or(empty_i, 7);
+
+    let f1: Option<f64> = Some(1.5);
+    let f2: Option<f64> = Some(1.5);
+    assert_eq(f1, f2);
+    let empty_f: Option<f64> = None;
+    assert(f1 != empty_f);
+
+    let o_pt: Option<Pt> = Some(Pt { x: x, y: 2 });
+    let got_pt = unwrap_or(o_pt, Pt { x: 0, y: 0 });
+    let empty_pt: Option<Pt> = None;
+    let def_pt = unwrap_or(empty_pt, Pt { x: 9, y: 8 });
+
+    let o_col: Option<Color> = Some(Color::Green);
+    let e = match o_col {
+        Some(Color::Red | Color::Green) => 4,
+        _ => 0,
+    };
+    let mut f = 0;
+    match empty_i {
+        Some(v) if v > 0 => {
+            f = v;
+        }
+        _ => {
+            f = 1;
+        }
+    }
+    return a + b + got_pt.x + got_pt.y + def_pt.x + def_pt.y + e + f;
+}
+
+fn check_enums_and_guards(x: i64) -> i64 {
+    let c1 = color_code(Color::Red);
+    let c2 = color_code(Color::Green);
+    let c3 = color_code(Color::Blue);
+    let e0 = eval_event(Event::Idle);
+    let e1 = eval_event(Event::Tick(50));
+    let e2 = eval_event(Event::Tick(150));
+    let e3 = eval_event(Event::Move(Pt { x: x, y: 4 }));
+    let e4 = eval_event(Event::Alert(to_u8(5)));
+    let e5 = eval_event(Event::Alert(to_u8(20)));
+    return c1 + c2 + c3 + e0 + e1 + e2 + e3 + e4 + e5;
+}
+
+fn check_unwrap_or_lazy_wasm() -> i64 {
+    let some_i: Option<i64> = Some(10);
+    return unwrap_or(some_i, 1 / 0);
+}
+
+fn trap_adt_overflow(x: i64) -> i64 {
+    let ev = Event::Tick(x);
+    return match ev {
+        Event::Tick(v) => v + 1,
+        _ => 0,
+    };
+}
+
+assert_eq(check_options(5), 46);
+assert_eq(check_enums_and_guards(6), 485);
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    nex_mir::evaluate(&mir).expect("mir eval matches");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    assert_eq!(&emitted.bytes[..8], &[0, b'a', b's', b'm', 1, 0, 0, 0]);
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate");
+
+    let fopt = instance
+        .get_typed_func::<i64, i64>(&store, "check_options")
+        .expect("check_options");
+    assert_eq!(fopt.call(&mut store, 5).expect("options"), 46);
+
+    let fenum = instance
+        .get_typed_func::<i64, i64>(&store, "check_enums_and_guards")
+        .expect("check_enums_and_guards");
+    assert_eq!(fenum.call(&mut store, 6).expect("enums"), 485);
+
+    let flazy = instance
+        .get_typed_func::<(), i64>(&store, "check_unwrap_or_lazy_wasm")
+        .expect("check_unwrap_or_lazy_wasm");
+    assert_eq!(flazy.call(&mut store, ()).expect("lazy unwrap_or"), 10);
+
+    let ftrap = instance
+        .get_typed_func::<i64, i64>(&store, "trap_adt_overflow")
+        .expect("trap_adt_overflow");
+    assert_eq!(ftrap.call(&mut store, 41).expect("no overflow"), 42);
+    assert!(ftrap.call(&mut store, i64::MAX).is_err());
+}
+
+#[test]
+fn wasm_compiles_nested_adts_if_let_while_let_let_else_matches_and_recursion() {
+    let src = r#"
+enum Mode {
+    Fast,
+    Safe,
+}
+
+struct Cfg {
+    speed: i64,
+    mode: Mode,
+}
+
+enum Step {
+    Done,
+    Next(Cfg),
+}
+
+fn next_step(cur: i64) -> Option<i64> {
+    if cur > 0 {
+        return Some(cur - 1);
+    }
+    return None;
+}
+
+fn countdown_cfg(cfg: Cfg, acc: i64) -> Cfg {
+    if cfg.speed <= 0 {
+        return Cfg {
+            speed: acc,
+            mode: Mode::Safe,
+        };
+    }
+    return countdown_cfg(
+        Cfg {
+            speed: cfg.speed - 1,
+            mode: cfg.mode,
+        },
+        acc + cfg.speed
+    );
+}
+
+fn check_if_let_while_let(n: i64) -> i64 {
+    let mut cur = n;
+    let mut total = 0;
+    while let Some(nxt) = next_step(cur) {
+        cur = nxt;
+        if let Some(v) = next_step(nxt + 1) {
+            total = total + v;
+        }
+    }
+    return total;
+}
+
+fn check_let_else_and_matches(x: i64) -> i64 {
+    let Some(v) = next_step(x) else {
+        return -1;
+    };
+    let cfg = Cfg {
+        speed: v,
+        mode: Mode::Fast,
+    };
+    let fast = matches(cfg, Cfg { mode: Mode::Fast, .. });
+    let big = matches(next_step(x), Some(k) if k >= 5);
+    let mut out = v * 10;
+    if fast {
+        out = out + 1;
+    }
+    if big {
+        out = out + 100;
+    }
+    return out;
+}
+
+fn check_nested_destructure(x: i64) -> i64 {
+    let st = Step::Next(Cfg {
+        speed: x,
+        mode: Mode::Safe,
+    });
+    return match st {
+        Step::Next(Cfg { speed: s, mode: Mode::Safe }) => s * 3,
+        Step::Next(Cfg { speed: s, .. }) => s,
+        Step::Done => 0,
+    };
+}
+
+fn check_recursion(n: i64) -> i64 {
+    let res = countdown_cfg(
+        Cfg {
+            speed: n,
+            mode: Mode::Fast,
+        },
+        0
+    );
+    assert_eq(res.mode, Mode::Safe);
+    return res.speed;
+}
+
+assert_eq(check_if_let_while_let(4), 6);
+assert_eq(check_let_else_and_matches(0), -1);
+assert_eq(check_let_else_and_matches(3), 21);
+assert_eq(check_let_else_and_matches(8), 171);
+assert_eq(check_nested_destructure(7), 21);
+assert_eq(check_recursion(5), 15);
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    nex_mir::evaluate(&mir).expect("mir eval matches");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    assert_eq!(&emitted.bytes[..8], &[0, b'a', b's', b'm', 1, 0, 0, 0]);
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate");
+
+    let fw = instance
+        .get_typed_func::<i64, i64>(&store, "check_if_let_while_let")
+        .expect("check_if_let_while_let");
+    assert_eq!(fw.call(&mut store, 4).expect("while let"), 6);
+
+    let fl = instance
+        .get_typed_func::<i64, i64>(&store, "check_let_else_and_matches")
+        .expect("check_let_else_and_matches");
+    assert_eq!(fl.call(&mut store, 0).expect("let else -1"), -1);
+    assert_eq!(fl.call(&mut store, 3).expect("let else 21"), 21);
+    assert_eq!(fl.call(&mut store, 8).expect("let else 171"), 171);
+
+    let fd = instance
+        .get_typed_func::<i64, i64>(&store, "check_nested_destructure")
+        .expect("check_nested_destructure");
+    assert_eq!(fd.call(&mut store, 7).expect("nested destructure"), 21);
+
+    let fr = instance
+        .get_typed_func::<i64, i64>(&store, "check_recursion")
+        .expect("check_recursion");
+    assert_eq!(fr.call(&mut store, 5).expect("recursion"), 15);
+}

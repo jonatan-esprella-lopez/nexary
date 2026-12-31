@@ -6,7 +6,8 @@ fn all_formal_and_differential_invariants_pass() {
     assert!(rep.all_invariants_hold);
     assert_eq!(rep.three_way_programs_checked, 200);
     assert_eq!(rep.three_way_f64_programs_checked, 50);
-    assert_eq!(rep.wasm_programs_checked, 250);
+    assert_eq!(rep.four_way_adt_programs_checked, 10);
+    assert_eq!(rep.wasm_programs_checked, 260);
     assert!(rep.contracts_cases_verified >= 100);
     assert_eq!(rep.contracts_universally_proven, 31);
     assert_eq!(rep.capability_matrix_checked, 160);
@@ -2893,4 +2894,11 @@ fn bad_i32_neg(a: i32) -> i32
     );
     let err5 = verify_contracts_bounded(&b5).expect_err("must catch i32::MIN counterexample");
     assert!(err5.contains("CONTRAEJEMPLO"));
+}
+
+#[test]
+fn four_way_adt_differential_cranelift_wasm_mir_matches() {
+    let checked = verify_four_way_adt_differential()
+        .expect("all 10 structured ADT programs must match across MIR/Cranelift/Wasm");
+    assert_eq!(checked, 10);
 }

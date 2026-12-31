@@ -1784,3 +1784,367 @@ fn trap_u64_to_i64() -> i64 {
         Err(CraneliftError::RuntimeOverflow)
     );
 }
+
+#[test]
+fn cranelift_compiles_structs_tuples_field_mutation_inout_and_aot_obj() {
+    let src = r#"
+struct Header {
+    ver: u8,
+    flags: u16,
+    scale: f32,
+    tag: i64,
+}
+
+struct Packet {
+    hdr: Header,
+    payload: (i64, bool),
+}
+
+fn bump_header_val(h: Header) -> i64 {
+    let mut local_h = h;
+    local_h.ver = 99;
+    local_h.tag = 777;
+    return local_h.tag + to_i64(local_h.ver);
+}
+
+fn bump_packet(inout p: Packet, delta: i64) {
+    let mut h = p.hdr;
+    h.tag = h.tag + delta;
+    h.flags = h.flags + 1;
+    h.scale = h.scale + 1.0;
+    p.hdr = h;
+}
+
+fn make_packet(base: i64, flag: bool) -> Packet {
+    let h = Header {
+        ver: 3,
+        flags: 512,
+        scale: 2.5,
+        tag: base,
+    };
+    return Packet {
+        hdr: h,
+        payload: (base * 2, flag),
+    };
+}
+
+fn packet_score(a: i64, b: i64) -> i64 {
+    let mut pkt = make_packet(a, b > 0);
+    let snap = make_packet(a, b > 0);
+    assert(pkt == snap);
+    assert_eq(pkt, snap);
+
+    let iso = bump_header_val(pkt.hdr);
+    assert(pkt == snap);
+    assert_eq(iso, 876);
+
+    bump_packet(inout pkt, b);
+    assert(pkt != snap);
+    let pair = pkt.payload;
+    let first = pair.0;
+    let active = pair.1;
+    let bonus = if active { to_i64(pkt.hdr.flags) } else { 0 };
+    return pkt.hdr.tag + first + bonus + to_i64(pkt.hdr.ver);
+}
+
+fn helper_string(msg: String) -> String {
+    return msg;
+}
+
+print(packet_score(10, 5));
+print(packet_score(10, 0));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = evaluate(&mir).expect("mir eval");
+    let exp0: i64 = mir_out[0].parse().expect("i64");
+    let exp1: i64 = mir_out[1].parse().expect("i64");
+
+    let score_fn = compile_binary_i64_fn(&mir, "packet_score").expect("compile packet_score");
+    assert_eq!(score_fn.call(10, 5).expect("call(10,5)"), exp0);
+    assert_eq!(score_fn.call(10, 0).expect("call(10,0)"), exp1);
+    assert_eq!(exp0, 551); // tag=15 + first=20 + flags=513 + ver=3
+    assert_eq!(exp1, 33); // tag=10 + first=20 + bonus=0 + ver=3
+
+    let obj = emit_object_bytes(&mir, "nexary_adt_struct_aot").expect("emit ADT object");
+    assert!(obj
+        .exported_symbols
+        .contains(&"nex_packet_score".to_string()));
+    assert!(obj
+        .exported_symbols
+        .contains(&"nex_bump_packet".to_string()));
+    assert!(
+        !obj.exported_symbols
+            .contains(&"nex_helper_string".to_string()),
+        "non-native helper_string must be excluded from AOT object"
+    );
+
+    use object::{Object, ObjectSection, ObjectSymbol, SectionKind};
+    let parsed = object::File::parse(obj.bytes.as_slice()).expect("valid COFF/ELF/Mach-O");
+    let text_bytes: u64 = parsed
+        .sections()
+        .filter(|s| s.kind() == SectionKind::Text)
+        .map(|s| s.size())
+        .sum();
+    assert!(text_bytes > 16, "expected real native .text instructions");
+    let exported_names: Vec<String> = parsed
+        .symbols()
+        .filter(|s| s.is_definition() && s.is_global())
+        .filter_map(|s| s.name().ok().map(|n| n.trim_start_matches('_').to_string()))
+        .collect();
+    assert!(
+        exported_names.iter().any(|n| n == "nex_packet_score"),
+        "missing nex_packet_score in symbol table: {exported_names:?}"
+    );
+}
+
+#[test]
+fn cranelift_compiles_options_and_unit_payload_enums_with_match_and_guards() {
+    let src = r#"
+struct Vec2 {
+    x: i64,
+    y: i64,
+}
+
+enum Mode {
+    Idle,
+    Fast,
+    Safe,
+}
+
+enum Event {
+    Empty,
+    Tick(i64),
+    Move(Vec2),
+    Switch(Mode),
+}
+
+fn opt_struct_check(pick: i64) -> Option<Vec2> {
+    if pick > 0 {
+        return Some(Vec2 { x: pick, y: pick * 2 });
+    }
+    return None;
+}
+
+fn opt_enum_check(pick: i64) -> Option<Mode> {
+    if pick == 1 {
+        return Some(Mode::Fast);
+    }
+    if pick == 2 {
+        return Some(Mode::Safe);
+    }
+    return None;
+}
+
+fn opt_f64_eval(flag: i64) -> f64 {
+    let ov: Option<f64> = if flag > 0 { Some(3.5) } else { None };
+    return unwrap_or(ov, 1.25);
+}
+
+fn dispatch_event(ev: Event) -> i64 {
+    return match ev {
+        Event::Empty => 0,
+        Event::Tick(n) if n > 10 => n * 2,
+        Event::Tick(n) => n + 1,
+        Event::Move(Vec2 { x, y }) => x + y,
+        Event::Switch(Mode::Fast) => 77,
+        Event::Switch(Mode::Safe) => 77,
+        Event::Switch(Mode::Idle) => -1,
+        _ => -2,
+    };
+}
+
+fn byte_bucket(b: u8) -> i64 {
+    return match b {
+        0..=9 => 1,
+        10 | 20 | 30 => 2,
+        200..=255 => 3,
+        _ => 0,
+    };
+}
+
+fn adt_driver(kind: i64, val: i64) -> i64 {
+    let ov: Option<i64> = if val > 0 { Some(val) } else { None };
+    let mut acc = 0;
+    if is_some(ov) {
+        acc = acc + unwrap_or(ov, 0);
+    }
+    if is_none(ov) {
+        acc = acc + 5;
+    }
+
+    let op = opt_struct_check(val);
+    let fallback_pt = Vec2 { x: 1, y: 2 };
+    let chosen_pt = unwrap_or(op, fallback_pt);
+    acc = acc + chosen_pt.x + chosen_pt.y;
+
+    let om = opt_enum_check(kind);
+    let empty_m: Option<Mode> = None;
+    if om == empty_m {
+        acc = acc + 100;
+    }
+
+    let ev = match kind {
+        0 => Event::Empty,
+        1 => Event::Tick(val),
+        2 => Event::Move(Vec2 { x: val, y: 4 }),
+        3 => Event::Switch(Mode::Fast),
+        _ => Event::Switch(Mode::Idle),
+    };
+    acc = acc + dispatch_event(ev);
+
+    let ev2 = match kind {
+        0 => Event::Empty,
+        1 => Event::Tick(val),
+        2 => Event::Move(Vec2 { x: val, y: 4 }),
+        3 => Event::Switch(Mode::Fast),
+        _ => Event::Switch(Mode::Idle),
+    };
+    let mut bonus = 0;
+    match ev2 {
+        Event::Tick(t) if t >= 0 => { bonus = t; }
+        _ => { bonus = 0; }
+    }
+    acc = acc + bonus;
+
+    let ub = to_u8(if val < 0 { 220 } else { val });
+    acc = acc + byte_bucket(ub);
+
+    let fv = opt_f64_eval(val);
+    if fv > 2.0 {
+        acc = acc + 10;
+    }
+    return acc;
+}
+
+print(adt_driver(1, 12));
+print(adt_driver(2, 5));
+print(adt_driver(3, 0));
+print(adt_driver(4, -3));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = evaluate(&mir).expect("mir eval");
+    let f = compile_binary_i64_fn(&mir, "adt_driver").expect("compile adt_driver");
+
+    let inputs = [(1, 12), (2, 5), (3, 0), (4, -3)];
+    for (idx, &(k, v)) in inputs.iter().enumerate() {
+        let exp: i64 = mir_out[idx].parse().expect("i64");
+        assert_eq!(
+            f.call(k, v).expect("native call"),
+            exp,
+            "mismatch for ({k},{v})"
+        );
+    }
+
+    // Checked overflow trap inside an ADT helper
+    assert_eq!(f.call(1, i64::MAX), Err(CraneliftError::RuntimeOverflow));
+}
+
+#[test]
+fn cranelift_compiles_nested_adts_if_let_while_let_let_else_matches_and_recursion() {
+    let src = r#"
+struct Accum {
+    total: i64,
+    steps: i64,
+}
+
+enum Step {
+    Stop,
+    Add(i64),
+    Pair((i64, i64)),
+}
+
+fn next_step(rem: i64) -> Option<i64> {
+    if rem <= 0 {
+        return None;
+    }
+    return Some(rem);
+}
+
+fn walk_steps(n: i64) -> Accum {
+    if n <= 0 {
+        return Accum { total: 0, steps: 0 };
+    }
+    let prev = walk_steps(n - 1);
+    return Accum {
+        total: prev.total + n * n,
+        steps: prev.steps + 1,
+    };
+}
+
+fn fold_step(s: Step) -> i64 {
+    return match s {
+        Step::Stop => 0,
+        Step::Add(v) if v > 10 => 100,
+        Step::Add(v) => v,
+        Step::Pair((a, b)) => a + b,
+    };
+}
+
+fn check_matches_flag(v: i64) -> i64 {
+    let probe = if v == 0 { Step::Stop } else { Step::Add(v) };
+    if matches(probe, Step::Stop) {
+        return 10;
+    }
+    let probe2 = Step::Add(v);
+    if matches(probe2, Step::Add(k) if k > 10) {
+        return 100;
+    }
+    return 0;
+}
+
+fn nested_driver(n: i64, mode: i64) -> i64 {
+    let mut rem = n;
+    let mut sum = 0;
+    while let Some(cur) = next_step(rem) {
+        sum = sum + cur;
+        rem = rem - 1;
+    }
+
+    let first_opt = next_step(n);
+    let mut head_val = 0;
+    if let Some(v) = first_opt {
+        head_val = v;
+    } else {
+        head_val = -1;
+    }
+
+    let st = if mode == 0 {
+        Step::Stop
+    } else {
+        if mode == 1 {
+            Step::Add(n * 3)
+        } else {
+            Step::Pair((n, mode))
+        }
+    };
+    let folded = fold_step(st);
+
+    let Some(req) = next_step(mode + 1) else {
+        return -99;
+    };
+
+    let rec = walk_steps(n);
+    let Accum { total: rec_total, steps: rec_steps } = rec;
+    let mflag = check_matches_flag(n);
+    return sum + head_val + folded + req + rec_total + rec_steps + mflag;
+}
+
+print(nested_driver(4, 1));
+print(nested_driver(3, 2));
+print(nested_driver(0, 0));
+print(nested_driver(2, -1));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = evaluate(&mir).expect("mir eval");
+    let f = compile_binary_i64_fn(&mir, "nested_driver").expect("compile nested_driver");
+
+    let inputs = [(4, 1), (3, 2), (0, 0), (2, -1)];
+    for (idx, &(n, m)) in inputs.iter().enumerate() {
+        let exp: i64 = mir_out[idx].parse().expect("i64");
+        assert_eq!(
+            f.call(n, m).expect("native call"),
+            exp,
+            "mismatch for ({n},{m})"
+        );
+    }
+}

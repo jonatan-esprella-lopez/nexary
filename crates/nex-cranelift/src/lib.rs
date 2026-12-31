@@ -8,10 +8,17 @@
 //! - Mantiene semántica exacta de RFC-001: aritmética `i64` checked (overflow y div-by-zero
 //!   retornan error estructurado sin UB ni wraparound silencioso).
 
+mod aggregates;
+
+use aggregates::{
+    align_shift, alloc_agg_slot, alloc_agg_slot_handle, collect_fn_callees, emit_agg_eq,
+    emit_memcpy, emit_memzero, is_aggregate_type, is_option_type, lower_pattern_match,
+    predeclare_pattern_bindings, LayoutTable,
+};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, FuncRef, InstBuilder, MemFlags, StackSlotData, StackSlotKind, Type,
-    Value,
+    types, AbiParam, Block, FuncRef, InstBuilder, MemFlags, StackSlot, StackSlotData,
+    StackSlotKind, Type, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
@@ -20,12 +27,12 @@ use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use nex_mir::MirProgram;
 use nex_sema::{
-    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirStmt, HirStmtKind, SymbolId,
-    TypeId,
+    BuiltinOp, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind,
+    SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Instant;
 
@@ -231,24 +238,40 @@ fn decode_status<T>(status: i64, val: T) -> Result<T, CraneliftError> {
     }
 }
 
-fn is_numeric_type(ty: TypeId) -> bool {
-    matches!(
-        ty,
-        TypeId::I8
-            | TypeId::I16
-            | TypeId::I32
-            | TypeId::I64
-            | TypeId::U8
-            | TypeId::U16
-            | TypeId::U32
-            | TypeId::U64
-            | TypeId::F32
-            | TypeId::F64
-            | TypeId::Bool
-    )
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ClifVal {
+    Scalar(Value),
+    AggPtr(Value),
+    Unit,
 }
 
-fn masked_int_imm(ty: TypeId, bits: u64) -> i64 {
+impl ClifVal {
+    pub(crate) fn expect_scalar(self) -> Result<Value, CraneliftError> {
+        match self {
+            Self::Scalar(v) => Ok(v),
+            Self::AggPtr(_) => Err(CraneliftError::Backend(
+                "se esperaba valor escalar, se encontró puntero agregado".to_string(),
+            )),
+            Self::Unit => Err(CraneliftError::Backend(
+                "se esperaba valor escalar, se encontró Unit".to_string(),
+            )),
+        }
+    }
+
+    pub(crate) fn expect_agg_ptr(self) -> Result<Value, CraneliftError> {
+        match self {
+            Self::AggPtr(p) => Ok(p),
+            Self::Scalar(_) => Err(CraneliftError::Backend(
+                "se esperaba puntero agregado, se encontró valor escalar".to_string(),
+            )),
+            Self::Unit => Err(CraneliftError::Backend(
+                "se esperaba puntero agregado, se encontró Unit".to_string(),
+            )),
+        }
+    }
+}
+
+pub(crate) fn masked_int_imm(ty: TypeId, bits: u64) -> i64 {
     let masked = match ty {
         TypeId::I8 | TypeId::U8 => bits & u64::from(u8::MAX),
         TypeId::I16 | TypeId::U16 => bits & u64::from(u16::MAX),
@@ -258,7 +281,7 @@ fn masked_int_imm(ty: TypeId, bits: u64) -> i64 {
     masked as i64
 }
 
-fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
+pub(crate) fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
     match ty {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => Ok(types::I8),
         TypeId::I16 | TypeId::U16 => Ok(types::I16),
@@ -267,15 +290,10 @@ fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
         TypeId::F32 => Ok(types::F32),
         TypeId::F64 => Ok(types::F64),
         other => Err(CraneliftError::UnsupportedFeature(format!(
-            "tipo '{:?}' no soportado en backend numérico Cranelift",
+            "tipo '{:?}' no soportado en backend Cranelift",
             other
         ))),
     }
-}
-
-fn is_numeric_fn(f: &HirFn) -> bool {
-    f.params.iter().all(|(_, ty)| is_numeric_type(*ty))
-        && (is_numeric_type(f.return_type) || f.return_type == TypeId::Unit)
 }
 
 fn build_host_isa() -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CraneliftError>
@@ -293,6 +311,28 @@ fn build_host_isa() -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetI
 
 type DeclaredFns = HashMap<FnId, (FuncId, TypeId)>;
 
+fn build_fn_signature<M: Module>(
+    module: &M,
+    f: &HirFn,
+    ptr_type: Type,
+) -> Result<cranelift_codegen::ir::Signature, CraneliftError> {
+    let mut sig = module.make_signature();
+    for (idx, &(_, pty)) in f.params.iter().enumerate() {
+        let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
+        let abi_ty = if is_inout || is_aggregate_type(pty) {
+            ptr_type
+        } else if pty == TypeId::Unit {
+            types::I8
+        } else {
+            clif_type(pty)?
+        };
+        sig.params.push(AbiParam::new(abi_ty));
+    }
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.returns.push(AbiParam::new(types::I64));
+    Ok(sig)
+}
+
 fn declare_and_define_numeric_module<M: Module>(
     module: &mut M,
     mir: &MirProgram,
@@ -300,24 +340,64 @@ fn declare_and_define_numeric_module<M: Module>(
     export_target: Option<FnId>,
 ) -> Result<(DeclaredFns, Vec<String>), CraneliftError> {
     let ptr_type = module.target_config().pointer_type();
+    let layouts = LayoutTable::from_hir(&mir.hir);
+    let by_id: HashMap<FnId, &HirFn> = mir.hir.functions.iter().map(|f| (f.id, f)).collect();
 
-    // 1. Declare all numeric functions in the program so calls & recursion work seamlessly.
+    let reachable: Option<HashSet<FnId>> = export_target.map(|root| {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(fid) = stack.pop() {
+            if !seen.insert(fid) {
+                continue;
+            }
+            if let Some(func) = by_id.get(&fid) {
+                for callee in collect_fn_callees(func) {
+                    if !seen.contains(&callee) {
+                        stack.push(callee);
+                    }
+                }
+            }
+        }
+        seen
+    });
+
+    let is_transitively_native = |root: FnId| -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(fid) = stack.pop() {
+            if !seen.insert(fid) {
+                continue;
+            }
+            let Some(func) = by_id.get(&fid) else {
+                return false;
+            };
+            if !layouts.is_native_fn(func) {
+                return false;
+            }
+            for callee in collect_fn_callees(func) {
+                if !seen.contains(&callee) {
+                    stack.push(callee);
+                }
+            }
+        }
+        true
+    };
+
+    // 1. Declare all eligible native functions so calls & recursion work seamlessly.
     let mut declared: HashMap<FnId, (FuncId, TypeId)> = HashMap::new();
-    let mut numeric_fns: Vec<&HirFn> = Vec::new();
+    let mut native_fns: Vec<&HirFn> = Vec::new();
     let mut exported_symbols: Vec<String> = Vec::new();
 
     for f in &mir.hir.functions {
-        if !is_numeric_fn(f) {
+        let include = if let Some(ref reach) = reachable {
+            reach.contains(&f.id) && layouts.is_native_fn(f)
+        } else {
+            is_transitively_native(f.id)
+        };
+        if !include {
             continue;
         }
-        let mut sig = module.make_signature();
-        for (idx, &(_, pty)) in f.params.iter().enumerate() {
-            let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
-            let abi_ty = if is_inout { ptr_type } else { clif_type(pty)? };
-            sig.params.push(AbiParam::new(abi_ty));
-        }
-        sig.params.push(AbiParam::new(ptr_type));
-        sig.returns.push(AbiParam::new(types::I64));
+        let sig = build_fn_signature(module, f, ptr_type)?;
 
         let is_export = export_all || export_target == Some(f.id);
         let linkage = if is_export {
@@ -337,24 +417,16 @@ fn declare_and_define_numeric_module<M: Module>(
             exported_symbols.push(sym_name);
         }
         declared.insert(f.id, (fid, f.return_type));
-        numeric_fns.push(f);
+        native_fns.push(f);
     }
 
-    // 2. Define every numeric function in the module.
+    // 2. Define every selected native function in the module.
     let mut ctx = Box::new(module.make_context());
-    for f in numeric_fns {
+    for f in native_fns {
         let (fid, ret_ty) = declared[&f.id];
-        ctx.func.signature.params.clear();
-        ctx.func.signature.returns.clear();
-        for (idx, &(_, pty)) in f.params.iter().enumerate() {
-            let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
-            let abi_ty = if is_inout { ptr_type } else { clif_type(pty)? };
-            ctx.func.signature.params.push(AbiParam::new(abi_ty));
-        }
-        ctx.func.signature.params.push(AbiParam::new(ptr_type));
-        ctx.func.signature.returns.push(AbiParam::new(types::I64));
+        ctx.func.signature = build_fn_signature(module, f, ptr_type)?;
 
-        // Pre-declare FuncRefs for all known numeric functions inside this function
+        // Pre-declare FuncRefs for all known native functions inside this function
         let mut callees: HashMap<FnId, (FuncRef, TypeId)> = HashMap::new();
         for (&callee_hir_id, &(callee_fid, callee_ret)) in &declared {
             let fref = module.declare_func_in_func(callee_fid, &mut ctx.func);
@@ -382,6 +454,11 @@ fn declare_and_define_numeric_module<M: Module>(
                 vars: HashMap::new(),
                 var_types: HashMap::new(),
                 inout_ptrs: HashMap::new(),
+                agg_slots: HashMap::new(),
+                inout_agg_ptrs: HashMap::new(),
+                unit_vars: HashSet::new(),
+                hir: &mir.hir,
+                layouts: &layouts,
                 next_var: 0,
                 out_ptr,
                 ptr_type,
@@ -395,8 +472,20 @@ fn declare_and_define_numeric_module<M: Module>(
             for (idx, &(sid, pty)) in f.params.iter().enumerate() {
                 let is_inout = f.param_inouts.get(idx).copied().unwrap_or(false);
                 if is_inout {
-                    let cty = clif_type(pty)?;
-                    lowerer.inout_ptrs.insert(sid, (block_params[idx], cty));
+                    if is_aggregate_type(pty) {
+                        lowerer.inout_agg_ptrs.insert(sid, (block_params[idx], pty));
+                    } else {
+                        let cty = clif_type(pty)?;
+                        lowerer.inout_ptrs.insert(sid, (block_params[idx], cty));
+                    }
+                } else if is_aggregate_type(pty) {
+                    let layout = lowerer.layouts.layout_of(pty)?;
+                    let slot = alloc_agg_slot_handle(lowerer.builder, layout);
+                    let dst_ptr = lowerer.builder.ins().stack_addr(lowerer.ptr_type, slot, 0);
+                    emit_memcpy(lowerer.builder, dst_ptr, block_params[idx], layout.size);
+                    lowerer.agg_slots.insert(sid, (slot, pty));
+                } else if pty == TypeId::Unit {
+                    lowerer.unit_vars.insert(sid);
                 } else {
                     let var = lowerer.declare_var(sid, pty)?;
                     lowerer.builder.def_var(var, block_params[idx]);
@@ -405,7 +494,10 @@ fn declare_and_define_numeric_module<M: Module>(
 
             lowerer.lower_stmts(&f.body)?;
             if !lowerer.terminated {
-                if ret_ty != TypeId::Unit {
+                if is_aggregate_type(ret_ty) {
+                    let layout = lowerer.layouts.layout_of(ret_ty)?;
+                    emit_memzero(lowerer.builder, out_ptr, layout.size);
+                } else if ret_ty != TypeId::Unit {
                     let default_val = match ret_ty {
                         TypeId::F64 => lowerer.builder.ins().f64const(0.0),
                         TypeId::F32 => lowerer.builder.ins().f32const(0.0),
@@ -625,23 +717,32 @@ pub fn compile_unary_f64_fn(
     })
 }
 
-struct Lowerer<'a, 'b> {
-    builder: &'a mut FunctionBuilder<'b>,
-    vars: HashMap<SymbolId, Variable>,
-    var_types: HashMap<SymbolId, Type>,
-    inout_ptrs: HashMap<SymbolId, (Value, Type)>,
-    next_var: u32,
-    out_ptr: Value,
-    ptr_type: Type,
-    callees: HashMap<FnId, (FuncRef, TypeId)>,
-    overflow_bb: Block,
-    div_zero_bb: Block,
-    loop_stack: Vec<(Block, Block)>,
-    terminated: bool,
+pub(crate) struct Lowerer<'a, 'b> {
+    pub(crate) builder: &'a mut FunctionBuilder<'b>,
+    pub(crate) vars: HashMap<SymbolId, Variable>,
+    pub(crate) var_types: HashMap<SymbolId, Type>,
+    pub(crate) inout_ptrs: HashMap<SymbolId, (Value, Type)>,
+    pub(crate) agg_slots: HashMap<SymbolId, (StackSlot, TypeId)>,
+    pub(crate) inout_agg_ptrs: HashMap<SymbolId, (Value, TypeId)>,
+    pub(crate) unit_vars: HashSet<SymbolId>,
+    pub(crate) hir: &'a HirProgram,
+    pub(crate) layouts: &'a LayoutTable,
+    pub(crate) next_var: u32,
+    pub(crate) out_ptr: Value,
+    pub(crate) ptr_type: Type,
+    pub(crate) callees: HashMap<FnId, (FuncRef, TypeId)>,
+    pub(crate) overflow_bb: Block,
+    pub(crate) div_zero_bb: Block,
+    pub(crate) loop_stack: Vec<(Block, Block)>,
+    pub(crate) terminated: bool,
 }
 
 impl<'a, 'b> Lowerer<'a, 'b> {
-    fn declare_var(&mut self, sym: SymbolId, ty: TypeId) -> Result<Variable, CraneliftError> {
+    pub(crate) fn declare_var(
+        &mut self,
+        sym: SymbolId,
+        ty: TypeId,
+    ) -> Result<Variable, CraneliftError> {
         let cty = clif_type(ty)?;
         let v = Variable::from_u32(self.next_var);
         self.next_var += 1;
@@ -649,6 +750,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         self.vars.insert(sym, v);
         self.var_types.insert(sym, cty);
         Ok(v)
+    }
+
+    fn struct_display_name(&self, sid: nex_sema::StructId) -> &str {
+        self.hir
+            .structs
+            .iter()
+            .find(|s| s.id == sid)
+            .map_or("<struct>", |s| s.name.as_str())
+    }
+
+    fn lookup_agg_ptr(&mut self, sym: &SymbolId) -> Result<Value, CraneliftError> {
+        if let Some(&(ptr, _)) = self.inout_agg_ptrs.get(sym) {
+            Ok(ptr)
+        } else if let Some(&(slot, _)) = self.agg_slots.get(sym) {
+            Ok(self.builder.ins().stack_addr(self.ptr_type, slot, 0))
+        } else {
+            Err(CraneliftError::Backend(
+                "variable agregada no encontrada en lowering".to_string(),
+            ))
+        }
     }
 
     fn declare_tmp_i64(&mut self) -> Variable {
@@ -673,20 +794,74 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirStmtKind::Let {
                 symbol, ty, expr, ..
             } => {
-                let val = self.lower_expr(expr)?;
-                let var = self.declare_var(*symbol, *ty)?;
-                self.builder.def_var(var, val);
+                let val = self.lower_expr_val(expr)?;
+                if *ty == TypeId::Unit {
+                    self.unit_vars.insert(*symbol);
+                } else if is_aggregate_type(*ty) {
+                    let layout = self.layouts.layout_of(*ty)?;
+                    let slot = if let Some(&(existing, _)) = self.agg_slots.get(symbol) {
+                        existing
+                    } else {
+                        let s = alloc_agg_slot_handle(self.builder, layout);
+                        self.agg_slots.insert(*symbol, (s, *ty));
+                        s
+                    };
+                    let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                    emit_memcpy(self.builder, dst_ptr, val.expect_agg_ptr()?, layout.size);
+                } else {
+                    let var = if let Some(&existing) = self.vars.get(symbol) {
+                        existing
+                    } else {
+                        self.declare_var(*symbol, *ty)?
+                    };
+                    self.builder.def_var(var, val.expect_scalar()?);
+                }
             }
             HirStmtKind::Assign { symbol, expr } => {
-                let val = self.lower_expr(expr)?;
-                if let Some(&(ptr, _)) = self.inout_ptrs.get(symbol) {
-                    self.builder.ins().store(MemFlags::new(), val, ptr, 0);
+                let val = self.lower_expr_val(expr)?;
+                if let Some(&(ptr, ty)) = self.inout_agg_ptrs.get(symbol) {
+                    let layout = self.layouts.layout_of(ty)?;
+                    emit_memcpy(self.builder, ptr, val.expect_agg_ptr()?, layout.size);
+                } else if let Some(&(slot, ty)) = self.agg_slots.get(symbol) {
+                    let layout = self.layouts.layout_of(ty)?;
+                    let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                    emit_memcpy(self.builder, dst_ptr, val.expect_agg_ptr()?, layout.size);
+                } else if let Some(&(ptr, _)) = self.inout_ptrs.get(symbol) {
+                    self.builder
+                        .ins()
+                        .store(MemFlags::new(), val.expect_scalar()?, ptr, 0);
+                } else if self.unit_vars.contains(symbol) {
+                    // no-op
                 } else {
                     let var = *self.vars.get(symbol).ok_or_else(|| {
                         CraneliftError::Backend("variable no declarada en lowering".to_string())
                     })?;
-                    self.builder.def_var(var, val);
+                    self.builder.def_var(var, val.expect_scalar()?);
                 }
+            }
+            HirStmtKind::FieldAssign {
+                symbol,
+                struct_id,
+                field,
+                expr,
+            } => {
+                let (off, fty) = self
+                    .layouts
+                    .struct_layout(*struct_id)?
+                    .field_by_name(field)
+                    .ok_or_else(|| {
+                        CraneliftError::Backend(format!(
+                            "campo '{}.{}' no encontrado en layout",
+                            self.struct_display_name(*struct_id),
+                            field
+                        ))
+                    })?;
+                let dst_ptr = self.lookup_agg_ptr(symbol)?;
+                let val = self.lower_expr_val(expr)?;
+                aggregates::store_to_mem(self, dst_ptr, off, fty, val)?;
+            }
+            HirStmtKind::Scope(body) => {
+                self.lower_stmts(body)?;
             }
             HirStmtKind::If {
                 cond,
@@ -852,10 +1027,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(exit_bb);
                 self.terminated = false;
             }
-            HirStmtKind::Match { scrutinee, arms }
-                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
-            {
-                let sc = self.lower_expr(scrutinee)?;
+            HirStmtKind::Match { scrutinee, arms } if self.layouts.is_native_type(scrutinee.ty) => {
+                let sc = self.lower_expr_val(scrutinee)?;
                 let merge_bb = self.builder.create_block();
                 let mut any_reached_merge = false;
                 let mut hit_wildcard = false;
@@ -879,11 +1052,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
                         }
                         (false, None) => {
-                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            predeclare_pattern_bindings(self, &arm.pattern, scrutinee.ty)?;
+                            let cond = lower_pattern_match(self, sc, &arm.pattern, scrutinee.ty)?;
                             self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
                         }
                         (false, Some(g)) => {
-                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            predeclare_pattern_bindings(self, &arm.pattern, scrutinee.ty)?;
+                            let cond = lower_pattern_match(self, sc, &arm.pattern, scrutinee.ty)?;
                             let guard_bb = self.builder.create_block();
                             self.builder.ins().brif(cond, guard_bb, &[], next_bb, &[]);
                             self.builder.switch_to_block(guard_bb);
@@ -933,10 +1108,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.terminated = true;
             }
             HirStmtKind::Return(Some(expr)) => {
-                let val = self.lower_expr(expr)?;
-                self.builder
-                    .ins()
-                    .store(MemFlags::new(), val, self.out_ptr, 0);
+                let val = self.lower_expr_val(expr)?;
+                aggregates::store_to_mem(self, self.out_ptr, 0, expr.ty, val)?;
                 let ok = self.builder.ins().iconst(types::I64, STATUS_OK);
                 self.builder.ins().return_(&[ok]);
                 self.terminated = true;
@@ -947,7 +1120,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.terminated = true;
             }
             HirStmtKind::Expr(expr) => {
-                let _ = self.lower_expr(expr)?;
+                let _ = self.lower_expr_val(expr)?;
             }
             HirStmtKind::Assert(cond) => {
                 let cv = self.lower_expr(cond)?;
@@ -959,18 +1132,28 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(ok_bb);
             }
             HirStmtKind::AssertEq { left, right } => {
-                let lv = self.lower_expr(left)?;
-                let rv = self.lower_expr(right)?;
-                let is_eq = match left.ty {
-                    TypeId::F32 | TypeId::F64 => self.builder.ins().fcmp(FloatCC::Equal, lv, rv),
-                    ty if ty.is_int() || ty == TypeId::Bool => {
-                        self.builder.ins().icmp(IntCC::Equal, lv, rv)
-                    }
-                    other => {
-                        return Err(CraneliftError::UnsupportedFeature(format!(
-                            "assert_eq sobre '{}' no soportado en backend Cranelift",
-                            other.display_name()
-                        )));
+                let lv = self.lower_expr_val(left)?;
+                let rv = self.lower_expr_val(right)?;
+                let is_eq = if is_aggregate_type(left.ty) {
+                    emit_agg_eq(self, lv.expect_agg_ptr()?, rv.expect_agg_ptr()?, left.ty)?
+                } else if left.ty == TypeId::Unit {
+                    self.builder.ins().iconst(types::I8, 1)
+                } else {
+                    let ls = lv.expect_scalar()?;
+                    let rs = rv.expect_scalar()?;
+                    match left.ty {
+                        TypeId::F32 | TypeId::F64 => {
+                            self.builder.ins().fcmp(FloatCC::Equal, ls, rs)
+                        }
+                        ty if ty.is_int() || ty == TypeId::Bool => {
+                            self.builder.ins().icmp(IntCC::Equal, ls, rs)
+                        }
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "assert_eq sobre '{}' no soportado en backend Cranelift",
+                                other.display_name()
+                            )));
+                        }
                     }
                 };
                 let ok_bb = self.builder.create_block();
@@ -990,59 +1173,160 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn lower_expr(&mut self, expr: &HirExpr) -> Result<Value, CraneliftError> {
+        self.lower_expr_val(expr)?.expect_scalar()
+    }
+
+    #[inline(never)]
+    fn lower_expr_val(&mut self, expr: &HirExpr) -> Result<ClifVal, CraneliftError> {
         match &expr.kind {
             HirExprKind::IntLit(v) => {
                 let cty = clif_type(expr.ty)?;
-                Ok(self
-                    .builder
-                    .ins()
-                    .iconst(cty, masked_int_imm(expr.ty, *v as u64)))
+                Ok(ClifVal::Scalar(
+                    self.builder
+                        .ins()
+                        .iconst(cty, masked_int_imm(expr.ty, *v as u64)),
+                ))
             }
             HirExprKind::UIntLit(v) => {
                 let cty = clif_type(expr.ty)?;
-                Ok(self.builder.ins().iconst(cty, masked_int_imm(expr.ty, *v)))
+                Ok(ClifVal::Scalar(
+                    self.builder.ins().iconst(cty, masked_int_imm(expr.ty, *v)),
+                ))
             }
-            HirExprKind::FloatLit(bits) => Ok(self.builder.ins().f64const(f64::from_bits(*bits))),
-            HirExprKind::Float32Lit(bits) => Ok(self.builder.ins().f32const(f32::from_bits(*bits))),
-            HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I8, i64::from(*b))),
+            HirExprKind::FloatLit(bits) => Ok(ClifVal::Scalar(
+                self.builder.ins().f64const(f64::from_bits(*bits)),
+            )),
+            HirExprKind::Float32Lit(bits) => Ok(ClifVal::Scalar(
+                self.builder.ins().f32const(f32::from_bits(*bits)),
+            )),
+            HirExprKind::BoolLit(b) => Ok(ClifVal::Scalar(
+                self.builder.ins().iconst(types::I8, i64::from(*b)),
+            )),
             HirExprKind::Var(sid) => {
-                if let Some(&(ptr, cty)) = self.inout_ptrs.get(sid) {
-                    Ok(self.builder.ins().load(cty, MemFlags::new(), ptr, 0))
+                if let Some(&(ptr, _)) = self.inout_agg_ptrs.get(sid) {
+                    Ok(ClifVal::AggPtr(ptr))
+                } else if let Some(&(slot, _)) = self.agg_slots.get(sid) {
+                    Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
+                        self.ptr_type,
+                        slot,
+                        0,
+                    )))
+                } else if let Some(&(ptr, cty)) = self.inout_ptrs.get(sid) {
+                    Ok(ClifVal::Scalar(self.builder.ins().load(
+                        cty,
+                        MemFlags::new(),
+                        ptr,
+                        0,
+                    )))
+                } else if self.unit_vars.contains(sid) {
+                    Ok(ClifVal::Unit)
                 } else {
                     let var = *self.vars.get(sid).ok_or_else(|| {
                         CraneliftError::Backend("variable no encontrada en lowering".to_string())
                     })?;
-                    Ok(self.builder.use_var(var))
+                    Ok(ClifVal::Scalar(self.builder.use_var(var)))
                 }
+            }
+            HirExprKind::StructInit { struct_id, fields } => {
+                let sl = self.layouts.struct_layout(*struct_id)?.clone();
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, sl.layout);
+                emit_memzero(self.builder, slot_ptr, sl.layout.size);
+                for (fname, fexpr) in fields {
+                    let (off, fty) = sl.field_by_name(fname).ok_or_else(|| {
+                        CraneliftError::Backend(format!(
+                            "campo '{}.{}' no encontrado en layout",
+                            self.struct_display_name(*struct_id),
+                            fname
+                        ))
+                    })?;
+                    let fv = self.lower_expr_val(fexpr)?;
+                    aggregates::store_to_mem(self, slot_ptr, off, fty, fv)?;
+                }
+                Ok(ClifVal::AggPtr(slot_ptr))
+            }
+            HirExprKind::FieldAccess {
+                target,
+                struct_id,
+                field,
+            } => {
+                let (off, fty) = self
+                    .layouts
+                    .struct_layout(*struct_id)?
+                    .field_by_name(field)
+                    .ok_or_else(|| {
+                        CraneliftError::Backend(format!(
+                            "campo '{}.{}' no encontrado en layout",
+                            self.struct_display_name(*struct_id),
+                            field
+                        ))
+                    })?;
+                let ptr = self.lower_expr_val(target)?.expect_agg_ptr()?;
+                aggregates::load_from_mem(self, ptr, off, fty)
+            }
+            HirExprKind::Some(inner) => {
+                let ol = self.layouts.option_layout(expr.ty)?;
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, ol.layout);
+                emit_memzero(self.builder, slot_ptr, ol.layout.size);
+                let one = self.builder.ins().iconst(types::I8, 1);
+                self.builder.ins().store(MemFlags::new(), one, slot_ptr, 0);
+                let iv = self.lower_expr_val(inner)?;
+                aggregates::store_to_mem(self, slot_ptr, ol.payload_offset, ol.payload_ty, iv)?;
+                Ok(ClifVal::AggPtr(slot_ptr))
+            }
+            HirExprKind::NoneLit => {
+                let ol = self.layouts.option_layout(expr.ty)?;
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, ol.layout);
+                emit_memzero(self.builder, slot_ptr, ol.layout.size);
+                Ok(ClifVal::AggPtr(slot_ptr))
+            }
+            HirExprKind::EnumVariant {
+                enum_id,
+                variant_idx,
+                payload,
+            } => {
+                let el = self.layouts.enum_layout(*enum_id)?.clone();
+                let slot_ptr = alloc_agg_slot(self.builder, self.ptr_type, el.layout);
+                emit_memzero(self.builder, slot_ptr, el.layout.size);
+                let tag = self
+                    .builder
+                    .ins()
+                    .iconst(types::I32, i64::from(*variant_idx));
+                self.builder.ins().store(MemFlags::new(), tag, slot_ptr, 0);
+                if let Some(pe) = payload {
+                    let pv = self.lower_expr_val(pe)?;
+                    aggregates::store_to_mem(self, slot_ptr, el.payload_offset, pe.ty, pv)?;
+                }
+                Ok(ClifVal::AggPtr(slot_ptr))
             }
             HirExprKind::Unary { op, operand } => {
                 let v = self.lower_expr(operand)?;
-                match op {
+                let res = match op {
                     UnaryOp::Neg => {
                         if expr.ty.is_float() {
-                            Ok(self.builder.ins().fneg(v))
+                            self.builder.ins().fneg(v)
                         } else if expr.ty == TypeId::I64 {
                             let zero = self.builder.ins().iconst(types::I64, 0);
                             let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
                             self.branch_if_overflow(ov);
-                            Ok(res)
+                            res
                         } else if matches!(expr.ty, TypeId::I8 | TypeId::I16 | TypeId::I32) {
                             let w = self.widen_to_i64(v, expr.ty);
                             let zero = self.builder.ins().iconst(types::I64, 0);
                             let res = self.builder.ins().isub(zero, w);
-                            self.check_i64_in_bounds_and_reduce(res, expr.ty)
+                            self.check_i64_in_bounds_and_reduce(res, expr.ty)?
                         } else {
-                            Err(CraneliftError::UnsupportedFeature(format!(
+                            return Err(CraneliftError::UnsupportedFeature(format!(
                                 "negación unaria no soportada para '{}'",
                                 expr.ty.display_name()
-                            )))
+                            )));
                         }
                     }
                     UnaryOp::Not => {
                         let one = self.builder.ins().iconst(types::I8, 1);
-                        Ok(self.builder.ins().bxor(v, one))
+                        self.builder.ins().bxor(v, one)
                     }
-                }
+                };
+                Ok(ClifVal::Scalar(res))
             }
             HirExprKind::Binary { op, left, right } => {
                 // Exact short-circuit evaluation for `&&` and `||` (preserves trap semantics!)
@@ -1074,31 +1358,51 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                     self.builder.switch_to_block(merge_bb);
                     self.builder.seal_block(merge_bb);
-                    return Ok(self.builder.block_params(merge_bb)[0]);
+                    return Ok(ClifVal::Scalar(self.builder.block_params(merge_bb)[0]));
+                }
+
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && (is_aggregate_type(left.ty) || left.ty == TypeId::Unit)
+                {
+                    let lv = self.lower_expr_val(left)?;
+                    let rv = self.lower_expr_val(right)?;
+                    let eq = if left.ty == TypeId::Unit {
+                        self.builder.ins().iconst(types::I8, 1)
+                    } else {
+                        emit_agg_eq(self, lv.expect_agg_ptr()?, rv.expect_agg_ptr()?, left.ty)?
+                    };
+                    let res = if *op == BinaryOp::Ne {
+                        let one = self.builder.ins().iconst(types::I8, 1);
+                        self.builder.ins().bxor(eq, one)
+                    } else {
+                        eq
+                    };
+                    return Ok(ClifVal::Scalar(res));
                 }
 
                 let l = self.lower_expr(left)?;
                 let r = self.lower_expr(right)?;
 
                 if left.ty.is_float() {
-                    return match op {
-                        BinaryOp::Add => Ok(self.builder.ins().fadd(l, r)),
-                        BinaryOp::Sub => Ok(self.builder.ins().fsub(l, r)),
-                        BinaryOp::Mul => Ok(self.builder.ins().fmul(l, r)),
-                        BinaryOp::Div => Ok(self.builder.ins().fdiv(l, r)),
-                        BinaryOp::Eq => Ok(self.builder.ins().fcmp(FloatCC::Equal, l, r)),
-                        BinaryOp::Ne => Ok(self.builder.ins().fcmp(FloatCC::NotEqual, l, r)),
-                        BinaryOp::Lt => Ok(self.builder.ins().fcmp(FloatCC::LessThan, l, r)),
-                        BinaryOp::Le => Ok(self.builder.ins().fcmp(FloatCC::LessThanOrEqual, l, r)),
-                        BinaryOp::Gt => Ok(self.builder.ins().fcmp(FloatCC::GreaterThan, l, r)),
-                        BinaryOp::Ge => {
-                            Ok(self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r))
+                    let res = match op {
+                        BinaryOp::Add => self.builder.ins().fadd(l, r),
+                        BinaryOp::Sub => self.builder.ins().fsub(l, r),
+                        BinaryOp::Mul => self.builder.ins().fmul(l, r),
+                        BinaryOp::Div => self.builder.ins().fdiv(l, r),
+                        BinaryOp::Eq => self.builder.ins().fcmp(FloatCC::Equal, l, r),
+                        BinaryOp::Ne => self.builder.ins().fcmp(FloatCC::NotEqual, l, r),
+                        BinaryOp::Lt => self.builder.ins().fcmp(FloatCC::LessThan, l, r),
+                        BinaryOp::Le => self.builder.ins().fcmp(FloatCC::LessThanOrEqual, l, r),
+                        BinaryOp::Gt => self.builder.ins().fcmp(FloatCC::GreaterThan, l, r),
+                        BinaryOp::Ge => self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r),
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "operador binario {other:?} no válido para '{}'",
+                                left.ty.display_name()
+                            )));
                         }
-                        other => Err(CraneliftError::UnsupportedFeature(format!(
-                            "operador binario {other:?} no válido para '{}'",
-                            left.ty.display_name()
-                        ))),
                     };
+                    return Ok(ClifVal::Scalar(res));
                 }
 
                 if matches!(
@@ -1106,18 +1410,18 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     TypeId::I8 | TypeId::U8 | TypeId::I16 | TypeId::U16 | TypeId::I32 | TypeId::U32
                 ) {
                     let is_unsigned = left.ty.is_unsigned_int();
-                    return match op {
+                    let res = match op {
                         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
                             let lw = self.widen_to_i64(l, left.ty);
                             let rw = self.widen_to_i64(r, right.ty);
                             match op {
                                 BinaryOp::Add => {
                                     let res = self.builder.ins().iadd(lw, rw);
-                                    self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                    self.check_i64_in_bounds_and_reduce(res, left.ty)?
                                 }
                                 BinaryOp::Sub => {
                                     let res = self.builder.ins().isub(lw, rw);
-                                    self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                    self.check_i64_in_bounds_and_reduce(res, left.ty)?
                                 }
                                 _ => {
                                     let res = self.builder.ins().imul(lw, rw);
@@ -1134,9 +1438,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                                             hi_v,
                                         );
                                         self.branch_if_overflow(ov);
-                                        Ok(self.builder.ins().ireduce(clif_type(left.ty)?, res))
+                                        self.builder.ins().ireduce(clif_type(left.ty)?, res)
                                     } else {
-                                        self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                        self.check_i64_in_bounds_and_reduce(res, left.ty)?
                                     }
                                 }
                             }
@@ -1163,7 +1467,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                                 } else {
                                     self.builder.ins().urem(lw, rw)
                                 };
-                                Ok(self.builder.ins().ireduce(clif_type(left.ty)?, res))
+                                self.builder.ins().ireduce(clif_type(left.ty)?, res)
                             } else {
                                 let Some((lo, _)) = left.ty.int_bounds() else {
                                     return Err(CraneliftError::Backend(
@@ -1182,12 +1486,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                                 } else {
                                     self.builder.ins().srem(lw, rw)
                                 };
-                                self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                self.check_i64_in_bounds_and_reduce(res, left.ty)?
                             }
                         }
-                        BinaryOp::Eq => Ok(self.builder.ins().icmp(IntCC::Equal, l, r)),
-                        BinaryOp::Ne => Ok(self.builder.ins().icmp(IntCC::NotEqual, l, r)),
-                        BinaryOp::Lt => Ok(self.builder.ins().icmp(
+                        BinaryOp::Eq => self.builder.ins().icmp(IntCC::Equal, l, r),
+                        BinaryOp::Ne => self.builder.ins().icmp(IntCC::NotEqual, l, r),
+                        BinaryOp::Lt => self.builder.ins().icmp(
                             if is_unsigned {
                                 IntCC::UnsignedLessThan
                             } else {
@@ -1195,8 +1499,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             },
                             l,
                             r,
-                        )),
-                        BinaryOp::Le => Ok(self.builder.ins().icmp(
+                        ),
+                        BinaryOp::Le => self.builder.ins().icmp(
                             if is_unsigned {
                                 IntCC::UnsignedLessThanOrEqual
                             } else {
@@ -1204,8 +1508,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             },
                             l,
                             r,
-                        )),
-                        BinaryOp::Gt => Ok(self.builder.ins().icmp(
+                        ),
+                        BinaryOp::Gt => self.builder.ins().icmp(
                             if is_unsigned {
                                 IntCC::UnsignedGreaterThan
                             } else {
@@ -1213,8 +1517,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             },
                             l,
                             r,
-                        )),
-                        BinaryOp::Ge => Ok(self.builder.ins().icmp(
+                        ),
+                        BinaryOp::Ge => self.builder.ins().icmp(
                             if is_unsigned {
                                 IntCC::UnsignedGreaterThanOrEqual
                             } else {
@@ -1222,33 +1526,36 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             },
                             l,
                             r,
-                        )),
-                        other => Err(CraneliftError::UnsupportedFeature(format!(
-                            "operador binario {other:?} no válido para '{}'",
-                            left.ty.display_name()
-                        ))),
+                        ),
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "operador binario {other:?} no válido para '{}'",
+                                left.ty.display_name()
+                            )));
+                        }
                     };
+                    return Ok(ClifVal::Scalar(res));
                 }
 
                 if left.ty == TypeId::U64 {
-                    return match op {
+                    let res = match op {
                         BinaryOp::Add => {
                             let sum = self.builder.ins().iadd(l, r);
                             let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, sum, l);
                             self.branch_if_overflow(ov);
-                            Ok(sum)
+                            sum
                         }
                         BinaryOp::Sub => {
                             let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
                             self.branch_if_overflow(ov);
-                            Ok(self.builder.ins().isub(l, r))
+                            self.builder.ins().isub(l, r)
                         }
                         BinaryOp::Mul => {
                             let hi = self.builder.ins().umulhi(l, r);
                             let zero = self.builder.ins().iconst(types::I64, 0);
                             let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, zero);
                             self.branch_if_overflow(ov);
-                            Ok(self.builder.ins().imul(l, r))
+                            self.builder.ins().imul(l, r)
                         }
                         BinaryOp::Div | BinaryOp::Rem => {
                             let zero = self.builder.ins().iconst(types::I64, 0);
@@ -1264,50 +1571,49 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             self.builder.switch_to_block(non_zero_bb);
                             self.builder.seal_block(non_zero_bb);
                             if *op == BinaryOp::Div {
-                                Ok(self.builder.ins().udiv(l, r))
+                                self.builder.ins().udiv(l, r)
                             } else {
-                                Ok(self.builder.ins().urem(l, r))
+                                self.builder.ins().urem(l, r)
                             }
                         }
-                        BinaryOp::Eq => Ok(self.builder.ins().icmp(IntCC::Equal, l, r)),
-                        BinaryOp::Ne => Ok(self.builder.ins().icmp(IntCC::NotEqual, l, r)),
-                        BinaryOp::Lt => Ok(self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r)),
+                        BinaryOp::Eq => self.builder.ins().icmp(IntCC::Equal, l, r),
+                        BinaryOp::Ne => self.builder.ins().icmp(IntCC::NotEqual, l, r),
+                        BinaryOp::Lt => self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r),
                         BinaryOp::Le => {
-                            Ok(self
-                                .builder
+                            self.builder
                                 .ins()
-                                .icmp(IntCC::UnsignedLessThanOrEqual, l, r))
+                                .icmp(IntCC::UnsignedLessThanOrEqual, l, r)
                         }
-                        BinaryOp::Gt => {
-                            Ok(self.builder.ins().icmp(IntCC::UnsignedGreaterThan, l, r))
-                        }
+                        BinaryOp::Gt => self.builder.ins().icmp(IntCC::UnsignedGreaterThan, l, r),
                         BinaryOp::Ge => {
-                            Ok(self
-                                .builder
+                            self.builder
                                 .ins()
-                                .icmp(IntCC::UnsignedGreaterThanOrEqual, l, r))
+                                .icmp(IntCC::UnsignedGreaterThanOrEqual, l, r)
                         }
-                        other => Err(CraneliftError::UnsupportedFeature(format!(
-                            "operador binario {other:?} no válido para u64"
-                        ))),
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "operador binario {other:?} no válido para u64"
+                            )));
+                        }
                     };
+                    return Ok(ClifVal::Scalar(res));
                 }
 
-                match op {
+                let res = match op {
                     BinaryOp::Add => {
                         let (res, ov) = self.builder.ins().sadd_overflow(l, r);
                         self.branch_if_overflow(ov);
-                        Ok(res)
+                        res
                     }
                     BinaryOp::Sub => {
                         let (res, ov) = self.builder.ins().ssub_overflow(l, r);
                         self.branch_if_overflow(ov);
-                        Ok(res)
+                        res
                     }
                     BinaryOp::Mul => {
                         let (res, ov) = self.builder.ins().smul_overflow(l, r);
                         self.branch_if_overflow(ov);
-                        Ok(res)
+                        res
                     }
                     BinaryOp::Div | BinaryOp::Rem => {
                         // Guard rhs == 0
@@ -1329,37 +1635,40 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         self.branch_if_overflow(is_min_ov);
 
                         if *op == BinaryOp::Div {
-                            Ok(self.builder.ins().sdiv(l, r))
+                            self.builder.ins().sdiv(l, r)
                         } else {
-                            Ok(self.builder.ins().srem(l, r))
+                            self.builder.ins().srem(l, r)
                         }
                     }
-                    BinaryOp::Eq => Ok(self.builder.ins().icmp(IntCC::Equal, l, r)),
-                    BinaryOp::Ne => Ok(self.builder.ins().icmp(IntCC::NotEqual, l, r)),
-                    BinaryOp::Lt => Ok(self.builder.ins().icmp(IntCC::SignedLessThan, l, r)),
-                    BinaryOp::Le => Ok(self.builder.ins().icmp(IntCC::SignedLessThanOrEqual, l, r)),
-                    BinaryOp::Gt => Ok(self.builder.ins().icmp(IntCC::SignedGreaterThan, l, r)),
-                    BinaryOp::Ge => {
-                        Ok(self
-                            .builder
-                            .ins()
-                            .icmp(IntCC::SignedGreaterThanOrEqual, l, r))
-                    }
+                    BinaryOp::Eq => self.builder.ins().icmp(IntCC::Equal, l, r),
+                    BinaryOp::Ne => self.builder.ins().icmp(IntCC::NotEqual, l, r),
+                    BinaryOp::Lt => self.builder.ins().icmp(IntCC::SignedLessThan, l, r),
+                    BinaryOp::Le => self.builder.ins().icmp(IntCC::SignedLessThanOrEqual, l, r),
+                    BinaryOp::Gt => self.builder.ins().icmp(IntCC::SignedGreaterThan, l, r),
+                    BinaryOp::Ge => self
+                        .builder
+                        .ins()
+                        .icmp(IntCC::SignedGreaterThanOrEqual, l, r),
                     BinaryOp::And | BinaryOp::Or => unreachable!(),
-                }
+                };
+                Ok(ClifVal::Scalar(res))
             }
             HirExprKind::Call { callee, args } => {
                 let &(fref, ret_ty) = self.callees.get(callee).ok_or_else(|| {
                     CraneliftError::UnsupportedFeature(
-                        "llamada a función no numérica no soportada en backend Cranelift"
-                            .to_string(),
+                        "llamada a función no nativa no soportada en backend Cranelift".to_string(),
                     )
                 })?;
                 let mut call_args = Vec::with_capacity(args.len() + 1);
-                let mut writebacks: Vec<(Variable, Value, Type)> = Vec::new();
+                let mut writebacks: Vec<(Variable, StackSlot, Type)> = Vec::new();
                 for a in args {
                     if let HirExprKind::InoutVar(sid) = a.kind {
-                        if let Some(&(ptr, _)) = self.inout_ptrs.get(&sid) {
+                        if let Some(&(ptr, _)) = self.inout_agg_ptrs.get(&sid) {
+                            call_args.push(ptr);
+                        } else if let Some(&(slot, _)) = self.agg_slots.get(&sid) {
+                            let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                            call_args.push(addr);
+                        } else if let Some(&(ptr, _)) = self.inout_ptrs.get(&sid) {
                             call_args.push(ptr);
                         } else {
                             let var = *self.vars.get(&sid).ok_or_else(|| {
@@ -1381,17 +1690,30 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
                             self.builder.ins().store(MemFlags::new(), cur_val, addr, 0);
                             call_args.push(addr);
-                            writebacks.push((var, addr, cty));
+                            writebacks.push((var, slot, cty));
                         }
                     } else {
-                        call_args.push(self.lower_expr(a)?);
+                        let av = self.lower_expr_val(a)?;
+                        if is_aggregate_type(a.ty) {
+                            call_args.push(av.expect_agg_ptr()?);
+                        } else if a.ty == TypeId::Unit {
+                            call_args.push(self.builder.ins().iconst(types::I8, 0));
+                        } else {
+                            call_args.push(av.expect_scalar()?);
+                        }
                     }
                 }
-                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
-                ));
+                let ret_slot_data = if is_aggregate_type(ret_ty) {
+                    let layout = self.layouts.layout_of(ret_ty)?;
+                    StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        layout.size.max(8),
+                        align_shift(layout.align.max(8)),
+                    )
+                } else {
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3)
+                };
+                let slot = self.builder.create_sized_stack_slot(ret_slot_data);
                 let slot_addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
                 call_args.push(slot_addr);
 
@@ -1409,27 +1731,151 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 self.builder.switch_to_block(ok_bb);
                 self.builder.seal_block(ok_bb);
-                for (var, addr, cty) in writebacks {
+                for (var, wb_slot, cty) in writebacks {
+                    let addr = self.builder.ins().stack_addr(self.ptr_type, wb_slot, 0);
                     let updated = self.builder.ins().load(cty, MemFlags::new(), addr, 0);
                     self.builder.def_var(var, updated);
                 }
                 if ret_ty == TypeId::Unit {
-                    Ok(self.builder.ins().iconst(types::I64, 0))
+                    Ok(ClifVal::Unit)
+                } else if is_aggregate_type(ret_ty) {
+                    Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
+                        self.ptr_type,
+                        slot,
+                        0,
+                    )))
                 } else {
                     let rty = clif_type(ret_ty)?;
-                    Ok(self.builder.ins().load(rty, MemFlags::new(), slot_addr, 0))
+                    let addr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                    Ok(ClifVal::Scalar(self.builder.ins().load(
+                        rty,
+                        MemFlags::new(),
+                        addr,
+                        0,
+                    )))
                 }
             }
-            HirExprKind::Builtin { op, args } => self.lower_builtin(*op, args),
+            HirExprKind::Builtin { op, args } => match op {
+                BuiltinOp::IsSome | BuiltinOp::IsNone => {
+                    let arg0 = args.first().ok_or_else(|| {
+                        CraneliftError::Backend("is_some/is_none sin argumento".to_string())
+                    })?;
+                    if !is_option_type(arg0.ty) {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "is_some/is_none sobre '{}' no soportado en backend Cranelift",
+                            arg0.ty.display_name()
+                        )));
+                    }
+                    let ptr = self.lower_expr_val(arg0)?.expect_agg_ptr()?;
+                    let tag = self.builder.ins().load(types::I8, MemFlags::new(), ptr, 0);
+                    let expected = i64::from(*op == BuiltinOp::IsSome);
+                    Ok(ClifVal::Scalar(self.builder.ins().icmp_imm(
+                        IntCC::Equal,
+                        tag,
+                        expected,
+                    )))
+                }
+                BuiltinOp::UnwrapOr => {
+                    let (Some(arg0), Some(arg1)) = (args.first(), args.get(1)) else {
+                        return Err(CraneliftError::Backend(
+                            "unwrap_or espera 2 argumentos".to_string(),
+                        ));
+                    };
+                    if !is_option_type(arg0.ty) {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "unwrap_or sobre '{}' no soportado en backend Cranelift",
+                            arg0.ty.display_name()
+                        )));
+                    }
+                    let ol = self.layouts.option_layout(arg0.ty)?;
+                    let opt_ptr = self.lower_expr_val(arg0)?.expect_agg_ptr()?;
+                    let tag = self
+                        .builder
+                        .ins()
+                        .load(types::I8, MemFlags::new(), opt_ptr, 0);
+                    let is_some = self.builder.ins().icmp_imm(IntCC::Equal, tag, 1);
+
+                    let result_slot = if is_aggregate_type(ol.payload_ty) {
+                        let pl = self.layouts.layout_of(ol.payload_ty)?;
+                        Some((alloc_agg_slot_handle(self.builder, pl), pl.size))
+                    } else {
+                        None
+                    };
+                    let res_var =
+                        if !is_aggregate_type(ol.payload_ty) && ol.payload_ty != TypeId::Unit {
+                            let cty = clif_type(ol.payload_ty)?;
+                            let v = Variable::from_u32(self.next_var);
+                            self.next_var += 1;
+                            self.builder.declare_var(v, cty);
+                            Some(v)
+                        } else {
+                            None
+                        };
+
+                    let some_bb = self.builder.create_block();
+                    let none_bb = self.builder.create_block();
+                    let merge_bb = self.builder.create_block();
+                    self.builder.ins().brif(is_some, some_bb, &[], none_bb, &[]);
+
+                    self.builder.switch_to_block(some_bb);
+                    self.builder.seal_block(some_bb);
+                    let pv =
+                        aggregates::load_from_mem(self, opt_ptr, ol.payload_offset, ol.payload_ty)?;
+                    if let Some((slot, size)) = result_slot {
+                        let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                        emit_memcpy(self.builder, dst_ptr, pv.expect_agg_ptr()?, size);
+                    } else if let Some(var) = res_var {
+                        self.builder.def_var(var, pv.expect_scalar()?);
+                    }
+                    self.builder.ins().jump(merge_bb, &[]);
+
+                    self.builder.switch_to_block(none_bb);
+                    self.builder.seal_block(none_bb);
+                    let dv = self.lower_expr_val(arg1)?;
+                    if let Some((slot, size)) = result_slot {
+                        let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                        emit_memcpy(self.builder, dst_ptr, dv.expect_agg_ptr()?, size);
+                    } else if let Some(var) = res_var {
+                        self.builder.def_var(var, dv.expect_scalar()?);
+                    }
+                    self.builder.ins().jump(merge_bb, &[]);
+
+                    self.builder.switch_to_block(merge_bb);
+                    self.builder.seal_block(merge_bb);
+                    if let Some((slot, _)) = result_slot {
+                        Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
+                            self.ptr_type,
+                            slot,
+                            0,
+                        )))
+                    } else if let Some(var) = res_var {
+                        Ok(ClifVal::Scalar(self.builder.use_var(var)))
+                    } else {
+                        Ok(ClifVal::Unit)
+                    }
+                }
+                _ => self.lower_builtin(*op, args).map(ClifVal::Scalar),
+            },
             HirExprKind::IfExpr {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                let cty = clif_type(expr.ty)?;
-                let res_var = Variable::from_u32(self.next_var);
-                self.next_var += 1;
-                self.builder.declare_var(res_var, cty);
+                let result_slot = if is_aggregate_type(expr.ty) {
+                    let layout = self.layouts.layout_of(expr.ty)?;
+                    Some((alloc_agg_slot_handle(self.builder, layout), layout.size))
+                } else {
+                    None
+                };
+                let res_var = if !is_aggregate_type(expr.ty) && expr.ty != TypeId::Unit {
+                    let cty = clif_type(expr.ty)?;
+                    let v = Variable::from_u32(self.next_var);
+                    self.next_var += 1;
+                    self.builder.declare_var(v, cty);
+                    Some(v)
+                } else {
+                    None
+                };
 
                 let c = self.lower_expr(cond)?;
                 let then_bb = self.builder.create_block();
@@ -1439,36 +1885,72 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 self.builder.switch_to_block(then_bb);
                 self.builder.seal_block(then_bb);
-                let tv = self.lower_expr(then_expr)?;
-                self.builder.def_var(res_var, tv);
+                let tv = self.lower_expr_val(then_expr)?;
+                if let Some((slot, size)) = result_slot {
+                    let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                    emit_memcpy(self.builder, dst_ptr, tv.expect_agg_ptr()?, size);
+                } else if let Some(var) = res_var {
+                    self.builder.def_var(var, tv.expect_scalar()?);
+                }
                 self.builder.ins().jump(merge_bb, &[]);
 
                 self.builder.switch_to_block(else_bb);
                 self.builder.seal_block(else_bb);
-                let ev = self.lower_expr(else_expr)?;
-                self.builder.def_var(res_var, ev);
+                let ev = self.lower_expr_val(else_expr)?;
+                if let Some((slot, size)) = result_slot {
+                    let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                    emit_memcpy(self.builder, dst_ptr, ev.expect_agg_ptr()?, size);
+                } else if let Some(var) = res_var {
+                    self.builder.def_var(var, ev.expect_scalar()?);
+                }
                 self.builder.ins().jump(merge_bb, &[]);
 
                 self.builder.switch_to_block(merge_bb);
                 self.builder.seal_block(merge_bb);
-                Ok(self.builder.use_var(res_var))
+                if let Some((slot, _)) = result_slot {
+                    Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
+                        self.ptr_type,
+                        slot,
+                        0,
+                    )))
+                } else if let Some(var) = res_var {
+                    Ok(ClifVal::Scalar(self.builder.use_var(var)))
+                } else {
+                    Ok(ClifVal::Unit)
+                }
             }
             HirExprKind::MatchExpr { scrutinee, arms }
-                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+                if self.layouts.is_native_type(scrutinee.ty) =>
             {
-                let cty = clif_type(expr.ty)?;
-                let res_var = Variable::from_u32(self.next_var);
-                self.next_var += 1;
-                self.builder.declare_var(res_var, cty);
+                let result_slot = if is_aggregate_type(expr.ty) {
+                    let layout = self.layouts.layout_of(expr.ty)?;
+                    Some((alloc_agg_slot_handle(self.builder, layout), layout.size))
+                } else {
+                    None
+                };
+                let res_var = if !is_aggregate_type(expr.ty) && expr.ty != TypeId::Unit {
+                    let cty = clif_type(expr.ty)?;
+                    let v = Variable::from_u32(self.next_var);
+                    self.next_var += 1;
+                    self.builder.declare_var(v, cty);
+                    Some(v)
+                } else {
+                    None
+                };
 
-                let sc = self.lower_expr(scrutinee)?;
+                let sc = self.lower_expr_val(scrutinee)?;
                 let merge_bb = self.builder.create_block();
                 let mut hit_wildcard = false;
                 for arm in arms {
                     let is_wild = matches!(arm.pattern, HirPattern::Wildcard);
                     if is_wild && arm.guard.is_none() {
-                        let av = self.lower_expr(&arm.body)?;
-                        self.builder.def_var(res_var, av);
+                        let av = self.lower_expr_val(&arm.body)?;
+                        if let Some((slot, size)) = result_slot {
+                            let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                            emit_memcpy(self.builder, dst_ptr, av.expect_agg_ptr()?, size);
+                        } else if let Some(var) = res_var {
+                            self.builder.def_var(var, av.expect_scalar()?);
+                        }
                         self.builder.ins().jump(merge_bb, &[]);
                         hit_wildcard = true;
                         break;
@@ -1481,11 +1963,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             self.builder.ins().brif(gv, arm_bb, &[], next_bb, &[]);
                         }
                         (false, None) => {
-                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            predeclare_pattern_bindings(self, &arm.pattern, scrutinee.ty)?;
+                            let cond = lower_pattern_match(self, sc, &arm.pattern, scrutinee.ty)?;
                             self.builder.ins().brif(cond, arm_bb, &[], next_bb, &[]);
                         }
                         (false, Some(g)) => {
-                            let cond = self.lower_pattern_cond(sc, &arm.pattern, scrutinee.ty)?;
+                            predeclare_pattern_bindings(self, &arm.pattern, scrutinee.ty)?;
+                            let cond = lower_pattern_match(self, sc, &arm.pattern, scrutinee.ty)?;
                             let guard_bb = self.builder.create_block();
                             self.builder.ins().brif(cond, guard_bb, &[], next_bb, &[]);
                             self.builder.switch_to_block(guard_bb);
@@ -1498,8 +1982,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                     self.builder.switch_to_block(arm_bb);
                     self.builder.seal_block(arm_bb);
-                    let av = self.lower_expr(&arm.body)?;
-                    self.builder.def_var(res_var, av);
+                    let av = self.lower_expr_val(&arm.body)?;
+                    if let Some((slot, size)) = result_slot {
+                        let dst_ptr = self.builder.ins().stack_addr(self.ptr_type, slot, 0);
+                        emit_memcpy(self.builder, dst_ptr, av.expect_agg_ptr()?, size);
+                    } else if let Some(var) = res_var {
+                        self.builder.def_var(var, av.expect_scalar()?);
+                    }
                     self.builder.ins().jump(merge_bb, &[]);
 
                     self.builder.switch_to_block(next_bb);
@@ -1510,7 +1999,17 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 }
                 self.builder.switch_to_block(merge_bb);
                 self.builder.seal_block(merge_bb);
-                Ok(self.builder.use_var(res_var))
+                if let Some((slot, _)) = result_slot {
+                    Ok(ClifVal::AggPtr(self.builder.ins().stack_addr(
+                        self.ptr_type,
+                        slot,
+                        0,
+                    )))
+                } else if let Some(var) = res_var {
+                    Ok(ClifVal::Scalar(self.builder.use_var(var)))
+                } else {
+                    Ok(ClifVal::Unit)
+                }
             }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "expresión {other:?} no soportada en backend Cranelift"
@@ -2967,50 +3466,6 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 other.display_name(),
                 dst_ty.display_name()
             ))),
-        }
-    }
-
-    fn lower_pattern_cond(
-        &mut self,
-        sc: Value,
-        pat: &HirPattern,
-        sc_ty: TypeId,
-    ) -> Result<Value, CraneliftError> {
-        match pat {
-            HirPattern::Bool(true) if sc_ty == TypeId::Bool => Ok(sc),
-            HirPattern::Bool(false) if sc_ty == TypeId::Bool => {
-                let one = self.builder.ins().iconst(types::I8, 1);
-                Ok(self.builder.ins().bxor(sc, one))
-            }
-            HirPattern::Int(k) if sc_ty == TypeId::I64 => {
-                let kval = self.builder.ins().iconst(types::I64, *k);
-                Ok(self.builder.ins().icmp(IntCC::Equal, sc, kval))
-            }
-            HirPattern::IntRange(lo, hi) if sc_ty == TypeId::I64 => {
-                let lov = self.builder.ins().iconst(types::I64, *lo);
-                let hiv = self.builder.ins().iconst(types::I64, *hi);
-                let ge = self
-                    .builder
-                    .ins()
-                    .icmp(IntCC::SignedGreaterThanOrEqual, sc, lov);
-                let le = self
-                    .builder
-                    .ins()
-                    .icmp(IntCC::SignedLessThanOrEqual, sc, hiv);
-                Ok(self.builder.ins().band(ge, le))
-            }
-            HirPattern::Or(alts) => {
-                let mut acc = self.builder.ins().iconst(types::I8, 0);
-                for alt in alts {
-                    let c = self.lower_pattern_cond(sc, alt, sc_ty)?;
-                    acc = self.builder.ins().bor(acc, c);
-                }
-                Ok(acc)
-            }
-            HirPattern::Wildcard => Ok(self.builder.ins().iconst(types::I8, 1)),
-            _ => Err(CraneliftError::UnsupportedFeature(
-                "patrón de match no soportado en Cranelift".to_string(),
-            )),
         }
     }
 

@@ -1,0 +1,207 @@
+struct Item {
+    id: i64,
+    weight: i64,
+}
+
+enum Mode {
+    Off,
+    Low,
+    High,
+}
+
+enum Signal {
+    Idle,
+    Pulse(i64),
+    ByteCode(u8),
+}
+
+struct StepState {
+    cur: i64,
+    limit: i64,
+    acc: i64,
+}
+
+struct Accum {
+    remaining: i64,
+    total: i64,
+}
+
+fn maybe_double(raw: i64) -> Option<i64> {
+    if raw >= 0 {
+        return Some(raw * 2);
+    }
+    return None;
+}
+
+fn make_opt_item(x: i64) -> Option<Item> {
+    if x >= 0 {
+        return Some(Item { id: x, weight: x + 3 });
+    }
+    return None;
+}
+
+fn make_opt_signal(x: i64) -> Option<Signal> {
+    if (x % 2) == 0 {
+        return Some(Signal::Pulse(x * 3));
+    }
+    if x > 0 {
+        return Some(Signal::Idle);
+    }
+    return None;
+}
+
+fn mode_bonus(m: Mode) -> i64 {
+    return match m {
+        Mode::Off => 0,
+        Mode::Low => 5,
+        Mode::High => 15,
+    };
+}
+
+fn classify_byte(b: u8) -> i64 {
+    return match b {
+        0 | 1 => 10,
+        2..=10 => 20,
+        _ if to_i64(b) > 100 => 30,
+        _ => 40,
+    };
+}
+
+fn signal_score(sig: Signal) -> i64 {
+    return match sig {
+        Signal::Idle => 1,
+        Signal::Pulse(v) if v >= 10 => v + 100,
+        Signal::Pulse(v) => v,
+        Signal::ByteCode(c) => classify_byte(c),
+    };
+}
+
+fn read_pulse_let_else(sig: Signal) -> i64 {
+    let Signal::Pulse(v) = sig else {
+        return -11;
+    };
+    return v + 3;
+}
+
+fn next_step(inout st: StepState) -> Option<i64> {
+    if st.cur >= st.limit {
+        return None;
+    }
+    let out = (st.cur * 2) + 1;
+    st.acc = st.acc + out;
+    st.cur = st.cur + 1;
+    return Some(out);
+}
+
+fn rec_sum(cur: Accum) -> Accum {
+    return match cur {
+        Accum { remaining, total } if remaining <= 0 => Accum { remaining: remaining, total: total },
+        Accum { remaining, total } => rec_sum(Accum { remaining: remaining - 1, total: total + remaining }),
+        _ => Accum { remaining: 0, total: 0 },
+    };
+}
+
+fn eval_option_item(x: i64) -> i64 {
+    let oi = make_opt_item(x);
+    let mut res = 0;
+    match oi {
+        Some(Item { id, weight }) => {
+            res = id + weight;
+        }
+        None => {
+            res = -5;
+        }
+    }
+    return res;
+}
+
+fn eval_option_signal(x: i64) -> i64 {
+    let os = make_opt_signal(x);
+    return match os {
+        Some(Signal::Pulse(v)) => v + 10,
+        Some(Signal::Idle) => 1,
+        Some(Signal::ByteCode(c)) => to_i64(c),
+        _ => -9,
+    };
+}
+
+fn main() -> i64 {
+    let some_opt = maybe_double(6);
+    let none_opt = maybe_double(-2);
+    assert(is_some(some_opt));
+    assert(is_none(none_opt));
+    assert_eq(unwrap_or(some_opt, -1), 12);
+    assert_eq(unwrap_or(none_opt, -7), -7);
+
+    let mut if_let_acc = 0;
+    if let Some(v) = some_opt {
+        if_let_acc = v + 4;
+    } else {
+        if_let_acc = -1;
+    }
+    assert_eq(if_let_acc, 16);
+    assert(matches(some_opt, Some(v) if v == 12));
+    assert(matches(Signal::Pulse(12), Signal::Pulse(n) if n >= 10));
+    assert(matches(Mode::Low, Mode::Low | Mode::High));
+
+    assert_eq(eval_option_item(4), 11);
+    assert_eq(eval_option_item(-1), -5);
+    assert_eq(eval_option_signal(4), 22);
+    assert_eq(eval_option_signal(3), 1);
+    assert_eq(eval_option_signal(-1), -9);
+    assert_eq(mode_bonus(Mode::Off), 0);
+    assert_eq(mode_bonus(Mode::Low), 5);
+    assert_eq(mode_bonus(Mode::High), 15);
+    assert_eq(signal_score(Signal::ByteCode(to_u8(1))), 10);
+    assert_eq(signal_score(Signal::ByteCode(to_u8(7))), 20);
+    assert_eq(signal_score(Signal::ByteCode(to_u8(150))), 30);
+    assert_eq(signal_score(Signal::ByteCode(to_u8(50))), 40);
+    assert_eq(read_pulse_let_else(Signal::Pulse(9)), 12);
+    assert_eq(read_pulse_let_else(Signal::Idle), -11);
+
+    let mut st = StepState { cur: 0, limit: 4, acc: 0 };
+    let mut loop_sum = 0;
+    while let Some(step_val) = next_step(inout st) {
+        loop_sum = loop_sum + step_val;
+    }
+    assert_eq(loop_sum, 16);
+    assert_eq(st.acc, 16);
+
+    let done = rec_sum(Accum { remaining: 5, total: 0 });
+    assert_eq(done.total, 15);
+
+    print(unwrap_or(some_opt, -1));
+    print(eval_option_item(4));
+    print(signal_score(Signal::ByteCode(to_u8(150))));
+    print(loop_sum);
+    print(done.total);
+    return 0;
+}
+
+test "native adts option enums match if let while let let else and recursion" {
+    assert_eq(eval_option_item(2), 7);
+    assert_eq(eval_option_item(-3), -5);
+    assert_eq(eval_option_signal(2), 16);
+    assert_eq(eval_option_signal(5), 1);
+    assert_eq(eval_option_signal(-3), -9);
+    assert_eq(mode_bonus(Mode::High), 15);
+    assert_eq(signal_score(Signal::Pulse(15)), 115);
+    assert_eq(signal_score(Signal::Pulse(4)), 4);
+    assert_eq(classify_byte(to_u8(0)), 10);
+    assert_eq(classify_byte(to_u8(10)), 20);
+    assert_eq(classify_byte(to_u8(101)), 30);
+    assert_eq(classify_byte(to_u8(42)), 40);
+    assert_eq(read_pulse_let_else(Signal::Pulse(20)), 23);
+    assert_eq(read_pulse_let_else(Signal::Idle), -11);
+    assert(matches(maybe_double(3), Some(n) if n == 6));
+    assert(!matches(maybe_double(-1), Some(_)));
+    let mut s = StepState { cur: 0, limit: 3, acc: 0 };
+    let mut total = 0;
+    while let Some(v) = next_step(inout s) {
+        total = total + v;
+    }
+    assert_eq(total, 9);
+    assert_eq(s.acc, 9);
+    let r = rec_sum(Accum { remaining: 6, total: 0 });
+    assert_eq(r.total, 21);
+}
