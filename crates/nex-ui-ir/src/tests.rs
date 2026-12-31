@@ -1,3 +1,6 @@
+// Tests tweak one theme field at a time.
+#![allow(clippy::field_reassign_with_default)]
+
 use super::*;
 
 #[test]

@@ -367,6 +367,11 @@ mod tests {
                 let mut buf = [0u8; 512];
                 let _ = stream.read(&mut buf);
                 let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                // Closing with unread input resets the connection, and the client could then
+                // miss the reply this test is about.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
             }
         });
 

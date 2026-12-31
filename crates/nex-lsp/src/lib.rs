@@ -11,7 +11,7 @@ mod docs;
 use nex_mir::lower_and_check;
 use nex_sema::{analyze, HirProgram, TypeId};
 use nex_syntax::{
-    format_program, parse, resolve_import_path, Block, Diagnostic, Expr, ExprKind, FnDecl, Pattern,
+    format_source, parse, resolve_import_path, Block, Diagnostic, Expr, ExprKind, FnDecl, Pattern,
     Program, Span, Stmt, StmtKind, ViewItem, ViewItemKind,
 };
 use serde_json::{json, Value};
@@ -1910,8 +1910,7 @@ impl LspServer {
             }
         }
 
-        if let Ok(ast) = parse(src) {
-            let formatted = format_program(&ast);
+        if let Ok(formatted) = parse(src).and_then(|ast| format_source(src, &ast)) {
             if formatted != *src {
                 let line_count = src.lines().count() as u32;
                 actions.push(json!({
@@ -1939,7 +1938,7 @@ impl LspServer {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
         let src = self.docs.get(uri)?;
         let ast = parse(src).ok()?;
-        let formatted = format_program(&ast);
+        let formatted = format_source(src, &ast).ok()?;
         let line_count = src.lines().count() as u32;
         Some(json!([{
             "range": {

@@ -39,7 +39,7 @@ use nex_shield::{
     BundleSignature, CapabilityBroker, FileGrant, NetworkGrant, PluginSignature,
     ProvenanceAttestation, SbomComponent,
 };
-use nex_syntax::{format_program, load_program_with_package_imports, parse, Diagnostic};
+use nex_syntax::{format_source, load_program_with_package_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
 use nex_verify::{run_all_invariants, verify_contracts_bounded, ContractCheckReport, VerifyReport};
@@ -1860,7 +1860,18 @@ fn cmd_fmt(args: &[String], json_mode: bool) -> u8 {
                     return 1;
                 }
             };
-            let formatted = format_program(&ast);
+            let formatted = match format_source(&src, &ast) {
+                Ok(f) => f,
+                Err(d) => {
+                    emit_err(
+                        "fmt",
+                        json_mode,
+                        vec![d.clone()],
+                        format!("{}: {d}", fpath.display()),
+                    );
+                    return 1;
+                }
+            };
             if src != formatted {
                 if check_only {
                     needs_formatting.push(fpath.display().to_string());
@@ -1923,7 +1934,13 @@ fn cmd_fmt(args: &[String], json_mode: bool) -> u8 {
             return 1;
         }
     };
-    let formatted = format_program(&ast);
+    let formatted = match format_source(&src, &ast) {
+        Ok(f) => f,
+        Err(d) => {
+            emit_err("fmt", json_mode, vec![d.clone()], d.to_string());
+            return 1;
+        }
+    };
     if check_only {
         if src == formatted {
             emit_ok("fmt", json_mode, true, &format!("OK: {file} formateado"));

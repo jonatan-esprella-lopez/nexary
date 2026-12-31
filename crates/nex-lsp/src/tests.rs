@@ -588,13 +588,13 @@ fn sum_to(n: i64) -> i64 {
     let data = resp[0]["result"]["data"]
         .as_array()
         .expect("semantic tokens data array");
-    assert!(data.len() % 5 == 0 && data.len() >= 10 * 5);
+    assert!(data.len().is_multiple_of(5) && data.len() >= 10 * 5);
 
     // Decode 5-tuples back to (line, col, len, type, mods) and check key tokens
     let mut decoded = Vec::new();
     let mut cur_line = 0u64;
     let mut cur_col = 0u64;
-    for chunk in data.chunks_exact(5) {
+    for chunk in data.as_chunks::<5>().0 {
         let dl = chunk[0].as_u64().unwrap_or(0);
         let ds = chunk[1].as_u64().unwrap_or(0);
         let len = chunk[2].as_u64().unwrap_or(0);
@@ -1330,7 +1330,9 @@ app MetricsMini {
     }));
     let data = sem[0]["result"]["data"].as_array().expect("sem tokens");
     let chunks: Vec<[u64; 5]> = data
-        .chunks_exact(5)
+        .as_chunks::<5>()
+        .0
+        .iter()
         .map(|c| {
             [
                 c[0].as_u64().unwrap_or(0),
@@ -4365,7 +4367,7 @@ fn demo(pkt: Bytes) -> bool {
     let mut cur_line = 0u64;
     let mut cur_col = 0u64;
     let mut line0_types: Vec<&str> = Vec::new();
-    for chunk in raw_toks.chunks_exact(5) {
+    for chunk in raw_toks.as_chunks::<5>().0 {
         let dl = chunk[0].as_u64().unwrap_or(0);
         let dc = chunk[1].as_u64().unwrap_or(0);
         let len_tok = chunk[2].as_u64().unwrap_or(0) as usize;

@@ -4,6 +4,7 @@
 //! Cumple NX-003, NX-004 y RFC-001 (límites anti-DoS, diagnósticos estructurados NX100/NX200).
 
 pub mod ast;
+mod comments;
 pub mod diagnostic;
 pub mod fmt;
 pub mod lexer;
@@ -11,6 +12,7 @@ pub mod loader;
 pub mod parser;
 
 pub use ast::*;
+pub use comments::format_source;
 pub use diagnostic::{Diagnostic, Severity, Span};
 pub use fmt::format_program;
 pub use lexer::{lex, LexLimits, Token, TokenKind};

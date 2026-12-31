@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use nex_syntax::{format_program, lex, parse, BinaryOp, ExprKind, StmtKind};
+use nex_syntax::lexer::lex_with_limits;
+use nex_syntax::{
+    format_program, format_source, lex, parse, BinaryOp, ExprKind, LexLimits, StmtKind,
+};
 
 #[test]
 fn test_precedence_and_associativity() {
@@ -93,4 +96,33 @@ fn test_adversarial_fuzz_corpus_no_panic() {
         // Must NEVER panic regardless of input
         let _ = parse(sample);
     }
+}
+
+#[test]
+fn test_format_keeps_comments() {
+    let src = "// cabecera\n// segunda\n\nprint(f(1)); // uso\nfn f(x: i64) -> i64 {\n  // dentro \"no es texto\"\n  let u = \"http://x\"; // url\n  if x > 0 { // positivo\n    return x + 1 + 2;\n    // cola\n  }\n  return x;\n}\n// fin";
+    let ast = parse(src).expect("parse");
+    let once = format_source(src, &ast).expect("format");
+    for c in [
+        "// cabecera\n// segunda\n\nprint(f(1)); // uso\n",
+        "    // dentro \"no es texto\"\n    let u = \"http://x\"; // url\n",
+        "    if x > 0 { // positivo\n",
+        "        // cola\n    }\n",
+        "\n// fin\n",
+    ] {
+        assert!(once.contains(c), "missing {c:?} in:\n{once}");
+    }
+    let again = format_source(&once, &parse(&once).expect("reparse")).expect("reformat");
+    assert_eq!(once, again);
+}
+
+#[test]
+fn test_token_limit() {
+    let limits = LexLimits {
+        max_tokens: 10,
+        ..LexLimits::default()
+    };
+    assert!(lex_with_limits("let a = 1;", limits).is_ok());
+    let err = lex_with_limits(&"let a = 1;".repeat(3), limits).expect_err("token limit");
+    assert_eq!(err.code, "NX100");
 }
