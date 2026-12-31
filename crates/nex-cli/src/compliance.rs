@@ -141,23 +141,35 @@ pub fn evaluate_workspace_compliance(
     });
 
     // 4. SLSA v1.1 & Supply Chain Integrity
-    let has_sbom_code = fs::read_to_string(workspace.join("crates/nex-shield/src/lib.rs"))
-        .map(|s| s.contains("build_sbom") && s.contains("ProvenanceAttestation"))
-        .unwrap_or(false);
+    let has_gh_ci = workspace.join(".github/workflows/ci.yml").is_file();
+    let has_release_slsa = workspace
+        .join(".github/workflows/release-slsa.yml")
+        .is_file();
+    let shield_src =
+        fs::read_to_string(workspace.join("crates/nex-shield/src/lib.rs")).unwrap_or_default();
+    let has_sbom_code =
+        shield_src.contains("build_sbom") && shield_src.contains("ProvenanceAttestation");
+    let has_slsa_verifier = shield_src.contains("verify_slsa_provenance_bundle");
     controls.push(ComplianceControl {
         id: "SLSA-1.1".to_string(),
         standard: "SLSA v1.1 / CycloneDX 1.5 / Sigstore".to_string(),
         requirement: "Pinned lockfile, deterministic SBOM + provenance generation, isolated non-privileged builder, and external signature verification".to_string(),
-        status: if has_lockfile && has_sbom_code && has_ci {
+        status: if has_lockfile
+            && has_sbom_code
+            && has_ci
+            && has_gh_ci
+            && has_release_slsa
+            && has_slsa_verifier
+        {
             ControlStatus::Partial
         } else {
             ControlStatus::Failed
         },
         evidence: format!(
-            "Cargo.lock={has_lockfile}, CycloneDX+SLSA attestation generator={has_sbom_code}, CI workflow={has_ci}"
+            "Cargo.lock={has_lockfile}, CycloneDX+SLSA attestation generator={has_sbom_code}, verify_slsa_provenance_bundle={has_slsa_verifier}, infra CI={has_ci}, .github/workflows/ci.yml={has_gh_ci}, .github/workflows/release-slsa.yml={has_release_slsa}"
         ),
         gap: Some(
-            "SLSA L1 local verificado; SLSA L2/L3 requiere firma Sigstore/Cosign en builder aislado y verificación bit-a-bit en 2 builders independientes."
+            "SLSA L1 local y verificador de SlsaBundle verificados; la ejecución Sigstore/Cosign OIDC requiere un runner de release externo y verificación independiente en 2 builders."
                 .to_string(),
         ),
     });
@@ -232,6 +244,8 @@ pub fn evaluate_workspace_compliance(
     let gpu_a11y = fs::read_to_string(workspace.join("crates/nex-gpu/src/surface.rs"))
         .map(|s| s.contains("accesskit_winit"))
         .unwrap_or(false);
+    let has_text_shaping = workspace.join("crates/nex-ui-ir/src/shaping.rs").is_file();
+    let has_vector_gpu = workspace.join("crates/nex-gpu/src/vector.rs").is_file();
     controls.push(ComplianceControl {
         id: "WCAG-2.2-UAX".to_string(),
         standard: "WCAG 2.2 (Native) & Unicode UAX #9/#29".to_string(),
@@ -242,10 +256,10 @@ pub fn evaluate_workspace_compliance(
             ControlStatus::Failed
         },
         evidence: format!(
-            "AccessKit bridge={ui_a11y}, GPU live accesskit_winit={gpu_a11y}, keyboard Tab/Enter + high-contrast + RTL verified in nex-ui/nex-ui-ir"
+            "AccessKit bridge={ui_a11y}, GPU live accesskit_winit={gpu_a11y}, text shaping (crates/nex-ui-ir/src/shaping.rs)={has_text_shaping}, vector GPU (crates/nex-gpu/src/vector.rs)={has_vector_gpu}, keyboard Tab/Enter + high-contrast + RTL verified in nex-ui/nex-ui-ir"
         ),
         gap: Some(
-            "Requiere motor Parley/HarfRust para shaping complejo árabe/devanagari/CJK y pruebas físicas con TalkBack (Android) y VoiceOver (Apple)."
+            "Requiere shaping OpenType GSUB/GPOS completo vía Parley/HarfRust, ruta de cómputo Vello y pruebas físicas con TalkBack (Android) y VoiceOver (Apple)."
                 .to_string(),
         ),
     });

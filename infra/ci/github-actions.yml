@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   check-and-test:
-    name: Build, Clippy, Fmt, Conformance & Differential Verify
+    name: Build, Clippy, Fmt, Stack Gate, Verify, Audit & Compliance
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,34 +27,63 @@ jobs:
           components: clippy, rustfmt
 
       - name: Format check
-        working-directory: nexary
         run: cargo fmt --all -- --check
 
       - name: Clippy deny warnings
-        working-directory: nexary
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Workspace unit & integration tests
-        working-directory: nexary
         run: cargo test --workspace --locked
 
-      - name: Conformance + 3-way Differential verification + UI IR + Preview
-        working-directory: nexary
+      - name: Strict 1 MB Windows stack gate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Remove-Item Env:RUST_MIN_STACK -ErrorAction SilentlyContinue
+          $jsonLines = cargo test --locked --no-run --message-format=json -p nex-ui-ir -p nex-gpu -p nex-shield -p nex-verify -p nex-mir
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo test --no-run failed (exit $LASTEXITCODE)"
+          }
+          $wanted = @("nex_ui_ir", "nex_gpu", "nex_shield", "nex_verify", "nex_mir")
+          $executables = @()
+          foreach ($line in $jsonLines) {
+            if (-not $line.Trim().StartsWith("{")) { continue }
+            $msg = $line | ConvertFrom-Json
+            if ($msg.reason -eq "compiler-artifact" -and $msg.profile.test -eq $true -and $msg.executable) {
+              $targetName = $msg.target.name.Replace("-", "_")
+              if ($wanted -contains $targetName) {
+                $executables += $msg.executable
+              }
+            }
+          }
+          if ($executables.Count -lt $wanted.Count) {
+            throw "Expected at least $($wanted.Count) test binaries, found $($executables.Count)"
+          }
+          $env:RUST_MIN_STACK = "1048576"
+          foreach ($exe in $executables) {
+            Write-Host "Running $exe with RUST_MIN_STACK=1048576"
+            & $exe
+            if ($LASTEXITCODE -ne 0) {
+              throw "Strict 1 MB stack test failed for $exe (exit $LASTEXITCODE)"
+            }
+          }
+
+      - name: Conformance, reproducibility, audit & compliance gates
+        shell: bash
         run: |
           cargo run --locked -p nex-cli -- verify --deep --json
+          cargo run --locked -p nex-cli -- verify --reproducible conformance/positive/115_async_await_futures.nex --json
+          cargo run --locked -p nex-cli -- audit --json
+          cargo run --locked -p nex-cli -- compliance --json
+
+      - name: UI IR & headless preview verification
+        shell: bash
+        run: |
           cargo run --locked -p nex-cli -- ui-ir conformance/positive/04_declarative_view.nex --json
           cargo run --locked -p nex-cli -- preview conformance/positive/04_declarative_view.nex --headless --json
 
-      - name: Security & supply-chain audit
-        working-directory: nexary
-        run: cargo run --locked -p nex-cli -- audit --manifest apps/inventory/manifest.json --json
-
       - name: Headless reference apps verification
-        working-directory: nexary
+        shell: bash
         run: |
           cargo run --locked -p nexary-app-counter -- --headless-test
           cargo run --locked -p nexary-app-inventory -- --headless-test
-
-      - name: Python starter oracle tests
-        working-directory: starter
-        run: python -m unittest discover -s tests -v

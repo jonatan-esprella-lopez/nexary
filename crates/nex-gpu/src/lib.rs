@@ -8,6 +8,7 @@
 pub mod atlas;
 pub mod canvas;
 pub mod surface;
+pub mod vector;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

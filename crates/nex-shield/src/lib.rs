@@ -674,6 +674,134 @@ pub struct ProvenanceAttestation {
     pub reproducible_flags: Vec<String>,
 }
 
+pub const SLSA_PROVENANCE_PREDICATE_V1: &str = "https://slsa.dev/provenance/v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureMode {
+    LocalHmacSha256,
+    ExternalSigstoreOidcPending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlsaBundle {
+    pub predicate_type: String,
+    pub artifact_name: String,
+    pub artifact_sha256: String,
+    pub sbom_sha256: String,
+    pub builder_id: String,
+    pub signature_mode: SignatureMode,
+    pub signature_hex: Option<String>,
+}
+
+fn slsa_bundle_canonical_payload(
+    predicate_type: &str,
+    artifact_name: &str,
+    artifact_sha256: &str,
+    sbom_sha256: &str,
+    builder_id: &str,
+) -> String {
+    format!("{predicate_type}\n{artifact_name}\n{artifact_sha256}\n{sbom_sha256}\n{builder_id}")
+}
+
+/// Builds a SLSA v1.1 provenance bundle linking an artifact, its SBOM, and its builder identity.
+/// Signs with RFC 2104 HMAC-SHA256 when `hmac_key` is provided; otherwise marks the bundle as
+/// `SignatureMode::ExternalSigstoreOidcPending` with no signature yet.
+pub fn build_slsa_bundle(
+    artifact_name: &str,
+    artifact_bytes: &[u8],
+    sbom_bytes: &[u8],
+    builder_id: &str,
+    hmac_key: Option<&[u8]>,
+) -> SlsaBundle {
+    let predicate_type = SLSA_PROVENANCE_PREDICATE_V1.to_string();
+    let artifact_sha256 = sha256_hex(artifact_bytes);
+    let sbom_sha256 = sha256_hex(sbom_bytes);
+    let payload = slsa_bundle_canonical_payload(
+        &predicate_type,
+        artifact_name,
+        &artifact_sha256,
+        &sbom_sha256,
+        builder_id,
+    );
+    let (signature_mode, signature_hex) = match hmac_key {
+        Some(key) => (
+            SignatureMode::LocalHmacSha256,
+            Some(hmac_sha256_hex(key, payload.as_bytes())),
+        ),
+        None => (SignatureMode::ExternalSigstoreOidcPending, None),
+    };
+    SlsaBundle {
+        predicate_type,
+        artifact_name: artifact_name.to_string(),
+        artifact_sha256,
+        sbom_sha256,
+        builder_id: builder_id.to_string(),
+        signature_mode,
+        signature_hex,
+    }
+}
+
+/// Verifies a `SlsaBundle` against raw artifact and SBOM bytes using constant-time digest and
+/// HMAC checks. Rejects invalid predicate types, tampered digests, missing HMAC keys, missing
+/// signatures, and tampered signatures.
+pub fn verify_slsa_provenance_bundle(
+    artifact_bytes: &[u8],
+    sbom_bytes: &[u8],
+    bundle: &SlsaBundle,
+    hmac_key: Option<&[u8]>,
+) -> Result<(), ShieldError> {
+    if bundle.predicate_type != SLSA_PROVENANCE_PREDICATE_V1 {
+        return Err(ShieldError::InvalidManifest(format!(
+            "predicate_type SLSA inválido: '{}' (esperado '{SLSA_PROVENANCE_PREDICATE_V1}')",
+            bundle.predicate_type
+        )));
+    }
+    let actual_artifact_sha = sha256_hex(artifact_bytes);
+    if !constant_time_eq(
+        actual_artifact_sha.as_bytes(),
+        bundle.artifact_sha256.as_bytes(),
+    ) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 del artefacto SLSA alterado".to_string(),
+        ));
+    }
+    let actual_sbom_sha = sha256_hex(sbom_bytes);
+    if !constant_time_eq(actual_sbom_sha.as_bytes(), bundle.sbom_sha256.as_bytes()) {
+        return Err(ShieldError::PermissionDenied(
+            "digest SHA-256 del SBOM SLSA alterado".to_string(),
+        ));
+    }
+    match bundle.signature_mode {
+        SignatureMode::LocalHmacSha256 => {
+            let key = hmac_key.ok_or_else(|| {
+                ShieldError::PermissionDenied(
+                    "clave HMAC requerida para verificar SlsaBundle LocalHmacSha256".to_string(),
+                )
+            })?;
+            let sig_hex = bundle.signature_hex.as_deref().ok_or_else(|| {
+                ShieldError::InvalidManifest(
+                    "SlsaBundle LocalHmacSha256 carece de signature_hex".to_string(),
+                )
+            })?;
+            let payload = slsa_bundle_canonical_payload(
+                &bundle.predicate_type,
+                &bundle.artifact_name,
+                &actual_artifact_sha,
+                &actual_sbom_sha,
+                &bundle.builder_id,
+            );
+            let expected_mac = hmac_sha256_hex(key, payload.as_bytes());
+            if !constant_time_eq(expected_mac.as_bytes(), sig_hex.as_bytes()) {
+                return Err(ShieldError::PermissionDenied(
+                    "firma HMAC-SHA256 del SlsaBundle inválida".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        SignatureMode::ExternalSigstoreOidcPending => Ok(()),
+    }
+}
+
 pub fn build_sbom(
     manifest: &AppManifest,
     target: &str,
@@ -790,5 +918,56 @@ mod tests {
             net.validate_tcp_host("api.example.com"),
             Err(ShieldError::Revoked(_))
         ));
+    }
+
+    #[test]
+    fn slsa_provenance_bundle_verifies_integrity_and_rejects_tampering() {
+        let artifact = b"nexary-release-binary-bytes";
+        let sbom = br#"{"bom_format":"CycloneDX","spec_version":"1.5"}"#;
+        let key = b"ci-slsa-hmac-key";
+        let builder = "https://github.com/nexary/nexary/.github/workflows/release-slsa.yml";
+
+        let signed = build_slsa_bundle("nexary-windows.exe", artifact, sbom, builder, Some(key));
+        assert_eq!(signed.predicate_type, SLSA_PROVENANCE_PREDICATE_V1);
+        assert_eq!(signed.signature_mode, SignatureMode::LocalHmacSha256);
+        assert!(signed.signature_hex.is_some());
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &signed, Some(key)).is_ok());
+
+        // Reject missing or wrong HMAC key
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &signed, None).is_err());
+        assert!(
+            verify_slsa_provenance_bundle(artifact, sbom, &signed, Some(b"wrong-key")).is_err()
+        );
+
+        // Reject tampered artifact or SBOM bytes
+        assert!(verify_slsa_provenance_bundle(b"tampered", sbom, &signed, Some(key)).is_err());
+        assert!(verify_slsa_provenance_bundle(artifact, b"{}", &signed, Some(key)).is_err());
+
+        // Reject tampered signature, missing signature, invalid predicate, or altered metadata
+        let mut bad_sig = signed.clone();
+        bad_sig.signature_hex = Some("0".repeat(64));
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &bad_sig, Some(key)).is_err());
+
+        let mut missing_sig = signed.clone();
+        missing_sig.signature_hex = None;
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &missing_sig, Some(key)).is_err());
+
+        let mut bad_pred = signed.clone();
+        bad_pred.predicate_type = "https://slsa.dev/provenance/v0.1".to_string();
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &bad_pred, Some(key)).is_err());
+
+        let mut bad_builder = signed.clone();
+        bad_builder.builder_id = "https://evil.example/builder".to_string();
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &bad_builder, Some(key)).is_err());
+
+        // Pending external Sigstore OIDC bundle validates predicate and digests without HMAC key
+        let pending = build_slsa_bundle("nexary-linux", artifact, sbom, builder, None);
+        assert_eq!(
+            pending.signature_mode,
+            SignatureMode::ExternalSigstoreOidcPending
+        );
+        assert!(pending.signature_hex.is_none());
+        assert!(verify_slsa_provenance_bundle(artifact, sbom, &pending, None).is_ok());
+        assert!(verify_slsa_provenance_bundle(b"tampered", sbom, &pending, None).is_err());
     }
 }

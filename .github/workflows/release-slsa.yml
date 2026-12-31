@@ -1,0 +1,89 @@
+# NEXARY Release Pipeline — SLSA v1.1 & Sigstore Cosign Keyless OIDC
+name: NEXARY Release (SLSA v1.1)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build, SBOM, Provenance & Cosign Sign (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        include:
+          - os: windows-latest
+            target_os: windows
+            bin_ext: ".exe"
+          - os: ubuntu-latest
+            target_os: linux
+            bin_ext: ""
+          - os: macos-latest
+            target_os: macos
+            bin_ext: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binaries (nex-cli & nex-lsp)
+        run: cargo build --release --locked -p nex-cli -p nex-lsp
+
+      - name: Package CycloneDX 1.5 SBOM, SLSA provenance & SHA-256 checksums
+        shell: bash
+        run: |
+          out_dir="dist/release-${{ matrix.target_os }}"
+          mkdir -p "$out_dir"
+          cp "target/release/nexary${{ matrix.bin_ext }}" "$out_dir/"
+          cp "target/release/nexary-lsp${{ matrix.bin_ext }}" "$out_dir/"
+          "./target/release/nexary${{ matrix.bin_ext }}" package apps/inventory --out "$out_dir" --target "${{ matrix.target_os }}" --json
+          sums_name="SHA256SUMS-${{ matrix.target_os }}.txt"
+          rm -f "$out_dir/$sums_name"
+          tmp_sums="$(mktemp)"
+          (
+            cd "$out_dir"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum ./* > "$tmp_sums"
+            else
+              shasum -a 256 ./* > "$tmp_sums"
+            fi
+          )
+          mv "$tmp_sums" "$out_dir/$sums_name"
+
+      - name: Install Sigstore Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign release artifacts with Sigstore Cosign (keyless OIDC)
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for artifact in "dist/release-${{ matrix.target_os }}"/*; do
+            if [ -f "$artifact" ]; then
+              cosign sign-blob --yes --bundle "${artifact}.cosign.bundle" "$artifact"
+            fi
+          done
+
+      - name: Emit SLSA v1.1 GitHub build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/release-${{ matrix.target_os }}/nexary${{ matrix.bin_ext }}
+            dist/release-${{ matrix.target_os }}/nexary-lsp${{ matrix.bin_ext }}
+            dist/release-${{ matrix.target_os }}/SHA256SUMS-${{ matrix.target_os }}.txt
+
+      - name: Upload signed release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexary-release-${{ matrix.target_os }}
+          path: dist/release-${{ matrix.target_os }}/**
+          if-no-files-found: error

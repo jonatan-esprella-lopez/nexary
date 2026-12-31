@@ -8,6 +8,7 @@
 //! - `SemanticsTree` accesible (roles, nombres, foco teclado, acciones).
 
 pub mod layout;
+pub mod shaping;
 pub mod text;
 mod widgets;
 mod widgets_charts;
