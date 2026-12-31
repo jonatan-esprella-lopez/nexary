@@ -1169,9 +1169,30 @@ impl NetClient for OfflineNetClient {
 
 /// Reference interpreter for differential testing against generated Rust binaries.
 pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
+    evaluate_with_stats(mir).map(|(out, _)| out)
+}
+
+/// Evaluates `mir` and returns `(stdout, fbip_in_place_reuses)`.
+pub fn evaluate_with_stats(mir: &MirProgram) -> Result<(Vec<String>, usize), Diagnostic> {
     let mut store = MemoryKvStore::default();
     let net = OfflineNetClient;
-    evaluate_with_host(mir, &mut store, &net)
+    let mut inputs = HashMap::new();
+    let mut rt = Runtime {
+        hir: &mir.hir,
+        output: Vec::new(),
+        steps: 0,
+        max_steps: 100_000,
+        store: &mut store,
+        net: &net,
+        inputs: &mut inputs,
+        channels: Vec::new(),
+        cancel_tokens: Vec::new(),
+        pending_return: None,
+        fbip_in_place_reuses: 0,
+    };
+    let mut env = HashMap::new();
+    let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
+    Ok((rt.output, rt.fbip_in_place_reuses))
 }
 
 /// Evaluates `mir` against an explicit capability-scoped `KvStore` (e.g., `SqliteKvStore`).
@@ -1222,6 +1243,7 @@ pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> C
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
         pending_return: None,
+        fbip_in_place_reuses: 0,
     };
 
     let mut fn_env = HashMap::new();
@@ -1297,6 +1319,7 @@ pub fn evaluate_with_host(
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
         pending_return: None,
+        fbip_in_place_reuses: 0,
     };
     let mut env = HashMap::new();
     let _ = rt.exec_stmts(&mir.hir.main_stmts, &mut env)?;
@@ -1332,6 +1355,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
             pending_return: None,
+            fbip_in_place_reuses: 0,
         };
         let mut env = HashMap::new();
         let res = rt.exec_stmts(&t.body, &mut env);
@@ -1373,6 +1397,7 @@ pub fn eval_pure_view(
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
         pending_return: None,
+        fbip_in_place_reuses: 0,
     };
     let mut env = HashMap::new();
     let mut out = Vec::new();
@@ -2559,6 +2584,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
         pending_return: None,
+        fbip_in_place_reuses: 0,
     };
     let mut env = HashMap::new();
     Ok(rt.eval_expr(expr, &mut env)?.format_output())
@@ -2896,6 +2922,7 @@ impl AppRuntime {
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
                 pending_return: None,
+                fbip_in_place_reuses: 0,
             };
             for st in &app.states {
                 let val = rt.eval_expr(&st.init, &mut env)?;
@@ -2936,6 +2963,7 @@ impl AppRuntime {
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
             pending_return: None,
+            fbip_in_place_reuses: 0,
         };
         let mut env = self.env.clone();
         let hc = app
@@ -2999,6 +3027,7 @@ impl AppRuntime {
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
                 pending_return: None,
+                fbip_in_place_reuses: 0,
             };
             for st in &new_app.states {
                 if let Some(old_val) = saved_by_name.remove(&(st.name.clone(), st.ty)) {
@@ -3034,6 +3063,7 @@ impl AppRuntime {
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
             pending_return: None,
+            fbip_in_place_reuses: 0,
         };
         let _ = rt.exec_stmts(&handler.body, &mut self.env)?;
         Ok(true)
@@ -3057,6 +3087,7 @@ impl AppRuntime {
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
             pending_return: None,
+            fbip_in_place_reuses: 0,
         };
         let mut env_snapshot = self.env.clone();
         let mut out = Vec::with_capacity(app.view_items.len());
@@ -3089,8 +3120,10 @@ struct Runtime<'a> {
     channels: Vec<ChannelState>,
     cancel_tokens: Vec<CancelTokenState>,
     pending_return: Option<Value>,
+    fbip_in_place_reuses: usize,
 }
 
+#[derive(Debug)]
 enum ExecFlow {
     Next,
     Return(Value),
@@ -3141,8 +3174,10 @@ impl<'a> Runtime<'a> {
                     env.insert(*symbol, v);
                 }
                 HirStmtKind::Assign { symbol, expr } => {
-                    let v = self.eval_expr(expr, env)?;
-                    env.insert(*symbol, v);
+                    if !self.try_eval_fbip_assign(*symbol, expr, stmt.span, env)? {
+                        let v = self.eval_expr(expr, env)?;
+                        env.insert(*symbol, v);
+                    }
                 }
                 HirStmtKind::IndexAssign {
                     symbol,
@@ -3552,6 +3587,333 @@ impl<'a> Runtime<'a> {
             _ => {}
         }
         Ok(ExecFlow::Next)
+    }
+
+    #[inline(never)]
+    fn try_eval_fbip_assign(
+        &mut self,
+        symbol: SymbolId,
+        expr: &HirExpr,
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<bool, Diagnostic> {
+        match &expr.kind {
+            HirExprKind::Binary {
+                op: BinaryOp::Add,
+                left,
+                right,
+            } if left.ty == TypeId::String => {
+                if !matches!(left.kind, HirExprKind::Var(s) if s == symbol) {
+                    return Ok(false);
+                }
+                if !matches!(env.get(&symbol), Some(Value::String(_))) {
+                    return Ok(false);
+                }
+                self.tick(expr.span)?;
+                let rhs = self.eval_expr(right, env)?;
+                let Value::String(r) = rhs else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipos incompatibles en operación binaria",
+                    ));
+                };
+                let Some(Value::String(s)) = env.get_mut(&symbol) else {
+                    return Err(Diagnostic::error(
+                        "NX400",
+                        span,
+                        "variable sin valor en runtime",
+                    ));
+                };
+                s.push_str(&r);
+                self.fbip_in_place_reuses += 1;
+                Ok(true)
+            }
+            HirExprKind::Builtin { op, args } => {
+                let Some(first) = args.first() else {
+                    return Ok(false);
+                };
+                if !matches!(first.kind, HirExprKind::Var(s) if s == symbol) {
+                    return Ok(false);
+                }
+                match (*op, args.len()) {
+                    (BuiltinOp::Append, 2) => {
+                        if !matches!(
+                            env.get(&symbol),
+                            Some(
+                                Value::ListI64(_)
+                                    | Value::ListF64(_)
+                                    | Value::ListBool(_)
+                                    | Value::ListString(_)
+                                    | Value::ListStruct(_)
+                                    | Value::ListEnum(_)
+                            )
+                        ) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let elem = self.eval_expr(&args[1], env)?;
+                        let Some(slot) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        match (slot, elem) {
+                            (Value::ListI64(xs), Value::I64(v)) => xs.push(v),
+                            (Value::ListF64(xs), Value::F64(v)) => xs.push(v),
+                            (Value::ListBool(xs), Value::Bool(v)) => xs.push(v),
+                            (Value::ListString(xs), Value::String(v)) => xs.push(v),
+                            (Value::ListStruct(xs), v @ Value::Struct { .. }) => xs.push(v),
+                            (Value::ListEnum(xs), v @ Value::Enum { .. }) => xs.push(v),
+                            _ => {
+                                return Err(Diagnostic::error("NX300", span, "append inválido"));
+                            }
+                        }
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::ListConcat, 2) => {
+                        if !matches!(
+                            env.get(&symbol),
+                            Some(
+                                Value::ListI64(_)
+                                    | Value::ListF64(_)
+                                    | Value::ListBool(_)
+                                    | Value::ListString(_)
+                                    | Value::ListStruct(_)
+                                    | Value::ListEnum(_)
+                            )
+                        ) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let rhs = self.eval_expr(&args[1], env)?;
+                        let Some(slot) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        match (slot, rhs) {
+                            (Value::ListI64(x), Value::ListI64(y)) => x.extend(y),
+                            (Value::ListF64(x), Value::ListF64(y)) => x.extend(y),
+                            (Value::ListBool(x), Value::ListBool(y)) => x.extend(y),
+                            (Value::ListString(x), Value::ListString(y)) => x.extend(y),
+                            (Value::ListStruct(x), Value::ListStruct(y)) => x.extend(y),
+                            (Value::ListEnum(x), Value::ListEnum(y)) => x.extend(y),
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    span,
+                                    "list_concat inválido",
+                                ));
+                            }
+                        }
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::Reverse, 1) => {
+                        if !matches!(
+                            env.get(&symbol),
+                            Some(
+                                Value::ListI64(_)
+                                    | Value::ListF64(_)
+                                    | Value::ListBool(_)
+                                    | Value::ListString(_)
+                                    | Value::ListStruct(_)
+                                    | Value::ListEnum(_)
+                            )
+                        ) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Some(slot) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        match slot {
+                            Value::ListI64(xs) => xs.reverse(),
+                            Value::ListF64(xs) => xs.reverse(),
+                            Value::ListBool(xs) => xs.reverse(),
+                            Value::ListString(xs) => xs.reverse(),
+                            Value::ListStruct(xs) => xs.reverse(),
+                            Value::ListEnum(xs) => xs.reverse(),
+                            _ => {
+                                return Err(Diagnostic::error("NX300", span, "reverse inválido"));
+                            }
+                        }
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::Sort, 1) => {
+                        if !matches!(
+                            env.get(&symbol),
+                            Some(
+                                Value::ListI64(_)
+                                    | Value::ListF64(_)
+                                    | Value::ListBool(_)
+                                    | Value::ListString(_)
+                            )
+                        ) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Some(slot) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        match slot {
+                            Value::ListI64(xs) => xs.sort(),
+                            Value::ListF64(xs) => {
+                                xs.sort_by(|a, b| {
+                                    f64::from_bits(*a).total_cmp(&f64::from_bits(*b))
+                                });
+                            }
+                            Value::ListBool(xs) => xs.sort(),
+                            Value::ListString(xs) => xs.sort(),
+                            _ => {
+                                return Err(Diagnostic::error("NX300", span, "sort inválido"));
+                            }
+                        }
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::ListSortDesc, 1) => {
+                        if !matches!(
+                            env.get(&symbol),
+                            Some(Value::ListI64(_) | Value::ListF64(_) | Value::ListString(_))
+                        ) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Some(slot) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        match slot {
+                            Value::ListI64(xs) => xs.sort_by(|a, b| b.cmp(a)),
+                            Value::ListF64(xs) => {
+                                xs.sort_by(|a, b| {
+                                    f64::from_bits(*b).total_cmp(&f64::from_bits(*a))
+                                });
+                            }
+                            Value::ListString(xs) => xs.sort_by(|a, b| b.cmp(a)),
+                            _ => {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    span,
+                                    "list_sort_desc requiere List<i64|f64|String>",
+                                ));
+                            }
+                        }
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::BytesPush, 2) => {
+                        if !matches!(env.get(&symbol), Some(Value::Bytes(_))) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Value::I64(v) = self.eval_expr(&args[1], env)? else {
+                            return Err(Diagnostic::error("NX300", span, "bytes_push espera i64"));
+                        };
+                        let Ok(byte) = u8::try_from(v) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                format!("valor de byte fuera de rango [0, 255]: {v}"),
+                            ));
+                        };
+                        let Some(Value::Bytes(bs)) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        bs.push(byte);
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::BytesPushU8, 2) => {
+                        if !matches!(env.get(&symbol), Some(Value::Bytes(_))) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Value::U8(byte) = self.eval_expr(&args[1], env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                "bytes_push_u8 espera u8",
+                            ));
+                        };
+                        let Some(Value::Bytes(bs)) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        bs.push(byte);
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::BytesConcat, 2) => {
+                        if !matches!(env.get(&symbol), Some(Value::Bytes(_))) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Value::Bytes(rhs) = self.eval_expr(&args[1], env)? else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                span,
+                                "bytes_concat espera Bytes",
+                            ));
+                        };
+                        let Some(Value::Bytes(bs)) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        bs.extend_from_slice(&rhs);
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    (BuiltinOp::BytesReverse, 1) => {
+                        if !matches!(env.get(&symbol), Some(Value::Bytes(_))) {
+                            return Ok(false);
+                        }
+                        self.tick(expr.span)?;
+                        let Some(Value::Bytes(bs)) = env.get_mut(&symbol) else {
+                            return Err(Diagnostic::error(
+                                "NX400",
+                                span,
+                                "variable sin valor en runtime",
+                            ));
+                        };
+                        bs.reverse();
+                        self.fbip_in_place_reuses += 1;
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
     }
 
     #[inline(never)]
@@ -5551,5 +5913,88 @@ print(gm);
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn mir_fbip_reuses_list_bytes_and_string_in_place_matching_semantics() {
+        let src = r#"
+let mut xs = [3, 1];
+xs = append(xs, len(xs));
+xs = append(xs, 0);
+xs = list_concat(xs, [4]);
+xs = list_concat(xs, xs);
+xs = reverse(xs);
+xs = sort(xs);
+xs = list_sort_desc(xs);
+print(xs);
+
+let mut bs = bytes_new();
+bs = bytes_push(bs, 10);
+bs = bytes_push_u8(bs, to_u8(11));
+bs = bytes_concat(bs, bytes_from_hex("0c"));
+bs = bytes_concat(bs, bs);
+bs = bytes_reverse(bs);
+print(bytes_to_hex(bs));
+
+let chunk = "nex";
+let mut s = "hi-";
+s = s + chunk;
+s = s + s;
+print(s);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let mir = lower_and_check(&hir).expect("mir");
+        let (out, reuses) = evaluate_with_stats(&mir).expect("eval with stats");
+        assert_eq!(
+            out,
+            vec![
+                "[4, 4, 3, 3, 2, 2, 1, 1, 0, 0]",
+                "0c0b0a0c0b0a",
+                "hi-nexhi-nex",
+            ]
+        );
+        assert_eq!(evaluate(&mir).expect("eval"), out);
+        assert!(reuses > 0);
+        assert_eq!(reuses, 14);
+    }
+
+    #[test]
+    fn mir_fbip_preserves_trap_atomicity_on_invalid_bytes_push() {
+        let src = r#"
+let mut bs = bytes_from_hex("0102");
+bs = bytes_push(bs, 999);
+print(bytes_to_hex(bs));
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let mir = lower_and_check(&hir).expect("mir");
+        let err = evaluate_with_stats(&mir).expect_err("must trap on invalid byte");
+        assert_eq!(err.code, "NX300");
+
+        let HirStmtKind::Let { symbol: bs_sym, .. } = &mir.hir.main_stmts[0].kind else {
+            panic!("expected let binding for bs");
+        };
+        let mut store = MemoryKvStore::default();
+        let net = OfflineNetClient;
+        let mut inputs = HashMap::new();
+        let mut rt = Runtime {
+            hir: &mir.hir,
+            output: Vec::new(),
+            steps: 0,
+            max_steps: 100_000,
+            store: &mut store,
+            net: &net,
+            inputs: &mut inputs,
+            channels: Vec::new(),
+            cancel_tokens: Vec::new(),
+            pending_return: None,
+            fbip_in_place_reuses: 0,
+        };
+        let mut env = HashMap::new();
+        let err2 = rt
+            .exec_stmts(&mir.hir.main_stmts, &mut env)
+            .expect_err("exec_stmts must trap");
+        assert_eq!(err2.code, "NX300");
+        assert_eq!(env.get(bs_sym), Some(&Value::Bytes(vec![1, 2])));
+        assert_eq!(rt.fbip_in_place_reuses, 0);
     }
 }

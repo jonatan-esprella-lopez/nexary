@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub mod collections;
+pub use collections::*;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ArcNode {
     key: i64,
@@ -384,5 +387,106 @@ mod tests {
         assert!(report.alloc_reduction_pct >= 15.0);
         assert!(report.perceus_in_place_reuses > 0);
         assert!(report.arena_heap_allocs_approx < report.arc_copy_allocs);
+    }
+
+    #[test]
+    fn perceus_list_reuses_unique_in_place_and_cows_on_shared_snapshot() {
+        let mut counters = ReuseCounters::default();
+        let list = PerceusList::new();
+        assert!(list.is_empty());
+        assert!(list.is_unique());
+
+        let list = list.push_owned(30i64, &mut counters);
+        let list = list.extend_owned(&[10, 20], &mut counters);
+        assert_eq!(list.len(), 3);
+        assert_eq!(counters.in_place_reuses, 2);
+        assert_eq!(counters.cow_clones, 0);
+
+        // Shared snapshot forces CoW and preserves snapshot contents.
+        let snap = list.snapshot();
+        assert!(!list.is_unique());
+        assert!(!snap.is_unique());
+        let list = list.sort_owned(&mut counters);
+        assert_eq!(snap.as_slice(), [30, 10, 20].as_slice());
+        assert_eq!(list.as_slice(), [10, 20, 30].as_slice());
+        assert_eq!(counters.cow_clones, 1);
+        assert!(list.is_unique());
+        assert!(snap.is_unique());
+
+        // Unique again: reverse and push mutate in place without CoW.
+        let list = list.reverse_owned(&mut counters);
+        let list = list.push_owned(5, &mut counters);
+        assert_eq!(list.as_slice(), [30, 20, 10, 5].as_slice());
+        assert_eq!(counters.in_place_reuses, 4);
+        assert_eq!(counters.cow_clones, 1);
+        drop(snap);
+    }
+
+    #[test]
+    fn perceus_bytes_and_string_reuse_unique_in_place_and_preserve_snapshots() {
+        let mut counters = ReuseCounters::default();
+
+        let bytes = PerceusBytes::new();
+        assert!(bytes.is_empty());
+        assert!(bytes.is_unique());
+        let bytes = bytes.push_u8_owned(1, &mut counters);
+        let bytes = bytes.extend_owned(&[2, 3], &mut counters);
+        let bytes_snap = bytes.snapshot();
+        assert!(!bytes.is_unique());
+        let bytes = bytes.reverse_owned(&mut counters);
+        assert_eq!(bytes_snap.as_slice(), [1, 2, 3].as_slice());
+        assert_eq!(bytes.as_slice(), [3, 2, 1].as_slice());
+        assert_eq!(bytes.len(), 3);
+        assert!(bytes.is_unique());
+
+        let text = PerceusString::new();
+        assert!(text.is_empty());
+        assert!(text.is_unique());
+        let text = text.push_str_owned("nex", &mut counters);
+        let text_snap = text.snapshot();
+        assert!(!text.is_unique());
+        let text = text.push_str_owned("ary", &mut counters);
+        assert_eq!(text_snap.as_str(), "nex");
+        assert_eq!(text.as_str(), "nexary");
+        assert_eq!(text.len(), 6);
+        assert!(text.is_unique());
+
+        assert_eq!(counters.in_place_reuses, 3);
+        assert_eq!(counters.cow_clones, 2);
+    }
+
+    #[test]
+    fn perceus_collection_benchmark_demonstrates_real_speedup_and_alloc_reduction() {
+        let rep = run_perceus_collection_benchmark(1_500);
+        println!(
+            "{{\"iterations\":{},\"list_copy_us\":{:.3},\"list_perceus_us\":{:.3},\"list_rust_us\":{:.3},\"bytes_copy_us\":{:.3},\"bytes_perceus_us\":{:.3},\"bytes_rust_us\":{:.3},\"string_copy_us\":{:.3},\"string_perceus_us\":{:.3},\"string_rust_us\":{:.3},\"list_speedup_vs_copy\":{:.3},\"bytes_speedup_vs_copy\":{:.3},\"string_speedup_vs_copy\":{:.3},\"list_vs_rust_ratio\":{:.3},\"bytes_vs_rust_ratio\":{:.3},\"string_vs_rust_ratio\":{:.3},\"total_in_place_reuses\":{},\"total_cow_clones\":{},\"results_match\":{},\"snapshot_cow_verified\":{}}}",
+            rep.iterations,
+            rep.list_copy_us,
+            rep.list_perceus_us,
+            rep.list_rust_us,
+            rep.bytes_copy_us,
+            rep.bytes_perceus_us,
+            rep.bytes_rust_us,
+            rep.string_copy_us,
+            rep.string_perceus_us,
+            rep.string_rust_us,
+            rep.list_speedup_vs_copy,
+            rep.bytes_speedup_vs_copy,
+            rep.string_speedup_vs_copy,
+            rep.list_vs_rust_ratio,
+            rep.bytes_vs_rust_ratio,
+            rep.string_vs_rust_ratio,
+            rep.total_in_place_reuses,
+            rep.total_cow_clones,
+            rep.results_match,
+            rep.snapshot_cow_verified,
+        );
+        assert!(rep.results_match);
+        assert!(rep.snapshot_cow_verified);
+        assert_eq!(rep.total_in_place_reuses, 4_500);
+        assert_eq!(rep.total_cow_clones, 0);
+        assert!(rep.list_speedup_vs_copy > 2.0);
+        assert!(rep.bytes_speedup_vs_copy > 2.0);
+        assert!(rep.string_speedup_vs_copy > 2.0);
     }
 }

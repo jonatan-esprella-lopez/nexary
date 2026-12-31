@@ -3,9 +3,9 @@
 //! `nex-bench`: Benchmark Lab reproducible (`benchmarks/protocolo.md`, NX-012)
 //! + Hyperion Codec opt-in con límites anti-bomba y checksum SHA-256 (ADR-008, E09, B10).
 
-use nex_codegen_rust::emit_rust;
+use nex_codegen_rust::{emit_rust, emit_rust_with_stats};
 use nex_core::storage::InventoryStore;
-use nex_mir::lower_and_check;
+use nex_mir::{evaluate_with_stats, lower_and_check};
 use nex_sema::analyze;
 use nex_shield::sha256_hex;
 use nex_syntax::parse;
@@ -189,7 +189,24 @@ impl CanvasApp for BenchListApp {
     }
 }
 
-/// Runs reproducible benchmark suite (n repetitions after warmup) for B01, B02, B04, B09, B10.
+const B11_FBIP_SRC: &str = r#"
+let mut xs: List<i64> = [];
+let mut bs = bytes_new();
+let mut s: String = "";
+let mut i = 0;
+while i < 100 {
+    xs = append(xs, i);
+    let b: u8 = as_u8_wrap(i);
+    bs = bytes_push_u8(bs, b);
+    s = s + "nx";
+    i = i + 1;
+}
+print(len(xs));
+print(len(bs));
+print(len(s));
+"#;
+
+/// Runs reproducible benchmark suite (n repetitions after warmup) for B01, B02, B04, B09, B10, B11.
 pub fn run_suite(commit: &str, target: &str, device: &str, reps: usize) -> Vec<BenchSample> {
     let mut samples = Vec::new();
     let reps = reps.max(5);
@@ -451,6 +468,41 @@ pub fn run_suite(commit: &str, target: &str, device: &str, reps: usize) -> Vec<B
         }
     }
 
+    // B11: Perceus/FBIP collection loop (List<i64>, Bytes, String) in MIR + Rust codegen verification
+    if let Ok(ast) = parse(B11_FBIP_SRC) {
+        if let Ok(hir) = analyze(&ast) {
+            if let Ok(mir) = lower_and_check(&hir) {
+                let (_rust_src, fbip_stats) = emit_rust_with_stats(&mir);
+                if fbip_stats.in_place_rewrites >= 3 {
+                    // Warmup
+                    for _ in 0..2 {
+                        let _ = evaluate_with_stats(&mir);
+                    }
+                    for run in 1..=reps {
+                        let t0 = Instant::now();
+                        let eval_res = evaluate_with_stats(&mir);
+                        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+                        if let Ok((_out, reuses)) = eval_res {
+                            if reuses >= 300 {
+                                samples.push(BenchSample {
+                                    framework: "nexary-fbip-mir".to_string(),
+                                    commit: commit.to_string(),
+                                    target: target.to_string(),
+                                    device: device.to_string(),
+                                    workload: "B11_fbip_collections".to_string(),
+                                    metric: "loop_exec_time".to_string(),
+                                    unit: "us".to_string(),
+                                    run,
+                                    value: us,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     samples
 }
 
@@ -589,5 +641,32 @@ mod tests {
         assert!(!samples.is_empty());
         let csv = samples_to_csv(&samples);
         assert!(csv.starts_with("framework,commit,target,device,workload,metric,unit,run,value\n"));
+    }
+
+    #[test]
+    fn fbip_collection_bench_runs_and_verifies_in_place_codegen() {
+        let ast = parse(B11_FBIP_SRC).expect("parse B11");
+        let hir = analyze(&ast).expect("analyze B11");
+        let mir = lower_and_check(&hir).expect("lower B11");
+        let (_rust_src, fbip_stats) = emit_rust_with_stats(&mir);
+        assert!(
+            fbip_stats.in_place_rewrites >= 3,
+            "expected >= 3 in-place FBIP rewrites, got {}",
+            fbip_stats.in_place_rewrites
+        );
+        let (out, reuses) = evaluate_with_stats(&mir).expect("eval B11");
+        assert_eq!(out, vec!["100", "100", "200"]);
+        assert!(
+            reuses >= 300,
+            "expected >= 300 MIR FBIP in-place reuses, got {reuses}"
+        );
+
+        let samples = run_suite("dev", "x86_64-pc-windows-msvc", "ci-host", 5);
+        assert!(
+            samples
+                .iter()
+                .any(|s| s.workload == "B11_fbip_collections" && s.framework == "nexary-fbip-mir"),
+            "expected B11_fbip_collections sample in bench suite"
+        );
     }
 }

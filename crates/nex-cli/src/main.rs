@@ -7,7 +7,9 @@ mod compliance;
 mod docgen;
 mod repl;
 
-use nex_arena::{run_e04_experiment, E04Report};
+use nex_arena::{
+    run_e04_experiment, run_perceus_collection_benchmark, E04Report, PerceusCollectionBenchReport,
+};
 use nex_bench::{run_suite, samples_to_csv};
 use nex_codegen_rust::{emit_rust, emit_rust_app};
 use nex_core::http::{CancelToken, HttpMethod, HttpRequest, HttpTransport, LiveHttpsClient};
@@ -3526,6 +3528,7 @@ fn cmd_experiments(json_mode: bool) -> u8 {
     use std::time::Instant;
 
     let e04 = run_e04_experiment(512, 16, 1000);
+    let e04_perceus_collections = run_perceus_collection_benchmark(2_000);
     let e07_64 = run_e07_experiment(64 * 64);
     let e07_512 = run_e07_experiment(512 * 512);
     let e07_1024 = run_e07_experiment(1024 * 1024);
@@ -3618,6 +3621,7 @@ print(sum_squares(1000));
     #[derive(Serialize)]
     struct ExperimentsBundle {
         e04_perceus_arenas: E04Report,
+        e04_perceus_collections: PerceusCollectionBenchReport,
         e07_gpu_parity: Vec<E07ParityResult>,
         e10_incremental_cache: Vec<E10ScalingReport>,
         e11_cranelift_native: E11BackendReport,
@@ -3625,16 +3629,22 @@ print(sum_squares(1000));
 
     let bundle = ExperimentsBundle {
         e04_perceus_arenas: e04,
+        e04_perceus_collections,
         e07_gpu_parity: vec![e07_64, e07_512, e07_1024],
         e10_incremental_cache: vec![e10_100, e10_1000],
         e11_cranelift_native: e11,
     };
-    emit_ok(
-        "experiments",
-        json_mode,
-        bundle,
-        "Experimentos E04/E07/E10/E11 completados (usa --json para métricas crudas)",
+    let summary = format!(
+        "Experimentos E04/E07/E10/E11 completados — E04 colecciones FBIP (reuses={}, cow={}, list={:.2}x, bytes={:.2}x, str={:.2}x, ok={}, cow_ok={}; usa --json para métricas crudas)",
+        bundle.e04_perceus_collections.total_in_place_reuses,
+        bundle.e04_perceus_collections.total_cow_clones,
+        bundle.e04_perceus_collections.list_speedup_vs_copy,
+        bundle.e04_perceus_collections.bytes_speedup_vs_copy,
+        bundle.e04_perceus_collections.string_speedup_vs_copy,
+        bundle.e04_perceus_collections.results_match,
+        bundle.e04_perceus_collections.snapshot_cow_verified,
     );
+    emit_ok("experiments", json_mode, bundle, &summary);
     0
 }
 

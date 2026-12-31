@@ -1,0 +1,181 @@
+struct Item {
+    id: i64,
+    weight: i64,
+}
+
+fn push_seq(inout xs: List<i64>, count: i64) {
+    let mut idx = 0;
+    while idx < count {
+        xs = append(xs, idx);
+        idx = idx + 1;
+    }
+}
+
+fn push_byte_pair(inout bs: Bytes, first_b: u8, second_b: u8) {
+    bs = bytes_push_u8(bs, first_b);
+    bs = bytes_push_u8(bs, second_b);
+}
+
+fn grow_text(inout txt: String, chunk: String, count: i64) {
+    let mut idx = 0;
+    while idx < count {
+        txt = txt + chunk;
+        idx = idx + 1;
+    }
+}
+
+fn run_list_i64_checks() -> i64 {
+    let mut xs: List<i64> = [];
+    let mut i = 0;
+    while i < 5 {
+        xs = append(xs, (5 - i) * 10);
+        i = i + 1;
+    }
+    xs = append(xs, len(xs));
+    assert_eq(len(xs), 6);
+    assert_eq(xs[5], 5);
+
+    let extra: List<i64> = [99, 1];
+    xs = list_concat(xs, extra);
+    assert_eq(len(xs), 8);
+
+    xs = sort(xs);
+    assert_eq(xs[0], 1);
+    assert_eq(xs[7], 99);
+
+    xs = list_sort_desc(xs);
+    assert_eq(xs[0], 99);
+    assert_eq(xs[7], 1);
+
+    xs = reverse(xs);
+    assert_eq(xs[0], 1);
+    assert_eq(xs[7], 99);
+
+    xs = list_concat(xs, xs);
+    assert_eq(len(xs), 16);
+    assert_eq(xs[0], 1);
+    assert_eq(xs[8], 1);
+    assert_eq(xs[15], 99);
+
+    push_seq(inout xs, 3);
+    assert_eq(len(xs), 19);
+    assert_eq(xs[16], 0);
+    assert_eq(xs[17], 1);
+    assert_eq(xs[18], 2);
+    return len(xs);
+}
+
+fn run_list_string_checks() -> i64 {
+    let mut words: List<String> = [];
+    let mut w = 0;
+    while w < 4 {
+        words = append(words, "w" + to_string(w));
+        w = w + 1;
+    }
+    assert_eq(len(words), 4);
+    assert_eq(words[0], "w0");
+    assert_eq(words[3], "w3");
+
+    words = reverse(words);
+    assert_eq(words[0], "w3");
+    assert_eq(words[3], "w0");
+    return len(words);
+}
+
+fn run_list_struct_checks() -> i64 {
+    let mut items: List<Item> = [];
+    let mut k = 0;
+    while k < 4 {
+        items = append(items, Item { id: k, weight: (k * 2) + 1 });
+        k = k + 1;
+    }
+    assert_eq(len(items), 4);
+    let head_item = items[0];
+    let tail_item = items[3];
+    assert_eq(head_item.id, 0);
+    assert_eq(head_item.weight, 1);
+    assert_eq(tail_item.id, 3);
+    assert_eq(tail_item.weight, 7);
+
+    let rev_items = reverse(items);
+    let rev_head = rev_items[0];
+    assert_eq(rev_head.id, 3);
+    assert_eq(rev_head.weight, 7);
+    return head_item.weight + tail_item.weight;
+}
+
+fn run_bytes_checks() -> i64 {
+    let mut bs = bytes_new();
+    let mut bi = 0;
+    while bi < 4 {
+        bs = bytes_push(bs, bi + 1);
+        bi = bi + 1;
+    }
+    let mut bj = 0;
+    while bj < 2 {
+        let tag: u8 = as_u8_wrap(0xA0 + bj);
+        bs = bytes_push_u8(bs, tag);
+        bj = bj + 1;
+    }
+    assert_eq(len(bs), 6);
+    assert_eq(bytes_to_hex(bs), "01020304a0a1");
+
+    let tail_bs = bytes_from_hex("ff00");
+    bs = bytes_concat(bs, tail_bs);
+    assert_eq(len(bs), 8);
+
+    bs = bytes_reverse(bs);
+    assert_eq(bytes_to_hex(bs), "00ffa1a004030201");
+
+    bs = bytes_concat(bs, bs);
+    assert_eq(len(bs), 16);
+    assert_eq(bytes_to_hex(bs), "00ffa1a00403020100ffa1a004030201");
+
+    push_byte_pair(inout bs, to_u8(0x5A), to_u8(0xC3));
+    assert_eq(len(bs), 18);
+    assert_eq(to_i64(bytes_get_u8(bs, 16)), 0x5A);
+    assert_eq(to_i64(bytes_get_u8(bs, 17)), 0xC3);
+    return len(bs);
+}
+
+fn run_string_checks() -> i64 {
+    let mut s: String = "";
+    let mut j = 0;
+    while j < 3 {
+        s = s + "ab";
+        j = j + 1;
+    }
+    let chunk = "!";
+    s = s + chunk;
+    assert_eq(s, "ababab!");
+
+    s = s + s;
+    assert_eq(s, "ababab!ababab!");
+
+    grow_text(inout s, "xy", 2);
+    assert_eq(s, "ababab!ababab!xyxy");
+    assert_eq(len(s), 18);
+    return len(s);
+}
+
+fn main() -> i64 {
+    let li = run_list_i64_checks();
+    let ls = run_list_string_checks();
+    let lst = run_list_struct_checks();
+    let bc = run_bytes_checks();
+    let sc = run_string_checks();
+    print(li);
+    print(ls);
+    print(lst);
+    print(bc);
+    print(sc);
+    return 0;
+}
+
+test "perceus fbip collections" {
+    assert_eq(run_list_i64_checks(), 19);
+    assert_eq(run_list_string_checks(), 4);
+    assert_eq(run_list_struct_checks(), 8);
+    assert_eq(run_bytes_checks(), 18);
+    assert_eq(run_string_checks(), 18);
+}
