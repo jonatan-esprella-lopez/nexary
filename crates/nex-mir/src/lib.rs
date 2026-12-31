@@ -5158,4 +5158,212 @@ app Counter {
             RenderedViewItem::Text("17".to_string())
         );
     }
+
+    #[test]
+    fn optimizer_tier2_folds_builtins_identities_and_dead_code_preserving_traps() {
+        let src = r#"
+fn calc(val: i64) -> i64 {
+    let a = abs(-9);
+    let b = min(10, 4);
+    let c = max(3, 8);
+    let d = clamp(15, 0, 10);
+    let e = signum(-42);
+    let g = gcd_i64(24, 36);
+    let h = lcm_i64(4, 6);
+    let p = bit_parity(7);
+    let m = midpoint(3, 9);
+    let mc = midpoint_ceil(3, 9);
+    let ad = abs_diff(-5, 7);
+    let au = align_up_pow2(10, 8);
+    let adn = align_down_pow2(10, 8);
+    let al = is_aligned_pow2(16, 8);
+    let cma = checked_mul_add(6, 7, 2);
+    let l2 = ilog2(16);
+    let l2c = ilog2_ceil(17);
+    let l10 = ilog10(1000);
+    let bx = bit_extract_signed(240, 4, 4);
+    let id_and = bit_and(val, -1);
+    let id_and_z = bit_and(val, 0);
+    let id_and_s = bit_and(val, val);
+    let id_or = bit_or(val, 0);
+    let id_or_m = bit_or(val, -1);
+    let id_or_s = bit_or(val, val);
+    let id_xor = bit_xor(val, 0);
+    let id_xor_s = bit_xor(val, val);
+    let id_sub_s = val - val;
+    let id_eq_s = val == val;
+    let id_ne_s = val != val;
+    let cm = match 3 {
+        1 => 10,
+        2..=4 => 20,
+        _ => 30,
+    };
+    let cb = match true {
+        false => 1,
+        true => 2,
+    };
+    let co = match 5 {
+        1 | 5 | 9 => 77,
+        _ => 0,
+    };
+    let s1 = a + b + c + d + e + g + h + p;
+    let s2 = m + mc + ad + au + adn + cma + l2 + l2c;
+    let s3 = l10 + bx + id_and + id_and_z + id_and_s + id_or;
+    let s4 = id_or_m + id_or_s + id_xor + id_xor_s + id_sub_s + cm + cb + co;
+    if is_aligned_pow2(16, 8) && (val == val) && !(val != val) {
+        return s1 + s2 + s3 + s4;
+    }
+    return -1;
+    print("dead_after_return");
+}
+let mut k = 0;
+while k < 3 {
+    k += 1;
+    if k == 2 {
+        continue;
+        print("dead_after_continue");
+    }
+    if k == 3 {
+        break;
+        print("dead_after_break");
+    }
+}
+print(calc(5));
+print(k);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let unopt = lower_and_check_with_fuel(&hir, 0).expect("unopt");
+        let opt = lower_and_check_with_fuel(&hir, 512).expect("opt");
+        assert!(opt.opt_stats.rewrites_applied >= 30);
+        assert!(opt.opt_stats.dead_branches_eliminated >= 4);
+        assert_eq!(
+            evaluate(&unopt).expect("unopt eval"),
+            evaluate(&opt).expect("opt eval")
+        );
+
+        // Const match folding must leave no MatchExpr in calc's let bindings.
+        let calc_fn = opt
+            .hir
+            .functions
+            .iter()
+            .find(|f| f.name == "calc")
+            .expect("calc fn");
+        assert!(
+            !calc_fn.body.iter().any(|s| matches!(
+                &s.kind,
+                HirStmtKind::Let { expr, .. } if matches!(expr.kind, HirExprKind::MatchExpr { .. })
+            )),
+            "constant match expressions should be folded"
+        );
+
+        // Binding match & guarded match must NOT be folded away.
+        let guard_bind_src = r#"
+let bm = match Some(2) { Some(w) => w + 1, None => 0 };
+let gm = match 2 { 2 if false => 10, _ => 20 };
+print(bm);
+print(gm);
+"#;
+        let gb_hir = analyze(&parse(guard_bind_src).expect("parse gb")).expect("sema gb");
+        let gb_opt = lower_and_check_with_fuel(&gb_hir, 256).expect("opt gb");
+        assert_eq!(evaluate(&gb_opt).expect("gb eval"), vec!["3", "20"]);
+
+        // Trap-preserving invariant: illegal/overflowing builtins MUST stay intact and trap NX300.
+        for bad in [
+            "print(align_up_pow2(10, 6));",
+            "print(checked_mul_add(9223372036854775807, 2, 1));",
+            "print(ilog2_ceil(0));",
+            "print(abs(-9223372036854775807 - 1));",
+        ] {
+            let bad_hir = analyze(&parse(bad).expect("parse bad")).expect("sema bad");
+            let bad_opt = lower_and_check_with_fuel(&bad_hir, 256).expect("opt bad");
+            assert!(
+                matches!(
+                    &bad_opt.hir.main_stmts[0].kind,
+                    HirStmtKind::Print(expr) if matches!(expr.kind, HirExprKind::Builtin { .. })
+                ),
+                "trapping builtin must not be folded: {bad}"
+            );
+            assert_eq!(
+                evaluate(&bad_opt).expect_err("must trap").code,
+                "NX300",
+                "trapping builtin must trap at runtime: {bad}"
+            );
+        }
+
+        // IEEE-754 invariant: f64 `x == x` MUST NOT fold to `true` (NaN != NaN).
+        let nan_src = "let n = 0.0 / 0.0; print(n == n);";
+        let nan_hir = analyze(&parse(nan_src).expect("parse nan")).expect("sema nan");
+        let nan_opt = lower_and_check_with_fuel(&nan_hir, 256).expect("opt nan");
+        assert!(
+            matches!(
+                &nan_opt.hir.main_stmts[1].kind,
+                HirStmtKind::Print(expr) if matches!(expr.kind, HirExprKind::Binary { op: BinaryOp::Eq, .. })
+            ),
+            "f64 equality x == x must not fold"
+        );
+        assert_eq!(evaluate(&nan_opt).expect("nan eval"), vec!["false"]);
+    }
+
+    #[test]
+    fn optimizer_tier2_differential_parity_with_unoptimized_mir() {
+        let cases = [
+            "print(abs(-7)); print(abs(0)); print(abs(42));",
+            "print(min(-5, 9)); print(max(-5, 9)); print(clamp(5, 0, 10)); print(clamp(-2, 0, 10));",
+            "print(signum(-9223372036854775807 - 1)); print(signum(0)); print(signum(5));",
+            "print(bit_and(15, 6)); print(bit_or(8, 3)); print(bit_xor(15, 6)); print(bit_not(0));",
+            "print(count_ones(255)); print(leading_zeros(1)); print(trailing_zeros(16));",
+            "print(leading_ones(-1)); print(trailing_ones(7)); print(bit_parity(13));",
+            "print(is_power_of_two(8)); print(is_power_of_two(0)); print(is_pow2_or_zero(0)); print(is_pow2_or_zero(-1));",
+            "print(midpoint(-5, 5)); print(midpoint_ceil(-5, 4)); print(abs_diff(-10, 4));",
+            "print(swap_bytes(256)); print(reverse_bits(1));",
+            "print(gcd_i64(0, 0)); print(gcd_i64(-12, 18)); print(lcm_i64(0, -5)); print(lcm_i64(6, 8));",
+            "print(is_multiple_of(0, 0)); print(is_multiple_of(5, 0)); print(is_multiple_of(-9223372036854775807 - 1, -1)); print(is_multiple_of(12, 4));",
+            "print(saturating_add(9223372036854775807, 10)); print(saturating_sub(-9223372036854775807 - 1, 10)); print(saturating_mul(9223372036854775807, 2));",
+            "print(saturating_neg(-9223372036854775807 - 1)); print(saturating_abs(-9223372036854775807 - 1));",
+            "print(wrapping_add(9223372036854775807, 1)); print(wrapping_sub(-9223372036854775807 - 1, 1)); print(wrapping_mul(9223372036854775807, 2));",
+            "print(checked_mul_add(3, 4, 5)); print(ilog2(1)); print(ilog2(64)); print(ilog2_ceil(1)); print(ilog2_ceil(65)); print(ilog10(999)); print(ilog10(1000));",
+            "print(bit_extract_signed(240, 4, 4)); print(bit_extract_signed(15, 0, 4));",
+            "print(align_up_pow2(0, 8)); print(align_up_pow2(13, 8)); print(align_down_pow2(13, 8)); print(is_aligned_pow2(-8, 8)); print(is_aligned_pow2(7, 8));",
+            "let x = 9; let s = \"ok\"; print(x - x); print(x == x); print(x != x); print(s == s); print(s != s); print(bit_and(x, x)); print(bit_or(x, x)); print(bit_xor(x, x));",
+            "let r = match 4 { 1 => 10, 2 | 3 => 20, 4..=6 => 30, _ => 40 }; print(r); print(match false { true => 1, false => 2 });",
+            "let n = 0.0 / 0.0; print(n == n); print(n != n);",
+            // Trapping cases: both unoptimized and optimized must fail with NX300
+            "print(abs(-9223372036854775807 - 1));",
+            "print(abs_diff(9223372036854775807, -9223372036854775807 - 1));",
+            "print(gcd_i64(-9223372036854775807 - 1, 0));",
+            "print(lcm_i64(9223372036854775807, 2));",
+            "print(clamp(5, 10, 2));",
+            "print(checked_mul_add(9223372036854775807, 2, 1));",
+            "print(ilog2(0));",
+            "print(ilog2_ceil(0));",
+            "print(ilog10(-1));",
+            "print(bit_extract_signed(1, 60, 8));",
+            "print(align_up_pow2(10, 6));",
+            "print(align_up_pow2(9223372036854775807, 2));",
+            "print(align_down_pow2(-1, 4));",
+            "print(is_aligned_pow2(4, 3));",
+            "print(bit_and(1 / 0, 0));",
+            "print(bit_or(1 / 0, -1));",
+        ];
+        for src in cases {
+            let hir = analyze(&parse(src).expect("parse")).expect("sema");
+            let unopt = lower_and_check_with_fuel(&hir, 0).expect("unopt");
+            let opt = lower_and_check_with_fuel(&hir, 512).expect("opt");
+            let r_unopt = evaluate(&unopt);
+            let r_opt = evaluate(&opt);
+            assert_eq!(
+                r_unopt.is_ok(),
+                r_opt.is_ok(),
+                "parity mismatch for `{src}`: unopt={r_unopt:?}, opt={r_opt:?}"
+            );
+            match (r_unopt, r_opt) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "value mismatch for: {src}"),
+                (Err(e1), Err(e2)) => {
+                    assert_eq!(e1.code, "NX300", "unexpected unopt trap code for: {src}");
+                    assert_eq!(e1.code, e2.code, "trap code mismatch for: {src}");
+                }
+                _ => {}
+            }
+        }
+    }
 }

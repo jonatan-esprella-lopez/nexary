@@ -227,7 +227,35 @@ impl<'a> SemaCtx<'a> {
             | "chan_try_send" | "chan_select_recv" | "chan_recv" | "chan_try_recv" | "chan_len"
             | "chan_is_closed" | "cancel_token" | "cancel_child" | "cancel" | "is_cancelled"
             | "chan_close" => self.analyze_builtin_call_runtime_and_bits(callee, args, span),
-            _ => self.analyze_builtin_call_bytes_and_bits(callee, args, span),
+            "bytes_new"
+            | "bytes_from_str"
+            | "bytes_to_str"
+            | "bytes_to_hex"
+            | "bytes_starts_with"
+            | "bytes_ends_with"
+            | "bytes_eq"
+            | "bytes_repeat"
+            | "bytes_find"
+            | "bytes_from_hex"
+            | "bytes_reverse"
+            | "bytes_pad_left"
+            | "bytes_count_byte"
+            | "bytes_slice_eq"
+            | "bytes_chunks_hex"
+            | "bytes_starts_with_hex"
+            | "bytes_hamming_distance"
+            | "bytes_ends_with_hex"
+            | "bytes_xor_hex"
+            | "bytes_trim_zero_prefix"
+            | "bytes_crc32"
+            | "bytes_trim_zero_suffix"
+            | "bytes_adler32"
+            | "bytes_is_utf8"
+            | "bytes_fnv1a_64"
+            | "bytes_fnv1a64"
+            | "bytes_to_base64"
+            | "bytes_from_base64" => self.analyze_builtin_call_bytes_and_bits(callee, args, span),
+            _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
         }
     }
 
@@ -5799,6 +5827,18 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bytes,
                 ))
             }
+            _ => Err(self.undefined_fn_error(span, callee)),
+        }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_recent_tiers(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
             "bytes_to_base64url" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(

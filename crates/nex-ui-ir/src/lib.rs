@@ -10,6 +10,7 @@
 pub mod layout;
 pub mod text;
 mod widgets;
+mod widgets_charts;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};

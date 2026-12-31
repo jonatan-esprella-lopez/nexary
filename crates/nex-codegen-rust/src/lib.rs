@@ -1322,6 +1322,7 @@ pub fn emit_rust_app(mir: &MirProgram) -> Result<String, String> {
     Ok(out)
 }
 
+#[inline(never)]
 fn emit_app_view_items(
     items: &[HirViewItem],
     target_vec: &str,
@@ -1335,42 +1336,6 @@ fn emit_app_view_items(
         let idx = *counter;
         *counter += 1;
         match item {
-            HirViewItem::Heading(e) => {
-                let rendered = emit_display_string(e, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::heading(format!(\"h_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
-                ));
-            }
-            HirViewItem::Text(e) => {
-                let rendered = emit_display_string(e, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::text(format!(\"t_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
-                ));
-            }
-            HirViewItem::Button { label, action_id } => {
-                let lbl = emit_display_string(label, ctx);
-                let act = emit_display_string(action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::button(format!(\"btn_{idx}_{{__nex_key_seq}}\"), {lbl}, {act}));\n"
-                ));
-            }
-            HirViewItem::Input {
-                label,
-                placeholder,
-                input_id,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let ph = emit_display_string(placeholder, ctx);
-                let id = emit_display_string(input_id, ctx);
-                out.push_str(&format!(
-                    "{pad}let inp_id_{idx} = {id};\n\
-                     {pad}let inp_val_{idx} = self.inputs.get(&inp_id_{idx}).cloned().unwrap_or_default();\n\
-                     {pad}{target_vec}.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
-                ));
-            }
             HirViewItem::If {
                 cond,
                 then_items,
@@ -1441,160 +1406,6 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::card(format!(\"card_{idx}_{{__nex_key_seq}}\"), {ttl}, {card_vec}));\n"
                 ));
             }
-            HirViewItem::Badge(e) => {
-                let rendered = emit_display_string(e, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::badge(format!(\"badge_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
-                ));
-            }
-            HirViewItem::Divider => {
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::divider(format!(\"div_{idx}_{{__nex_key_seq}}\")));\n"
-                ));
-            }
-            HirViewItem::Progress { label, percent } => {
-                let lbl = emit_display_string(label, ctx);
-                let pct = emit_expr(percent, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::progress(format!(\"prog_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
-                ));
-            }
-            HirViewItem::CheckBox {
-                label,
-                checked,
-                action_id,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let chk = emit_expr(checked, false, ctx);
-                let act = emit_display_string(action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::checkbox(format!(\"chk_{idx}_{{__nex_key_seq}}\"), {lbl}, {chk}, {act}));\n"
-                ));
-            }
-            HirViewItem::Slider {
-                label,
-                value,
-                min,
-                max,
-                action_id,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let val = emit_expr(value, false, ctx);
-                let lo = emit_expr(min, false, ctx);
-                let hi = emit_expr(max, false, ctx);
-                let act = emit_display_string(action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::slider(format!(\"sld_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {lo}, {hi}, {act}));\n"
-                ));
-            }
-            HirViewItem::Tabs {
-                labels,
-                active,
-                action_prefix,
-            } => {
-                let lbls = emit_expr(labels, false, ctx);
-                let act_idx = emit_expr(active, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::tabs(format!(\"tabs_{idx}_{{__nex_key_seq}}\"), {lbls}, ({act_idx}).max(0) as usize, {prefix}));\n"
-                ));
-            }
-            HirViewItem::VirtualList {
-                label,
-                items,
-                viewport_height,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let xs = emit_expr(items, true, ctx);
-                let vh = emit_expr(viewport_height, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::virtual_list(format!(\"vlist_{idx}_{{__nex_key_seq}}\"), {lbl}, &({xs}), self.scroll_offset, ({vh}).clamp(64, 2000) as f32));\n"
-                ));
-            }
-            HirViewItem::Select {
-                label,
-                options,
-                selected,
-                action_prefix,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let opts = emit_expr(options, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::select(format!(\"sel_{idx}_{{__nex_key_seq}}\"), {lbl}, {opts}, ({sel}).max(0) as usize, {prefix}));\n"
-                ));
-            }
-            HirViewItem::Banner { kind, text } => {
-                let k = emit_display_string(kind, ctx);
-                let t = emit_display_string(text, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::banner(format!(\"ban_{idx}_{{__nex_key_seq}}\"), {k}, {t}));\n"
-                ));
-            }
-            HirViewItem::Stat {
-                label,
-                value,
-                delta,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let val = emit_display_string(value, ctx);
-                let dlt = emit_display_string(delta, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::stat(format!(\"stat_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {dlt}));\n"
-                ));
-            }
-            HirViewItem::Toggle {
-                label,
-                on,
-                action_id,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let is_on = emit_expr(on, false, ctx);
-                let act = emit_display_string(action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::toggle(format!(\"tog_{idx}_{{__nex_key_seq}}\"), {lbl}, {is_on}, {act}));\n"
-                ));
-            }
-            HirViewItem::Table { headers, rows } => {
-                let hs = emit_expr(headers, false, ctx);
-                let rs = emit_expr(rows, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::table(format!(\"tbl_{idx}_{{__nex_key_seq}}\"), {hs}, {rs}));\n"
-                ));
-            }
-            HirViewItem::CodeBlock(e) => {
-                let txt = emit_display_string(e, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::code_block(format!(\"code_{idx}_{{__nex_key_seq}}\"), {txt}));\n"
-                ));
-            }
-            HirViewItem::Chip {
-                label,
-                selected,
-                action_id,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let act = emit_display_string(action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::chip(format!(\"chip_{idx}_{{__nex_key_seq}}\"), {lbl}, {sel}, {act}));\n"
-                ));
-            }
             HirViewItem::Modal {
                 title,
                 visible,
@@ -1639,409 +1450,6 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::accordion(format!(\"acc_{idx}_{{__nex_key_seq}}\"), {ttl}, __acc_exp_{idx}, {act}, {acc_vec}));\n"
                 ));
             }
-            HirViewItem::Toast {
-                kind,
-                text,
-                visible,
-                dismiss_action_id,
-            } => {
-                let k = emit_display_string(kind, ctx);
-                let txt = emit_display_string(text, ctx);
-                let vis = emit_expr(visible, false, ctx);
-                let dismiss_act = emit_display_string(dismiss_action_id, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::toast(format!(\"toast_{idx}_{{__nex_key_seq}}\"), {k}, {txt}, {vis}, {dismiss_act}));\n"
-                ));
-            }
-            HirViewItem::Breadcrumb {
-                items,
-                action_prefix,
-            } => {
-                let xs = emit_expr(items, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::breadcrumb(format!(\"crumb_{idx}_{{__nex_key_seq}}\"), {xs}, {prefix}));\n"
-                ));
-            }
-            HirViewItem::Pagination {
-                page,
-                total_pages,
-                action_prefix,
-            } => {
-                let p = emit_expr(page, false, ctx);
-                let tot = emit_expr(total_pages, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::pagination(format!(\"page_{idx}_{{__nex_key_seq}}\"), {p}, {tot}, {prefix}));\n"
-                ));
-            }
-            HirViewItem::Stepper {
-                steps,
-                active_step,
-                action_prefix,
-            } => {
-                let xs = emit_expr(steps, false, ctx);
-                let act = emit_expr(active_step, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::stepper(format!(\"step_{idx}_{{__nex_key_seq}}\"), {xs}, ({act}).max(0) as usize, {prefix}));\n"
-                ));
-            }
-            HirViewItem::TreeView {
-                label,
-                nodes,
-                selected,
-                action_prefix,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let xs = emit_expr(nodes, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let prefix = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::tree_view(format!(\"tree_{idx}_{{__nex_key_seq}}\"), {lbl}, {xs}, ({sel}).max(0) as usize, {prefix}));\n"
-                ));
-            }
-            HirViewItem::Gauge {
-                label,
-                value,
-                max,
-                unit,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let val = emit_expr(value, false, ctx);
-                let mx = emit_expr(max, false, ctx);
-                let u = emit_display_string(unit, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::gauge(format!(\"gauge_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {mx}, {u}));\n"
-                ));
-            }
-            HirViewItem::Sparkline {
-                label,
-                samples,
-                unit,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let samp = emit_expr(samples, false, ctx);
-                let u = emit_display_string(unit, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::sparkline(format!(\"spark_{idx}_{{__nex_key_seq}}\"), {lbl}, {samp}, {u}));\n"
-                ));
-            }
-            HirViewItem::TagGroup {
-                label,
-                tags,
-                active_idx,
-                action_prefix,
-            } => {
-                let lbl = emit_display_string(label, ctx);
-                let tlist = emit_expr(tags, false, ctx);
-                let aidx = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::tag_group(format!(\"taggrp_{idx}_{{__nex_key_seq}}\"), {lbl}, {tlist}, {aidx}, {pref}));\n"
-                ));
-            }
-            HirViewItem::StatusDot { label, level } => {
-                let lbl = emit_display_string(label, ctx);
-                let lvl = emit_display_string(level, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::status_dot(format!(\"sdot_{idx}_{{__nex_key_seq}}\"), {lbl}, {lvl}));\n"
-                ));
-            }
-            HirViewItem::KeyValueList { title, pairs } => {
-                let t = emit_display_string(title, ctx);
-                let ps = emit_expr(pairs, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::key_value_list(format!(\"kvlist_{idx}_{{__nex_key_seq}}\"), {t}, {ps}));\n"
-                ));
-            }
-            HirViewItem::ProgressRing { label, percent } => {
-                let lbl = emit_display_string(label, ctx);
-                let pct = emit_expr(percent, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::progress_ring(format!(\"pring_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
-                ));
-            }
-            HirViewItem::Timeline { title, events } => {
-                let t = emit_display_string(title, ctx);
-                let evs = emit_expr(events, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::timeline(format!(\"tline_{idx}_{{__nex_key_seq}}\"), {t}, {evs}));\n"
-                ));
-            }
-            HirViewItem::BarChart {
-                title,
-                entries,
-                unit,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let ents = emit_expr(entries, false, ctx);
-                let u = emit_display_string(unit, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::bar_chart(format!(\"bchart_{idx}_{{__nex_key_seq}}\"), {t}, {ents}, {u}));\n"
-                ));
-            }
-            HirViewItem::Callout { kind, title, body } => {
-                let k = emit_display_string(kind, ctx);
-                let t = emit_display_string(title, ctx);
-                let b = emit_display_string(body, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::callout(format!(\"callout_{idx}_{{__nex_key_seq}}\"), {k}, {t}, {b}));\n"
-                ));
-            }
-            HirViewItem::MetricGrid { title, items } => {
-                let t = emit_display_string(title, ctx);
-                let its = emit_expr(items, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::metric_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {its}));\n"
-                ));
-            }
-            HirViewItem::LogStream { title, lines } => {
-                let t = emit_display_string(title, ctx);
-                let ls = emit_expr(lines, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::log_stream(format!(\"lstream_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
-                ));
-            }
-            HirViewItem::Heatmap { title, rows } => {
-                let t = emit_display_string(title, ctx);
-                let rs = emit_expr(rows, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::heatmap(format!(\"hmap_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
-                ));
-            }
-            HirViewItem::DiffView { title, lines } => {
-                let t = emit_display_string(title, ctx);
-                let ls = emit_expr(lines, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::diff_view(format!(\"dview_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
-                ));
-            }
-            HirViewItem::Flamegraph { title, frames } => {
-                let t = emit_display_string(title, ctx);
-                let fs = emit_expr(frames, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::flamegraph(format!(\"fgraph_{idx}_{{__nex_key_seq}}\"), {t}, {fs}));\n"
-                ));
-            }
-            HirViewItem::CommandPalette {
-                title,
-                items,
-                selected,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let its = emit_expr(items, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::command_palette(format!(\"cpal_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::KanbanBoard { title, columns } => {
-                let t = emit_display_string(title, ctx);
-                let cols = emit_expr(columns, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::kanban_board(format!(\"kban_{idx}_{{__nex_key_seq}}\"), {t}, {cols}));\n"
-                ));
-            }
-            HirViewItem::AlertFeed {
-                title,
-                alerts,
-                selected,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let als = emit_expr(alerts, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::alert_feed(format!(\"afeed_{idx}_{{__nex_key_seq}}\"), {t}, {als}, ({sel}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::GanttChart { title, tasks } => {
-                let t = emit_display_string(title, ctx);
-                let ts = emit_expr(tasks, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::gantt_chart(format!(\"gantt_{idx}_{{__nex_key_seq}}\"), {t}, {ts}));\n"
-                ));
-            }
-            HirViewItem::Checklist {
-                title,
-                items,
-                selected,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let its = emit_expr(items, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::checklist(format!(\"chkl_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::SparkBar { title, bars } => {
-                let t = emit_display_string(title, ctx);
-                let bs = emit_expr(bars, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::spark_bar(format!(\"sbar_{idx}_{{__nex_key_seq}}\"), {t}, {bs}));\n"
-                ));
-            }
-            HirViewItem::StepLog {
-                title,
-                steps,
-                selected,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let st = emit_expr(steps, false, ctx);
-                let sel = emit_expr(selected, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::step_log(format!(\"slog_{idx}_{{__nex_key_seq}}\"), {t}, {st}, ({sel}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::HexDump { title, rows } => {
-                let t = emit_display_string(title, ctx);
-                let rs = emit_expr(rows, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::hex_dump(format!(\"hexd_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
-                ));
-            }
-            HirViewItem::FilterBar {
-                title,
-                filters,
-                active_idx,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let flts = emit_expr(filters, false, ctx);
-                let act = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::filter_bar(format!(\"fbar_{idx}_{{__nex_key_seq}}\"), {t}, {flts}, ({act}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::MatrixGrid { title, cells } => {
-                let t = emit_display_string(title, ctx);
-                let cs = emit_expr(cells, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::matrix_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {cs}));\n"
-                ));
-            }
-            HirViewItem::ActionBar {
-                title,
-                actions,
-                active_idx,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let acts = emit_expr(actions, false, ctx);
-                let act = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::action_bar(format!(\"abar_{idx}_{{__nex_key_seq}}\"), {t}, {acts}, ({act}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::RangeBar { title, ranges } => {
-                let t = emit_display_string(title, ctx);
-                let rngs = emit_expr(ranges, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::range_bar(format!(\"rbar_{idx}_{{__nex_key_seq}}\"), {t}, {rngs}));\n"
-                ));
-            }
-            HirViewItem::SegmentControl {
-                title,
-                segments,
-                active_idx,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let segs = emit_expr(segments, false, ctx);
-                let act = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::segment_control(format!(\"seg_{idx}_{{__nex_key_seq}}\"), {t}, {segs}, ({act}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::Candlestick { title, candles } => {
-                let t = emit_display_string(title, ctx);
-                let cndls = emit_expr(candles, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::candlestick(format!(\"cdl_{idx}_{{__nex_key_seq}}\"), {t}, {cndls}));\n"
-                ));
-            }
-            HirViewItem::RadioGroup {
-                title,
-                options,
-                active_idx,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let opts = emit_expr(options, false, ctx);
-                let act = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::radio_group(format!(\"rgrp_{idx}_{{__nex_key_seq}}\"), {t}, {opts}, ({act}).max(0) as usize, {pref}));\n"
-                ));
-            }
-            HirViewItem::MeterBar { title, meters } => {
-                let t = emit_display_string(title, ctx);
-                let mtrs = emit_expr(meters, false, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::meter_bar(format!(\"mbar_{idx}_{{__nex_key_seq}}\"), {t}, {mtrs}));\n"
-                ));
-            }
-            HirViewItem::TabStrip {
-                title,
-                tabs,
-                active_idx,
-                action_prefix,
-            } => {
-                let t = emit_display_string(title, ctx);
-                let tbs = emit_expr(tabs, false, ctx);
-                let act = emit_expr(active_idx, false, ctx);
-                let pref = emit_display_string(action_prefix, ctx);
-                out.push_str(&format!(
-                    "{pad}__nex_key_seq += 1;\n\
-                     {pad}{target_vec}.push(UiNode::tab_strip(format!(\"tstr_{idx}_{{__nex_key_seq}}\"), {t}, {tbs}, ({act}).max(0) as usize, {pref}));\n"
-                ));
-            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,
@@ -2061,7 +1469,621 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::split_pane(format!(\"split_{idx}_{{__nex_key_seq}}\"), {ratio}, {left_vec}, {right_vec}));\n"
                 ));
             }
+            _ => emit_app_leaf_view_item(item, idx, &pad, target_vec, ctx, out),
         }
+    }
+}
+
+#[inline(never)]
+fn emit_app_leaf_view_item(
+    item: &HirViewItem,
+    idx: usize,
+    pad: &str,
+    target_vec: &str,
+    ctx: &EmitCtx,
+    out: &mut String,
+) {
+    match item {
+        HirViewItem::Heading(e) => {
+            let rendered = emit_display_string(e, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::heading(format!(\"h_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
+            ));
+        }
+        HirViewItem::Text(e) => {
+            let rendered = emit_display_string(e, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::text(format!(\"t_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
+            ));
+        }
+        HirViewItem::Button { label, action_id } => {
+            let lbl = emit_display_string(label, ctx);
+            let act = emit_display_string(action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::button(format!(\"btn_{idx}_{{__nex_key_seq}}\"), {lbl}, {act}));\n"
+            ));
+        }
+        HirViewItem::Input {
+            label,
+            placeholder,
+            input_id,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let ph = emit_display_string(placeholder, ctx);
+            let id = emit_display_string(input_id, ctx);
+            out.push_str(&format!(
+                "{pad}let inp_id_{idx} = {id};\n\
+                 {pad}let inp_val_{idx} = self.inputs.get(&inp_id_{idx}).cloned().unwrap_or_default();\n\
+                 {pad}{target_vec}.push(UiNode::text_input(&inp_id_{idx}, {lbl}, inp_val_{idx}, {ph}));\n"
+            ));
+        }
+        HirViewItem::Badge(e) => {
+            let rendered = emit_display_string(e, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::badge(format!(\"badge_{idx}_{{__nex_key_seq}}\"), {rendered}));\n"
+            ));
+        }
+        HirViewItem::Divider => {
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::divider(format!(\"div_{idx}_{{__nex_key_seq}}\")));\n"
+            ));
+        }
+        HirViewItem::Progress { label, percent } => {
+            let lbl = emit_display_string(label, ctx);
+            let pct = emit_expr(percent, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::progress(format!(\"prog_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
+            ));
+        }
+        HirViewItem::CheckBox {
+            label,
+            checked,
+            action_id,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let chk = emit_expr(checked, false, ctx);
+            let act = emit_display_string(action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::checkbox(format!(\"chk_{idx}_{{__nex_key_seq}}\"), {lbl}, {chk}, {act}));\n"
+            ));
+        }
+        HirViewItem::Slider {
+            label,
+            value,
+            min,
+            max,
+            action_id,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let val = emit_expr(value, false, ctx);
+            let lo = emit_expr(min, false, ctx);
+            let hi = emit_expr(max, false, ctx);
+            let act = emit_display_string(action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::slider(format!(\"sld_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {lo}, {hi}, {act}));\n"
+            ));
+        }
+        HirViewItem::Tabs {
+            labels,
+            active,
+            action_prefix,
+        } => {
+            let lbls = emit_expr(labels, false, ctx);
+            let act_idx = emit_expr(active, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::tabs(format!(\"tabs_{idx}_{{__nex_key_seq}}\"), {lbls}, ({act_idx}).max(0) as usize, {prefix}));\n"
+            ));
+        }
+        HirViewItem::VirtualList {
+            label,
+            items,
+            viewport_height,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let xs = emit_expr(items, true, ctx);
+            let vh = emit_expr(viewport_height, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::virtual_list(format!(\"vlist_{idx}_{{__nex_key_seq}}\"), {lbl}, &({xs}), self.scroll_offset, ({vh}).clamp(64, 2000) as f32));\n"
+            ));
+        }
+        HirViewItem::Select {
+            label,
+            options,
+            selected,
+            action_prefix,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let opts = emit_expr(options, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::select(format!(\"sel_{idx}_{{__nex_key_seq}}\"), {lbl}, {opts}, ({sel}).max(0) as usize, {prefix}));\n"
+            ));
+        }
+        HirViewItem::Banner { kind, text } => {
+            let k = emit_display_string(kind, ctx);
+            let t = emit_display_string(text, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::banner(format!(\"ban_{idx}_{{__nex_key_seq}}\"), {k}, {t}));\n"
+            ));
+        }
+        HirViewItem::Stat {
+            label,
+            value,
+            delta,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let val = emit_display_string(value, ctx);
+            let dlt = emit_display_string(delta, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::stat(format!(\"stat_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {dlt}));\n"
+            ));
+        }
+        HirViewItem::Toggle {
+            label,
+            on,
+            action_id,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let is_on = emit_expr(on, false, ctx);
+            let act = emit_display_string(action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::toggle(format!(\"tog_{idx}_{{__nex_key_seq}}\"), {lbl}, {is_on}, {act}));\n"
+            ));
+        }
+        HirViewItem::Table { headers, rows } => {
+            let hs = emit_expr(headers, false, ctx);
+            let rs = emit_expr(rows, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::table(format!(\"tbl_{idx}_{{__nex_key_seq}}\"), {hs}, {rs}));\n"
+            ));
+        }
+        HirViewItem::CodeBlock(e) => {
+            let txt = emit_display_string(e, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::code_block(format!(\"code_{idx}_{{__nex_key_seq}}\"), {txt}));\n"
+            ));
+        }
+        HirViewItem::Chip {
+            label,
+            selected,
+            action_id,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let act = emit_display_string(action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::chip(format!(\"chip_{idx}_{{__nex_key_seq}}\"), {lbl}, {sel}, {act}));\n"
+            ));
+        }
+        HirViewItem::Toast {
+            kind,
+            text,
+            visible,
+            dismiss_action_id,
+        } => {
+            let k = emit_display_string(kind, ctx);
+            let txt = emit_display_string(text, ctx);
+            let vis = emit_expr(visible, false, ctx);
+            let dismiss_act = emit_display_string(dismiss_action_id, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::toast(format!(\"toast_{idx}_{{__nex_key_seq}}\"), {k}, {txt}, {vis}, {dismiss_act}));\n"
+            ));
+        }
+        HirViewItem::Breadcrumb {
+            items,
+            action_prefix,
+        } => {
+            let xs = emit_expr(items, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::breadcrumb(format!(\"crumb_{idx}_{{__nex_key_seq}}\"), {xs}, {prefix}));\n"
+            ));
+        }
+        HirViewItem::Pagination {
+            page,
+            total_pages,
+            action_prefix,
+        } => {
+            let p = emit_expr(page, false, ctx);
+            let tot = emit_expr(total_pages, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::pagination(format!(\"page_{idx}_{{__nex_key_seq}}\"), {p}, {tot}, {prefix}));\n"
+            ));
+        }
+        HirViewItem::Stepper {
+            steps,
+            active_step,
+            action_prefix,
+        } => {
+            let xs = emit_expr(steps, false, ctx);
+            let act = emit_expr(active_step, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::stepper(format!(\"step_{idx}_{{__nex_key_seq}}\"), {xs}, ({act}).max(0) as usize, {prefix}));\n"
+            ));
+        }
+        HirViewItem::TreeView {
+            label,
+            nodes,
+            selected,
+            action_prefix,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let xs = emit_expr(nodes, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let prefix = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::tree_view(format!(\"tree_{idx}_{{__nex_key_seq}}\"), {lbl}, {xs}, ({sel}).max(0) as usize, {prefix}));\n"
+            ));
+        }
+        HirViewItem::Gauge {
+            label,
+            value,
+            max,
+            unit,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let val = emit_expr(value, false, ctx);
+            let mx = emit_expr(max, false, ctx);
+            let u = emit_display_string(unit, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::gauge(format!(\"gauge_{idx}_{{__nex_key_seq}}\"), {lbl}, {val}, {mx}, {u}));\n"
+            ));
+        }
+        HirViewItem::Sparkline {
+            label,
+            samples,
+            unit,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let samp = emit_expr(samples, false, ctx);
+            let u = emit_display_string(unit, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::sparkline(format!(\"spark_{idx}_{{__nex_key_seq}}\"), {lbl}, {samp}, {u}));\n"
+            ));
+        }
+        HirViewItem::TagGroup {
+            label,
+            tags,
+            active_idx,
+            action_prefix,
+        } => {
+            let lbl = emit_display_string(label, ctx);
+            let tlist = emit_expr(tags, false, ctx);
+            let aidx = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::tag_group(format!(\"taggrp_{idx}_{{__nex_key_seq}}\"), {lbl}, {tlist}, {aidx}, {pref}));\n"
+            ));
+        }
+        HirViewItem::StatusDot { label, level } => {
+            let lbl = emit_display_string(label, ctx);
+            let lvl = emit_display_string(level, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::status_dot(format!(\"sdot_{idx}_{{__nex_key_seq}}\"), {lbl}, {lvl}));\n"
+            ));
+        }
+        HirViewItem::KeyValueList { title, pairs } => {
+            let t = emit_display_string(title, ctx);
+            let ps = emit_expr(pairs, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::key_value_list(format!(\"kvlist_{idx}_{{__nex_key_seq}}\"), {t}, {ps}));\n"
+            ));
+        }
+        HirViewItem::ProgressRing { label, percent } => {
+            let lbl = emit_display_string(label, ctx);
+            let pct = emit_expr(percent, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::progress_ring(format!(\"pring_{idx}_{{__nex_key_seq}}\"), {lbl}, {pct}));\n"
+            ));
+        }
+        HirViewItem::Timeline { title, events } => {
+            let t = emit_display_string(title, ctx);
+            let evs = emit_expr(events, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::timeline(format!(\"tline_{idx}_{{__nex_key_seq}}\"), {t}, {evs}));\n"
+            ));
+        }
+        HirViewItem::BarChart {
+            title,
+            entries,
+            unit,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let ents = emit_expr(entries, false, ctx);
+            let u = emit_display_string(unit, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::bar_chart(format!(\"bchart_{idx}_{{__nex_key_seq}}\"), {t}, {ents}, {u}));\n"
+            ));
+        }
+        HirViewItem::Callout { kind, title, body } => {
+            let k = emit_display_string(kind, ctx);
+            let t = emit_display_string(title, ctx);
+            let b = emit_display_string(body, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::callout(format!(\"callout_{idx}_{{__nex_key_seq}}\"), {k}, {t}, {b}));\n"
+            ));
+        }
+        HirViewItem::MetricGrid { title, items } => {
+            let t = emit_display_string(title, ctx);
+            let its = emit_expr(items, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::metric_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {its}));\n"
+            ));
+        }
+        HirViewItem::LogStream { title, lines } => {
+            let t = emit_display_string(title, ctx);
+            let ls = emit_expr(lines, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::log_stream(format!(\"lstream_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
+            ));
+        }
+        HirViewItem::Heatmap { title, rows } => {
+            let t = emit_display_string(title, ctx);
+            let rs = emit_expr(rows, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::heatmap(format!(\"hmap_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
+            ));
+        }
+        HirViewItem::DiffView { title, lines } => {
+            let t = emit_display_string(title, ctx);
+            let ls = emit_expr(lines, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::diff_view(format!(\"dview_{idx}_{{__nex_key_seq}}\"), {t}, {ls}));\n"
+            ));
+        }
+        HirViewItem::Flamegraph { title, frames } => {
+            let t = emit_display_string(title, ctx);
+            let fs = emit_expr(frames, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::flamegraph(format!(\"fgraph_{idx}_{{__nex_key_seq}}\"), {t}, {fs}));\n"
+            ));
+        }
+        HirViewItem::CommandPalette {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let its = emit_expr(items, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::command_palette(format!(\"cpal_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::KanbanBoard { title, columns } => {
+            let t = emit_display_string(title, ctx);
+            let cols = emit_expr(columns, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::kanban_board(format!(\"kban_{idx}_{{__nex_key_seq}}\"), {t}, {cols}));\n"
+            ));
+        }
+        HirViewItem::AlertFeed {
+            title,
+            alerts,
+            selected,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let als = emit_expr(alerts, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::alert_feed(format!(\"afeed_{idx}_{{__nex_key_seq}}\"), {t}, {als}, ({sel}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::GanttChart { title, tasks } => {
+            let t = emit_display_string(title, ctx);
+            let ts = emit_expr(tasks, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::gantt_chart(format!(\"gantt_{idx}_{{__nex_key_seq}}\"), {t}, {ts}));\n"
+            ));
+        }
+        HirViewItem::Checklist {
+            title,
+            items,
+            selected,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let its = emit_expr(items, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::checklist(format!(\"chkl_{idx}_{{__nex_key_seq}}\"), {t}, {its}, ({sel}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::SparkBar { title, bars } => {
+            let t = emit_display_string(title, ctx);
+            let bs = emit_expr(bars, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::spark_bar(format!(\"sbar_{idx}_{{__nex_key_seq}}\"), {t}, {bs}));\n"
+            ));
+        }
+        HirViewItem::StepLog {
+            title,
+            steps,
+            selected,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let st = emit_expr(steps, false, ctx);
+            let sel = emit_expr(selected, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::step_log(format!(\"slog_{idx}_{{__nex_key_seq}}\"), {t}, {st}, ({sel}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::HexDump { title, rows } => {
+            let t = emit_display_string(title, ctx);
+            let rs = emit_expr(rows, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::hex_dump(format!(\"hexd_{idx}_{{__nex_key_seq}}\"), {t}, {rs}));\n"
+            ));
+        }
+        HirViewItem::FilterBar {
+            title,
+            filters,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let flts = emit_expr(filters, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::filter_bar(format!(\"fbar_{idx}_{{__nex_key_seq}}\"), {t}, {flts}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::MatrixGrid { title, cells } => {
+            let t = emit_display_string(title, ctx);
+            let cs = emit_expr(cells, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::matrix_grid(format!(\"mgrid_{idx}_{{__nex_key_seq}}\"), {t}, {cs}));\n"
+            ));
+        }
+        HirViewItem::ActionBar {
+            title,
+            actions,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let acts = emit_expr(actions, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::action_bar(format!(\"abar_{idx}_{{__nex_key_seq}}\"), {t}, {acts}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::RangeBar { title, ranges } => {
+            let t = emit_display_string(title, ctx);
+            let rngs = emit_expr(ranges, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::range_bar(format!(\"rbar_{idx}_{{__nex_key_seq}}\"), {t}, {rngs}));\n"
+            ));
+        }
+        HirViewItem::SegmentControl {
+            title,
+            segments,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let segs = emit_expr(segments, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::segment_control(format!(\"seg_{idx}_{{__nex_key_seq}}\"), {t}, {segs}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::Candlestick { title, candles } => {
+            let t = emit_display_string(title, ctx);
+            let cndls = emit_expr(candles, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::candlestick(format!(\"cdl_{idx}_{{__nex_key_seq}}\"), {t}, {cndls}));\n"
+            ));
+        }
+        HirViewItem::RadioGroup {
+            title,
+            options,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let opts = emit_expr(options, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::radio_group(format!(\"rgrp_{idx}_{{__nex_key_seq}}\"), {t}, {opts}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::MeterBar { title, meters } => {
+            let t = emit_display_string(title, ctx);
+            let mtrs = emit_expr(meters, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::meter_bar(format!(\"mbar_{idx}_{{__nex_key_seq}}\"), {t}, {mtrs}));\n"
+            ));
+        }
+        HirViewItem::TabStrip {
+            title,
+            tabs,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let tbs = emit_expr(tabs, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::tab_strip(format!(\"tstr_{idx}_{{__nex_key_seq}}\"), {t}, {tbs}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
+        HirViewItem::If { .. }
+        | HirViewItem::For { .. }
+        | HirViewItem::Row(_)
+        | HirViewItem::Card { .. }
+        | HirViewItem::Modal { .. }
+        | HirViewItem::Accordion { .. }
+        | HirViewItem::SplitPane { .. } => {}
     }
 }
 

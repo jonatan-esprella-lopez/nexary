@@ -186,8 +186,10 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::Flamegraph { .. }
                 | ViewItemKind::CommandPalette { .. }
                 | ViewItemKind::KanbanBoard { .. }
-                | ViewItemKind::AlertFeed { .. }
-                | ViewItemKind::GanttChart { .. }
+                | ViewItemKind::AlertFeed { .. } => {
+                    self.analyze_view_item_rich(&item.kind, item.span)?
+                }
+                ViewItemKind::GanttChart { .. }
                 | ViewItemKind::Checklist { .. }
                 | ViewItemKind::SparkBar { .. }
                 | ViewItemKind::StepLog { .. }
@@ -201,7 +203,7 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::RadioGroup { .. }
                 | ViewItemKind::MeterBar { .. }
                 | ViewItemKind::TabStrip { .. } => {
-                    self.analyze_view_item_rich(&item.kind, item.span)?
+                    self.analyze_view_item_charts_and_controls(&item.kind, item.span)?
                 }
             };
             out.push(hir_item);
@@ -1407,6 +1409,23 @@ impl<'a> SemaCtx<'a> {
                     action_prefix: Box::new(hpref),
                 }
             }
+            _ => {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    span,
+                    "elemento de vista no soportado",
+                ));
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_view_item_charts_and_controls(
+        &mut self,
+        kind: &ViewItemKind,
+        span: Span,
+    ) -> Result<HirViewItem, Diagnostic> {
+        Ok(match kind {
             ViewItemKind::GanttChart { title, tasks } => {
                 let htitle = self.analyze_expr(title)?;
                 let htasks = self.analyze_expr(tasks)?;
