@@ -36,6 +36,7 @@ struct FnSig {
     param_inouts: Vec<bool>,
     return_type: TypeId,
     effects: EffectSet,
+    is_async: bool,
 }
 
 pub fn analyze(program: &Program) -> Result<HirProgram, Diagnostic> {
@@ -121,6 +122,7 @@ pub fn analyze_with_policy(
         spawn_symbol_floor: None,
         in_app_handler: false,
         in_app_view: false,
+        in_async_context: true,
         current_return_type: None,
         policy,
         inferred_effects: EffectSet::default(),
@@ -343,6 +345,7 @@ pub fn analyze_with_policy(
             Some(t) => ctx.resolve_type_ref(t)?,
             None => TypeId::Unit,
         };
+        ctx.validate_async_fn_sig(f, return_type)?;
         let effects = ctx.parse_effects(&f.name, &f.effects, f.span)?;
         let fn_id = FnId(ctx.hir_functions.len() as u32);
         ctx.hir_functions.push(None);
@@ -354,6 +357,7 @@ pub fn analyze_with_policy(
                 param_inouts,
                 return_type,
                 effects,
+                is_async: f.is_async,
             },
         );
         concrete_fns.push(f);
@@ -437,6 +441,7 @@ pub fn analyze_with_policy(
                 Some(t) => ctx.resolve_type_ref(t)?,
                 None => TypeId::Unit,
             };
+            ctx.validate_async_fn_sig(m, return_type)?;
             let full_name = format!("{}::{}", imp.target_type, m.name);
             let effects = ctx.parse_effects(&full_name, &m.effects, m.span)?;
             let fn_id = FnId(ctx.hir_functions.len() as u32);
@@ -447,6 +452,7 @@ pub fn analyze_with_policy(
                 param_inouts: param_inouts.clone(),
                 return_type,
                 effects,
+                is_async: m.is_async,
             };
             ctx.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
@@ -717,7 +723,8 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => collect_hir_expr_vars(operand, out),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => collect_hir_expr_vars(operand, out),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,
@@ -1076,6 +1083,7 @@ struct SemaCtx<'a> {
     spawn_symbol_floor: Option<u32>,
     in_app_handler: bool,
     in_app_view: bool,
+    in_async_context: bool,
     current_return_type: Option<TypeId>,
     policy: &'a CompilePolicy,
     inferred_effects: EffectSet,
@@ -1623,6 +1631,19 @@ impl<'a> SemaCtx<'a> {
                     "Channel soporta Channel<i64> y Channel<String>",
                 )),
             },
+            ("Future", [inner]) => {
+                let inner_ty = self.resolve_type_ref(inner)?;
+                inner_ty.into_future().ok_or_else(|| {
+                    Diagnostic::error(
+                        "NX300",
+                        t.span,
+                        format!(
+                            "Future soporta i64, f64, bool, String, Bytes, struct, enum, Option<i64>, Result<i64, String>, Result<String, String> y Unit (recibido '{}')",
+                            inner_ty.display_name()
+                        ),
+                    )
+                })
+            }
             (name, []) if self.type_aliases.contains_key(name) => {
                 if !self.resolving_aliases.insert(name.to_string()) {
                     return Err(Diagnostic::error(
@@ -1990,6 +2011,7 @@ impl<'a> SemaCtx<'a> {
                 Some(t) => self.resolve_type_ref(t)?,
                 None => TypeId::Unit,
             };
+            self.validate_async_fn_sig(m, return_type)?;
             let fn_id = FnId(self.hir_functions.len() as u32);
             self.hir_functions.push(None);
             let full_name = format!("{}__mono_{}::{}", imp.target_type, fn_id.0, m.name);
@@ -2000,6 +2022,7 @@ impl<'a> SemaCtx<'a> {
                 param_inouts: param_inouts.clone(),
                 return_type,
                 effects,
+                is_async: m.is_async,
             };
             self.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
@@ -2199,6 +2222,11 @@ impl<'a> SemaCtx<'a> {
                 ("Channel", [inner], TypeId::ChannelString) => {
                     self.unify_type_ref(inner, TypeId::String, param_names, inferred, span)?;
                 }
+                ("Future", [inner], ty) if ty.future_inner().is_some() => {
+                    if let Some(inner_ty) = ty.future_inner() {
+                        self.unify_type_ref(inner, inner_ty, param_names, inferred, span)?;
+                    }
+                }
                 (_, _, TypeId::Struct(sid)) => {
                     if let Some((gname, gargs)) = self.struct_instantiation_args.get(&sid) {
                         if gname == &pattern.name && gargs.len() == pattern.args.len() {
@@ -2293,6 +2321,10 @@ impl<'a> SemaCtx<'a> {
             },
             None => TypeId::Unit,
         };
+        if let Err(d) = self.validate_async_fn_sig(&decl, return_type) {
+            self.type_subst = saved_subst;
+            return Err(d);
+        }
         let effects = match self.parse_effects(name, &decl.effects, decl.span) {
             Ok(e) => e,
             Err(d) => {
@@ -2309,6 +2341,7 @@ impl<'a> SemaCtx<'a> {
             param_inouts,
             return_type,
             effects,
+            is_async: decl.is_async,
         };
         self.fn_instantiations.insert(key, sig.clone());
 
@@ -2465,6 +2498,32 @@ impl<'a> SemaCtx<'a> {
         }
     }
 
+    fn validate_async_fn_sig(&self, f: &FnDecl, return_type: TypeId) -> Result<(), Diagnostic> {
+        if !f.is_async {
+            return Ok(());
+        }
+        for p in &f.params {
+            if p.is_inout {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    "las funciones 'async fn' no pueden tener parámetros 'inout'",
+                ));
+            }
+        }
+        if return_type.into_future().is_none() {
+            return Err(Diagnostic::error(
+                "NX300",
+                f.return_type.as_ref().map_or(f.span, |t| t.span),
+                format!(
+                    "tipo de retorno '{}' no soportado en 'async fn' (no existe Future<T>)",
+                    return_type.display_name()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn analyze_fn(&mut self, f: &FnDecl) -> Result<HirFn, Diagnostic> {
         let sig = self
             .fn_sigs
@@ -2475,6 +2534,19 @@ impl<'a> SemaCtx<'a> {
     }
 
     fn analyze_fn_with_sig(
+        &mut self,
+        f: &FnDecl,
+        sig: FnSig,
+        display_name: String,
+    ) -> Result<HirFn, Diagnostic> {
+        let saved_async = self.in_async_context;
+        self.in_async_context = f.is_async;
+        let res = self.analyze_fn_with_sig_inner(f, sig, display_name);
+        self.in_async_context = saved_async;
+        res
+    }
+
+    fn analyze_fn_with_sig_inner(
         &mut self,
         f: &FnDecl,
         sig: FnSig,
@@ -2890,6 +2962,7 @@ impl<'a> SemaCtx<'a> {
         Ok(HirFn {
             id: sig.id,
             name: display_name,
+            is_async: f.is_async,
             params,
             param_inouts: sig.param_inouts,
             return_type: sig.return_type,
@@ -2904,10 +2977,13 @@ impl<'a> SemaCtx<'a> {
 
     fn analyze_view(&mut self, v: &ViewDecl) -> Result<HirView, Diagnostic> {
         self.inferred_effects.insert(Effect::Ui);
-        let items = self.analyze_view_items(&v.items)?;
+        let saved_async = self.in_async_context;
+        self.in_async_context = false;
+        let items = self.analyze_view_items(&v.items);
+        self.in_async_context = saved_async;
         Ok(HirView {
             name: v.name.clone(),
-            items,
+            items: items?,
             span: v.span,
         })
     }
@@ -2943,12 +3019,15 @@ impl<'a> SemaCtx<'a> {
         }
 
         let mut handlers = Vec::with_capacity(a.handlers.len());
+        let saved_async = self.in_async_context;
+        self.in_async_context = false;
         self.in_app_handler = true;
         for h in &a.handlers {
             let body = match self.analyze_block(&h.body, None) {
                 Ok(b) => b,
                 Err(d) => {
                     self.in_app_handler = false;
+                    self.in_async_context = saved_async;
                     self.pop_scope();
                     return Err(d);
                 }
@@ -2972,6 +3051,7 @@ impl<'a> SemaCtx<'a> {
         };
         let view_res = self.analyze_view_items(&a.view_items);
         self.in_app_view = false;
+        self.in_async_context = saved_async;
         let high_contrast = match hc_res {
             Ok(v) => v,
             Err(d) => {
@@ -3143,8 +3223,13 @@ impl<'a> SemaCtx<'a> {
                         | BuiltinOp::Cancel
                         | BuiltinOp::IsCancelled
                         | BuiltinOp::ClearInput
+                        | BuiltinOp::AsyncYield
+                        | BuiltinOp::AsyncJoin2
                 ) {
                     return Some(Effect::Io);
+                }
+                if matches!(op, BuiltinOp::AsyncHttpGet | BuiltinOp::AsyncTcpRoundtrip) {
+                    return Some(Effect::Net);
                 }
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }
@@ -3163,6 +3248,7 @@ impl<'a> SemaCtx<'a> {
                 .or_else(|| self.find_impure_effect(body)),
             HirExprKind::DbPut { .. } | HirExprKind::DbGet(_) => Some(Effect::Fs),
             HirExprKind::HttpStatus(_) => Some(Effect::Net),
+            HirExprKind::Await(_) => Some(Effect::Io),
             HirExprKind::Call { callee, args } => {
                 for sig in self
                     .fn_sigs
@@ -3228,6 +3314,17 @@ impl<'a> SemaCtx<'a> {
             TypeId::ChannelI64 => "Ch_i64".to_string(),
             TypeId::ChannelString => "Ch_Str".to_string(),
             TypeId::CancelToken => "Cancel".to_string(),
+            TypeId::FutureI64 => "Fut_i64".to_string(),
+            TypeId::FutureF64 => "Fut_f64".to_string(),
+            TypeId::FutureBool => "Fut_bool".to_string(),
+            TypeId::FutureString => "Fut_Str".to_string(),
+            TypeId::FutureBytes => "Fut_Bytes".to_string(),
+            TypeId::FutureStruct(s) => format!("Fut_S{}", s.0),
+            TypeId::FutureEnum(e) => format!("Fut_E{}", e.0),
+            TypeId::FutureOptionI64 => "Fut_Opt_i64".to_string(),
+            TypeId::FutureResultI64 => "Fut_Res_i64".to_string(),
+            TypeId::FutureResultString => "Fut_Res_Str".to_string(),
+            TypeId::FutureUnit => "Fut_Unit".to_string(),
             TypeId::Struct(s) => format!("S{}", s.0),
             TypeId::Enum(e) => format!("E{}", e.0),
             TypeId::Unit => "Unit".to_string(),
@@ -5678,12 +5775,26 @@ impl<'a> SemaCtx<'a> {
                     }
                     self.check_inout_aliasing(&hir_args, expr.span)?;
                     self.inferred_effects.union_with(&sig.effects);
+                    let call_ty = if sig.is_async {
+                        sig.return_type.into_future().ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "función async '{callee}' retorna '{}' que no es compatible con Future<T>",
+                                    sig.return_type.display_name()
+                                ),
+                            )
+                        })?
+                    } else {
+                        sig.return_type
+                    };
                     (
                         HirExprKind::Call {
                             callee: sig.id,
                             args: hir_args,
                         },
-                        sig.return_type,
+                        call_ty,
                     )
                 } else if let Some(gdecl) = self.generic_fns.get(callee).cloned() {
                     if args.len() != gdecl.params.len() {
@@ -5755,12 +5866,26 @@ impl<'a> SemaCtx<'a> {
                     }
                     self.check_inout_aliasing(&hir_args, expr.span)?;
                     self.inferred_effects.union_with(&sig.effects);
+                    let call_ty = if sig.is_async {
+                        sig.return_type.into_future().ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "función async '{callee}' retorna '{}' que no es compatible con Future<T>",
+                                    sig.return_type.display_name()
+                                ),
+                            )
+                        })?
+                    } else {
+                        sig.return_type
+                    };
                     (
                         HirExprKind::Call {
                             callee: sig.id,
                             args: hir_args,
                         },
-                        sig.return_type,
+                        call_ty,
                     )
                 } else {
                     self.analyze_builtin_call(callee, args, expr.span)?
@@ -6494,12 +6619,26 @@ impl<'a> SemaCtx<'a> {
                 }
                 self.check_inout_aliasing(&call_args, expr.span)?;
                 self.inferred_effects.union_with(&sig.effects);
+                let call_ty = if sig.is_async {
+                    sig.return_type.into_future().ok_or_else(|| {
+                        Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            format!(
+                                "método async '{method}' retorna '{}' que no es compatible con Future<T>",
+                                sig.return_type.display_name()
+                            ),
+                        )
+                    })?
+                } else {
+                    sig.return_type
+                };
                 (
                     HirExprKind::Call {
                         callee: sig.id,
                         args: call_args,
                     },
-                    sig.return_type,
+                    call_ty,
                 )
             }
             ExprKind::IfExpr {
@@ -6729,6 +6868,27 @@ impl<'a> SemaCtx<'a> {
                         ));
                     }
                 }
+            }
+            ExprKind::Await(inner) => {
+                if !self.in_async_context {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        "'await' solo puede usarse dentro de 'async fn', 'test' o el bloque principal",
+                    ));
+                }
+                let hi = self.analyze_expr(inner)?;
+                let Some(inner_ty) = hi.ty.future_inner() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        expr.span,
+                        format!(
+                            "'await' requiere un valor Future<T> (recibido '{}')",
+                            hi.ty.display_name()
+                        ),
+                    ));
+                };
+                (HirExprKind::Await(Box::new(hi)), inner_ty)
             }
             ExprKind::InoutArg(name) => {
                 if self.in_app_view {
@@ -8085,5 +8245,47 @@ mod tests {
         let e3 = analyze(&p3).expect_err("typo user fn");
         assert_eq!(e3.code, "NX300");
         assert_eq!(e3.help.as_deref(), Some("¿quisiste decir 'compute_tax'?"));
+    }
+
+    #[test]
+    fn async_fn_await_join2_and_diagnostics() {
+        let ok_src = r#"
+async fn inc(x: i64) -> i64 {
+    return x + 1;
+}
+let fa = inc(10);
+let fb = inc(20);
+let pair = async_join2(fa, fb).await;
+let v = await inc(pair.0 + pair.1);
+assert_eq(v, 33);
+"#;
+        let ok_prog = parse(ok_src).expect("parse async ok");
+        let hir = analyze(&ok_prog).expect("analyze async ok");
+        assert!(hir.functions[0].is_async);
+        assert_eq!(hir.functions[0].return_type, TypeId::I64);
+        assert!(!TypeId::FutureI64.is_copy());
+
+        let sync_await = parse(
+            r#"
+async fn fetch() -> i64 { return 1; }
+fn bad() -> i64 { return await fetch(); }
+"#,
+        )
+        .expect("parse sync await");
+        assert_eq!(analyze(&sync_await).expect_err("sync await").code, "NX300");
+
+        let non_fut = parse("let x = await 42;").expect("parse await i64");
+        assert_eq!(analyze(&non_fut).expect_err("await i64").code, "NX300");
+
+        let net_err = parse(r#"let r = await async_http_get("https://example.com");"#)
+            .expect("parse async_http_get");
+        assert_eq!(analyze(&net_err).expect_err("no net cap").code, "NX500");
+
+        let net_ok =
+            parse(r#"capability net; let r = await async_http_get("https://example.com");"#)
+                .expect("parse async_http_get with cap");
+        let mut net_policy = CompilePolicy::default();
+        net_policy.allowed_capabilities.insert(Effect::Net);
+        assert!(analyze_with_policy(&net_ok, &net_policy).is_ok());
     }
 }

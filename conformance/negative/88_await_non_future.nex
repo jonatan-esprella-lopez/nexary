@@ -1,0 +1,2 @@
+let x = await 42;
+print(x);

@@ -1,0 +1,7 @@
+async fn get_num() -> i64 {
+    return 42;
+}
+fn sync_fn() -> i64 {
+    return await get_num();
+}
+print(sync_fn());

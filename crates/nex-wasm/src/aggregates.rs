@@ -543,7 +543,8 @@ fn expr_needs_memory(expr: &HirExpr) -> bool {
         | HirExprKind::ToString(operand)
         | HirExprKind::DbGet(operand)
         | HirExprKind::HttpStatus(operand)
-        | HirExprKind::Try(operand) => expr_needs_memory(operand),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => expr_needs_memory(operand),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,

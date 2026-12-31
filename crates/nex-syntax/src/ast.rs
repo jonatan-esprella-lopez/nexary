@@ -474,6 +474,8 @@ pub struct Param {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FnDecl {
     pub name: String,
+    #[serde(default)]
+    pub is_async: bool,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeRef>,
@@ -703,6 +705,7 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     Try(Box<Expr>),
+    Await(Box<Expr>),
     InoutArg(String),
     Closure {
         params: Vec<String>,

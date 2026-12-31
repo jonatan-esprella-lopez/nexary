@@ -278,7 +278,8 @@ impl OptCtx {
             | HirExprKind::ToString(inner)
             | HirExprKind::DbGet(inner)
             | HirExprKind::HttpStatus(inner)
-            | HirExprKind::Try(inner) => {
+            | HirExprKind::Try(inner)
+            | HirExprKind::Await(inner) => {
                 self.opt_expr(inner);
             }
             HirExprKind::DbPut { key, value } => {

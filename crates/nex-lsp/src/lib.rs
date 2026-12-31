@@ -2533,6 +2533,8 @@ fn is_reserved_keyword(word: &str) -> bool {
             | "return"
             | "scope"
             | "spawn"
+            | "async"
+            | "await"
             | "print"
             | "true"
             | "false"
@@ -2722,6 +2724,7 @@ fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
         | ExprKind::DbGet(operand)
         | ExprKind::HttpStatus(operand)
         | ExprKind::Try(operand)
+        | ExprKind::Await(operand)
         | ExprKind::FieldAccess {
             target: operand, ..
         }
@@ -4102,6 +4105,7 @@ fn collect_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
         | ExprKind::DbGet(operand)
         | ExprKind::HttpStatus(operand)
         | ExprKind::Try(operand)
+        | ExprKind::Await(operand)
         | ExprKind::FieldAccess {
             target: operand, ..
         }
@@ -4299,6 +4303,7 @@ fn collect_call_sites_in_expr(expr: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
         | ExprKind::DbGet(operand)
         | ExprKind::HttpStatus(operand)
         | ExprKind::Try(operand)
+        | ExprKind::Await(operand)
         | ExprKind::FieldAccess {
             target: operand, ..
         }
@@ -5296,6 +5301,7 @@ fn encode_semantic_tokens(
                         | "Map"
                         | "Channel"
                         | "CancelToken"
+                        | "Future"
                 ) {
                     push_tok(line, col_u16, len_u16, TOK_TYPE, 0);
                     prev_kw = None;

@@ -232,6 +232,36 @@ pub(super) const BUILTIN_COMPLETIONS: &[(&str, u32, &str)] = &[
         14,
         "Tarea concurrente dentro de scope sin carreras de datos (NX400)",
     ),
+    (
+        "async",
+        14,
+        "Declara una función asíncrona async fn que retorna Future<T> perezoso",
+    ),
+    (
+        "await",
+        14,
+        "Suspende el contexto async actual hasta resolver Future<T> en T (prefijo o postfijo .await)",
+    ),
+    (
+        "async_yield",
+        3,
+        "Cede cooperativamente el turno al planificador asíncrono -> Future<Unit>",
+    ),
+    (
+        "async_join2",
+        3,
+        "Combina dos futuros concurrentemente async_join2(a, b) -> Future<(A, B)>",
+    ),
+    (
+        "async_http_get",
+        3,
+        "Ejecuta HTTP GET asíncrono -> Future<Result<String, String>> bajo capability net",
+    ),
+    (
+        "async_tcp_roundtrip",
+        3,
+        "Intercambio TCP asíncrono ida y vuelta -> Future<Result<String, String>> bajo capability net",
+    ),
     ("return", 14, "Retorno de función"),
     (
         "test",
@@ -1855,6 +1885,12 @@ pub(super) fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "inout" => Some("```nex\nfn mutate(inout target: T) { ... } // llamada: mutate(inout x)\n```\nSemántica de valores mutables (MVS): préstamo mutable exclusivo sin anotaciones de lifetime, con verificación estática anti-alias `NX400`."),
         "scope" => Some("```nex\nscope { spawn { ... } }\n```\nConcurrencia estructurada: todas las tareas `spawn` finalizan (`std::thread::scope`) antes de salir del bloque."),
         "spawn" => Some("```nex\nspawn { ... }\n```\nLanza una tarea concurrente dentro de `scope { ... }`; impide estáticamente mutar variables externas (`NX400`)."),
+        "async" => Some("```nex\nasync fn nombre(...) -> T { ... }\n```\nDeclara una función asíncrona que retorna un `Future<T>` perezoso. Su cuerpo permite expresiones `await expr` y `expr.await`."),
+        "await" => Some("```nex\nawait expr   // o   expr.await\n```\nSuspende la función `async fn` actual (o nivel superior / `test`) hasta resolver `Future<T>` en `T`. Produce `NX300` fuera de contexto asíncrono o sobre un valor que no sea `Future`."),
+        "async_yield" => Some("```nex\nfn async_yield() -> Future<Unit> [pure]\n```\nCede cooperativamente el turno al planificador asíncrono antes de reanudar la ejecución."),
+        "async_join2" => Some("```nex\nfn async_join2(a: Future<A>, b: Future<B>) -> Future<(A, B)> [pure]\n```\nAvanza dos futuros `a` y `b` concurrentemente y resuelve en la tupla `(A, B)`."),
+        "async_http_get" => Some("```nex\nfn async_http_get(url: String) -> Future<Result<String, String>> [effects: net]\n```\nRealiza una solicitud HTTP GET asíncrona devolviendo `Future<Result<String, String>>` bajo `capability net`."),
+        "async_tcp_roundtrip" => Some("```nex\nfn async_tcp_roundtrip(addr: String, payload: String) -> Future<Result<String, String>> [effects: net]\n```\nEnvía `payload` a `addr` y lee la respuesta de forma asíncrona bajo `capability net`."),
         "channel" => Some("```nex\nfn channel(capacity: i64) -> Channel<i64> | Channel<String>\n```\nCrea un canal acotado con backpressure real entre tareas concurrentes (`capacity` en `1..=1_000_000`)."),
         "channel_str" => Some("```nex\nfn channel_str(capacity: i64) -> Channel<String>\n```\nCrea un canal acotado tipado para mensajes `String` entre tareas `spawn`."),
         "chan_send" => Some("```nex\nfn chan_send(ch: Channel<T>, value: T) -> bool\n```\nEnvía un valor (`i64` o `String`) al canal acotado; devuelve `false` si ya fue cerrado."),
@@ -4144,6 +4180,26 @@ pub(super) fn builtin_signature_info(
             "fn bytes_read_u32_be(data: Bytes, offset: i64) -> u32",
             "Lee 4 bytes big-endian desde offset como u32 (bounds-checked).",
             &["data: Bytes", "offset: i64"],
+        )),
+        "async_yield" => Some((
+            "fn async_yield() -> Future<Unit>",
+            "Cede cooperativamente el turno al planificador asíncrono.",
+            &[],
+        )),
+        "async_join2" => Some((
+            "fn async_join2(a: Future<A>, b: Future<B>) -> Future<(A, B)>",
+            "Combina concurrentemente dos futuros devolviendo Future<(A, B)>.",
+            &["a: Future<A>", "b: Future<B>"],
+        )),
+        "async_http_get" => Some((
+            "fn async_http_get(url: String) -> Future<Result<String, String>>",
+            "Solicitud HTTP GET asíncrona bajo capability net.",
+            &["url: String"],
+        )),
+        "async_tcp_roundtrip" => Some((
+            "fn async_tcp_roundtrip(addr: String, payload: String) -> Future<Result<String, String>>",
+            "Intercambio TCP asíncrono ida y vuelta bajo capability net.",
+            &["addr: String", "payload: String"],
         )),
         _ => None,
     }

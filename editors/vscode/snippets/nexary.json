@@ -755,5 +755,22 @@
       "}"
     ],
     "description": "Decodificador de cabecera de protocolo binario con tipos exact-width (u8, u16, u32) y primitivas Bytes big-endian"
+  },
+  "NEXARY Async Function & Join2": {
+    "prefix": "asyncfn",
+    "body": [
+      "async fn ${1:compute_value}(${2:x}: ${3:i64}) -> ${3:i64} {",
+      "    await async_yield();",
+      "    return ${2:x} * 2;",
+      "}",
+      "",
+      "async fn ${4:run_joined}() -> (${3:i64}, ${3:i64}) {",
+      "    let ${5:f1} = ${1:compute_value}(${6:10});",
+      "    let ${7:f2} = ${1:compute_value}(${8:20});",
+      "    let (${9:left_res}, ${10:right_res}) = await async_join2(${5:f1}, ${7:f2});",
+      "    return (${9:left_res}, ${10:right_res});",
+      "}"
+    ],
+    "description": "Función asíncrona async fn con async_yield() y composición concurrente await async_join2(...)"
   }
 }

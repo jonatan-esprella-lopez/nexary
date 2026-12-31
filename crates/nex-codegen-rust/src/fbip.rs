@@ -30,7 +30,8 @@ pub(super) fn expr_references_symbol(expr: &HirExpr, target: SymbolId) -> bool {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => expr_references_symbol(operand, target),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => expr_references_symbol(operand, target),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,

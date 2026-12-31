@@ -213,6 +213,31 @@ pub(super) fn emit_builtin(
         | BuiltinOp::BytesPushU8
         | BuiltinOp::BytesReadU16Be
         | BuiltinOp::BytesReadU32Be => emit_builtin_tier28(op, args, ctx),
+        BuiltinOp::AsyncYield => "NexYieldNow(false)".to_string(),
+        BuiltinOp::AsyncJoin2 => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            if let TypeId::FutureStruct(sid) = ret_ty {
+                format!(
+                    "async move {{ let (__a, __b) = NexJoin2::new({a}, {b}).await; NexStruct{} {{ f__0: __a, f__1: __b }} }}",
+                    sid.0
+                )
+            } else {
+                "async move { compile_error!(\"async_join2 requiere Future<tupla>\") }".to_string()
+            }
+        }
+        BuiltinOp::AsyncHttpGet => {
+            let url = emit_expr(&args[0], true, ctx);
+            format!("nex_async_http_get(({url}).to_string())")
+        }
+        BuiltinOp::AsyncTcpRoundtrip => {
+            let host = emit_expr(&args[0], true, ctx);
+            let port = emit_expr(&args[1], false, ctx);
+            let payload = emit_expr(&args[2], true, ctx);
+            format!(
+                "nex_async_tcp_roundtrip(({host}).to_string(), {port}, ({payload}).to_string())"
+            )
+        }
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }

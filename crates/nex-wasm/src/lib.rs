@@ -529,7 +529,8 @@ fn collect_expr_callees(expr: &HirExpr, out: &mut Vec<FnId>) {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => collect_expr_callees(operand, out),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => collect_expr_callees(operand, out),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,

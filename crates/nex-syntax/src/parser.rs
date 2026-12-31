@@ -385,7 +385,7 @@ impl Parser {
                 TokenKind::Enum => enums.push(self.parse_enum(0)?),
                 TokenKind::Trait => traits.push(self.parse_trait(0)?),
                 TokenKind::Impl => impls.push(self.parse_impl(0)?),
-                TokenKind::Fn => functions.push(self.parse_fn(0)?),
+                TokenKind::Async | TokenKind::Fn => functions.push(self.parse_fn(0)?),
                 TokenKind::View => views.push(self.parse_view(0)?),
                 TokenKind::App => apps.push(self.parse_app(0)?),
                 TokenKind::TestKw => tests.push(self.parse_test(0)?),
@@ -1560,11 +1560,11 @@ impl Parser {
         self.expect(TokenKind::LBrace, "'{'")?;
         let mut methods = Vec::new();
         while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
-            if self.peek().kind != TokenKind::Fn {
+            if !matches!(self.peek().kind, TokenKind::Fn | TokenKind::Async) {
                 return Err(Diagnostic::error(
                     "NX200",
                     self.peek().span,
-                    "se esperaba 'fn' dentro de bloque 'impl'",
+                    "se esperaba 'fn' o 'async fn' dentro de bloque 'impl'",
                 ));
             }
             methods
@@ -1597,7 +1597,14 @@ impl Parser {
                 "profundidad máxima alcanzada",
             ));
         }
-        let kw = self.bump();
+        let (is_async, kw_span) = if self.peek().kind == TokenKind::Async {
+            let async_kw = self.bump();
+            self.expect(TokenKind::Fn, "'fn' tras 'async'")?;
+            (true, async_kw.span)
+        } else {
+            let fn_kw = self.expect(TokenKind::Fn, "'fn'")?;
+            (false, fn_kw.span)
+        };
         let (name, _) = self.expect_ident("nombre de función")?;
         let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LParen, "'('")?;
@@ -1822,9 +1829,10 @@ impl Parser {
         }
 
         let body = self.parse_block(depth + 1)?;
-        let span = kw.span.merge(body.span);
+        let span = kw_span.merge(body.span);
         Ok(FnDecl {
             name,
+            is_async,
             type_params,
             params,
             return_type,
@@ -2799,6 +2807,14 @@ impl Parser {
                     span,
                 }
             }
+            TokenKind::Await => {
+                let operand = self.parse_expr(60, depth + 1)?;
+                let span = tok.span.merge(operand.span);
+                Expr {
+                    kind: ExprKind::Await(Box::new(operand)),
+                    span,
+                }
+            }
             _ => {
                 return Err(Diagnostic::error(
                     "NX200",
@@ -3206,6 +3222,15 @@ impl Parser {
                 };
             } else if self.peek().kind == TokenKind::Dot {
                 self.bump();
+                if self.peek().kind == TokenKind::Await {
+                    let atok = self.bump();
+                    let span = lhs.span.merge(atok.span);
+                    lhs = Expr {
+                        kind: ExprKind::Await(Box::new(lhs)),
+                        span,
+                    };
+                    continue;
+                }
                 if let TokenKind::Int(raw) = self.peek().kind.clone() {
                     if raw.chars().all(|c| c.is_ascii_digit()) {
                         let itok = self.bump();
@@ -3312,5 +3337,48 @@ fn binary_op_prec(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
         TokenKind::Slash => Some((BinaryOp::Div, 50)),
         TokenKind::Percent => Some((BinaryOp::Rem, 50)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fmt::format_program;
+
+    #[test]
+    fn async_fn_and_await_parse_and_fmt_roundtrip() {
+        let src = r#"struct Worker {
+    base: i64,
+}
+
+impl Worker {
+    async fn compute(self, x: i64) -> i64 {
+        return self.base + x;
+    }
+}
+
+async fn fetch_val(x: i64) -> i64 {
+    return x + 1;
+}
+
+let w = Worker { base: 10 };
+let a = await fetch_val(5);
+let b = w.compute(a).await;
+print(b);
+"#;
+        let ast1 = parse(src).expect("parse async source");
+        assert!(ast1.functions[0].is_async);
+        assert!(ast1.impls[0].methods[0].is_async);
+
+        let formatted = format_program(&ast1);
+        assert!(formatted.contains("async fn fetch_val("));
+        assert!(formatted.contains("async fn compute("));
+        assert!(formatted.contains("await fetch_val(5)"));
+        assert!(formatted.contains("await w.compute(a)"));
+
+        let ast2 = parse(&formatted).expect("reparse formatted async source");
+        assert!(ast2.functions[0].is_async);
+        assert!(ast2.impls[0].methods[0].is_async);
+        assert_eq!(ast1.statements.len(), ast2.statements.len());
     }
 }

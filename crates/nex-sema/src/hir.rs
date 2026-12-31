@@ -55,6 +55,17 @@ pub enum TypeId {
     ChannelI64,
     ChannelString,
     CancelToken,
+    FutureI64,
+    FutureF64,
+    FutureBool,
+    FutureString,
+    FutureBytes,
+    FutureStruct(StructId),
+    FutureEnum(EnumId),
+    FutureOptionI64,
+    FutureResultI64,
+    FutureResultString,
+    FutureUnit,
     Struct(StructId),
     Enum(EnumId),
     Unit,
@@ -81,6 +92,44 @@ impl TypeId {
                 | TypeId::Enum(_)
                 | TypeId::Unit
         )
+    }
+
+    pub fn is_future(self) -> bool {
+        self.future_inner().is_some()
+    }
+
+    pub fn into_future(self) -> Option<TypeId> {
+        match self {
+            TypeId::I64 => Some(TypeId::FutureI64),
+            TypeId::F64 => Some(TypeId::FutureF64),
+            TypeId::Bool => Some(TypeId::FutureBool),
+            TypeId::String => Some(TypeId::FutureString),
+            TypeId::Bytes => Some(TypeId::FutureBytes),
+            TypeId::Struct(sid) => Some(TypeId::FutureStruct(sid)),
+            TypeId::Enum(eid) => Some(TypeId::FutureEnum(eid)),
+            TypeId::OptionI64 => Some(TypeId::FutureOptionI64),
+            TypeId::ResultI64 => Some(TypeId::FutureResultI64),
+            TypeId::ResultString => Some(TypeId::FutureResultString),
+            TypeId::Unit => Some(TypeId::FutureUnit),
+            _ => None,
+        }
+    }
+
+    pub fn future_inner(self) -> Option<TypeId> {
+        match self {
+            TypeId::FutureI64 => Some(TypeId::I64),
+            TypeId::FutureF64 => Some(TypeId::F64),
+            TypeId::FutureBool => Some(TypeId::Bool),
+            TypeId::FutureString => Some(TypeId::String),
+            TypeId::FutureBytes => Some(TypeId::Bytes),
+            TypeId::FutureStruct(sid) => Some(TypeId::Struct(sid)),
+            TypeId::FutureEnum(eid) => Some(TypeId::Enum(eid)),
+            TypeId::FutureOptionI64 => Some(TypeId::OptionI64),
+            TypeId::FutureResultI64 => Some(TypeId::ResultI64),
+            TypeId::FutureResultString => Some(TypeId::ResultString),
+            TypeId::FutureUnit => Some(TypeId::Unit),
+            _ => None,
+        }
     }
 
     pub fn is_int(self) -> bool {
@@ -174,6 +223,17 @@ impl TypeId {
             TypeId::ChannelI64 => "NexChannel<i64>".to_string(),
             TypeId::ChannelString => "NexChannel<String>".to_string(),
             TypeId::CancelToken => "NexCancelToken".to_string(),
+            TypeId::FutureI64 => "NexFuture<i64>".to_string(),
+            TypeId::FutureF64 => "NexFuture<f64>".to_string(),
+            TypeId::FutureBool => "NexFuture<bool>".to_string(),
+            TypeId::FutureString => "NexFuture<String>".to_string(),
+            TypeId::FutureBytes => "NexFuture<Vec<u8>>".to_string(),
+            TypeId::FutureStruct(sid) => format!("NexFuture<NexStruct{}>", sid.0),
+            TypeId::FutureEnum(eid) => format!("NexFuture<NexEnum{}>", eid.0),
+            TypeId::FutureOptionI64 => "NexFuture<Option<i64>>".to_string(),
+            TypeId::FutureResultI64 => "NexFuture<Result<i64, String>>".to_string(),
+            TypeId::FutureResultString => "NexFuture<Result<String, String>>".to_string(),
+            TypeId::FutureUnit => "NexFuture<()>".to_string(),
             TypeId::Struct(sid) => format!("NexStruct{}", sid.0),
             TypeId::Enum(eid) => format!("NexEnum{}", eid.0),
             TypeId::Unit => "()".to_string(),
@@ -221,6 +281,17 @@ impl TypeId {
             TypeId::ChannelI64 => "Channel<i64>",
             TypeId::ChannelString => "Channel<String>",
             TypeId::CancelToken => "CancelToken",
+            TypeId::FutureI64 => "Future<i64>",
+            TypeId::FutureF64 => "Future<f64>",
+            TypeId::FutureBool => "Future<bool>",
+            TypeId::FutureString => "Future<String>",
+            TypeId::FutureBytes => "Future<Bytes>",
+            TypeId::FutureStruct(_) => "Future<struct>",
+            TypeId::FutureEnum(_) => "Future<enum>",
+            TypeId::FutureOptionI64 => "Future<Option<i64>>",
+            TypeId::FutureResultI64 => "Future<Result<i64, String>>",
+            TypeId::FutureResultString => "Future<Result<String, String>>",
+            TypeId::FutureUnit => "Future<()>",
             TypeId::Struct(_) => "struct",
             TypeId::Enum(_) => "enum",
             TypeId::Unit => "()",
@@ -699,6 +770,8 @@ pub struct HirProgram {
 pub struct HirFn {
     pub id: FnId,
     pub name: String,
+    #[serde(default)]
+    pub is_async: bool,
     pub params: Vec<(SymbolId, TypeId)>,
     pub param_inouts: Vec<bool>,
     pub return_type: TypeId,
@@ -1204,6 +1277,10 @@ pub enum BuiltinOp {
     BytesPushU8,
     BytesReadU16Be,
     BytesReadU32Be,
+    AsyncYield,
+    AsyncJoin2,
+    AsyncHttpGet,
+    AsyncTcpRoundtrip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1300,6 +1377,7 @@ pub enum HirExprKind {
         field: String,
     },
     Try(Box<HirExpr>),
+    Await(Box<HirExpr>),
     InoutVar(SymbolId),
     EnumVariant {
         enum_id: EnumId,

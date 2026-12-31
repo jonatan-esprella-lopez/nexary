@@ -64,6 +64,26 @@ pub enum Terminator {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingFuture {
+    Call {
+        callee: FnId,
+        args: Vec<Value>,
+    },
+    Yield,
+    Join2 {
+        left: Box<PendingFuture>,
+        right: Box<PendingFuture>,
+        tuple_sid: StructId,
+    },
+    HttpGet(String),
+    TcpRoundtrip {
+        host: String,
+        port: i64,
+        payload: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     I64(i64),
     I32(i32),
@@ -104,6 +124,7 @@ pub enum Value {
     ChannelI64(usize),
     ChannelString(usize),
     CancelToken(usize),
+    Future(Box<PendingFuture>),
     Struct {
         id: StructId,
         fields: BTreeMap<String, Value>,
@@ -181,6 +202,7 @@ impl Value {
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
             Value::ChannelString(_) => "Channel<String>".to_string(),
             Value::CancelToken(_) => "CancelToken".to_string(),
+            Value::Future(_) => "Future<pending>".to_string(),
             Value::Struct { fields, .. } => {
                 let parts: Vec<String> = fields
                     .iter()
@@ -667,6 +689,12 @@ impl<'a> MoveState<'a> {
                     self.check_expr(&args[2], UseMode::MoveOrCopy)?;
                     return Ok(());
                 }
+                if *op == BuiltinOp::AsyncJoin2 {
+                    for a in args {
+                        self.check_expr(a, UseMode::Move)?;
+                    }
+                    return Ok(());
+                }
                 let arg_mode = match op {
                     BuiltinOp::Contains
                     | BuiltinOp::Trim
@@ -749,6 +777,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::CancelChild
                     | BuiltinOp::Cancel
                     | BuiltinOp::IsCancelled
+                    | BuiltinOp::AsyncYield
+                    | BuiltinOp::AsyncHttpGet
+                    | BuiltinOp::AsyncTcpRoundtrip
                     | BuiltinOp::BytesNew
                     | BuiltinOp::BytesFromStr
                     | BuiltinOp::BytesToStr
@@ -981,6 +1012,7 @@ impl<'a> MoveState<'a> {
             | HirExprKind::Ok(inner)
             | HirExprKind::Err(inner)
             | HirExprKind::Try(inner) => self.check_expr(inner, UseMode::MoveOrCopy),
+            HirExprKind::Await(inner) => self.check_expr(inner, UseMode::Move),
             HirExprKind::IfExpr {
                 cond,
                 then_expr,
@@ -1094,7 +1126,7 @@ impl<'a> MoveState<'a> {
                     TypeId::Enum(eid) => self.hir.enums[eid.0 as usize].is_unit_only(),
                     other => other.is_copy(),
                 };
-                if !is_copy && mode == UseMode::MoveOrCopy {
+                if (!is_copy || mode == UseMode::Move) && mode != UseMode::BorrowRead {
                     self.moved.insert(*sid);
                     self.push_op(MirOp::Move { symbol: *sid });
                 } else {
@@ -1125,6 +1157,7 @@ impl<'a> MoveState<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UseMode {
+    Move,
     MoveOrCopy,
     BorrowRead,
 }
@@ -3963,8 +3996,85 @@ impl<'a> Runtime<'a> {
             | HirExprKind::StructInit { .. }
             | HirExprKind::FieldAccess { .. }
             | HirExprKind::EnumVariant { .. } => self.eval_container_expr(expr, env),
-            HirExprKind::Builtin { op, args } => {
-                self.eval_builtin(*op, args, expr.ty, expr.span, env)
+            HirExprKind::Builtin { op, args } => match op {
+                BuiltinOp::AsyncYield => Ok(Value::Future(Box::new(PendingFuture::Yield))),
+                BuiltinOp::AsyncJoin2 => {
+                    let Value::Future(left) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            "async_join2 requiere Future como primer argumento",
+                        ));
+                    };
+                    let Value::Future(right) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[1].span,
+                            "async_join2 requiere Future como segundo argumento",
+                        ));
+                    };
+                    let TypeId::FutureStruct(tuple_sid) = expr.ty else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr.span,
+                            "async_join2 requiere tipo de retorno Future<tupla>",
+                        ));
+                    };
+                    Ok(Value::Future(Box::new(PendingFuture::Join2 {
+                        left,
+                        right,
+                        tuple_sid,
+                    })))
+                }
+                BuiltinOp::AsyncHttpGet => {
+                    let Value::String(u) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            "async_http_get espera String",
+                        ));
+                    };
+                    Ok(Value::Future(Box::new(PendingFuture::HttpGet(u))))
+                }
+                BuiltinOp::AsyncTcpRoundtrip => {
+                    let Value::String(host) = self.eval_expr(&args[0], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[0].span,
+                            "async_tcp_roundtrip espera host String",
+                        ));
+                    };
+                    let Value::I64(port) = self.eval_expr(&args[1], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[1].span,
+                            "async_tcp_roundtrip espera port i64",
+                        ));
+                    };
+                    let Value::String(payload) = self.eval_expr(&args[2], env)? else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            args[2].span,
+                            "async_tcp_roundtrip espera payload String",
+                        ));
+                    };
+                    Ok(Value::Future(Box::new(PendingFuture::TcpRoundtrip {
+                        host,
+                        port,
+                        payload,
+                    })))
+                }
+                _ => self.eval_builtin(*op, args, expr.ty, expr.span, env),
+            },
+            HirExprKind::Await(inner) => {
+                let Value::Future(pf) = self.eval_expr(inner, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        inner.span,
+                        "operador 'await' requiere un valor Future",
+                    ));
+                };
+                self.poll_pending_future(*pf, expr.span)
             }
             HirExprKind::IfExpr {
                 cond,
@@ -4690,13 +4800,40 @@ impl<'a> Runtime<'a> {
         env: &mut HashMap<SymbolId, Value>,
     ) -> Result<Value, Diagnostic> {
         let func: &HirFn = &self.hir.functions[callee.0 as usize];
-        let mut fn_env = HashMap::new();
+        let is_async = func.is_async;
+        let mut arg_vals = Vec::with_capacity(args.len());
         let mut inout_writebacks: Vec<(SymbolId, SymbolId)> = Vec::new();
         for ((param_id, _), arg_expr) in func.params.iter().zip(args.iter()) {
             if let HirExprKind::InoutVar(caller_sid) = arg_expr.kind {
                 inout_writebacks.push((*param_id, caller_sid));
             }
             let val = self.eval_expr(arg_expr, env)?;
+            arg_vals.push(val);
+        }
+        if is_async {
+            return Ok(Value::Future(Box::new(PendingFuture::Call {
+                callee,
+                args: arg_vals,
+            })));
+        }
+        let (ret, fn_env) = self.eval_fn_with_values(callee, arg_vals)?;
+        for (param_id, caller_sid) in inout_writebacks {
+            if let Some(updated) = fn_env.get(&param_id) {
+                env.insert(caller_sid, updated.clone());
+            }
+        }
+        Ok(ret)
+    }
+
+    #[inline(never)]
+    fn eval_fn_with_values(
+        &mut self,
+        callee: FnId,
+        arg_vals: Vec<Value>,
+    ) -> Result<(Value, HashMap<SymbolId, Value>), Diagnostic> {
+        let func: &HirFn = &self.hir.functions[callee.0 as usize];
+        let mut fn_env = HashMap::new();
+        for ((param_id, _), val) in func.params.iter().zip(arg_vals) {
             fn_env.insert(*param_id, val);
         }
         for req in &func.requires {
@@ -4740,12 +4877,45 @@ impl<'a> Runtime<'a> {
                 }
             }
         }
-        for (param_id, caller_sid) in inout_writebacks {
-            if let Some(updated) = fn_env.remove(&param_id) {
-                env.insert(caller_sid, updated);
+        Ok((ret, fn_env))
+    }
+
+    #[inline(never)]
+    fn poll_pending_future(&mut self, pf: PendingFuture, span: Span) -> Result<Value, Diagnostic> {
+        self.tick(span)?;
+        match pf {
+            PendingFuture::Call { callee, args } => {
+                let (ret, _) = self.eval_fn_with_values(callee, args)?;
+                Ok(ret)
             }
+            PendingFuture::Yield => Ok(Value::Unit),
+            PendingFuture::Join2 {
+                left,
+                right,
+                tuple_sid,
+            } => {
+                let va = self.poll_pending_future(*left, span)?;
+                let vb = self.poll_pending_future(*right, span)?;
+                let mut fields = BTreeMap::new();
+                fields.insert("_0".to_string(), va);
+                fields.insert("_1".to_string(), vb);
+                Ok(Value::Struct {
+                    id: tuple_sid,
+                    fields,
+                })
+            }
+            PendingFuture::HttpGet(url) => {
+                let res = self.net.get_status(&url).map(|code| format!("HTTP {code}"));
+                Ok(Value::ResultString(res))
+            }
+            PendingFuture::TcpRoundtrip {
+                host,
+                port,
+                payload: _,
+            } => Ok(Value::ResultString(Err(format!(
+                "tcp://{host}:{port} requiere host runtime"
+            )))),
         }
-        Ok(ret)
     }
 
     #[inline(never)]
@@ -5996,5 +6166,42 @@ print(bytes_to_hex(bs));
         assert_eq!(err2.code, "NX300");
         assert_eq!(env.get(bs_sym), Some(&Value::Bytes(vec![1, 2])));
         assert_eq!(rt.fbip_in_place_reuses, 0);
+    }
+
+    #[test]
+    fn mir_evaluates_lazy_async_fn_await_yield_and_join2() {
+        let src = r#"
+async fn compute(n: i64) -> i64 {
+    print("run:" + to_string(n));
+    return n * 2;
+}
+let fa = compute(5);
+let fb = compute(7);
+print("created");
+let fy = async_yield();
+await fy;
+let pair = await async_join2(fa, fb);
+print(pair.0 + pair.1);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let mir = lower_and_check(&hir).expect("mir");
+        let out = evaluate(&mir).expect("eval");
+        assert_eq!(out, vec!["created", "run:5", "run:7", "24"]);
+    }
+
+    #[test]
+    fn mir_rejects_double_await_with_nx400() {
+        let src = r#"
+async fn fetch_val(n: i64) -> i64 {
+    return n + 1;
+}
+let fut = fetch_val(10);
+let first = await fut;
+let second = await fut;
+print(first + second);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let err = lower_and_check(&hir).expect_err("double await must fail NX400");
+        assert_eq!(err.code, "NX400");
     }
 }

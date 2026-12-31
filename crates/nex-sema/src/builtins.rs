@@ -255,6 +255,9 @@ impl<'a> SemaCtx<'a> {
             | "bytes_fnv1a64"
             | "bytes_to_base64"
             | "bytes_from_base64" => self.analyze_builtin_call_bytes_and_bits(callee, args, span),
+            "async_yield" | "async_join2" | "async_http_get" | "async_tcp_roundtrip" => {
+                self.analyze_builtin_call_async(callee, args, span)
+            }
             _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
         }
     }
@@ -6820,6 +6823,149 @@ impl<'a> SemaCtx<'a> {
             _ => Err(self.undefined_fn_error(span, callee)),
         }
     }
+
+    #[inline(never)]
+    fn analyze_builtin_call_async(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        match callee {
+            "async_yield" => {
+                if !args.is_empty() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "async_yield no espera argumentos",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::AsyncYield,
+                        args: Vec::new(),
+                    },
+                    TypeId::FutureUnit,
+                ))
+            }
+            "async_join2" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "async_join2 espera 2 argumentos (Future<A>, Future<B>)",
+                    ));
+                }
+                let ha = self.analyze_expr(&args[0])?;
+                let hb = self.analyze_expr(&args[1])?;
+                let Some(ta) = ha.ty.future_inner() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "async_join2 requiere Future<A> como primer argumento (recibido '{}')",
+                            ha.ty.display_name()
+                        ),
+                    ));
+                };
+                let Some(tb) = hb.ty.future_inner() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[1].span,
+                        format!(
+                            "async_join2 requiere Future<B> como segundo argumento (recibido '{}')",
+                            hb.ty.display_name()
+                        ),
+                    ));
+                };
+                let tuple_sid = self.intern_tuple_struct(&[ta, tb], span);
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::AsyncJoin2,
+                        args: vec![ha, hb],
+                    },
+                    TypeId::FutureStruct(tuple_sid),
+                ))
+            }
+            "async_http_get" => {
+                if !self.policy.allowed_capabilities.contains(&Effect::Net) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "async_http_get requiere capacidad 'net' autorizada en manifest.json (deny-by-default)",
+                    )
+                    .with_help("declara network.allowed_hosts en manifest.json y 'capability net;'"));
+                }
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "async_http_get espera 1 argumento String (url)",
+                    ));
+                }
+                let hu = self.analyze_expr(&args[0])?;
+                if hu.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "async_http_get requiere URL String (recibido '{}')",
+                            hu.ty.display_name()
+                        ),
+                    ));
+                }
+                self.inferred_effects.insert(Effect::Net);
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::AsyncHttpGet,
+                        args: vec![hu],
+                    },
+                    TypeId::FutureResultString,
+                ))
+            }
+            "async_tcp_roundtrip" => {
+                if !self.policy.allowed_capabilities.contains(&Effect::Net) {
+                    return Err(Diagnostic::error(
+                        "NX500",
+                        span,
+                        "async_tcp_roundtrip requiere capacidad 'net' autorizada en manifest.json (deny-by-default)",
+                    )
+                    .with_help("declara network.allowed_hosts en manifest.json y 'capability net;'"));
+                }
+                if args.len() != 3 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "async_tcp_roundtrip espera 3 argumentos (host: String, port: i64, payload: String)",
+                    ));
+                }
+                let hh = self.analyze_expr(&args[0])?;
+                let hp = self.analyze_expr(&args[1])?;
+                let hl = self.analyze_expr(&args[2])?;
+                if hh.ty != TypeId::String || hp.ty != TypeId::I64 || hl.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "async_tcp_roundtrip requiere (String, i64, String) (recibido '{}', '{}', '{}')",
+                            hh.ty.display_name(),
+                            hp.ty.display_name(),
+                            hl.ty.display_name()
+                        ),
+                    ));
+                }
+                self.inferred_effects.insert(Effect::Net);
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::AsyncTcpRoundtrip,
+                        args: vec![hh, hp, hl],
+                    },
+                    TypeId::FutureResultString,
+                ))
+            }
+            _ => Err(self.undefined_fn_error(span, callee)),
+        }
+    }
 }
 
 pub(super) const KNOWN_BUILTINS: &[&str] = &[
@@ -7208,4 +7354,8 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "db_put",
     "db_get",
     "http_status",
+    "async_yield",
+    "async_join2",
+    "async_http_get",
+    "async_tcp_roundtrip",
 ];

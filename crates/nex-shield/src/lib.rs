@@ -329,6 +329,22 @@ impl NetworkGrant {
         }
         Ok(())
     }
+
+    pub fn validate_tcp_host(&self, host: &str) -> Result<(), ShieldError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(ShieldError::Revoked(format!(
+                "network grant {} revocado",
+                self.id
+            )));
+        }
+        let normalized = host.to_ascii_lowercase();
+        if normalized.is_empty() || !self.allowed_hosts.contains(&normalized) {
+            return Err(ShieldError::PermissionDenied(format!(
+                "host '{normalized}' no está en allowed_hosts del manifiesto"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Authorized runtime broker constructing opaque capability grants from a validated manifest.
@@ -750,5 +766,29 @@ mod tests {
                 .is_err()
         );
         assert!(verify_bundle_signature(&sig, key, art, b"{}", prov).is_err());
+    }
+
+    #[test]
+    fn network_grant_validates_and_revokes_tcp_hosts() {
+        let m = AppManifest::parse_json(EXAMPLE_MANIFEST).expect("valid manifest");
+        let broker = CapabilityBroker::new(m).expect("broker");
+        let net = broker.grant_network().expect("net grant");
+
+        assert!(net.validate_tcp_host("api.example.com").is_ok());
+        assert!(net.validate_tcp_host("API.Example.COM").is_ok());
+        assert!(matches!(
+            net.validate_tcp_host("evil.example.net"),
+            Err(ShieldError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            net.validate_tcp_host(""),
+            Err(ShieldError::PermissionDenied(_))
+        ));
+
+        net.revoke();
+        assert!(matches!(
+            net.validate_tcp_host("api.example.com"),
+            Err(ShieldError::Revoked(_))
+        ));
     }
 }

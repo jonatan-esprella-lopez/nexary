@@ -153,7 +153,11 @@ pub fn format_program(prog: &Program) -> String {
         }
         out.push_str(" {\n");
         for m in &imp.methods {
-            out.push_str("    fn ");
+            out.push_str(if m.is_async {
+                "    async fn "
+            } else {
+                "    fn "
+            });
             out.push_str(&m.name);
             out.push('(');
             for (i, p) in m.params.iter().enumerate() {
@@ -1104,7 +1108,7 @@ fn format_param_struct_pattern(pat: &ParamStructPattern, out: &mut String) {
 }
 
 fn format_fn(func: &FnDecl, out: &mut String) {
-    out.push_str("fn ");
+    out.push_str(if func.is_async { "async fn " } else { "fn " });
     out.push_str(&func.name);
     format_type_params(&func.type_params, out);
     out.push('(');
@@ -1768,6 +1772,16 @@ fn format_expr(expr: &Expr, out: &mut String) {
         ExprKind::Try(inner) => {
             format_expr(inner, out);
             out.push('?');
+        }
+        ExprKind::Await(inner) => {
+            out.push_str("await ");
+            if matches!(inner.kind, ExprKind::Binary { .. }) {
+                out.push('(');
+                format_expr(inner, out);
+                out.push(')');
+            } else {
+                format_expr(inner, out);
+            }
         }
         ExprKind::InoutArg(name) => {
             out.push_str("inout ");

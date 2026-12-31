@@ -1,0 +1,68 @@
+struct PairSum {
+    total: i64,
+    tag: i64,
+}
+
+async fn compute_value(base: i64, factor: i64) -> i64 {
+    await async_yield();
+    return base * factor + 3;
+}
+
+async fn greet_label(prefix: String, target: String) -> String {
+    let pause_fut = async_yield();
+    pause_fut.await;
+    return prefix + ":" + target;
+}
+
+async fn make_pair_sum(lhs: i64, rhs: i64) -> PairSum {
+    let fa = compute_value(lhs, 2);
+    let fb = compute_value(rhs, 3);
+    let (va, vb) = await async_join2(fa, fb);
+    return PairSum { total: va + vb, tag: lhs + rhs };
+}
+
+async fn run_lazy_and_postfix() -> i64 {
+    let lazy_num = compute_value(5, 4);
+    await async_yield();
+    let first_val = lazy_num.await;
+    let second_val = await compute_value(2, 5);
+    return first_val + second_val;
+}
+
+let lazy_top = compute_value(3, 7);
+let label_top = await greet_label("nex", "async");
+let pair_top = make_pair_sum(4, 5).await;
+let (joined_a, joined_b) = await async_join2(compute_value(1, 10), greet_label("ok", "join"));
+let top_val = lazy_top.await;
+let combo_val = await run_lazy_and_postfix();
+
+assert_eq(top_val, 24);
+assert_eq(label_top, "nex:async");
+assert_eq(pair_top.total, 29);
+assert_eq(pair_top.tag, 9);
+assert_eq(joined_a, 13);
+assert_eq(joined_b, "ok:join");
+assert_eq(combo_val, 36);
+
+print(top_val);
+print(label_top);
+print(pair_top.total);
+print(pair_top.tag);
+print(joined_a);
+print(joined_b);
+print(combo_val);
+
+test "async await futures and join2" {
+    let f1 = compute_value(6, 2);
+    let f2 = greet_label("t", "v");
+    let (n, msg) = await async_join2(f1, f2);
+    assert_eq(n, 15);
+    assert_eq(msg, "t:v");
+
+    let ps = await make_pair_sum(2, 3);
+    assert_eq(ps.total, 19);
+    assert_eq(ps.tag, 5);
+
+    let lazy_t = run_lazy_and_postfix();
+    assert_eq(lazy_t.await, 36);
+}

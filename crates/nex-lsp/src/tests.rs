@@ -4413,3 +4413,134 @@ fn demo(pkt: Bytes) -> bool {
         "expected `Añadir 'return 0;' a la función` quickfix for u8, got {actions:?}"
     );
 }
+
+#[test]
+fn lsp_async_await_docs_hover_and_completion() {
+    let uri = "file:///sprint40_async.nex";
+    let src = "\
+async fn fetch_pair() -> i64 {
+    let _y = await async_yield();
+    let f1 = async_yield();
+    let f2 = async_yield();
+    let (_a, _b) = await async_join2(f1, f2);
+    let _h = async_http_get(\"https://example.com\");
+    let _t = async_tcp_roundtrip(\"127.0.0.1:9000\", \"ping\");
+    return 1;
+}
+";
+    let mut server = LspServer::new();
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+
+    // 1. Hover docs for async/await keywords and all async runtime builtins
+    for (line_idx, needle, expected_sub) in [
+        (0usize, "async", "async fn"),
+        (1, "await", "await expr"),
+        (1, "async_yield", "fn async_yield() -> Future<Unit>"),
+        (
+            4,
+            "async_join2",
+            "fn async_join2(a: Future<A>, b: Future<B>) -> Future<(A, B)>",
+        ),
+        (
+            5,
+            "async_http_get",
+            "fn async_http_get(url: String) -> Future<Result<String, String>>",
+        ),
+        (
+            6,
+            "async_tcp_roundtrip",
+            "fn async_tcp_roundtrip(addr: String, payload: String) -> Future<Result<String, String>>",
+        ),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":200 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expected_sub),
+            "hover for `{needle}` must contain `{expected_sub}`, got {:?}",
+            h[0]
+        );
+    }
+
+    // 2. Completion includes async, await, and all async builtins
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":220,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":1,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "async",
+        "await",
+        "async_yield",
+        "async_join2",
+        "async_http_get",
+        "async_tcp_roundtrip",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing `{sym}`"
+        );
+    }
+
+    // 3. signatureHelp on `async_join2(f1, f2)` reports activeParameter == 1
+    let line4 = src.lines().nth(4).expect("line 4");
+    let f2_col = line4.find("f2)").expect("f2 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":230,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":4,"character":f2_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!("fn async_join2(a: Future<A>, b: Future<B>) -> Future<(A, B)>")
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(1));
+
+    // 4. semanticTokens/full highlights `async` (line 0) and `await` (line 1) as TOK_KEYWORD (0)
+    let sem = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":240,"method":"textDocument/semanticTokens/full",
+        "params":{"textDocument":{"uri":uri}}
+    }));
+    let raw_toks = sem[0]["result"]["data"]
+        .as_array()
+        .expect("semantic tokens data");
+    let mut cur_line = 0u64;
+    let mut cur_col = 0u64;
+    let mut kw_hits: Vec<(u64, &str)> = Vec::new();
+    for chunk in raw_toks.as_chunks::<5>().0 {
+        let dl = chunk[0].as_u64().unwrap_or(0);
+        let dc = chunk[1].as_u64().unwrap_or(0);
+        let tok_len = chunk[2].as_u64().unwrap_or(0) as usize;
+        let tok_ty = chunk[3].as_u64().unwrap_or(99);
+        if dl > 0 {
+            cur_line += dl;
+            cur_col = dc;
+        } else {
+            cur_col += dc;
+        }
+        if tok_ty == 0 {
+            if let Some(line_str) = src.lines().nth(cur_line as usize) {
+                let start = cur_col as usize;
+                if let Some(slice) = line_str.get(start..start + tok_len) {
+                    kw_hits.push((cur_line, slice));
+                }
+            }
+        }
+    }
+    assert!(
+        kw_hits.contains(&(0, "async")),
+        "expected TOK_KEYWORD for `async` on line 0, got {kw_hits:?}"
+    );
+    assert!(
+        kw_hits.contains(&(1, "await")),
+        "expected TOK_KEYWORD for `await` on line 1, got {kw_hits:?}"
+    );
+}

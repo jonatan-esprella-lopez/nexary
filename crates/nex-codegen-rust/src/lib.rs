@@ -23,6 +23,7 @@ struct EmitCtx {
     state_symbols: HashSet<SymbolId>,
     inout_symbols: HashSet<SymbolId>,
     use_sqlite_kv: bool,
+    in_async_fn: bool,
     fbip_rewrites: Rc<Cell<usize>>,
 }
 
@@ -162,7 +163,8 @@ fn expr_uses_sha256(expr: &HirExpr) -> bool {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => expr_uses_sha256(operand),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => expr_uses_sha256(operand),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,
@@ -305,7 +307,8 @@ fn expr_uses_channel(expr: &HirExpr) -> bool {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => expr_uses_channel(operand),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => expr_uses_channel(operand),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,
@@ -456,7 +459,8 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => expr_uses_cancel_token(operand),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => expr_uses_cancel_token(operand),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,
@@ -508,6 +512,134 @@ fn expr_uses_cancel_token(expr: &HirExpr) -> bool {
                 || expr_uses_cancel_token(init)
                 || expr_uses_cancel_token(body)
         }
+        _ => false,
+    }
+}
+
+fn program_uses_async(mir: &MirProgram) -> bool {
+    mir.hir.functions.iter().any(|f| f.is_async)
+        || mir.hir.symbols.iter().any(|s| s.ty.is_future())
+        || stmts_use_async(&mir.hir.main_stmts)
+        || mir.hir.functions.iter().any(|f| stmts_use_async(&f.body))
+        || mir
+            .hir
+            .apps
+            .iter()
+            .any(|a| a.handlers.iter().any(|h| stmts_use_async(&h.body)))
+        || mir.hir.tests.iter().any(|t| stmts_use_async(&t.body))
+}
+
+fn stmts_use_async(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|s| match &s.kind {
+        HirStmtKind::Let { ty, expr, .. } => ty.is_future() || expr_uses_async(expr),
+        HirStmtKind::Assign { expr, .. }
+        | HirStmtKind::FieldAssign { expr, .. }
+        | HirStmtKind::Print(expr)
+        | HirStmtKind::Assert(expr)
+        | HirStmtKind::Expr(expr) => expr_uses_async(expr),
+        HirStmtKind::AssertEq { left, right } => expr_uses_async(left) || expr_uses_async(right),
+        HirStmtKind::IndexAssign { index, expr, .. } => {
+            expr_uses_async(index) || expr_uses_async(expr)
+        }
+        HirStmtKind::If {
+            cond,
+            then_stmts,
+            else_stmts,
+        } => expr_uses_async(cond) || stmts_use_async(then_stmts) || stmts_use_async(else_stmts),
+        HirStmtKind::While {
+            cond,
+            invariants,
+            decreases,
+            body,
+        } => {
+            expr_uses_async(cond)
+                || invariants.iter().any(expr_uses_async)
+                || decreases.as_ref().is_some_and(expr_uses_async)
+                || stmts_use_async(body)
+        }
+        HirStmtKind::For { iter, body, .. } => expr_uses_async(iter) || stmts_use_async(body),
+        HirStmtKind::ForRange {
+            start, end, body, ..
+        } => expr_uses_async(start) || expr_uses_async(end) || stmts_use_async(body),
+        HirStmtKind::Match { scrutinee, arms } => {
+            expr_uses_async(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_async) || stmts_use_async(&a.body)
+                })
+        }
+        HirStmtKind::Scope(body) | HirStmtKind::Spawn(body) => stmts_use_async(body),
+        HirStmtKind::Return(Some(e)) => expr_uses_async(e),
+        HirStmtKind::Return(None) | HirStmtKind::Break | HirStmtKind::Continue => false,
+    })
+}
+
+fn expr_uses_async(expr: &HirExpr) -> bool {
+    if expr.ty.is_future() {
+        return true;
+    }
+    match &expr.kind {
+        HirExprKind::Await(_) => true,
+        HirExprKind::Builtin { op, args } => {
+            matches!(
+                op,
+                BuiltinOp::AsyncYield
+                    | BuiltinOp::AsyncJoin2
+                    | BuiltinOp::AsyncHttpGet
+                    | BuiltinOp::AsyncTcpRoundtrip
+            ) || args.iter().any(expr_uses_async)
+        }
+        HirExprKind::Unary { operand, .. }
+        | HirExprKind::Some(operand)
+        | HirExprKind::Ok(operand)
+        | HirExprKind::Err(operand)
+        | HirExprKind::Len(operand)
+        | HirExprKind::ToString(operand)
+        | HirExprKind::DbGet(operand)
+        | HirExprKind::HttpStatus(operand)
+        | HirExprKind::FieldAccess {
+            target: operand, ..
+        }
+        | HirExprKind::Try(operand) => expr_uses_async(operand),
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index {
+            target: left,
+            index: right,
+        }
+        | HirExprKind::DbPut {
+            key: left,
+            value: right,
+        } => expr_uses_async(left) || expr_uses_async(right),
+        HirExprKind::Call { args, .. } | HirExprKind::ListLit(args) => {
+            args.iter().any(expr_uses_async)
+        }
+        HirExprKind::MapLit(entries) => entries
+            .iter()
+            .any(|(k, v)| expr_uses_async(k) || expr_uses_async(v)),
+        HirExprKind::StructInit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_async(e)),
+        HirExprKind::EnumVariant {
+            payload: Some(p), ..
+        } => expr_uses_async(p),
+        HirExprKind::IfExpr {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_uses_async(cond) || expr_uses_async(then_expr) || expr_uses_async(else_expr),
+        HirExprKind::MatchExpr { scrutinee, arms } => {
+            expr_uses_async(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard.as_deref().is_some_and(expr_uses_async) || expr_uses_async(&a.body)
+                })
+        }
+        HirExprKind::ListMap { list, body, .. }
+        | HirExprKind::ListFilter { list, body, .. }
+        | HirExprKind::ListAny { list, body, .. }
+        | HirExprKind::ListAll { list, body, .. }
+        | HirExprKind::ListFind { list, body, .. } => {
+            expr_uses_async(list) || expr_uses_async(body)
+        }
+        HirExprKind::ListFold {
+            list, init, body, ..
+        } => expr_uses_async(list) || expr_uses_async(init) || expr_uses_async(body),
         _ => false,
     }
 }
@@ -643,7 +775,8 @@ fn collect_expr_vars(expr: &HirExpr, defined: &HashSet<SymbolId>, used: &mut BTr
         | HirExprKind::FieldAccess {
             target: operand, ..
         }
-        | HirExprKind::Try(operand) => collect_expr_vars(operand, defined, used),
+        | HirExprKind::Try(operand)
+        | HirExprKind::Await(operand) => collect_expr_vars(operand, defined, used),
         HirExprKind::Binary { left, right, .. }
         | HirExprKind::Index {
             target: left,
@@ -1020,10 +1153,193 @@ fn emit_structs_and_fns(
             );
         }
     }
+    if program_uses_async(mir) {
+        out.push_str(
+            "#[allow(dead_code)]\n\
+             struct NexThreadWaker(std::thread::Thread);\n\
+             impl std::task::Wake for NexThreadWaker {\n\
+             \x20   fn wake(self: std::sync::Arc<Self>) {\n\
+             \x20       self.0.unpark();\n\
+             \x20   }\n\
+             \x20   fn wake_by_ref(self: &std::sync::Arc<Self>) {\n\
+             \x20       self.0.unpark();\n\
+             \x20   }\n\
+             }\n\
+             #[allow(dead_code)]\n\
+             fn nex_block_on<F: std::future::Future>(fut: F) -> F::Output {\n\
+             \x20   let mut fut = Box::pin(fut);\n\
+             \x20   let waker = std::task::Waker::from(std::sync::Arc::new(NexThreadWaker(std::thread::current())));\n\
+             \x20   let mut cx = std::task::Context::from_waker(&waker);\n\
+             \x20   loop {\n\
+             \x20       match fut.as_mut().poll(&mut cx) {\n\
+             \x20           std::task::Poll::Ready(val) => return val,\n\
+             \x20           std::task::Poll::Pending => std::thread::park_timeout(std::time::Duration::from_millis(1)),\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             #[allow(dead_code)]\n\
+             struct NexYieldNow(bool);\n\
+             impl std::future::Future for NexYieldNow {\n\
+             \x20   type Output = ();\n\
+             \x20   fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {\n\
+             \x20       if self.0 {\n\
+             \x20           std::task::Poll::Ready(())\n\
+             \x20       } else {\n\
+             \x20           self.0 = true;\n\
+             \x20           cx.waker().wake_by_ref();\n\
+             \x20           std::task::Poll::Pending\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             #[allow(dead_code)]\n\
+             struct NexJoin2<A: std::future::Future, B: std::future::Future> {\n\
+             \x20   a: Option<std::pin::Pin<Box<A>>>,\n\
+             \x20   b: Option<std::pin::Pin<Box<B>>>,\n\
+             \x20   out_a: Option<A::Output>,\n\
+             \x20   out_b: Option<B::Output>,\n\
+             }\n\
+             impl<A: std::future::Future, B: std::future::Future> Unpin for NexJoin2<A, B> {}\n\
+             #[allow(dead_code)]\n\
+             impl<A: std::future::Future, B: std::future::Future> NexJoin2<A, B> {\n\
+             \x20   fn new(a: A, b: B) -> Self {\n\
+             \x20       Self {\n\
+             \x20           a: Some(Box::pin(a)),\n\
+             \x20           b: Some(Box::pin(b)),\n\
+             \x20           out_a: None,\n\
+             \x20           out_b: None,\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             impl<A: std::future::Future, B: std::future::Future> std::future::Future for NexJoin2<A, B> {\n\
+             \x20   type Output = (A::Output, B::Output);\n\
+             \x20   fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {\n\
+             \x20       let this = self.get_mut();\n\
+             \x20       let ready_a = match this.a.as_mut() {\n\
+             \x20           Some(fut_a) => match fut_a.as_mut().poll(cx) {\n\
+             \x20               std::task::Poll::Ready(val) => Some(val),\n\
+             \x20               std::task::Poll::Pending => None,\n\
+             \x20           },\n\
+             \x20           None => None,\n\
+             \x20       };\n\
+             \x20       if let Some(val) = ready_a {\n\
+             \x20           this.out_a = Some(val);\n\
+             \x20           this.a = None;\n\
+             \x20       }\n\
+             \x20       let ready_b = match this.b.as_mut() {\n\
+             \x20           Some(fut_b) => match fut_b.as_mut().poll(cx) {\n\
+             \x20               std::task::Poll::Ready(val) => Some(val),\n\
+             \x20               std::task::Poll::Pending => None,\n\
+             \x20           },\n\
+             \x20           None => None,\n\
+             \x20       };\n\
+             \x20       if let Some(val) = ready_b {\n\
+             \x20           this.out_b = Some(val);\n\
+             \x20           this.b = None;\n\
+             \x20       }\n\
+             \x20       if this.out_a.is_some() && this.out_b.is_some() {\n\
+             \x20           match (this.out_a.take(), this.out_b.take()) {\n\
+             \x20               (Some(va), Some(vb)) => std::task::Poll::Ready((va, vb)),\n\
+             \x20               _ => std::task::Poll::Pending,\n\
+             \x20           }\n\
+             \x20       } else {\n\
+             \x20           std::task::Poll::Pending\n\
+             \x20       }\n\
+             \x20   }\n\
+             }\n\
+             #[allow(dead_code)]\n\
+             async fn nex_async_tcp_roundtrip(host: String, port: i64, payload: String) -> Result<String, String> {\n\
+             \x20   use std::io::{ErrorKind, Read, Write};\n\
+             \x20   use std::net::{Shutdown, TcpStream, ToSocketAddrs};\n\
+             \x20   use std::time::{Duration, Instant};\n\
+             \x20   const MAX_BYTES: usize = 64 * 1024;\n\
+             \x20   let port_u16 = u16::try_from(port).map_err(|_| format!(\"puerto TCP inválido: {port}\"))?;\n\
+             \x20   let addr = (host.as_str(), port_u16)\n\
+             \x20       .to_socket_addrs()\n\
+             \x20       .map_err(|e| e.to_string())?\n\
+             \x20       .next()\n\
+             \x20       .ok_or_else(|| format!(\"sin dirección para {host}:{port_u16}\"))?;\n\
+             \x20   let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))\n\
+             \x20       .map_err(|e| e.to_string())?;\n\
+             \x20   stream.set_nonblocking(true).map_err(|e| e.to_string())?;\n\
+             \x20   let deadline = Instant::now() + Duration::from_secs(5);\n\
+             \x20   let bytes = payload.as_bytes();\n\
+             \x20   let mut written = 0usize;\n\
+             \x20   while written < bytes.len() {\n\
+             \x20       match stream.write(&bytes[written..]) {\n\
+             \x20           Ok(0) => return Err(\"conexión cerrada al escribir\".to_string()),\n\
+             \x20           Ok(n) => written += n,\n\
+             \x20           Err(ref e) if e.kind() == ErrorKind::WouldBlock => {\n\
+             \x20               if Instant::now() >= deadline {\n\
+             \x20                   return Err(\"timeout de escritura TCP\".to_string());\n\
+             \x20               }\n\
+             \x20               NexYieldNow(false).await;\n\
+             \x20           }\n\
+             \x20           Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,\n\
+             \x20           Err(e) => return Err(e.to_string()),\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   let _ = stream.shutdown(Shutdown::Write);\n\
+             \x20   let mut out = Vec::new();\n\
+             \x20   let mut chunk = [0u8; 4096];\n\
+             \x20   while out.len() < MAX_BYTES {\n\
+             \x20       match stream.read(&mut chunk) {\n\
+             \x20           Ok(0) => break,\n\
+             \x20           Ok(n) => {\n\
+             \x20               let rem = MAX_BYTES - out.len();\n\
+             \x20               out.extend_from_slice(&chunk[..n.min(rem)]);\n\
+             \x20           }\n\
+             \x20           Err(ref e) if e.kind() == ErrorKind::WouldBlock => {\n\
+             \x20               if Instant::now() >= deadline {\n\
+             \x20                   return Err(\"timeout de lectura TCP\".to_string());\n\
+             \x20               }\n\
+             \x20               NexYieldNow(false).await;\n\
+             \x20           }\n\
+             \x20           Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,\n\
+             \x20           Err(e) => {\n\
+             \x20               if !out.is_empty() {\n\
+             \x20                   break;\n\
+             \x20               }\n\
+             \x20               return Err(e.to_string());\n\
+             \x20           }\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   Ok(String::from_utf8_lossy(&out).into_owned())\n\
+             }\n\
+             #[allow(dead_code)]\n\
+             async fn nex_async_http_get(url: String) -> Result<String, String> {\n\
+             \x20   let rest = url\n\
+             \x20       .strip_prefix(\"http://\")\n\
+             \x20       .ok_or_else(|| \"nex_async_http_get soporta únicamente http://\".to_string())?;\n\
+             \x20   let (authority, path) = match rest.find('/') {\n\
+             \x20       Some(idx) => (&rest[..idx], &rest[idx..]),\n\
+             \x20       None => (rest, \"/\"),\n\
+             \x20   };\n\
+             \x20   let (host, port) = if let Some(after_bracket) = authority.strip_prefix('[') {\n\
+             \x20       let (h, tail) = after_bracket\n\
+             \x20           .split_once(']')\n\
+             \x20           .ok_or_else(|| format!(\"URL inválida: {url}\"))?;\n\
+             \x20       let p = if let Some(ps) = tail.strip_prefix(':') {\n\
+             \x20           ps.parse::<u16>().map_err(|_| format!(\"puerto inválido: {ps}\"))?\n\
+             \x20       } else {\n\
+             \x20           80\n\
+             \x20       };\n\
+             \x20       (h.to_string(), p)\n\
+             \x20   } else if let Some((h, ps)) = authority.rsplit_once(':') {\n\
+             \x20       let p = ps.parse::<u16>().map_err(|_| format!(\"puerto inválido: {ps}\"))?;\n\
+             \x20       (h.to_string(), p)\n\
+             \x20   } else {\n\
+             \x20       (authority.to_string(), 80)\n\
+             \x20   };\n\
+             \x20   let req = format!(\"GET {path} HTTP/1.1\\r\\nHost: {authority}\\r\\nConnection: close\\r\\nUser-Agent: nexary-async/0.1\\r\\n\\r\\n\");\n\
+             \x20   nex_async_tcp_roundtrip(host, i64::from(port), req).await\n\
+             }\n\n",
+        );
+    }
     let fn_ctx = EmitCtx {
         state_symbols: HashSet::new(),
         inout_symbols: HashSet::new(),
         use_sqlite_kv,
+        in_async_fn: false,
         fbip_rewrites,
     };
     for en in &mir.hir.enums {
@@ -1045,6 +1361,12 @@ fn emit_structs_and_fns(
         ));
         for (vidx, v) in en.variants.iter().enumerate() {
             match v.payload {
+                Some(pty) if pty.is_future() => {
+                    out.push_str(&format!(
+                        "            Self::V{vidx}(_) => write!(f, \"{}::{}(Future<pending>)\"),\n",
+                        en.name, v.name
+                    ));
+                }
                 Some(pty) => {
                     let fmt_spec = match pty {
                         TypeId::OptionI64
@@ -1177,6 +1499,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
         state_symbols: HashSet::new(),
         inout_symbols: HashSet::new(),
         use_sqlite_kv: has_fs,
+        in_async_fn: false,
         fbip_rewrites: fbip_rewrites.clone(),
     };
     for st in &app.states {
@@ -1186,6 +1509,7 @@ pub fn emit_rust_app_module(mir: &MirProgram) -> Result<String, String> {
         state_symbols: HashSet::new(),
         inout_symbols: HashSet::new(),
         use_sqlite_kv: has_fs,
+        in_async_fn: false,
         fbip_rewrites,
     };
 
@@ -2136,6 +2460,9 @@ fn emit_app_leaf_view_item(
 }
 
 fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
+    if expr.ty.is_future() {
+        return "String::from(\"Future<pending>\")".to_string();
+    }
     match expr.ty {
         TypeId::String => {
             let e = emit_expr(expr, true, ctx);
@@ -2185,7 +2512,12 @@ fn emit_fn(func: &HirFn, base_ctx: &EmitCtx, out: &mut String) {
         "// @nex {}:{} fn {}\n",
         func.span.line, func.span.col, func.name
     ));
-    out.push_str(&format!("fn nex_fn_{}(", func.id.0));
+    if func.is_async {
+        fn_ctx.in_async_fn = true;
+        out.push_str(&format!("async fn nex_fn_{}(", func.id.0));
+    } else {
+        out.push_str(&format!("fn nex_fn_{}(", func.id.0));
+    }
     for (i, (sid, ty)) in func.params.iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
@@ -2224,11 +2556,19 @@ fn emit_fn(func: &HirFn, base_ctx: &EmitCtx, out: &mut String) {
             Some(sid) => format!("v{}", sid.0),
             None => "__nex_contract_result".to_string(),
         };
-        out.push_str(&format!("    let {res_var} = (||{ret_sig} {{\n"));
-        for stmt in &func.body {
-            emit_stmt(stmt, 2, &fn_ctx, out);
+        if func.is_async {
+            out.push_str(&format!("    let {res_var} = (async {{\n"));
+            for stmt in &func.body {
+                emit_stmt(stmt, 2, &fn_ctx, out);
+            }
+            out.push_str("    }).await;\n");
+        } else {
+            out.push_str(&format!("    let {res_var} = (||{ret_sig} {{\n"));
+            for stmt in &func.body {
+                emit_stmt(stmt, 2, &fn_ctx, out);
+            }
+            out.push_str("    })();\n");
         }
-        out.push_str("    })();\n");
         for ens in &func.ensures {
             let e = emit_expr(ens, false, &fn_ctx);
             out.push_str(&format!(
@@ -2254,13 +2594,20 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
         } => {
             let mut_kw = if *mutable { "mut " } else { "" };
             let e = emit_expr(expr, false, ctx);
-            out.push_str(&format!(
-                "{pad}let {mut_kw}v{}: {} = {e}; // @nex {}:{}\n",
-                symbol.0,
-                ty.rust_name(),
-                stmt.span.line,
-                stmt.span.col
-            ));
+            if ty.is_future() {
+                out.push_str(&format!(
+                    "{pad}let {mut_kw}v{} = {e}; // @nex {}:{}\n",
+                    symbol.0, stmt.span.line, stmt.span.col
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{pad}let {mut_kw}v{}: {} = {e}; // @nex {}:{}\n",
+                    symbol.0,
+                    ty.rust_name(),
+                    stmt.span.line,
+                    stmt.span.col
+                ));
+            }
         }
         HirStmtKind::Assign { symbol, expr } => {
             if let Some(fbip_line) = fbip::try_emit_fbip_assign(*symbol, expr, &pad, stmt.span, ctx)
@@ -2327,6 +2674,13 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
             }
         }
         HirStmtKind::Print(expr) => {
+            if expr.ty.is_future() {
+                out.push_str(&format!(
+                    "{pad}println!(\"Future<pending>\"); // @nex {}:{}\n",
+                    stmt.span.line, stmt.span.col
+                ));
+                return;
+            }
             let e = emit_expr(expr, true, ctx);
             let fmt_str = match expr.ty {
                 TypeId::OptionI64
@@ -2644,36 +2998,37 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                     format!("(*{name})")
                 }
             } else if borrow_read
-                && matches!(
-                    expr.ty,
-                    TypeId::String
-                        | TypeId::OptionString
-                        | TypeId::OptionStruct(_)
-                        | TypeId::OptionEnum(_)
-                        | TypeId::ResultI64
-                        | TypeId::ResultF64
-                        | TypeId::ResultBool
-                        | TypeId::ResultString
-                        | TypeId::ResultBytes
-                        | TypeId::ResultStruct(_)
-                        | TypeId::ResultEnum(_)
-                        | TypeId::ListI64
-                        | TypeId::ListF64
-                        | TypeId::ListBool
-                        | TypeId::ListString
-                        | TypeId::ListStruct(_)
-                        | TypeId::ListEnum(_)
-                        | TypeId::MapStringI64
-                        | TypeId::MapStringF64
-                        | TypeId::MapStringBool
-                        | TypeId::MapStringString
-                        | TypeId::Bytes
-                        | TypeId::ChannelI64
-                        | TypeId::ChannelString
-                        | TypeId::CancelToken
-                        | TypeId::Struct(_)
-                        | TypeId::Enum(_)
-                )
+                && (expr.ty.is_future()
+                    || matches!(
+                        expr.ty,
+                        TypeId::String
+                            | TypeId::OptionString
+                            | TypeId::OptionStruct(_)
+                            | TypeId::OptionEnum(_)
+                            | TypeId::ResultI64
+                            | TypeId::ResultF64
+                            | TypeId::ResultBool
+                            | TypeId::ResultString
+                            | TypeId::ResultBytes
+                            | TypeId::ResultStruct(_)
+                            | TypeId::ResultEnum(_)
+                            | TypeId::ListI64
+                            | TypeId::ListF64
+                            | TypeId::ListBool
+                            | TypeId::ListString
+                            | TypeId::ListStruct(_)
+                            | TypeId::ListEnum(_)
+                            | TypeId::MapStringI64
+                            | TypeId::MapStringF64
+                            | TypeId::MapStringBool
+                            | TypeId::MapStringString
+                            | TypeId::Bytes
+                            | TypeId::ChannelI64
+                            | TypeId::ChannelString
+                            | TypeId::CancelToken
+                            | TypeId::Struct(_)
+                            | TypeId::Enum(_)
+                    ))
             {
                 format!("(&{name})")
             } else if ctx.state_symbols.contains(sid)
@@ -3084,6 +3439,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
         }
         HirExprKind::Try(inner) => format!("({})?", emit_expr(inner, false, ctx)),
+        HirExprKind::Await(inner) => {
+            if ctx.in_async_fn {
+                format!("({}).await", emit_expr(inner, false, ctx))
+            } else {
+                format!("nex_block_on({})", emit_expr(inner, false, ctx))
+            }
+        }
         HirExprKind::IfExpr {
             cond,
             then_expr,
@@ -3394,5 +3756,62 @@ s = s + s;
         assert!(!rust.contains("__fbip_"));
         assert!(rust.contains(".extend_from_slice("));
         assert!(rust.contains("format!(\"{}{}\","));
+    }
+
+    #[test]
+    fn emits_zero_unsafe_async_fn_await_join2_and_yield_runtime() {
+        let src = r#"
+async fn step(n: i64) -> i64 {
+    await async_yield();
+    return n + 1;
+}
+async fn combine(x: i64, y: i64) -> i64 {
+    let fa = step(x);
+    let fb = step(y);
+    let pair = await async_join2(fa, fb);
+    return pair.0 + pair.1;
+}
+let total = await combine(10, 20);
+assert_eq(total, 32);
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let rust = emit_rust(&mir);
+        assert!(rust.contains("#![forbid(unsafe_code)]"));
+        assert!(!rust.contains("unsafe "));
+        assert!(rust.contains("struct NexThreadWaker"));
+        assert!(rust.contains("fn nex_block_on<"));
+        assert!(rust.contains("struct NexYieldNow(bool)"));
+        assert!(rust.contains("struct NexJoin2<"));
+        assert!(rust.contains("async fn nex_async_tcp_roundtrip("));
+        assert!(rust.contains("async fn nex_async_http_get("));
+        assert!(rust.contains("async fn nex_fn_0("));
+        assert!(rust.contains("async fn nex_fn_1("));
+        assert!(rust.contains("NexYieldNow(false)"));
+        assert!(rust.contains("NexJoin2::new("));
+        assert!(rust.contains(".await"));
+        assert!(rust.contains("nex_block_on("));
+    }
+
+    #[test]
+    fn emits_nex_block_on_for_top_level_and_test_await() {
+        let src = r#"
+async fn compute(n: i64) -> i64 {
+    return n * 3;
+}
+let top_val = await compute(7);
+assert_eq(top_val, 21);
+test "async_in_test" {
+    let fut = compute(4);
+    let res = await fut;
+    assert_eq(res, 12);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let rust = emit_rust(&mir);
+        assert!(rust.contains("async fn nex_fn_0("));
+        assert_eq!(rust.matches("nex_block_on(").count(), 2);
+        assert!(!rust.contains(": NexFuture<"));
     }
 }
