@@ -1,91 +1,262 @@
-﻿# NEXARY Monorepo (v0.1.0)
+<p align="center">
+  <img src="assets/brand/portada.jpg" alt="NEXARY. One code. Native everywhere." width="100%">
+</p>
 
-Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de ingeniería (`../docs/`, `../arquitectura/`, `../estandares/`, `../plan/`).
+<p align="center">
+  <a href="https://github.com/jonatan-esprella-lopez/nexary/actions/workflows/ci.yml"><img src="https://github.com/jonatan-esprella-lopez/nexary/actions/workflows/ci.yml/badge.svg?branch=main" alt="Estado del CI"></a>
+  <img src="https://img.shields.io/badge/versi%C3%B3n-0.1.0-6C3BFF?labelColor=0B1026" alt="Versión 0.1.0">
+  <img src="https://img.shields.io/badge/estado-experimental-A78BFA?labelColor=0B1026" alt="Estado: experimental">
+  <img src="https://img.shields.io/badge/licencia-MIT%20o%20Apache--2.0-22D3EE?labelColor=0B1026" alt="Licencia MIT o Apache 2.0">
+</p>
 
-## Estructura del monorepo
-- `crates/nex-syntax`: Lexer UTF-8 con spans/límites + literales numéricos con separadores `_` y bases `0x`/`0b`/`0o` + operadores compuestos `+=`/`-=`/`*=`/`/=`/`%=`/`&=`/`|=`/`^=`/`<<=`/`>>=` + parser Pratt (`no_struct_lit` en condiciones, **Sprint 40 Brecha Estructural #4**: `async fn`, `await expr`, `expr.await`, tuplas `(A, B)`..`(A, B, C, D)`, patrones de tupla y `struct` (`Point { x, .. }`) en `match` y patrones anidados en `Some`/`Ok`/`Err`/`Enum::Variant((a, b))` (`if let Some((a, b)) = ...`, `while let Some((a, b)) = ...`, `let Some(x) = ... else { return 0; };`, expresiones `if let Some(v) = ... { ... } else { ... }`, predicados booleanos `matches(expr, pat [if guard])` (`ExprKind::Matches`, Sprint 34), `match op { Event::Click((x, y)) => ... }`), `.0`/`.0.1`, desestructuración `let (a, b) = ...;`, `let Point { mut x, y: py, .. } = ...;`, bucles `for (a, b) in ...` y `for Point { mut x, .. } in ...` y parámetros de función `fn f(Point { mut x, .. }: Point)` y `fn g((a, mut b): (i64, i64))`, sentencia `assert_ne(left, right)` (`StmtKind::AssertNe`, Sprint 36)) + AST (incl. `StmtKind::AssertNe`, `ExprKind::Matches`, `ExprKind::IfLetExpr`, `StmtKind::LetElse`, `ViewItemKind::DonutChart`/`ChipBar`/`MeterBar`/`TabStrip`/`Candlestick`/`RadioGroup`/`RangeBar`/`SegmentControl`, declaraciones `type` alias y `const`) + cargador multi-archivo seguro con imports relativos e inter-paquete `@pkg/ruta.nex` + blindaje permanente de pila Windows 1 MB (`#[inline(never)]`, Sprint 35) + diagnósticos `NX100`/`NX200`/`NX500` (`#![forbid(unsafe_code)]`).
-- `crates/nex-sema`: Análisis semántico con **Sprint 40 Brecha Estructural #4** (`async fn`, `await expr`, `expr.await`, `Future<T>` afín con `NX400` en doble `await`, `async_yield`, `async_join2`, `async_http_get`, `async_tcp_roundtrip` bajo `Effect::Net` / `NX500` sin `capability net;`), sugerencias inteligentes Levenshtein `"¿quisiste decir '...'?"` en `NX300` (identificadores, funciones y campos de `struct`), alias de tipo de módulo `type Alias = Target;` con detección de ciclos `NX300`, evaluación en tiempo de compilación de `const NAME: Type = expr;`, tuplas tipadas monomorfizadas `(A, B)`..`(A, B, C, D)` (compatibles con `Option`/`Result`/`List`/anidamiento, patrones de tupla, `struct` y `Enum::Variant` anidado (`Enum::Variant((a, b))`/`Enum::Variant(Struct { .. })`) exhaustivos en `match`/`if let` (sentencias y expresiones `if let ... { ... } else { ... }` en Sprint 33)/`while let`/`let ... else` (validación de divergencia `NX300` en Sprint 32) con campos abreviados/`..`/literales/rangos/guardas/anidamiento/alias de tipo, desestructuración `let (a, b) = expr;`, `let Struct { mut x, y: py, .. } = expr;`, bucles `for (a, b) in ...` y `for Struct { mut x, y: py, .. } in ...` y parámetros de función `fn f(Struct { mut x, y: py, .. }: Struct)` y `fn g((a, mut b): (i64, i64))` con unificación genérica de tuplas), HIR tipado (`SymbolId`, `TypeId`, exact-width Sprint 37 **Brecha Estructural #1** `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`f32` + `i64`/`f64` IEEE-754/`bool`/`String`/`Bytes`/`Option<i64|f64|bool|String|Struct|Enum>`/`Result<i64|f64|bool|String|Struct|Enum, String>`/`List<i64|f64|bool|String|Struct|Enum>`/`Map<String, i64|f64|bool|String>`/`Channel<i64|String>`/`CancelToken`/`struct<T>`, `enum<T>` y `impl<T>` ADT genéricos monomorfizados con payloads y turbofish `::<T>`/`trait` + `impl[<T>] Trait for Type[<T>]` con despacho estático/parámetros `inout` MVS sin lifetimes y mutación de campos `s.f = v` con anti-aliasing `NX400`/concurrencia estructurada `scope`/`spawn` con prevención estática de carreras de datos `NX400`/operador `?` heterogéneo entre `Result<T, String>` y `Option<T>`/expresiones condicionales `if cond { a } else { b }` con `else if`, `if let`/`else if let` (sentencias y expresiones)/`while let` y expresiones/sentencias `match` exhaustivas sobre `Option`/`Result`/`bool`/`i64` (incluyendo rangos inclusivos `a..=b`, patrones alternativos `p1 | p2` y guardas `pattern if cond`)/`enum`/`struct`/tuplas/contratos `requires`/`ensures`, invariantes inductivos `while ... invariant(...)` con `break`/`continue` sanos y terminación formal `decreases(...)`/closures `|x| ...` con `list_map`/`list_filter`/`list_fold`/`list_any`/`list_all`/`list_find`, bucles `for..in` sobre rangos `a..b` e inclusivos `a..=b`, listas (incl. `for (a, b) in ...` y `for Struct { .. } in ...`) y `Map` determinista con `break`/`continue`, `+=`/`-=`/`*=`/`/=`/`%=`/`&=`/`|=`/`^=`/`<<=`/`>>=`, predicados `matches(expr, pat [if guard])` (Sprint 34), aserción `assert_ne(left, right)` (Sprint 36), primitivas `std` puras incl. **Sprint 37 Brecha Estructural #1** (19 builtins de conversión y bytes exact-width: `to_u8`, `to_u16`, `to_u32`, `to_u64`, `to_i8`, `to_i16`, `to_i32`, `to_i64`, `to_f32`, `to_f64`, `as_u8_wrap`, `as_u16_wrap`, `as_u32_wrap`, `as_u64_bits`, `as_i64_bits`, `bytes_get_u8`, `bytes_push_u8`, `bytes_read_u16_be`, `bytes_read_u32_be`) + Tier-27 Sprint 36 (`bit_clear_lsb`, `bit_isolate_lsb`, `bit_trailing_mask`, `f64_to_bits_i64`, `f64_from_bits_i64`, `f64_signbit`, `str_is_ascii_binary`, `str_dedup_chars`, `list_sliding_sum_i64`, `list_zip_diff_i64`, `map_has_all_keys_str`, `bytes_index_of`, `bytes_crc16_ccitt`) + Tier-26 (`align_up_pow2`, `align_down_pow2`, `is_aligned_pow2`, `f64_fma`, `f64_div_euclid`, `f64_midpoint`, `str_count_words`, `str_reverse_words`, `str_is_ascii_hex`, `list_all_unique_i64`, `list_deltas_i64`, `map_count_values_gt_i64`, `bytes_fnv1a64`) + Tier-25 (`bit_extract_signed`, `is_pow2_or_zero`, `checked_mul_add`, `f64_hypot`, `f64_log1p`, `f64_expm1`, `str_is_ascii_alnum`, `str_collapse_spaces`, `list_count_gt_i64`, `list_zip_sum_i64`, `map_intersect_keys_str`, `bytes_rle_encode`, `bytes_rle_decode`) + Tiers 1–24 (`abs`/`abs_f64`/`sqrt`/`floor`/`ceil`/`trunc`/`round`/`copysign_f64`/`is_nan_f64`/`is_finite_f64`/`pow_f64`/`sin_f64`/`cos_f64`/`ln_f64`/`exp_f64`/`log10_f64`/`atan2_f64`/`hypot_f64`/`f64_min`/`f64_max`/`f64_clamp`/`lerp_f64`/`f64_signum`/`f64_rem_euclid`/`f64_fract`/`f64_to_radians`/`f64_to_degrees`/`f64_cbrt`/`f64_log2`/`f64_exp2`/`f64_tan`/`f64_asin`/`f64_acos`/`f64_sinh`/`f64_cosh`/`f64_tanh`/`f64_asinh`/`f64_acosh`/`f64_atanh`/`f64_exp_m1`/`f64_ln_1p`/`f64_atan`/`f64_mul_add`/`f64_is_sign_positive`/`f64_is_sign_negative`/`f64_is_infinite`/`f64_is_subnormal`/`f64_classify_str`/`f64_recip`/`f64_next_up`/`f64_next_down`/`f64_lerp_inv`/`f64_smoothstep`/`f64_is_normal`/`i64_to_f64`/`f64_to_i64`/`f64_to_i64_checked`/`i64_to_hex`/`i64_to_bin`/`parse_i64_radix`/`pow_i64`/`signum`/`midpoint`/`midpoint_ceil`/`div_euclid`/`rem_euclid`/`div_ceil`/`div_floor`/`is_power_of_two`/`ilog2`/`ilog2_ceil`/`ilog10`/`next_power_of_two`/`abs_diff`/`swap_bytes`/`reverse_bits`/`isqrt`/`saturating_abs`/`saturating_neg`/`leading_ones`/`trailing_ones`/`next_multiple_of`/`is_multiple_of`/`sign_extend`/`zero_extend`/`gcd_i64`/`lcm_i64`/`min`/`max`/`clamp`/`saturating_*`/`wrapping_*`/`checked_*`/`contains`/`trim`/`to_upper`/`to_lower`/`chars_len`/`str_*`/`to_string`/`split`/`join`/`replace`/`append`/`list_*`/`map_*`/`sort`/`reverse`/`starts_with`/`ends_with`/`parse_*`/`is_some`/`is_none`/`is_ok`/`is_err`/`unwrap_or`, buffer binario `bytes_*` + `bytes_to_str` UTF-8 + `sha256_hex` FIPS 180-4 + bitwise comprobado `bit_*`/`count_ones`/`leading_zeros`/`trailing_zeros`/`rotate_left`/`rotate_right`/`shl`/`shr`/`sar`, canales `channel`/`channel_str`/`chan_*` y cancelación jerárquica `cancel_token`/`cancel_child`/`cancel`/`is_cancelled`, `input_value`/`clear_input` en `app`, pruebas `test`/`assert`/`assert_eq`/`assert_ne`, SQLite KV `db_put`/`db_get` bajo `capability fs`, cliente HTTPS `http_status` bajo `capability net`, `EffectSet`), vistas puras con `if`/`else`, `for..in`, `row`, `card`, `badge`, `divider`, `progress`, `checkbox`, `slider`, `tabs`, `virtual_list`, `select`, `banner`, `stat`, `toggle`, `table`, `code_block`, `chip`, `modal`, `accordion`, `toast`, `breadcrumb`, `pagination`, `stepper`, `tree_view`, `gauge`, `split_pane`, `sparkline`, `tag_group`, `status_dot`, `key_value_list`, `progress_ring`, `timeline`, `bar_chart`, `callout`, `metric_grid`, `log_stream`, `heatmap`, `diff_view`, `flamegraph`, `command_palette`, `kanban_board`, `alert_feed`, `gantt_chart`, `checklist`, `spark_bar`, `step_log`, `hex_dump`, `filter_bar`, `matrix_grid`, `action_bar`, `range_bar`, `segment_control`, `candlestick`, `radio_group`, `meter_bar`, `tab_strip`, `donut_chart` y `chip_bar` (`FR-03`), bloques reactivos `app` con temas `theme high_contrast(...)`/`theme rtl(...)` y validación de capacidades y destinos (`NX300`/`NX500`/`NX600`), modularizado en Sprint 35 (`nex-sema/src/hir.rs`, división de `analyze_builtin_call_bytes_and_bits` y `analyze_view_item_rich`) con blindaje permanente de pila Windows 1 MB.
-- `crates/nex-mir`: CFG de bloques básicos, validación de inicialización/moves/préstamos exclusivos `inout` (`NX400`), optimizador algebraico acotado por fuel Tier-2 (`opt.rs`: constant folding de builtins puros, identidades algebraicas libres de traps, `MatchExpr` constante, eliminación de código muerto en Sprint 35 y **Sprint 40**: sin plegar llamadas asíncronas), **Sprint 40 Brecha Estructural #4** (`PendingFuture` perezoso), **Sprint 39 Brecha Estructural #3** (ejecución in-place FBIP real en `Evaluator::evaluate_with_stats` con atomicidad de traps y soporte de auto-aliasing), evaluador de contratos por función, `AppRuntime` reactivo con hot reload preservando estado (`reload_preserving_state`), blindaje permanente de pila Windows 1 MB e intérprete de referencia para pruebas diferenciales (**10/10** tests `nex-mir` en Sprint 39).
-- `crates/nex-codegen-rust`: Emisor de código Rust seguro (`#![forbid(unsafe_code)]`), **Sprint 40 Brecha Estructural #4** (lowering directo a `async fn`/`.await`/`nex_block_on`/`NexJoin2`/`NexYieldNow` 100 % `#![forbid(unsafe_code)]`), **Sprint 39 Brecha Estructural #3** (`fbip.rs` + `lib.rs`: reescritura FBIP in-place en `HirStmtKind::Assign` para `append`, `list_concat`, `reverse`, `sort`, `list_sort_desc`, `bytes_push`, `bytes_push_u8`, `bytes_concat`, `bytes_reverse`, `s = s + rhs` eliminando clones `O(N²)` en apps CLI y `CanvasApp` AOT, con guarda anti-aliasing y evaluación previa de `rhs`/`u8::try_from`; **7/7** tests `nex-codegen-rust`), aritmética `i64` checked, `f64` IEEE-754 bit-exacto, préstamos `inout` (`&mut T`), concurrencia estructurada real sobre hilos SO (`std::thread::scope`, `NexChannel<T>` acotado + `try_recv`/`len`/`is_closed` y `NexCancelToken` atómico jerárquico), source maps, blindaje permanente de pila Windows 1 MB (`emit_app_view_items` / `emit_app_leaf_view_item` en Sprint 35) y compilación AOT de bloques `app` a `CanvasApp` con soporte real `SqliteKvStore` + Shield `--db` (`emit_rust_app` / `emit_rust_app_module` / `nexary build --app --compile`).
-- `crates/nex-shield`: Manifiesto schema v1, política *deny-by-default*, grants opacos no falsificables (incl. **Sprint 40**: `NetworkGrant::validate_tcp_host` en `src/lib.rs`), **Sprint 41 Brecha Estructural #5 — bloque local** (`SignatureMode`, `SlsaBundle`, `build_slsa_bundle`, `verify_slsa_provenance_bundle`), generación de SBOM CycloneDX 1.5, provenance SHA-256 y firma/verificación RFC 2104 HMAC-SHA256 de bundles (`package --sign-key` / `audit --verify-bundle`) y plugins Wasm (`sign_plugin` / `verify_plugin_signature`).
-- `crates/nex-core`: Contratos núcleo, arquitectura unidireccional `Action`/`Update`, almacenamiento SQLite transaccional parametrizado, cliente HTTPS/TLS 1.3 puro en Rust (`LiveHttpsClient` vía `ureq` + `rustls` + `PolicyHttpClient`), **Sprint 40 Brecha Estructural #4** (`src/net.rs` + `lib.rs`: executor cooperativo zero-unsafe `block_on`/`yield_now`/`join2`/`select2`, `AsyncTcpListener`/`AsyncTcpStream` no bloqueantes sobre sockets OS y HTTP/1.1 `async_http_get`/`async_http_post`/`serve_one_http_request` con `NetworkGrant` + `CancelToken` + timeouts + límites anti-OOM, cero dependencias nuevas) y contrato ABI C v1.
-- `crates/nex-ui-ir`: UI IR independiente del renderer, grafo de estado/acciones, lista virtualizada por claves estables, motor de layout Flexbox/RTL (`taffy 0.7`), widgets `Card`/`Badge`/`Divider`/`ProgressBar`/`CheckBox`/`Slider`/`Tabs`/`Select`/`Banner`/`Stat`/`Toggle`/`Table`/`CodeBlock`/`Chip`/`Modal`/`Accordion`/`Toast`/`Breadcrumb`/`Pagination`/`Stepper`/`TreeView`/`Gauge`/`SplitPane`/`Sparkline`/`TagGroup`/`StatusDot`/`KeyValueList`/`ProgressRing`/`Timeline`/`BarChart`/`Callout`/`MetricGrid`/`LogStream`/`Heatmap`/`DiffView`/`Flamegraph`/`CommandPalette`/`KanbanBoard`/`AlertFeed`/`GanttChart`/`Checklist`/`SparkBar`/`StepLog`/`HexDump`/`FilterBar`/`MatrixGrid`/`ActionBar`/`RangeBar`/`SegmentControl`/`Candlestick`/`RadioGroup`/`MeterBar`/`TabStrip`/`DonutChart`/`ChipBar` (Canvas UI Tier-27 Sprint 36; **27/27** tests `nex-ui-ir` en Sprint 41; Sprint 35: modularización `nex-ui-ir/src/widgets_charts.rs`, división de `render_chart_widget` y blindaje permanente de pila Windows 1 MB) con navegación WAI-ARIA por teclado (`resolve_arrow_key` para `Tabs`/`Slider`/`TagGroup`/`FilterBar`/`ActionBar`/`SegmentControl`/`TabStrip`/`ChipBar` + `resolve_vertical_arrow_key` para `ComboBox`/`TreeItem`/`CommandPalette`/`AlertFeed`/`Checklist`/`StepLog`/`RadioGroup` + `resolve_escape_key`), utilidades internacionales Unicode UAX #9 (BiDi) y UAX #29 (grafemas seguros en `text.rs`), **Sprint 41 Brecha Estructural #5 — bloque local** (`src/shaping.rs`: joining contextual árabe `U+0621..=U+064A` + ligaduras Lam-Alef, reordenamiento visual BiDi UAX #9 L2 preservando LTR/números embebidos, marcas combinantes/virama Devanagari de avance cero y line wrapping UAX #14 seguro por grafemas para CJK/Latin/RTL/emoji), `DisplayList` tipada y árbol de accesibilidad (`SemanticsTree` con `ComboBox`/`Switch`/`Alert`/`Status`/`Table`/`Row`/`Cell`/`Code`/`ToggleButton`/`Dialog`/`Disclosure`/`Navigation`/`Tree`/`TreeItem`/`RadioGroup`/`RadioButton`).
-- `crates/nex-ui`: Adaptadores de UI Canvas (backend headless determinista, rasterizador CPU TrueType vía `ab_glyph`, puente de accesibilidad nativa `AccessKit 0.25` y backend nativo de escritorio con `winit` + `softbuffer` sin WebView).
-- `crates/nex-platform`: Traits de plataforma (`Clock`, `FileService`, `Keychain`, `Clipboard`, `Window`, `Camera`, `Notification`), ciclo de vida y adaptador de escritorio Windows/Linux.
-- `crates/nex-bench`: Benchmark lab reproducible (`B01`, `B02`, `B04`, `B09`, `B10`, `B11_fbip_collections` Sprint 39 + spike codec Hyperion vs raw/RLE; **3/3** tests `nex-bench`) compatible con `../benchmarks/analyze.py`.
-- `crates/nex-cli`: Herramienta `nexary` (`new [--template counter|inventory|app|workspace]` con `nexary.toml`, `check [--incremental] [--strict-contracts]` sobre archivos, proyectos o workspaces `nexary.toml` vía `nex-query`, `build [--app|--emit-obj|--emit-wasm|--emit-wit]`, `run [--eval|--native|--cranelift|--wasm] [--arg..--arg4] [--db]`, `test [<file.nex|project_dir>]`, `fmt [<file|project|workspace>] [--check]`, `doc [file|project|workspace] [-o out] [--check]`, `doctor`, `bench`, `audit [--verify-bundle]`, `compliance` (Sprint 41: evidencias actualizadas `SLSA-1.1` y `WCAG-2.2-UAX`, manteniendo honestamente `partial` y `certified: false` para requisitos externos), `verify [--deep|--contracts <file|project|workspace> [--strict-contracts]|--reproducible <file.nex>]`, `package [--sign-key]`, `pkg <publish|resolve|yank|list>`, `ui-ir`, `preview [--db|--gpu|--watch]`, `plugin [--write-sig|--sig --sign-key]`, `repl [-e]`, `experiments` incl. `e04_perceus_collections`) con salida JSON y códigos `0`/`1`/`2`.
-- `crates/nex-lsp`: Servidor LSP (`nexary-lsp`) JSON-RPC 2.0 sobre stdio con soporte multi-archivo e imports `@pkg/...` de workspaces `nexary.toml` (diagnósticos en vivo con sugerencias Levenshtein `"¿quisiste decir '...'?"` y quick-fixes automáticos `codeAction` `"Reemplazar '<typo>' por '<sugerencia>'"`, `"Añadir '..' al patrón de struct"`, `"Añadir brazo '_ => {}' al match"`, `"Reemplazar enlace duplicado '<dup>' por '_'"`, `"Añadir 'return <default>;' a la función"`, `"Añadir enlace '(_)' a la variante '<Enum>::<Var>'"`, `"Añadir 'return 0;' al bloque 'else'"`, `"Añadir ' else { 0 }' a la expresión 'if let'"`, `"Añadir ', _' a matches(...)"` (Sprint 34) y `"Añadir ', 0' a assert_ne(...)"` (`NX200`, Sprint 36), hover incl. **Sprint 40** (`async`/`await`/`Future<T>`/`async_yield`/`async_join2`/`async_http_get`/`async_tcp_roundtrip`), `type` alias, `const` cross-package, tipos de tupla legibles `(A, B)`, tipos exact-width `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`f32` + 19 builtins Sprint 37 (`to_u8`..`to_f64`, `as_u8_wrap`..`as_i64_bits`, `bytes_get_u8`, `bytes_push_u8`, `bytes_read_u16_be`, `bytes_read_u32_be`), `assert_ne` + stdlib Tier-27 Sprint 36 (`bit_clear_lsb`/`bit_isolate_lsb`/`bit_trailing_mask`/`f64_to_bits_i64`/`f64_from_bits_i64`/`f64_signbit`/`str_is_ascii_binary`/`str_dedup_chars`/`list_sliding_sum_i64`/`list_zip_diff_i64`/`map_has_all_keys_str`/`bytes_index_of`/`bytes_crc16_ccitt`) y Canvas UI Tier-27 (`donut_chart`/`chip_bar`) + Tiers 1–26, completion, `signatureHelp`, `semanticTokens/full` LSP 3.17, `foldingRange`, `workspace/symbol`, `selectionRange`, `prepareRename`, `documentHighlight`, `codeLens`, `typeDefinition`, `callHierarchy`, `linkedEditingRange`, `documentLink`, go-to-definition cross-file, `references` y `rename` multi-archivo en workspace, `inlayHint` de tipos inferidos incl. tipos exact-width (`: u8`, `: u16`, `: u32`, `: f32`, etc.), `assert_ne`, predicados `matches(expr, pat [if guard])`, `if let` expresiones `if let Some(v) = ... { ... } else { ... }`, `let (a, b) = ...;`, `let ... else`, `let Struct { .. } = ...;`, `for (a, b) in ...`, `for Struct { .. } in ...`, parámetros `fn f(Struct { .. }: Struct)` y `fn g((a, b): (A, B))`, patrones `if let`/`while let` anidados y `struct`/`Enum::Variant((a, b))` en `match` y nombres de parámetros, `documentSymbol`, `codeAction` con quick fixes `NX500`, `NX400`, `NX300` (incl. `return 0;`/`0.0;` para tipos exact-width) y `NX100`/`NX200`, formatting; Sprint 37: **30/30** tests LSP) + extensión VS Code actualizada (Sprint 40: `async`/`await`) con gramática TextMate y snippets (`wire-header`, `assert_ne`, `donutchart`, `chipbar`, `matches`, `meterbar`, `tabstrip`) en `editors/vscode/`.
-- `crates/nex-sandbox`: Sandbox de plugins WebAssembly (`wasmi 2.0`, verificación criptográfica RFC 2104 HMAC-SHA256 + SHA-256, allowlist de imports, cuotas de fuel y memoria, aridad 0..=4, E08).
-- `crates/nex-ffi`: Frontera FFI C ABI v1 aislada y auditada (`rlib` + `cdylib`, `catch_unwind`, `SAFETY:`, `spec/abi/nexary_abi.h`, bridges Android Kotlin y Apple SwiftPM en `platforms/`).
-- `crates/nex-arena`: Experimento E04 (`PerceusReuseTree` vs `ArcCopyTree` vs `ArenaIndexTree`, NX-026) y **Sprint 39 Brecha Estructural #3** (`collections.rs` + `lib.rs`: `PerceusList<T>`, `PerceusBytes`, `PerceusString` con `Arc::get_mut` unique-reuse in-place, CoW solo en snapshots compartidos + `run_perceus_collection_benchmark(n)` antes/después vs Rust nativo `Vec`/`String`; **5/5** tests `nex-arena`).
-- `crates/nex-query`: Motor de compilación incremental por DAG content-addressed (E10) + resolución de manifiestos de proyecto, `[dependencies]` SemVer, imports inter-paquete `@pkg/ruta.nex` con invalidación transitiva y workspaces multi-paquete `nexary.toml` (`project.rs`).
-- `crates/nex-hub`: Registro inmutable persistente SemVer (`PackageRegistry` + `nexary pkg publish|resolve|yank|list`) y coordinador de builds aislado por tenant (`BuildCoordinator`, NX-031/032).
-- `crates/nex-gpu`: Backend `wgpu 24` con compute RGBA bit-exacto (E07), renderer `DisplayList` en 1 draw-call con atlas de glifos TrueType `R8Unorm` acotado a 512 KiB (`atlas.rs`), **Sprint 41 Brecha Estructural #5 — bloque local** (`src/vector.rs`: subdivisión adaptativa De Casteljau de Bézier cuadráticas/cúbicas con `MAX_BEZIER_DEPTH=10`, teselación de rellenos convexos y trazos *bevel-safe* a lotes `QuadVertex` NDC en 1 draw-call y rasterizador CPU AA determinista supersampleado 4×) y ventana nativa por swapchain (`--gpu`, `surface.rs`, NX-024).
-- `crates/nex-cranelift`: Backend directo a código máquina nativo x86_64/AArch64 con aritmética `i64` checked, tipos exact-width `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`f32` + conversiones (`to_*`, `as_*_wrap`, `as_*_bits`) y operaciones `bytes_*` (`bytes_get_u8`, `bytes_push_u8`, `bytes_read_u16_be`, `bytes_read_u32_be`), **Sprint 38 Brecha Estructural #2** (`crates/nex-cranelift/src/aggregates.rs` + `lib.rs`: lowering nativo de `struct`, tuplas, `Option<T>`, `enum` unidad y con payload, campos de ancho exacto `u8..u64`/`i8..i32`/`f32`, `FieldAccess`/`FieldAssign`, `inout` struct, aislamiento por valor, `match`/`MatchExpr` con guardas/`IntRange`/`Or`, `if let`/`while let`/`let ... else`/`matches(...)`, `is_some`/`is_none`/`unwrap_or`, igualdad estructural `==`/`!=` y `assert_eq` float-exacta sin `memcmp`, llamadas y recursión pasando/retornando ADTs en JIT y objetos nativos COFF/ELF vía `emit_object_bytes`, sin nuevo `unsafe`; TCB se mantiene en **2/24** crates), `f64` IEEE-754 (`sqrt`/`floor`/`ceil`/`trunc`/`round`/`abs_f64`/`copysign_f64`/`is_nan_f64`/`is_finite_f64` + conversiones `i64_to_f64`/`f64_to_i64` checked), expresiones/sentencias `if`/`match` (`bool` e `i64` con rangos inclusivos `a..=b`, patrones alternativos `p1 | p2` y guardas `pattern if cond`), `assert`/`assert_eq`/`assert_ne` comprobados, `bit_clear_lsb`/`bit_isolate_lsb`/`bit_trailing_mask`/`bit_get`/`bit_set`/`bit_clear`/`bit_toggle`/`bit_mask`/`bit_extract`/`bit_extract_signed`/`bit_replace`/`bit_parity`/`is_pow2_or_zero`/`checked_mul_add`/`align_up_pow2`/`align_down_pow2`/`is_aligned_pow2`/`saturating_pow`/`wrapping_pow`/`sign_extend`/`zero_extend`/`gcd_i64`/`lcm_i64`/`is_multiple_of`/`ilog10`/`ilog2_ceil`/`midpoint_ceil`, `div_ceil`/`div_floor`/`sar`, `leading_ones`/`trailing_ones`/`next_multiple_of`, `isqrt`/`saturating_abs`/`saturating_neg`, `abs_diff`/`swap_bytes` (`bswap` nativo)/`reverse_bits` (`bitrev` nativo), `is_power_of_two`/`ilog2`/`next_power_of_two`, `clamp(x, lo, hi)` comprobado + aritmética saturada `saturating_*` y modular `wrapping_add`/`wrapping_sub`/`wrapping_mul`, conteos y rotaciones hardware de bits (`count_ones`/`leading_zeros`/`trailing_zeros`/`rotate_left`/`rotate_right`), bucles `for i in a..b` / `a..=b`, `bit_not` y `pow_i64` comprobado, llamadas recursivas, lógica cortocircuito, `break`/`continue`, `abs`/`min`/`max`, mutadores `inout` (`&mut i64`) anidados, invariantes `while ... invariant(...)` y variantes de terminación `decreases(...)`, aridad `0..=4` y emisión AOT directa de objetos nativos COFF/ELF vía `cranelift-object` (`nexary build --emit-obj`, NX-027, E11; **34/34** tests Cranelift verificados en Sprint 38; Sprint 35: modularización `nex-cranelift/src/tests.rs`).
-- `crates/nex-wasm`: Emisor binario directo W3C WebAssembly 1.0 MVP (`#![forbid(unsafe_code)]`, cero dependencia de `rustc`, incluyendo subconjuntos alcanzables por función vía `emit_wasm_bytes_for_fn`) con aritmética `i64` checked, tipos exact-width `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`f32` + conversiones (`to_*`, `as_*_wrap`, `as_*_bits`), **Sprint 38 Brecha Estructural #2** (`crates/nex-wasm/src/aggregates.rs` + `lib.rs`: lowering nativo de `struct`, tuplas, `Option<T>`, `enum` unidad y con payload, campos de ancho exacto `u8..u64`/`i8..i32`/`f32`, `FieldAccess`/`FieldAssign`, `inout` struct, aislamiento por valor, `match`/`MatchExpr` con guardas/`IntRange`/`Or`, `if let`/`while let`/`let ... else`/`matches(...)`, `is_some`/`is_none`/`unwrap_or`, igualdad estructural `==`/`!=` y `assert_eq` float-exacta sin `memcmp`, llamadas y recursión con ADTs usando shadow stack en memoria lineal — secciones `0x05` Memory + `0x06` Global emitidas solo cuando `needs_memory == true`, preservando 100 % la salida escalar — 100 % `#![forbid(unsafe_code)]` y `wit_type_name` actualizado para `u8..u64`/`s8..s32`/`f32`), `f64` IEEE-754 (`sqrt`/`floor`/`ceil`/`trunc`/`nearest`/`abs`/`copysign_f64`/`is_nan_f64`/`is_finite_f64` + `f64.convert_i64_s` / `i64.trunc_f64_s`), expresiones/sentencias `if`/`match` (`bool` e `i64` con rangos `a..=b`, patrones `p1 | p2` y guardas `pattern if cond`), `assert`/`assert_eq`/`assert_ne`, `bit_clear_lsb`/`bit_isolate_lsb`/`bit_trailing_mask`/`bit_get`/`bit_set`/`bit_clear`/`bit_toggle`/`bit_mask`/`bit_extract`/`bit_extract_signed`/`bit_replace`/`bit_parity`/`is_pow2_or_zero`/`checked_mul_add`/`align_up_pow2`/`align_down_pow2`/`is_aligned_pow2`/`saturating_pow`/`wrapping_pow`/`sign_extend`/`zero_extend`/`gcd_i64`/`lcm_i64`/`is_multiple_of`/`ilog10`/`ilog2_ceil`/`midpoint_ceil`, `div_ceil`/`div_floor`/`sar`, `leading_ones`/`trailing_ones`/`next_multiple_of`, `isqrt` (búsqueda binaria exacta O(32) sin overflow)/`saturating_abs`/`saturating_neg`, `abs_diff`/`swap_bytes`/`reverse_bits` (bit-paralelos Wasm 1.0 puros), `is_power_of_two`/`ilog2`/`next_power_of_two`, `clamp`, aritmética saturada `saturating_*` y modular `wrapping_add`/`wrapping_sub`/`wrapping_mul`, instrucciones hardware `i64.popcnt`/`i64.clz`/`i64.ctz`/`i64.rotl`/`i64.rotr`, `for i in a..b` / `a..=b`, `bit_not`, `pow_i64`, recursión, bucles, contratos `requires`/`ensures`, `invariant(...)` y `decreases(...)` (`--emit-wasm`) y emisor de interfaces **WASI 0.2 Component Model (`.wit`)** (`--emit-wit`; **33/33** tests Wasm verificados en Sprint 38; Sprint 35: modularización `nex-wasm/src/tests.rs`).
-- `crates/nex-verify`: Suite de verificación diferencial 4-vías (`200` programas `i64` + `50` programas `f64` IEEE-754 + **10 programas ADT** = **260** módulos Wasm totales `MIR0 == MIR256 == Cranelift == Wasm` en Sprint 38), probador formal de contratos `requires`/`ensures` (incl. `type` aliases, `const` de módulo y tipos exact-width **Brecha Estructural #1**), invariantes `invariant(...)` (incluyendo `break` y `continue` sanos), **terminación total `decreases(...)`**, **expresiones/sentencias `if`/`if let`/`match`/`matches(expr, pat [if guard])` (`bool` e `i64` con rangos `a..=b`, patrones alternativos `p1 | p2`, guardas `pattern if cond` con refinamiento y cortocircuito seguro), `abs`/`min`/`max`/`clamp`/`abs_diff`/`isqrt`/`saturating_abs`/`saturating_neg`/`leading_ones`/`trailing_ones`/`next_multiple_of`/`div_ceil`/`div_floor`/`sar`/`bit_clear_lsb`/`bit_isolate_lsb`/`bit_trailing_mask`/`bit_get`/`bit_set`/`bit_clear`/`bit_toggle`/`bit_mask`/`bit_extract`/`bit_extract_signed`/`bit_replace`/`bit_parity`/`is_pow2_or_zero`/`checked_mul_add`/`align_up_pow2`/`align_down_pow2`/`is_aligned_pow2`/`wrapping_pow`/`sign_extend`/`zero_extend`/`gcd_i64`/`lcm_i64`/`is_multiple_of`/`ilog10`/`ilog2_ceil`/`midpoint_ceil` relacionales exactos (Prover Tier-28 en Sprint 36 + Tiers 1–27 + exact-width Sprint 37; dominio SSA known-bits `(known_ones, known_zeros)` + rastreo simbólico `bit_replace` + involución `bit_toggle` + factorización exacta `c * qk`), cancelación universal de involuciones SSA `swap_bytes`/`reverse_bits`, división/módulo euclidianos, `assert`/`assert_eq`/`assert_ne`, inducción automática sobre `for i in a..b` / `a..=b`, composición modular interprocedimental y compuerta CI `--strict-contracts` por interpretación abstracta relacional lineal SSA + DBM multi-variable** (`universally_proven` y `termination_proven` sobre todo $2^{64}$ / $2^{128}$ para **31/31** funciones de referencia, **33/33** `nex-verify`, **259/259** tests únicos verificados en Sprint 39, **22/24** crates `#![forbid(unsafe_code)]`, `certified: false`, `nex-mir` **10/10**; blindaje permanente de pila Windows 1 MB en Sprint 35), matriz exhaustiva de capacidades (`E12`) y fuzzing determinista.
-- `apps/counter`, `apps/inventory`, `apps/aot_demo`, `apps/workspace_demo`, `apps/reactive_counter.nex`, `apps/persistent_counter.nex`, `apps/task_state.nex`, `apps/release_checklist.nex`, `apps/todo_list.nex`, `apps/system_monitor.nex`, `apps/incident_board.nex`, `apps/control_panel.nex`, `apps/fleet_monitor.nex`, `apps/log_explorer.nex`, `apps/incident_console.nex`, `apps/telemetry_studio.nex`, `apps/audit_viewer.nex`, `apps/release_gate.nex`, `apps/deploy_orchestrator.nex`, `apps/package_registry.nex`, `apps/ci_pipeline.nex`, `apps/metrics_workbench.nex`, `apps/network_profiler.nex`, `apps/cluster_cockpit.nex`, `apps/release_timeline.nex`, `apps/cost_analyzer.nex`, `apps/slo_observer.nex`, `apps/config_diff_studio.nex`, `apps/trace_profiler.nex`, `apps/release_board.nex`, `apps/roadmap_planner.nex`, `apps/packet_lab.nex`, `apps/codec_inspector.nex`, `apps/math_studio.nex`, `apps/plugins/`: Aplicaciones de referencia multiplataforma (Rust + 100% `.nex` reactivas/persistentes/condicionales/dinámicas + prueba AOT `apps/aot_demo` de **35/35 apps** compiladas contra `nex-ui` y `SqliteKvStore` incluyendo `donut_chart`/`chip_bar` (Sprint 36), `meter_bar`/`tab_strip` (Sprint 34), `candlestick`/`radio_group` (Sprint 33), `range_bar`/`segment_control`, `MathStudio`, `CodecInspector`, `PacketLab` y `RoadmapPlanner` con accesibilidad AccessKit + RTL + temas reactivos `high_contrast`/`rtl` + workspace multi-paquete `apps/workspace_demo` con imports `@math_cli/...`) y plugin Wasm de ejemplo con manifiestos Shield.
-- `spec/`, `conformance/`, `platforms/`, `.github/workflows/` (`ci.yml`, `release-slsa.yml`), `infra/` (incl. `infra/ci/github-actions.yml` con matriz **3-SO** en Sprint 41 y orquestador DAG reutilizable `infra/workflows/sprint_orchestrator.py`): Especificaciones RFC, ADRs, ABI C, pruebas de conformidad (**115/115** positivos incl. `#115` `async`/`await` y `114_perceus_fbip_collections.nex`, **88/88** negativos incl. `87–88`, **279/279** tests únicos estimados en Sprint 41 — binarios `--release`: `nexary.exe 17,172,480 B / nexary-lsp.exe 2,136,576 B`, **22/24** `#![forbid(unsafe_code)]`, `certified: false`) y CI/release SLSA.
+<p align="center">
+  <b>Un lenguaje de programación que demuestra tus reglas antes de ejecutar el programa.</b><br>
+  Compila a código nativo, no usa recolector de basura y trae su propia interfaz gráfica.
+</p>
 
-## Estado Sprint 42 — lenguaje de propósito general
-- **Contratos**: `verify --contracts` y `--strict-contracts` solo aprueban lo demostrado; un contrato no puede llamar a funciones con efectos, ni de forma indirecta.
-- **Lenguaje**: parámetros `ref` de solo lectura, funciones como valor (`fn(A) -> R`, closures con captura), `read_file`/`write_file`/`read_stdin`/`args` y límites de 4 MiB y 1M de tokens por archivo. Ejemplo: `apps/grep.nex`.
-- **Herramientas**: `nexary fmt` conserva los comentarios; `check --incremental` reutiliza función por función; `nexary run` acepta `--allow-fs` y argumentos tras `--`.
-- **Medido en Windows el 2026-12-31**: `289/289` tests, `117/117` pos, `105/105` neg, `clippy -D warnings` limpio. El CI de GitHub ejecuta lo mismo en Windows, Linux y macOS. Comparación con otros lenguajes: [COMPARATIVA.md](COMPARATIVA.md).
-- **Límites conocidos**: las funciones no se guardan ni se devuelven; sin listas anidadas; claves de `Map` solo `String`; los métodos de `impl` se vuelven a analizar en cada chequeo con cambios.
+<p align="center">
+  <a href="#inicio-rápido">Inicio rápido</a> ·
+  <a href="#el-lenguaje-en-un-minuto">El lenguaje</a> ·
+  <a href="#aplicaciones-con-interfaz">Interfaz</a> ·
+  <a href="#rendimiento">Rendimiento</a> ·
+  <a href="COMPARATIVA.md">Comparativa</a> ·
+  <a href="#estado-y-límites">Límites</a>
+</p>
 
-## Estado Sprint 41 — Brecha Estructural #5 (bloque local cerrado)
-- **Cerrado (bloque local)**: **Brecha Estructural #5** — shaping internacional, teselación vectorial GPU, pipeline CI 3-SO/SLSA, verificador `SlsaBundle`, evidencias honestas en `compliance.rs` y binarios `--release` frescos:
-  - `crates/nex-ui-ir/src/shaping.rs`: Arabic contextual joining (`U+0621..=U+064A`) + ligaduras Lam-Alef, reordenamiento visual BiDi UAX #9 L2 preservando LTR/números embebidos, marcas combinantes/virama Devanagari de avance cero y line wrapping UAX #14 seguro por grafemas (CJK/Latin/RTL/emoji) — **27/27** `nex-ui-ir`.
-  - `crates/nex-gpu/src/vector.rs`: subdivisión adaptativa De Casteljau Bézier cuadrática/cúbica (`MAX_BEZIER_DEPTH=10`), teselación de rellenos convexos y trazos *bevel-safe* a lotes `QuadVertex` NDC de 1 draw-call y rasterizador CPU AA determinista supersampleado 4×.
-  - `.github/workflows/ci.yml` + `.github/workflows/release-slsa.yml` + `infra/ci/github-actions.yml`: matriz real **3-SO** (`windows-latest`, `ubuntu-latest`, `macos-latest`) con gate de pila 1 MB Windows y release firmado vía Sigstore Cosign OIDC + `actions/attest-build-provenance@v2`.
-  - `crates/nex-shield/src/lib.rs`: `SignatureMode`, `SlsaBundle`, `build_slsa_bundle`, `verify_slsa_provenance_bundle`.
-  - `crates/nex-cli/src/compliance.rs`: evidencias actualizadas de `SLSA-1.1` y `WCAG-2.2-UAX`, manteniendo honestamente `partial` y `certified: false` para requisitos externos (ejecución Sigstore/HSM externa, auditoría independiente, hardware móvil físico TalkBack/VoiceOver, tablas OpenType GSUB/GPOS completas Parley/HarfRust y Vello compute).
-- **Métricas Sprint 41 (estimadas, binarios `--release`: `nexary.exe 17,172,480 B / nexary-lsp.exe 2,136,576 B`)**: `279/279` tests únicos (`27/27` `nex-ui-ir`), `115/115` pos, `88/88` neg, `31/31` contratos universales, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `certified: false`.
-- **Pendiente externo (no simulado)**: ejecución Sigstore/HSM externa, auditoría independiente, hardware móvil físico TalkBack/VoiceOver, tablas OpenType GSUB/GPOS completas (Parley/HarfRust) y Vello compute.
+> [!WARNING]
+> NEXARY es experimental. Sirve para aprender y probar ideas, todavía no para producción.
 
-## Estado Sprint 40 — Brecha Estructural #4 cerrada
-- **Cerrada**: **Brecha Estructural #4** — `async`/`await` real, executor cooperativo zero-unsafe `std::future::Future` y networking TCP/HTTP/1.1 no bloqueante:
-  - `crates/nex-shield/src/lib.rs`: `NetworkGrant::validate_tcp_host`.
-  - `crates/nex-core/src/net.rs` + `lib.rs`: executor cooperativo zero-unsafe (`block_on`, `yield_now`, `join2`, `select2`), `AsyncTcpListener`/`AsyncTcpStream` no bloqueantes sobre sockets OS y HTTP/1.1 (`async_http_get`, `async_http_post`, `serve_one_http_request`) con `NetworkGrant` + `CancelToken` + timeouts + límites anti-OOM (cero dependencias nuevas).
-  - `crates/nex-syntax` + `crates/nex-sema`: `async fn`, `await expr`, `expr.await`, `Future<T>` afín (`NX400` en doble `await`), `async_yield`, `async_join2`, `async_http_get`, `async_tcp_roundtrip` (`Effect::Net` / `NX500` sin `capability net;`).
-  - `crates/nex-mir`: `PendingFuture` perezoso + `opt.rs` sin plegar llamadas asíncronas.
-  - `crates/nex-codegen-rust`: lowering directo a `async fn`/`.await`/`nex_block_on`/`NexJoin2`/`NexYieldNow` 100 % `#![forbid(unsafe_code)]`.
-  - `crates/nex-lsp` + `editors/vscode/` + conformidad `#115` (pos) / `87–88` (neg).
-- **Métricas Sprint 40 (estimadas, a verificar en Wave 2)**: `271/271` tests únicos, `115/115` pos, `88/88` neg, `31/31` contratos universales, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `certified: false`.
-- **Próxima brecha estructural**: **Brecha #5 (Sprint 41+)** — shaping internacional `Parley`/`HarfRust`, render vectorial `Vello`, CI/builds multiplataforma físicos y firma externa Sigstore/SLSA.
+## Por qué NEXARY
 
-## Estado Sprint 39 — Brecha Estructural #3 cerrada
-- **Cerrada**: **Brecha Estructural #3** — Perceus & FBIP unique-reuse en colecciones reales `List`, `String` y `Bytes`:
-  - `crates/nex-arena/src/collections.rs` + `lib.rs`: `PerceusList<T>`, `PerceusBytes`, `PerceusString` (`Arc::get_mut` unique-reuse in-place, CoW solo en snapshots compartidos) + `run_perceus_collection_benchmark(n)` (antes/después vs Rust nativo `Vec`/`String`).
-  - `crates/nex-codegen-rust/src/fbip.rs` + `lib.rs`: reescritura FBIP in-place en `HirStmtKind::Assign` (`append`, `list_concat`, `reverse`, `sort`, `list_sort_desc`, `bytes_push`, `bytes_push_u8`, `bytes_concat`, `bytes_reverse`, `s = s + rhs`) eliminando clones `O(N²)` en apps CLI y `CanvasApp` AOT, con guarda anti-aliasing y evaluación previa de `rhs`/`u8::try_from`.
-  - `crates/nex-mir/src/lib.rs`: ejecución in-place FBIP real en `Evaluator` (`evaluate_with_stats`) con atomicidad de traps y soporte de auto-aliasing.
-  - `crates/nex-bench/src/lib.rs` (`B11_fbip_collections`), `crates/nex-cli/src/main.rs` (`e04_perceus_collections` en `nexary experiments`), `conformance/positive/114_perceus_fbip_collections.nex`.
-- **Métricas de Sprint 39** (`--release`, `n=1,500`: `List` `1854.7→26.9 µs` **68.95×**, `Bytes` `596.0→17.6 µs` **33.86×**, `String` `935.8→18.4 µs` **50.86×**, `4,500` reúsos in-place / `0` CoW; Rust `Vec`/`String`: `4.3`/`2.9`/`6.7 µs`): `259/259` tests únicos (`5/5` `nex-arena`, `7/7` `nex-codegen-rust`, `10/10` `nex-mir`, `3/3` `nex-bench`), `114/114` pos, `86/86` neg, `31/31` contratos universales, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `certified: false`.
+| Característica | Qué te da |
+|---|---|
+| **Contratos demostrados** | Escribes qué exige y qué garantiza una función. El compilador busca una demostración y, si la regla falla, te enseña un contraejemplo. |
+| **Permisos explícitos** | Un programa no puede leer archivos ni usar la red si no se lo autorizas. |
+| **Memoria segura sin GC** | Sistema de propiedad sin anotaciones de *lifetimes*. El código Rust que genera no contiene `unsafe`. |
+| **Interfaz incluida** | Ventanas, tablas, gráficos y formularios en el mismo lenguaje, sin navegador ni WebView. |
+| **Herramientas completas** | Formateador, tests, documentación, consola interactiva, servidor LSP y extensión para VS Code. |
+
+<p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
 
 ## Inicio rápido
-```powershell
-cargo test --workspace
-cargo run -p nex-cli -- doctor --json
-cargo run -p nex-cli -- check ../starter/examples/counter.nex --json
-cargo run -p nex-cli -- run ../starter/examples/counter.nex --eval
-cargo run -p nex-cli -- run conformance/positive/02_functions_and_loops.nex --cranelift --fn fib --arg 20 --json
-cargo run -p nex-cli -- run conformance/positive/02_functions_and_loops.nex --wasm --fn fib --arg 20 --json
-cargo run -p nex-cli -- verify --deep --json
-cargo run -p nex-cli -- verify --contracts conformance/positive/18_design_by_contract.nex --json
-cargo run -p nex-cli -- verify --reproducible conformance/positive/02_functions_and_loops.nex --json
-cargo run -p nex-cli -- test apps/reactive_counter_test.nex --json
-cargo run -p nex-cli -- build apps/reactive_counter.nex --app -o dist/reactive_counter_app.rs --json
-cargo run -p nex-cli -- preview apps/release_checklist.nex --headless --json
-cargo run -p nex-cli -- preview apps/todo_list.nex --watch
-cargo run -p nexary-app-aot-demo -- --headless
-cargo run -p nex-cli -- build conformance/positive/02_functions_and_loops.nex --emit-wasm dist/fib.wasm --emit-wit dist/fib.wit --json
-cargo run -p nex-cli -- check apps/workspace_demo --json
-cargo run -p nex-cli -- test apps/workspace_demo --json
-cargo run -p nex-cli -- pkg publish apps/workspace_demo/packages/math_cli --registry dist/reg.json --json
-cargo run -p nex-cli -- doc apps/workspace_demo --json
-cargo run -p nex-cli -- doc apps/fleet_monitor.nex --json
-cargo run -p nex-cli -- compliance --manifest apps/inventory/manifest.json --json
-cargo run -p nex-cli -- repl
-cargo run -p nex-cli -- bench --output benchmarks_out.csv
+
+<img src="assets/brand/mascota-programando.png" alt="" width="170" align="right">
+
+Necesitas [Rust estable](https://rustup.rs), también para compilar tus programas a código nativo.
+
+```sh
+git clone https://github.com/jonatan-esprella-lopez/nexary
+cd nexary
+cargo install --path crates/nex-cli
 ```
+
+Crea tu primer proyecto:
+
+```sh
+nexary new hola
+cd hola
+nexary run
+```
+
+<br clear="right">
+
+## El lenguaje en un minuto
+
+### Reglas que se demuestran
+
+<img src="assets/brand/mascota-seguridad.png" alt="" width="170" align="right">
+
+```rust
+fn retirar(saldo: i64, monto: i64) -> i64
+    requires(monto > 0 && monto <= saldo)
+    ensures(result >= 0 && result == saldo - monto)
+{
+    return saldo - monto;
+}
+
+print(retirar(500, 125));
+```
+
+`nexary check --strict-contracts` lo acepta: la garantía se cumple para cualquier entrada válida. Si te equivocas y escribes `monto <= 1000`, lo rechaza con un caso concreto:
+
+```text
+error: CONTRAEJEMPLO en 'retirar(-9223372036854775808, 1)': trap/error en cuerpo: NX300: overflow i64
+```
+
+<br clear="right">
+
+### Permisos bajo control
+
+```rust
+capability fs;
+
+match read_file("datos.txt") {
+    Ok(texto) => { print(texto); }
+    Err(e) => { print("error: " + e); }
+}
+```
+
+Sin autorización ni siquiera compila. Con ella, solo accede a la carpeta de trabajo:
+
+```sh
+nexary run leer.nex --allow-fs
+```
+
+### Funciones como argumento
+
+```rust
+fn aplicar(xs: List<i64>, f: fn(i64) -> i64) -> List<i64> {
+    let mut out: List<i64> = [];
+    for x in xs {
+        out = append(out, f(x));
+    }
+    return out;
+}
+
+let factor = 3;
+print(aplicar([1, 2, 3], |x| x * factor));
+```
+
+Un ejemplo más completo es [`apps/grep.nex`](apps/grep.nex), un buscador de texto en unas 40 líneas.
+
+<p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
+
+## Aplicaciones con interfaz
+
+Estado, acciones y vista van en un solo archivo:
+
+```rust
+app Contador {
+    state cuenta: i64 = 0;
+
+    on "sumar" {
+        cuenta = cuenta + 1;
+    }
+
+    view {
+        heading("Contador");
+        text("Llevas " + to_string(cuenta));
+        button("Sumar uno", "sumar");
+    }
+}
+```
+
+```sh
+nexary preview contador.nex --watch
+```
+
+Estas capturas las ha dibujado NEXARY a partir de los ejemplos del repositorio:
+
+| [Market Desk](apps/market_desk.nex) | [Release Board](apps/release_board.nex) | [Signal Lab](apps/signal_lab.nex) |
+|---|---|---|
+| ![Mesa de mercado con velas de precio y telemetría](assets/capturas/market_desk.png) | ![Tablero de publicación con columnas y alertas](assets/capturas/release_board.png) | ![Laboratorio de señales con bandas y telemetría](assets/capturas/signal_lab.png) |
+
+Hay más de 30 ejemplos en [`apps/`](apps).
+
+<p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
+
+## Rendimiento
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/rendimiento-oscuro.svg">
+  <img src="assets/rendimiento-claro.svg" alt="Tiempos en milisegundos de NEXARY, Rust, Java, Node.js y Python en seis programas. NEXARY queda cerca de Rust en cinco y es el más lento contando palabras." width="100%">
+</picture>
+
+Se parece a Rust porque genera Rust y lo compila con `rustc`. Los mapas de texto son su punto débil. Las tablas completas, el consumo de memoria y la comparación con Blood, Go, Java, TypeScript y Python están en **[COMPARATIVA.md](COMPARATIVA.md)**.
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+    A["Código .nex"] --> B["Sintaxis"]
+    B --> C["Tipos, efectos y permisos"]
+    C --> D["Representación intermedia"]
+    C --> V["Demostrador de contratos"]
+    D --> R["Rust seguro → nativo"]
+    D --> K["Cranelift → nativo"]
+    D --> W["WebAssembly"]
+    D --> E["Intérprete"]
+    classDef marca fill:#6C3BFF,stroke:#A78BFA,color:#FFFFFF
+    classDef base fill:#0B1026,stroke:#6C3BFF,color:#FFFFFF
+    class A,V marca
+    class B,C,D,R,K,W,E base
+```
+
+La vía principal es Rust. Cranelift y WebAssembly admiten un subconjunto del lenguaje. La suite de verificación ejecuta los mismos programas por varias vías y exige el mismo resultado.
+
+<details>
+<summary><b>Mapa del repositorio</b></summary>
+
+| Carpeta | Contenido |
+|---|---|
+| `crates/nex-syntax`, `nex-sema`, `nex-mir` | Análisis, tipos, efectos, propiedad e intérprete |
+| `crates/nex-codegen-rust`, `nex-cranelift`, `nex-wasm` | Generadores de código |
+| `crates/nex-verify` | Demostrador de contratos y verificación diferencial |
+| `crates/nex-query` | Compilación incremental, proyectos y dependencias |
+| `crates/nex-ui`, `nex-ui-ir`, `nex-gpu` | Interfaz gráfica |
+| `crates/nex-shield`, `nex-sandbox` | Permisos, firmas y plugins aislados |
+| `crates/nex-cli`, `nex-lsp`, `editors/vscode` | Comando `nexary`, servidor de lenguaje y extensión |
+| `apps`, `conformance`, `spec` | Ejemplos, pruebas del lenguaje y especificación |
+
+El detalle de cada crate y de cada etapa está en [docs/HISTORIAL.md](docs/HISTORIAL.md).
+
+</details>
+
+<details>
+<summary><b>Comandos principales</b></summary>
+
+| Comando | Qué hace |
+|---|---|
+| `nexary new <carpeta>` | Crea un proyecto |
+| `nexary check [--incremental] [--strict-contracts]` | Revisa sin ejecutar |
+| `nexary run [archivo] [-- argumentos]` | Compila y ejecuta |
+| `nexary test` | Ejecuta los tests |
+| `nexary fmt <archivo>` | Da formato y conserva los comentarios |
+| `nexary preview <archivo> [--watch]` | Abre la interfaz y recarga al guardar |
+| `nexary verify --contracts <archivo>` | Comprueba los contratos |
+| `nexary doc` | Genera documentación |
+| `nexary repl` | Abre la consola interactiva |
+
+</details>
+
+## Estado y límites
+
+<img src="assets/brand/mascota-pregunta.png" alt="" width="170" align="right">
+
+Hoy pasan 289 tests, 117 programas de conformidad válidos y 105 que deben ser rechazados.
+
+Lo que todavía falta:
+
+- Listas dentro de listas, y claves de `Map` que no sean texto.
+- Guardar una función en una variable de estado o devolverla.
+- Mapas de texto más rápidos.
+- Paquetes de terceros: aún no existe una comunidad.
+- Android e iOS: hay puentes de integración, sin probar en dispositivos físicos.
+- macOS: el CI lo incluye, pero aún no ha llegado a ejecutarse. Windows y Linux sí pasan.
+- Una auditoría de seguridad independiente.
+
+<br clear="right">
+
+## Contribuir
+
+Antes de enviar un cambio, ejecuta lo mismo que el CI:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run -p nex-cli -- verify --deep
+```
+
+Si encuentras un fallo de seguridad, sigue las indicaciones de [SECURITY.md](SECURITY.md).
+
+## Licencia
+
+Puedes elegir entre [MIT](LICENSE-MIT) y [Apache 2.0](LICENSE-APACHE).
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo-oscuro.svg">
+    <img src="assets/brand/logo-claro.svg" alt="NEXARY" width="220">
+  </picture>
+</p>
