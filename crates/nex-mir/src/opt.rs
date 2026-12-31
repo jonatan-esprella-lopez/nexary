@@ -50,7 +50,9 @@ fn is_trap_free_pure(expr: &HirExpr) -> bool {
     matches!(
         expr.kind,
         HirExprKind::IntLit(_)
+            | HirExprKind::UIntLit(_)
             | HirExprKind::FloatLit(_)
+            | HirExprKind::Float32Lit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::Var(_)
@@ -322,12 +324,15 @@ fn try_rewrite_expr(expr: &HirExpr) -> Option<HirExprKind> {
     match &expr.kind {
         HirExprKind::ToString(inner) => match &inner.kind {
             HirExprKind::IntLit(v) => Some(HirExprKind::StringLit(v.to_string())),
+            HirExprKind::UIntLit(v) => Some(HirExprKind::StringLit(v.to_string())),
             HirExprKind::BoolLit(b) => Some(HirExprKind::StringLit(b.to_string())),
             HirExprKind::StringLit(s) => Some(HirExprKind::StringLit(s.clone())),
             _ => None,
         },
         HirExprKind::Unary { op, operand } => match (op, &operand.kind) {
-            (UnaryOp::Neg, HirExprKind::IntLit(v)) => v.checked_neg().map(HirExprKind::IntLit),
+            (UnaryOp::Neg, HirExprKind::IntLit(v)) if operand.ty == TypeId::I64 => {
+                v.checked_neg().map(HirExprKind::IntLit)
+            }
             (UnaryOp::Neg, HirExprKind::FloatLit(bits)) => {
                 let res = -f64::from_bits(*bits);
                 res.is_finite()
@@ -349,37 +354,59 @@ fn try_rewrite_expr(expr: &HirExpr) -> Option<HirExprKind> {
             (BinaryOp::Add, HirExprKind::StringLit(a), HirExprKind::StringLit(b)) => {
                 Some(HirExprKind::StringLit(format!("{a}{b}")))
             }
-            (BinaryOp::Add, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Add, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 a.checked_add(*b).map(HirExprKind::IntLit)
             }
-            (BinaryOp::Sub, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Sub, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 a.checked_sub(*b).map(HirExprKind::IntLit)
             }
-            (BinaryOp::Mul, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Mul, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 a.checked_mul(*b).map(HirExprKind::IntLit)
             }
-            (BinaryOp::Div, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) if *b != 0 => {
+            (BinaryOp::Div, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 && *b != 0 =>
+            {
                 a.checked_div(*b).map(HirExprKind::IntLit)
             }
-            (BinaryOp::Rem, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) if *b != 0 => {
+            (BinaryOp::Rem, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 && *b != 0 =>
+            {
                 a.checked_rem(*b).map(HirExprKind::IntLit)
             }
-            (BinaryOp::Eq, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Eq, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a == b))
             }
-            (BinaryOp::Ne, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Ne, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a != b))
             }
-            (BinaryOp::Lt, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Lt, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a < b))
             }
-            (BinaryOp::Le, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Le, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a <= b))
             }
-            (BinaryOp::Gt, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Gt, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a > b))
             }
-            (BinaryOp::Ge, HirExprKind::IntLit(a), HirExprKind::IntLit(b)) => {
+            (BinaryOp::Ge, HirExprKind::IntLit(a), HirExprKind::IntLit(b))
+                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
+            {
                 Some(HirExprKind::BoolLit(a >= b))
             }
             // IEEE-754 exact finite constant folding (never fast-math, no reassociation)
@@ -428,15 +455,27 @@ fn try_rewrite_expr(expr: &HirExpr) -> Option<HirExprKind> {
             (BinaryOp::Add, _, HirExprKind::IntLit(0))
             | (BinaryOp::Sub, _, HirExprKind::IntLit(0))
             | (BinaryOp::Mul, _, HirExprKind::IntLit(1))
-            | (BinaryOp::Div, _, HirExprKind::IntLit(1)) => Some(left.kind.clone()),
+            | (BinaryOp::Div, _, HirExprKind::IntLit(1))
+                if expr.ty == TypeId::I64 =>
+            {
+                Some(left.kind.clone())
+            }
             (BinaryOp::Add, HirExprKind::IntLit(0), _)
-            | (BinaryOp::Mul, HirExprKind::IntLit(1), _) => Some(right.kind.clone()),
+            | (BinaryOp::Mul, HirExprKind::IntLit(1), _)
+                if expr.ty == TypeId::I64 =>
+            {
+                Some(right.kind.clone())
+            }
 
             // x * 0 -> 0 ONLY when x is provably trap-free and pure!
-            (BinaryOp::Mul, _, HirExprKind::IntLit(0)) if is_trap_free_pure(left) => {
+            (BinaryOp::Mul, _, HirExprKind::IntLit(0))
+                if expr.ty == TypeId::I64 && is_trap_free_pure(left) =>
+            {
                 Some(HirExprKind::IntLit(0))
             }
-            (BinaryOp::Mul, HirExprKind::IntLit(0), _) if is_trap_free_pure(right) => {
+            (BinaryOp::Mul, HirExprKind::IntLit(0), _)
+                if expr.ty == TypeId::I64 && is_trap_free_pure(right) =>
+            {
                 Some(HirExprKind::IntLit(0))
             }
 

@@ -36,7 +36,9 @@ fn type_has_f64(ty: TypeId, structs: &[HirStruct], enums: &[HirEnum], depth: usi
         return true;
     }
     match ty {
-        TypeId::F64 | TypeId::OptionF64 | TypeId::ListF64 | TypeId::MapStringF64 => true,
+        TypeId::F64 | TypeId::F32 | TypeId::OptionF64 | TypeId::ListF64 | TypeId::MapStringF64 => {
+            true
+        }
         TypeId::Struct(sid)
         | TypeId::OptionStruct(sid)
         | TypeId::ResultStruct(sid)
@@ -2549,14 +2551,47 @@ fn emit_ref(expr: &HirExpr, ctx: &EmitCtx) -> String {
 
 fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
     match &expr.kind {
-        HirExprKind::IntLit(v) => {
-            if *v == i64::MIN {
-                "i64::MIN".to_string()
-            } else {
-                format!("({v}i64)")
+        HirExprKind::IntLit(v) => match expr.ty {
+            TypeId::I8 => {
+                let n = *v as i8;
+                if n == i8::MIN {
+                    "i8::MIN".to_string()
+                } else {
+                    format!("({n}i8)")
+                }
             }
-        }
+            TypeId::I16 => {
+                let n = *v as i16;
+                if n == i16::MIN {
+                    "i16::MIN".to_string()
+                } else {
+                    format!("({n}i16)")
+                }
+            }
+            TypeId::I32 => {
+                let n = *v as i32;
+                if n == i32::MIN {
+                    "i32::MIN".to_string()
+                } else {
+                    format!("({n}i32)")
+                }
+            }
+            _ => {
+                if *v == i64::MIN {
+                    "i64::MIN".to_string()
+                } else {
+                    format!("({v}i64)")
+                }
+            }
+        },
+        HirExprKind::UIntLit(v) => match expr.ty {
+            TypeId::U8 => format!("({}u8)", *v as u8),
+            TypeId::U16 => format!("({}u16)", *v as u16),
+            TypeId::U32 => format!("({}u32)", *v as u32),
+            _ => format!("({v}u64)"),
+        },
         HirExprKind::FloatLit(bits) => format!("f64::from_bits(0x{bits:016x}_u64)"),
+        HirExprKind::Float32Lit(bits) => format!("f32::from_bits(0x{bits:08x}_u32)"),
         HirExprKind::BoolLit(b) => b.to_string(),
         HirExprKind::StringLit(s) => format!("String::from({})", escape_rust_string(s)),
         HirExprKind::InoutVar(sid) => {
@@ -2622,10 +2657,13 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let inner = emit_expr(operand, false, ctx);
             match op {
                 UnaryOp::Neg => {
-                    if expr.ty == TypeId::F64 {
+                    if expr.ty.is_float() {
                         format!("(-({inner}))")
                     } else {
-                        format!("({inner}).checked_neg().expect(\"i64 overflow\")")
+                        let ty_name = expr.ty.display_name();
+                        format!(
+                            "match ({inner}).checked_neg() {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} overflow\") }}"
+                        )
                     }
                 }
                 UnaryOp::Not => format!("(!({inner}))"),
@@ -2644,39 +2682,50 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             let borrow_str = *op == BinaryOp::Add && left.ty == TypeId::String;
             let l = emit_expr(left, borrow_str, ctx);
             let r = emit_expr(right, borrow_str, ctx);
-            let is_f64 = left.ty == TypeId::F64;
+            let is_float = left.ty.is_float();
+            let ty_name = left.ty.display_name();
             match op {
                 BinaryOp::Add => {
                     if left.ty == TypeId::String {
                         format!("format!(\"{{}}{{}}\", {l}, {r})")
-                    } else if is_f64 {
+                    } else if is_float {
                         format!("({l} + {r})")
                     } else {
-                        format!("({l}).checked_add({r}).expect(\"i64 arithmetic error\")")
+                        format!(
+                            "match ({l}).checked_add({r}) {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} arithmetic overflow\") }}"
+                        )
                     }
                 }
                 BinaryOp::Sub => {
-                    if is_f64 {
+                    if is_float {
                         format!("({l} - {r})")
                     } else {
-                        format!("({l}).checked_sub({r}).expect(\"i64 arithmetic error\")")
+                        format!(
+                            "match ({l}).checked_sub({r}) {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} arithmetic overflow\") }}"
+                        )
                     }
                 }
                 BinaryOp::Mul => {
-                    if is_f64 {
+                    if is_float {
                         format!("({l} * {r})")
                     } else {
-                        format!("({l}).checked_mul({r}).expect(\"i64 arithmetic error\")")
+                        format!(
+                            "match ({l}).checked_mul({r}) {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} arithmetic overflow\") }}"
+                        )
                     }
                 }
                 BinaryOp::Div => {
-                    if is_f64 {
+                    if is_float {
                         format!("({l} / {r})")
                     } else {
-                        format!("({l}).checked_div({r}).expect(\"i64 arithmetic error\")")
+                        format!(
+                            "match ({l}).checked_div({r}) {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} division error\") }}"
+                        )
                     }
                 }
-                BinaryOp::Rem => format!("({l}).checked_rem({r}).expect(\"i64 arithmetic error\")"),
+                BinaryOp::Rem => format!(
+                    "match ({l}).checked_rem({r}) {{ Some(__v) => __v, None => panic!(\"NX300: {ty_name} remainder error\") }}"
+                ),
                 BinaryOp::Eq | BinaryOp::Ne => unreachable!(),
                 BinaryOp::Lt => format!("({l} < {r})"),
                 BinaryOp::Le => format!("({l} <= {r})"),
@@ -3048,7 +3097,7 @@ fn emit_i64_lit_pat(v: i64) -> String {
     if v == i64::MIN {
         "i64::MIN".to_string()
     } else {
-        format!("{v}i64")
+        format!("{v}")
     }
 }
 

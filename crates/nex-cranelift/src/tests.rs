@@ -1556,3 +1556,231 @@ fn ne_ok(a: i64, b: i64) -> i64 {
         Err(CraneliftError::RuntimeOverflow)
     );
 }
+
+#[test]
+fn cranelift_executes_exact_width_systems_types_and_traps() {
+    let src = r#"
+fn u8_ops(a: i64, b: i64) -> i64 {
+    let x: u8 = to_u8(a);
+    let y: u8 = to_u8(b);
+    let s: u8 = x + y;
+    let d: u8 = s - y;
+    let q: u8 = d / 2;
+    let r: u8 = d % 2;
+    let c200: u8 = 200;
+    let c100: u8 = 100;
+    assert(c200 > 100);
+    assert(c100 < 200);
+    return to_i64(q * 2 + r);
+}
+
+fn u16_u32_ops() -> i64 {
+    let a: u16 = 60000;
+    let b: u16 = 5000;
+    let c: u16 = a + b;
+    let d: u32 = 4000000000;
+    let e: u32 = 200000000;
+    let g: u32 = d + e;
+    assert(a > 40000);
+    assert(d > 3000000000);
+    return to_i64(c) + to_i64(g);
+}
+
+fn u64_high_ops(a: i64, b: i64) -> i64 {
+    let hi: u64 = 10000000000000000000;
+    let res: u64 = hi + to_u64(a) - to_u64(b);
+    assert(hi > 9000000000000000000);
+    assert(hi / 2 == 5000000000000000000);
+    assert(hi % 3 == 1);
+    return as_i64_bits(res);
+}
+
+fn u64_add_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) + as_u64_bits(b));
+}
+
+fn u64_sub_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) - as_u64_bits(b));
+}
+
+fn u64_mul_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) * as_u64_bits(b));
+}
+
+fn signed_narrow_ops(x: i64) -> i64 {
+    let a: i8 = -10;
+    let b: i8 = to_i8(x);
+    let c: i8 = a + b;
+    let d: i16 = -30000;
+    let e: i16 = d + 1000;
+    let g: i32 = -2000000000;
+    let h: i32 = g + 500000000;
+    assert(a < 0);
+    assert(d < -20000);
+    assert(g < -1000000000);
+    return to_i64(c) + to_i64(e) + to_i64(h);
+}
+
+fn f32_ops(a: i64) -> i64 {
+    let x: f32 = to_f32(a) + 1.5;
+    let y: f32 = x * 2.0;
+    let z: f32 = (y - 1.0) / 2.0;
+    let neg: f32 = -z;
+    assert(z > x - 1.0);
+    assert(neg < 0.0);
+    assert_eq(to_f64(z), to_f64(a) + 1.0);
+    return 1;
+}
+
+fn wrap_casts(x: i64) -> i64 {
+    let w8: u8 = as_u8_wrap(x);
+    let w16: u16 = as_u16_wrap(x);
+    let w32: u32 = as_u32_wrap(x);
+    return to_i64(w8) + to_i64(w16) + to_i64(w32);
+}
+
+fn trap_u8_add() -> i64 {
+    let a: u8 = 255;
+    let x: u8 = a + 1;
+    return to_i64(x);
+}
+
+fn trap_u8_sub() -> i64 {
+    let a: u8 = 0;
+    let x: u8 = a - 1;
+    return to_i64(x);
+}
+
+fn trap_i8_add() -> i64 {
+    let a: i8 = 127;
+    let x: i8 = a + 1;
+    return to_i64(x);
+}
+
+fn trap_to_u8() -> i64 {
+    let x: u8 = to_u8(300);
+    return to_i64(x);
+}
+
+fn trap_u32_mul() -> i64 {
+    let a: u32 = 65536;
+    let x: u32 = a * 65536;
+    return to_i64(x);
+}
+
+fn trap_u8_div0(d: i64) -> i64 {
+    let a: u8 = 10;
+    let x: u8 = a / to_u8(d);
+    return to_i64(x);
+}
+
+fn trap_u64_div0(d: i64) -> i64 {
+    let a: u64 = 10;
+    let x: u64 = a / to_u64(d);
+    return as_i64_bits(x);
+}
+
+fn trap_u64_to_i64() -> i64 {
+    let x: u64 = 10000000000000000000;
+    return to_i64(x);
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+
+    let fu8 = compile_binary_i64_fn(&mir, "u8_ops").expect("u8_ops");
+    assert_eq!(fu8.call(200, 55), Ok(200));
+    assert_eq!(fu8.call(200, 56), Err(CraneliftError::RuntimeOverflow));
+
+    let fu16_32 = compile_nullary_i64_fn(&mir, "u16_u32_ops").expect("u16_u32_ops");
+    assert_eq!(fu16_32.call(), Ok(4_200_065_000));
+
+    let fhi = compile_binary_i64_fn(&mir, "u64_high_ops").expect("u64_high_ops");
+    assert_eq!(
+        fhi.call(500, 100).expect("u64 high") as u64,
+        10_000_000_000_000_000_400u64
+    );
+
+    let fu64a = compile_binary_i64_fn(&mir, "u64_add_checked").expect("u64_add_checked");
+    assert_eq!(
+        fu64a.call(u64::MAX as i64, 1),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+
+    let fu64s = compile_binary_i64_fn(&mir, "u64_sub_checked").expect("u64_sub_checked");
+    assert_eq!(fu64s.call(0, 1), Err(CraneliftError::RuntimeOverflow));
+
+    let fu64m = compile_binary_i64_fn(&mir, "u64_mul_checked").expect("u64_mul_checked");
+    assert_eq!(
+        fu64m.call(10_000_000_000, 1_000_000_000).expect("u64 mul") as u64,
+        10_000_000_000_000_000_000u64
+    );
+    assert_eq!(fu64m.call(u64::MAX as i64, 0), Ok(0));
+    assert_eq!(
+        fu64m.call(u64::MAX as i64, 2),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        fu64m.call(i64::MAX, 3),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+
+    let fsn = compile_unary_i64_fn(&mir, "signed_narrow_ops").expect("signed_narrow_ops");
+    assert_eq!(fsn.call(15), Ok(-1_500_028_995));
+
+    let ff32 = compile_unary_i64_fn(&mir, "f32_ops").expect("f32_ops");
+    assert_eq!(ff32.call(3), Ok(1));
+    assert_eq!(ff32.call(0), Ok(1));
+
+    let fwrap = compile_unary_i64_fn(&mir, "wrap_casts").expect("wrap_casts");
+    assert_eq!(fwrap.call(300), Ok(644));
+    assert_eq!(fwrap.call(-1), Ok(4_295_033_085));
+
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_u8_add")
+            .expect("trap_u8_add")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_u8_sub")
+            .expect("trap_u8_sub")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_i8_add")
+            .expect("trap_i8_add")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_to_u8")
+            .expect("trap_to_u8")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_u32_mul")
+            .expect("trap_u32_mul")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+    assert_eq!(
+        compile_unary_i64_fn(&mir, "trap_u8_div0")
+            .expect("trap_u8_div0")
+            .call(0),
+        Err(CraneliftError::RuntimeDivByZero)
+    );
+    assert_eq!(
+        compile_unary_i64_fn(&mir, "trap_u64_div0")
+            .expect("trap_u64_div0")
+            .call(0),
+        Err(CraneliftError::RuntimeDivByZero)
+    );
+    assert_eq!(
+        compile_nullary_i64_fn(&mir, "trap_u64_to_i64")
+            .expect("trap_u64_to_i64")
+            .call(),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+}

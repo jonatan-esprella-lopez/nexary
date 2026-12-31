@@ -1871,3 +1871,237 @@ fn ne_ok(a: i64, b: i64) -> i64 {
     assert!(fne.call(&mut store, (0, 0)).is_err());
     assert!(fne.call(&mut store, (i64::MIN, i64::MIN)).is_err());
 }
+
+#[test]
+fn wasm_executes_exact_width_systems_types_and_traps() {
+    let src = r#"
+fn u8_ops(a: i64, b: i64) -> i64 {
+    let x: u8 = to_u8(a);
+    let y: u8 = to_u8(b);
+    let s: u8 = x + y;
+    let d: u8 = s - y;
+    let q: u8 = d / 2;
+    let r: u8 = d % 2;
+    let c200: u8 = 200;
+    let c100: u8 = 100;
+    assert(c200 > 100);
+    assert(c100 < 200);
+    return to_i64(q * 2 + r);
+}
+
+fn u16_u32_ops() -> i64 {
+    let a: u16 = 60000;
+    let b: u16 = 5000;
+    let c: u16 = a + b;
+    let d: u32 = 4000000000;
+    let e: u32 = 200000000;
+    let g: u32 = d + e;
+    assert(a > 40000);
+    assert(d > 3000000000);
+    return to_i64(c) + to_i64(g);
+}
+
+fn u64_high_ops(a: i64, b: i64) -> i64 {
+    let hi: u64 = 10000000000000000000;
+    let res: u64 = hi + to_u64(a) - to_u64(b);
+    assert(hi > 9000000000000000000);
+    assert(hi / 2 == 5000000000000000000);
+    assert(hi % 3 == 1);
+    return as_i64_bits(res);
+}
+
+fn u64_add_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) + as_u64_bits(b));
+}
+
+fn u64_sub_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) - as_u64_bits(b));
+}
+
+fn u64_mul_checked(a: i64, b: i64) -> i64 {
+    return as_i64_bits(as_u64_bits(a) * as_u64_bits(b));
+}
+
+fn signed_narrow_ops(x: i64) -> i64 {
+    let a: i8 = -10;
+    let b: i8 = to_i8(x);
+    let c: i8 = a + b;
+    let d: i16 = -30000;
+    let e: i16 = d + 1000;
+    let g: i32 = -2000000000;
+    let h: i32 = g + 500000000;
+    assert(a < 0);
+    assert(d < -20000);
+    assert(g < -1000000000);
+    return to_i64(c) + to_i64(e) + to_i64(h);
+}
+
+fn f32_ops(a: f32, b: f32) -> f32 {
+    let s: f32 = a + b;
+    let d: f32 = s - b;
+    let p: f32 = d * 2.0;
+    let q: f32 = p / 2.0;
+    let n: f32 = -q;
+    assert(q == d);
+    assert(n == -d);
+    return q;
+}
+
+fn wrap_casts(x: i64) -> i64 {
+    let w8: u8 = as_u8_wrap(x);
+    let w16: u16 = as_u16_wrap(x);
+    let w32: u32 = as_u32_wrap(x);
+    return to_i64(w8) + to_i64(w16) + to_i64(w32);
+}
+
+fn trap_u8_add() -> i64 {
+    let a: u8 = 255;
+    let x: u8 = a + 1;
+    return to_i64(x);
+}
+
+fn trap_u8_sub() -> i64 {
+    let a: u8 = 0;
+    let x: u8 = a - 1;
+    return to_i64(x);
+}
+
+fn trap_i8_add() -> i64 {
+    let a: i8 = 127;
+    let x: i8 = a + 1;
+    return to_i64(x);
+}
+
+fn trap_to_u8() -> i64 {
+    let x: u8 = to_u8(300);
+    return to_i64(x);
+}
+
+fn trap_u32_mul() -> i64 {
+    let a: u32 = 65536;
+    let x: u32 = a * 65536;
+    return to_i64(x);
+}
+
+fn trap_u8_div0(d: i64) -> i64 {
+    let a: u8 = 10;
+    let x: u8 = a / to_u8(d);
+    return to_i64(x);
+}
+
+fn trap_u64_div0(d: i64) -> i64 {
+    let a: u64 = 10;
+    let x: u64 = a / to_u64(d);
+    return as_i64_bits(x);
+}
+
+fn trap_u64_to_i64() -> i64 {
+    let x: u64 = 10000000000000000000;
+    return to_i64(x);
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate");
+
+    let fu8 = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "u8_ops")
+        .expect("u8_ops");
+    assert_eq!(fu8.call(&mut store, (200, 55)).expect("u8 ok"), 200);
+    assert!(fu8.call(&mut store, (200, 56)).is_err());
+
+    let fu16_32 = instance
+        .get_typed_func::<(), i64>(&store, "u16_u32_ops")
+        .expect("u16_u32_ops");
+    assert_eq!(fu16_32.call(&mut store, ()).expect("u16/32"), 4_200_065_000);
+
+    let fhi = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "u64_high_ops")
+        .expect("u64_high_ops");
+    assert_eq!(
+        fhi.call(&mut store, (500, 100)).expect("u64 high") as u64,
+        10_000_000_000_000_000_400u64
+    );
+
+    let fu64a = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "u64_add_checked")
+        .expect("u64_add_checked");
+    assert!(fu64a.call(&mut store, (u64::MAX as i64, 1)).is_err());
+
+    let fu64s = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "u64_sub_checked")
+        .expect("u64_sub_checked");
+    assert!(fu64s.call(&mut store, (0, 1)).is_err());
+
+    let fu64m = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "u64_mul_checked")
+        .expect("u64_mul_checked");
+    assert_eq!(
+        fu64m
+            .call(&mut store, (10_000_000_000, 1_000_000_000))
+            .expect("u64 mul") as u64,
+        10_000_000_000_000_000_000u64
+    );
+    assert_eq!(
+        fu64m
+            .call(&mut store, (u64::MAX as i64, 0))
+            .expect("u64 mul 0"),
+        0
+    );
+    assert!(fu64m.call(&mut store, (u64::MAX as i64, 2)).is_err());
+    assert!(fu64m.call(&mut store, (i64::MAX, 3)).is_err());
+
+    let fsn = instance
+        .get_typed_func::<i64, i64>(&store, "signed_narrow_ops")
+        .expect("signed_narrow_ops");
+    assert_eq!(
+        fsn.call(&mut store, 15).expect("signed narrow"),
+        -1_500_028_995
+    );
+
+    let ff32 = instance
+        .get_typed_func::<(f32, f32), f32>(&store, "f32_ops")
+        .expect("f32_ops");
+    assert_eq!(
+        ff32.call(&mut store, (3.5_f32, 1.25_f32))
+            .expect("f32")
+            .to_bits(),
+        3.5_f32.to_bits()
+    );
+
+    let fwrap = instance
+        .get_typed_func::<i64, i64>(&store, "wrap_casts")
+        .expect("wrap_casts");
+    assert_eq!(fwrap.call(&mut store, 300).expect("wrap 300"), 644);
+    assert_eq!(fwrap.call(&mut store, -1).expect("wrap -1"), 4_295_033_085);
+
+    for name in [
+        "trap_u8_add",
+        "trap_u8_sub",
+        "trap_i8_add",
+        "trap_to_u8",
+        "trap_u32_mul",
+        "trap_u64_to_i64",
+    ] {
+        let f = instance
+            .get_typed_func::<(), i64>(&store, name)
+            .expect(name);
+        assert!(f.call(&mut store, ()).is_err(), "{name} must trap in Wasm");
+    }
+
+    let fdiv8 = instance
+        .get_typed_func::<i64, i64>(&store, "trap_u8_div0")
+        .expect("trap_u8_div0");
+    assert!(fdiv8.call(&mut store, 0).is_err());
+
+    let fdiv64 = instance
+        .get_typed_func::<i64, i64>(&store, "trap_u64_div0")
+        .expect("trap_u64_div0");
+    assert!(fdiv64.call(&mut store, 0).is_err());
+}

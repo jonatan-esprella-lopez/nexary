@@ -282,6 +282,25 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::MapHasAllKeysStr
             | BuiltinOp::BytesIndexOf
             | BuiltinOp::BytesCrc16Ccitt => self.eval_builtin_tier27(op, args, span, env),
+            BuiltinOp::ToU8
+            | BuiltinOp::ToU16
+            | BuiltinOp::ToU32
+            | BuiltinOp::ToU64
+            | BuiltinOp::ToI8
+            | BuiltinOp::ToI16
+            | BuiltinOp::ToI32
+            | BuiltinOp::ToI64
+            | BuiltinOp::ToF32
+            | BuiltinOp::ToF64
+            | BuiltinOp::AsU8Wrap
+            | BuiltinOp::AsU16Wrap
+            | BuiltinOp::AsU32Wrap
+            | BuiltinOp::AsU64Bits
+            | BuiltinOp::AsI64Bits
+            | BuiltinOp::BytesGetU8
+            | BuiltinOp::BytesPushU8
+            | BuiltinOp::BytesReadU16Be
+            | BuiltinOp::BytesReadU32Be => self.eval_builtin_tier28(op, args, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -6310,6 +6329,316 @@ impl<'a> Runtime<'a> {
                     }
                 }
                 Ok(Value::I64(i64::from(crc)))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin_tier28(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        let value_to_i128 = |v: &Value| -> Option<i128> {
+            match v {
+                Value::I8(x) => Some(i128::from(*x)),
+                Value::I16(x) => Some(i128::from(*x)),
+                Value::I32(x) => Some(i128::from(*x)),
+                Value::I64(x) => Some(i128::from(*x)),
+                Value::U8(x) => Some(i128::from(*x)),
+                Value::U16(x) => Some(i128::from(*x)),
+                Value::U32(x) => Some(i128::from(*x)),
+                Value::U64(x) => Some(i128::from(*x)),
+                _ => None,
+            }
+        };
+        match op {
+            BuiltinOp::ToU8 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_u8 espera entero"));
+                };
+                u8::try_from(n).map(Value::U8).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_u8 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToU16 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_u16 espera entero"));
+                };
+                u16::try_from(n).map(Value::U16).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_u16 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToU32 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_u32 espera entero"));
+                };
+                u32::try_from(n).map(Value::U32).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_u32 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToU64 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_u64 espera entero"));
+                };
+                u64::try_from(n).map(Value::U64).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_u64 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToI8 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_i8 espera entero"));
+                };
+                i8::try_from(n).map(Value::I8).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_i8 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToI16 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_i16 espera entero"));
+                };
+                i16::try_from(n).map(Value::I16).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_i16 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToI32 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_i32 espera entero"));
+                };
+                i32::try_from(n).map(Value::I32).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_i32 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToI64 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "to_i64 espera entero"));
+                };
+                i64::try_from(n).map(Value::I64).map_err(|_| {
+                    Diagnostic::error("NX300", span, format!("to_i64 fuera de rango: {n}"))
+                })
+            }
+            BuiltinOp::ToF32 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let f = match v {
+                    Value::I8(x) => f32::from(x),
+                    Value::I16(x) => f32::from(x),
+                    Value::I32(x) => x as f32,
+                    Value::I64(x) => x as f32,
+                    Value::U8(x) => f32::from(x),
+                    Value::U16(x) => f32::from(x),
+                    Value::U32(x) => x as f32,
+                    Value::U64(x) => x as f32,
+                    Value::F32(b) => f32::from_bits(b),
+                    Value::F64(b) => f64::from_bits(b) as f32,
+                    _ => {
+                        return Err(Diagnostic::error("NX300", span, "to_f32 espera número"));
+                    }
+                };
+                Ok(Value::F32(f.to_bits()))
+            }
+            BuiltinOp::ToF64 => {
+                let v = self.eval_expr(&args[0], env)?;
+                let f = match v {
+                    Value::I8(x) => f64::from(x),
+                    Value::I16(x) => f64::from(x),
+                    Value::I32(x) => f64::from(x),
+                    Value::I64(x) => x as f64,
+                    Value::U8(x) => f64::from(x),
+                    Value::U16(x) => f64::from(x),
+                    Value::U32(x) => f64::from(x),
+                    Value::U64(x) => x as f64,
+                    Value::F32(b) => f64::from(f32::from_bits(b)),
+                    Value::F64(b) => f64::from_bits(b),
+                    _ => {
+                        return Err(Diagnostic::error("NX300", span, "to_f64 espera número"));
+                    }
+                };
+                Ok(Value::F64(f.to_bits()))
+            }
+            BuiltinOp::AsU8Wrap => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error("NX300", span, "as_u8_wrap espera entero"));
+                };
+                Ok(Value::U8(n as u8))
+            }
+            BuiltinOp::AsU16Wrap => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "as_u16_wrap espera entero",
+                    ));
+                };
+                Ok(Value::U16(n as u16))
+            }
+            BuiltinOp::AsU32Wrap => {
+                let v = self.eval_expr(&args[0], env)?;
+                let Some(n) = value_to_i128(&v) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "as_u32_wrap espera entero",
+                    ));
+                };
+                Ok(Value::U32(n as u32))
+            }
+            BuiltinOp::AsU64Bits => match self.eval_expr(&args[0], env)? {
+                Value::I64(x) => Ok(Value::U64(x as u64)),
+                Value::U64(x) => Ok(Value::U64(x)),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    span,
+                    "as_u64_bits espera i64 o u64",
+                )),
+            },
+            BuiltinOp::AsI64Bits => match self.eval_expr(&args[0], env)? {
+                Value::U64(x) => Ok(Value::I64(x as i64)),
+                Value::I64(x) => Ok(Value::I64(x)),
+                _ => Err(Diagnostic::error(
+                    "NX300",
+                    span,
+                    "as_i64_bits espera u64 o i64",
+                )),
+            },
+            BuiltinOp::BytesGetU8 => {
+                let Value::Bytes(data) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_get_u8 espera Bytes",
+                    ));
+                };
+                let Value::I64(idx) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bytes_get_u8 espera i64"));
+                };
+                if idx < 0 || (idx as usize) >= data.len() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_get_u8 índice fuera de rango: {idx} (len={})",
+                            data.len()
+                        ),
+                    ));
+                }
+                Ok(Value::U8(data[idx as usize]))
+            }
+            BuiltinOp::BytesPushU8 => {
+                let Value::Bytes(mut data) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_push_u8 espera Bytes",
+                    ));
+                };
+                let Value::U8(byte) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bytes_push_u8 espera u8"));
+                };
+                data.push(byte);
+                Ok(Value::Bytes(data))
+            }
+            BuiltinOp::BytesReadU16Be => {
+                let Value::Bytes(data) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_read_u16_be espera Bytes",
+                    ));
+                };
+                let Value::I64(offset) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_read_u16_be espera i64",
+                    ));
+                };
+                let Some(start) = usize::try_from(offset).ok() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("bytes_read_u16_be offset negativo: {offset}"),
+                    ));
+                };
+                let Some(end) = start.checked_add(2) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_read_u16_be fuera de rango: offset={offset} (len={})",
+                            data.len()
+                        ),
+                    ));
+                };
+                let Some(slice) = data.get(start..end) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_read_u16_be fuera de rango: offset={offset} (len={})",
+                            data.len()
+                        ),
+                    ));
+                };
+                Ok(Value::U16(u16::from_be_bytes([slice[0], slice[1]])))
+            }
+            BuiltinOp::BytesReadU32Be => {
+                let Value::Bytes(data) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_read_u32_be espera Bytes",
+                    ));
+                };
+                let Value::I64(offset) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_read_u32_be espera i64",
+                    ));
+                };
+                let Some(start) = usize::try_from(offset).ok() else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("bytes_read_u32_be offset negativo: {offset}"),
+                    ));
+                };
+                let Some(end) = start.checked_add(4) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_read_u32_be fuera de rango: offset={offset} (len={})",
+                            data.len()
+                        ),
+                    ));
+                };
+                let Some(slice) = data.get(start..end) else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_read_u32_be fuera de rango: offset={offset} (len={})",
+                            data.len()
+                        ),
+                    ));
+                };
+                Ok(Value::U32(u32::from_be_bytes([
+                    slice[0], slice[1], slice[2], slice[3],
+                ])))
             }
             _ => unreachable!(),
         }

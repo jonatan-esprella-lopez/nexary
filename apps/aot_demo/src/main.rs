@@ -519,6 +519,22 @@ pub mod crypto_vault {
     include!(concat!(env!("OUT_DIR"), "/crypto_vault.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::manual_unwrap_or_default
+)]
+pub mod wire_codec {
+    include!(concat!(env!("OUT_DIR"), "/wire_codec.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -3069,6 +3085,145 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_chip_x(&session, "Active") > chip_ltr);
         assert!(find_slice_x(&session, "AES") > slice_ltr);
+        assert!(!session
+            .last_scene
+            .commands
+            .iter()
+            .any(|c| matches!(c, nex_ui_ir::DrawCmd::PushClip { .. })));
+    }
+
+    #[test]
+    fn aot_wire_codec_exact_width_hex_dump_meter_bar_and_rtl() {
+        let mut session = HeadlessSession::new(wire_codec::WireCodecApp::default(), 920, 860);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Wire Codec"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Protocolo Wire"
+                && n.value.as_deref() == Some("3 segments active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Trama Binaria BE"
+                && n.value.as_deref() == Some("2 rows")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "0000"
+                && n.value.as_deref() == Some("022a01bb00000401beef|quic v2")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "0008"
+                && n.value.as_deref() == Some("p=443 s=1025|crc=48879")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Escala y Cabecera"
+                && n.value.as_deref() == Some("3 meters")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Scale"
+                && n.value.as_deref() == Some("60/100 (60%):ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Flags"
+                && n.value.as_deref() == Some("42/255 (16%):info")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Version"
+                && n.value.as_deref() == Some("2/4 (50%):ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Header"
+                && n.value.as_deref() == Some("v=2 f=42 p=443")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Wire"
+                && n.value.as_deref() == Some("seq=1025 crc=48879")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Width"
+                && n.value.as_deref() == Some("u64=50347 wrap=42 i32=98")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Factor"
+                && n.value.as_deref() == Some("pct=60 proto=quic port=ok")
+        }));
+
+        // Focus first segment_control item via Tab, press ArrowRight -> switches to gRPC!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Protocolo Wire"
+                && n.value.as_deref() == Some("3 segments active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "0000"
+                && n.value.as_deref() == Some("035520fb00010004cafe|grpc v3")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Scale"
+                && n.value.as_deref() == Some("80/100 (80%):warn")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Header"
+                && n.value.as_deref() == Some("v=3 f=85 p=8443")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Wire"
+                && n.value.as_deref() == Some("seq=65540 crc=51966")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Width"
+                && n.value.as_deref() == Some("u64=125949 wrap=85 i32=116")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Factor"
+                && n.value.as_deref() == Some("pct=80 proto=grpc port=ok")
+        }));
+
+        // Toggle RTL -> segment_control QUIC flips right AND meter_bar Scale flips right!
+        let find_seg_x = |s: &HeadlessSession<wire_codec::WireCodecApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ToggleButton && n.name == label)
+                .expect("segment_control button")
+                .bounds
+                .x
+        };
+        let find_meter_x = |s: &HeadlessSession<wire_codec::WireCodecApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                .expect("meter_bar item")
+                .bounds
+                .x
+        };
+        let seg_ltr = find_seg_x(&session, "QUIC");
+        let meter_ltr = find_meter_x(&session, "Scale");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_seg_x(&session, "QUIC") > seg_ltr);
+        assert!(find_meter_x(&session, "Scale") > meter_ltr);
         assert!(!session
             .last_scene
             .commands

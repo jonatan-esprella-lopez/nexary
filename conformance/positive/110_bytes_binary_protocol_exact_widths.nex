@@ -1,0 +1,28 @@
+fn main() -> i64 {
+    let b0 = bytes_new();
+    let b1 = bytes_push_u8(b0, 0xCA);
+    let b2 = bytes_push_u8(b1, 0xFE);
+    let b3 = bytes_push_u8(b2, 0xBA);
+    let b4 = bytes_push_u8(b3, 0xBE);
+    let b5 = bytes_push_u8(b4, 0x01);
+    let frame = bytes_push_u8(b5, 0x02);
+    let first: u8 = bytes_get_u8(frame, 0);
+    let second: u8 = bytes_get_u8(frame, 1);
+    let tag16: u16 = bytes_read_u16_be(frame, 4);
+    let magic32: u32 = bytes_read_u32_be(frame, 0);
+    assert_eq(first, 0xCA);
+    assert_eq(second, 0xFE);
+    assert_eq(tag16, 0x0102);
+    assert_eq(magic32, 0xCAFEBABE);
+    assert_eq(bytes_read_u16_be(frame, 0), 0xCAFE);
+    assert_eq(bytes_read_u16_be(frame, 2), 0xBABE);
+    let mut acc: u16 = 0;
+    let hi: u16 = to_u16(first);
+    let lo: u16 = to_u16(second);
+    acc = (hi * 256) + lo;
+    assert_eq(acc, 0xCAFE);
+    print(first);
+    print(tag16);
+    print(magic32);
+    return 0;
+}

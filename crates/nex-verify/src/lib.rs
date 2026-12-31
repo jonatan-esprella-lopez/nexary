@@ -26,7 +26,7 @@ use wasmi::{Engine, Linker, Module, Store};
 mod prover_builtins;
 use prover_builtins::{
     eval_rel_builtin, eval_rel_is_aligned_pow2, eval_rel_is_multiple_of, eval_rel_is_pow2_or_zero,
-    is_proven_pow2,
+    exact_width_cast_target, is_proven_pow2,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +467,70 @@ const CONTRACT_I64_GRID_FULL: &[i64] = &[
 ];
 
 const CONTRACT_I64_GRID_COMPACT: &[i64] = &[i64::MIN, -100, -1, 0, 1, 100, i64::MAX];
+const CONTRACT_I32_GRID_FULL: &[i32] = &[
+    i32::MIN,
+    -1000,
+    -100,
+    -10,
+    -1,
+    0,
+    1,
+    2,
+    10,
+    100,
+    1000,
+    i32::MAX,
+];
+const CONTRACT_I32_GRID_COMPACT: &[i32] = &[i32::MIN, -100, -1, 0, 1, 100, i32::MAX];
+const CONTRACT_I16_GRID_FULL: &[i16] = &[
+    i16::MIN,
+    -1000,
+    -100,
+    -10,
+    -1,
+    0,
+    1,
+    2,
+    10,
+    100,
+    1000,
+    i16::MAX,
+];
+const CONTRACT_I16_GRID_COMPACT: &[i16] = &[i16::MIN, -100, -1, 0, 1, 100, i16::MAX];
+const CONTRACT_I8_GRID_FULL: &[i8] = &[i8::MIN, -100, -64, -10, -1, 0, 1, 2, 10, 64, 100, i8::MAX];
+const CONTRACT_I8_GRID_COMPACT: &[i8] = &[i8::MIN, -64, -1, 0, 1, 64, i8::MAX];
+const CONTRACT_U64_GRID_FULL: &[u64] = &[
+    0,
+    1,
+    2,
+    10,
+    100,
+    255,
+    256,
+    1000,
+    65_535,
+    i64::MAX as u64,
+    u64::MAX,
+];
+const CONTRACT_U64_GRID_COMPACT: &[u64] = &[0, 1, 2, 100, 1000, i64::MAX as u64, u64::MAX];
+const CONTRACT_U32_GRID_FULL: &[u32] = &[
+    0,
+    1,
+    2,
+    10,
+    100,
+    255,
+    256,
+    1000,
+    65_535,
+    i32::MAX as u32,
+    u32::MAX,
+];
+const CONTRACT_U32_GRID_COMPACT: &[u32] = &[0, 1, 2, 100, 1000, 65_535, u32::MAX];
+const CONTRACT_U16_GRID_FULL: &[u16] = &[0, 1, 2, 10, 100, 255, 256, 1000, 32_767, u16::MAX];
+const CONTRACT_U16_GRID_COMPACT: &[u16] = &[0, 1, 2, 100, 255, 1000, u16::MAX];
+const CONTRACT_U8_GRID_FULL: &[u8] = &[0, 1, 2, 10, 64, 100, 127, 128, 200, 254, u8::MAX];
+const CONTRACT_U8_GRID_COMPACT: &[u8] = &[0, 1, 2, 10, 100, 127, u8::MAX];
 
 fn param_domain(ty: TypeId, compact: bool) -> Option<Vec<Value>> {
     match ty {
@@ -477,6 +541,62 @@ fn param_domain(ty: TypeId, compact: bool) -> Option<Vec<Value>> {
                 CONTRACT_I64_GRID_FULL
             };
             Some(slice.iter().copied().map(Value::I64).collect())
+        }
+        TypeId::I32 => {
+            let slice = if compact {
+                CONTRACT_I32_GRID_COMPACT
+            } else {
+                CONTRACT_I32_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::I32).collect())
+        }
+        TypeId::I16 => {
+            let slice = if compact {
+                CONTRACT_I16_GRID_COMPACT
+            } else {
+                CONTRACT_I16_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::I16).collect())
+        }
+        TypeId::I8 => {
+            let slice = if compact {
+                CONTRACT_I8_GRID_COMPACT
+            } else {
+                CONTRACT_I8_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::I8).collect())
+        }
+        TypeId::U64 => {
+            let slice = if compact {
+                CONTRACT_U64_GRID_COMPACT
+            } else {
+                CONTRACT_U64_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::U64).collect())
+        }
+        TypeId::U32 => {
+            let slice = if compact {
+                CONTRACT_U32_GRID_COMPACT
+            } else {
+                CONTRACT_U32_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::U32).collect())
+        }
+        TypeId::U16 => {
+            let slice = if compact {
+                CONTRACT_U16_GRID_COMPACT
+            } else {
+                CONTRACT_U16_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::U16).collect())
+        }
+        TypeId::U8 => {
+            let slice = if compact {
+                CONTRACT_U8_GRID_COMPACT
+            } else {
+                CONTRACT_U8_GRID_FULL
+            };
+            Some(slice.iter().copied().map(Value::U8).collect())
         }
         TypeId::Bool => Some(vec![Value::Bool(false), Value::Bool(true)]),
         _ => None,
@@ -517,11 +637,20 @@ impl Interval {
         }
     }
 
+    fn full_for_type(ty: TypeId) -> Option<Self> {
+        let (lo, hi) = ty.int_bounds()?;
+        Some(Self { lo, hi })
+    }
+
     const fn point(v: i64) -> Self {
         Self {
             lo: v as i128,
             hi: v as i128,
         }
+    }
+
+    const fn point_i128(v: i128) -> Self {
+        Self { lo: v, hi: v }
     }
 
     const fn is_empty(self) -> bool {
@@ -530,6 +659,13 @@ impl Interval {
 
     const fn fits_i64(self) -> bool {
         !self.is_empty() && self.lo >= Self::I64_MIN && self.hi <= Self::I64_MAX
+    }
+
+    fn fits_type(self, ty: TypeId) -> bool {
+        let Some((lo, hi)) = ty.int_bounds() else {
+            return false;
+        };
+        !self.is_empty() && self.lo >= lo && self.hi <= hi
     }
 
     fn intersect(self, other: Self) -> Self {
@@ -552,15 +688,15 @@ impl Interval {
         }
     }
 
-    fn checked_neg(self) -> Option<Self> {
+    fn checked_neg_for(self, ty: TypeId) -> Option<Self> {
         let res = Self {
             lo: self.hi.checked_neg()?,
             hi: self.lo.checked_neg()?,
         };
-        res.fits_i64().then_some(res)
+        res.fits_type(ty).then_some(res)
     }
 
-    fn checked_div(self, other: Self) -> Option<Self> {
+    fn checked_div_for(self, other: Self, ty: TypeId) -> Option<Self> {
         if other.lo <= 0 && other.hi >= 0 {
             return None; // Divisor interval includes 0
         }
@@ -572,15 +708,16 @@ impl Interval {
             lo: q1.min(q2).min(q3).min(q4),
             hi: q1.max(q2).max(q3).max(q4),
         };
-        res.fits_i64().then_some(res)
+        res.fits_type(ty).then_some(res)
     }
 
-    fn checked_rem(self, other: Self) -> Option<Self> {
+    fn checked_rem_for(self, other: Self, ty: TypeId) -> Option<Self> {
         if other.lo <= 0 && other.hi >= 0 {
             return None; // Divisor interval includes 0
         }
-        if self.lo <= Self::I64_MIN && other.lo <= -1 && other.hi >= -1 {
-            return None; // i64::MIN % -1 overflows
+        let (min_b, _) = ty.int_bounds()?;
+        if ty.is_signed_int() && self.lo <= min_b && other.lo <= -1 && other.hi >= -1 {
+            return None; // MIN % -1 overflows for signed integers
         }
         let max_abs_d = other.lo.abs().max(other.hi.abs());
         let bound = max_abs_d.checked_sub(1)?;
@@ -600,7 +737,7 @@ impl Interval {
                 hi: self.hi.min(bound),
             }
         };
-        res.fits_i64().then_some(res)
+        res.fits_type(ty).then_some(res)
     }
 }
 
@@ -809,6 +946,7 @@ struct RelState {
     sym_aligned_sym: BTreeSet<(SymKey, SymKey)>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
+    var_ty: HashMap<SymbolId, TypeId>,
     feasible: bool,
 }
 
@@ -834,12 +972,15 @@ impl RelState {
             sym_aligned_sym: BTreeSet::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
+            var_ty: HashMap::new(),
             feasible: true,
         };
-        for &(sid, _) in params {
-            let k = st.fresh_key(Interval::full_i64());
-            st.var_iv.insert(sid, Interval::full_i64());
+        for &(sid, ty) in params {
+            let bound = Interval::full_for_type(ty).unwrap_or_else(Interval::full_i64);
+            let k = st.fresh_key(bound);
+            st.var_iv.insert(sid, bound);
             st.var_lin.insert(sid, LinearExpr::from_key(k));
+            st.var_ty.insert(sid, ty);
         }
         st
     }
@@ -957,26 +1098,14 @@ impl RelState {
                         // a * k + rest <= 0 => a * k <= -rest <= -rest.lo => k <= floor(-rest.lo / a)
                         if let Some(neg_lo) = rest_iv.lo.checked_neg() {
                             let hi = neg_lo.div_euclid(a);
-                            self.intersect_sym_interval(
-                                k,
-                                Interval {
-                                    lo: Interval::I64_MIN,
-                                    hi,
-                                },
-                            );
+                            self.intersect_sym_interval(k, Interval { lo: i128::MIN, hi });
                         }
                     } else if a < 0 {
                         // -b * k + rest <= 0 (b = -a > 0) => b * k >= rest >= rest.lo => k >= ceil(rest.lo / b)
                         if let Some(b) = a.checked_neg() {
                             if let Some(neg_lo) = rest_iv.lo.checked_neg() {
                                 let lo = neg_lo.div_euclid(b).saturating_neg();
-                                self.intersect_sym_interval(
-                                    k,
-                                    Interval {
-                                        lo,
-                                        hi: Interval::I64_MAX,
-                                    },
-                                );
+                                self.intersect_sym_interval(k, Interval { lo, hi: i128::MAX });
                             }
                         }
                     }
@@ -1020,26 +1149,14 @@ impl RelState {
                     // a * x + c <= 0  =>  x <= floor(-c / a)
                     if let Some(neg_c) = expr.constant.checked_neg() {
                         let hi = neg_c.div_euclid(a);
-                        self.intersect_sym_interval(
-                            key,
-                            Interval {
-                                lo: Interval::I64_MIN,
-                                hi,
-                            },
-                        );
+                        self.intersect_sym_interval(key, Interval { lo: i128::MIN, hi });
                     }
                 } else if a < 0 {
                     // -b * x + c <= 0 (b = -a > 0)  =>  b * x >= c  =>  x >= ceil(c / b)
                     if let Some(b) = a.checked_neg() {
                         if let Some(neg_c) = expr.constant.checked_neg() {
                             let lo = neg_c.div_euclid(b).saturating_neg();
-                            self.intersect_sym_interval(
-                                key,
-                                Interval {
-                                    lo,
-                                    hi: Interval::I64_MAX,
-                                },
-                            );
+                            self.intersect_sym_interval(key, Interval { lo, hi: i128::MAX });
                         }
                     }
                 }
@@ -1103,6 +1220,12 @@ impl RelState {
         for (&k, la) in &self.var_lin {
             if other.var_lin.get(&k) == Some(la) {
                 var_lin.insert(k, la.clone());
+            }
+        }
+        let mut var_ty = HashMap::new();
+        for (&k, &ta) in &self.var_ty {
+            if other.var_ty.get(&k) == Some(&ta) {
+                var_ty.insert(k, ta);
             }
         }
         let mut sym_involution = HashMap::new();
@@ -1205,6 +1328,7 @@ impl RelState {
             sym_aligned_sym,
             var_iv,
             var_lin,
+            var_ty,
             feasible: true,
         }
     }
@@ -1213,7 +1337,16 @@ impl RelState {
 fn eval_linear_expr(expr: &HirExpr, state: &RelState) -> Option<LinearExpr> {
     match &expr.kind {
         HirExprKind::IntLit(v) => Some(LinearExpr::from_const(*v as i128)),
+        HirExprKind::UIntLit(v) => Some(LinearExpr::from_const(i128::from(*v))),
         HirExprKind::Var(sid) => state.var_lin.get(sid).cloned(),
+        HirExprKind::Builtin { op, args } if args.len() == 1 && args[0].ty.is_int() => {
+            if let Some(target_ty) = exact_width_cast_target(*op) {
+                let inner = eval_linear_expr(&args[0], state)?;
+                let iv = inner.bound_in(state)?;
+                return iv.fits_type(target_ty).then_some(inner);
+            }
+            None
+        }
         HirExprKind::Unary {
             op: UnaryOp::Neg,
             operand,
@@ -1288,6 +1421,7 @@ fn eval_rel_expr(
     let mut lin = eval_linear_expr(expr, state);
     let mut iv = match &expr.kind {
         HirExprKind::IntLit(v) => Interval::point(*v),
+        HirExprKind::UIntLit(v) => Interval::point_i128(i128::from(*v)),
         HirExprKind::Var(sid) => *state.var_iv.get(sid)?,
         HirExprKind::Unary {
             op: UnaryOp::Neg,
@@ -1297,7 +1431,7 @@ fn eval_rel_expr(
             if lin.is_none() {
                 lin = olin.and_then(|l| l.neg());
             }
-            ov.checked_neg()?
+            ov.checked_neg_for(expr.ty)?
         }
         HirExprKind::Binary { op, left, right } => {
             let (l, l_lin) = eval_rel_expr(left, state, fn_map, proved, all_loops_terminating)?;
@@ -1318,7 +1452,7 @@ fn eval_rel_expr(
                     } else {
                         raw
                     };
-                    if !tight.fits_i64() {
+                    if !tight.fits_type(expr.ty) {
                         return None;
                     }
                     tight
@@ -1338,7 +1472,7 @@ fn eval_rel_expr(
                     } else {
                         raw
                     };
-                    if !tight.fits_i64() {
+                    if !tight.fits_type(expr.ty) {
                         return None;
                     }
                     tight
@@ -1381,7 +1515,7 @@ fn eval_rel_expr(
                     } else {
                         raw
                     };
-                    if !tight.fits_i64() {
+                    if !tight.fits_type(expr.ty) {
                         return None;
                     }
                     if lin.is_none() {
@@ -1391,7 +1525,7 @@ fn eval_rel_expr(
                     tight
                 }
                 BinaryOp::Div => {
-                    let res = l.checked_div(r)?;
+                    let res = l.checked_div_for(r, expr.ty)?;
                     if r.lo == 1 && r.hi == 1 {
                         lin = l_lin;
                     } else if r.lo == -1 && r.hi == -1 {
@@ -1428,7 +1562,7 @@ fn eval_rel_expr(
                     res
                 }
                 BinaryOp::Rem => {
-                    let res = l.checked_rem(r)?;
+                    let res = l.checked_rem_for(r, expr.ty)?;
                     if r.lo == r.hi && r.lo >= 1 {
                         let c = r.lo;
                         if let Some(ref ll) = l_lin {
@@ -1490,7 +1624,7 @@ fn eval_rel_expr(
                         proved,
                         all_loops_terminating,
                     )?;
-                    return iv.fits_i64().then_some((iv, lin));
+                    return iv.fits_type(expr.ty).then_some((iv, lin));
                 }
                 (false, true) => {
                     let (iv, lin) = eval_rel_expr(
@@ -1500,7 +1634,7 @@ fn eval_rel_expr(
                         proved,
                         all_loops_terminating,
                     )?;
-                    return iv.fits_i64().then_some((iv, lin));
+                    return iv.fits_type(expr.ty).then_some((iv, lin));
                 }
                 (true, true) => {
                     let (t_iv, t_lin) = eval_rel_expr(
@@ -1521,7 +1655,7 @@ fn eval_rel_expr(
                         lo: t_iv.lo.min(e_iv.lo),
                         hi: t_iv.hi.max(e_iv.hi),
                     };
-                    if !join_iv.fits_i64() {
+                    if !join_iv.fits_type(expr.ty) {
                         return None;
                     }
                     let join_lin = if t_lin.is_some() && t_lin == e_lin {
@@ -1535,7 +1669,7 @@ fn eval_rel_expr(
             }
         }
         HirExprKind::MatchExpr { scrutinee, arms }
-            if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+            if scrutinee.ty == TypeId::Bool || scrutinee.ty.is_int() =>
         {
             return eval_rel_match_expr(
                 scrutinee,
@@ -1549,10 +1683,10 @@ fn eval_rel_expr(
         HirExprKind::Call { callee, args } => {
             let callee_summary = proved.get(callee)?;
             let callee_fn = fn_map.get(callee)?;
-            if callee_fn.return_type != TypeId::I64
+            if !callee_fn.return_type.is_int()
                 || callee_fn.param_inouts.iter().any(|&b| b)
                 || callee_fn.params.len() != args.len()
-                || !callee_fn.params.iter().all(|(_, t)| *t == TypeId::I64)
+                || !callee_fn.params.iter().all(|(_, t)| t.is_int())
             {
                 return None;
             }
@@ -1605,7 +1739,8 @@ fn eval_rel_expr(
                 return None;
             }
             // 4. Assume callee's proven postconditions on a fresh return symbolic key
-            let ret_key = state.fresh_key(Interval::full_i64());
+            let ret_full = Interval::full_for_type(callee_fn.return_type)?;
+            let ret_key = state.fresh_key(ret_full);
             let mut exact_ret_lin: Option<LinearExpr> = None;
             if let Some(rsid) = callee_fn.result_symbol {
                 for ens in &callee_fn.ensures {
@@ -1613,7 +1748,7 @@ fn eval_rel_expr(
                         exact_ret_lin = extract_result_linear_eq(ens, rsid, state);
                     }
                 }
-                saved_iv.push((rsid, state.var_iv.insert(rsid, Interval::full_i64())));
+                saved_iv.push((rsid, state.var_iv.insert(rsid, ret_full)));
                 saved_lin.push((
                     rsid,
                     state.var_lin.insert(rsid, LinearExpr::from_key(ret_key)),
@@ -1626,7 +1761,7 @@ fn eval_rel_expr(
                 .sym_intervals
                 .get(&ret_key)
                 .copied()
-                .unwrap_or_else(Interval::full_i64);
+                .unwrap_or(ret_full);
             let ret_lin = match exact_ret_lin {
                 Some(le) => {
                     if let Some(rb) = le.bound_in(state) {
@@ -1654,7 +1789,8 @@ fn eval_rel_expr(
             if !callee_summary.termination_proven {
                 *all_loops_terminating = false;
             }
-            return (state.is_feasible() && ret_iv.fits_i64()).then_some((ret_iv, ret_lin));
+            return (state.is_feasible() && ret_iv.fits_type(callee_fn.return_type))
+                .then_some((ret_iv, ret_lin));
         }
         _ => return None,
     };
@@ -1663,7 +1799,7 @@ fn eval_rel_expr(
             iv = iv.intersect(rb);
         }
     }
-    iv.fits_i64().then_some((iv, lin))
+    iv.fits_type(expr.ty).then_some((iv, lin))
 }
 
 /// Checks that evaluating boolean predicate `expr` cannot overflow or trap under `state`.
@@ -2510,9 +2646,9 @@ fn eval_rel_match_expr(
         if rem_true.is_some() || rem_false.is_some() {
             return None;
         }
-    } else if scrutinee.ty == TypeId::I64 {
+    } else if scrutinee.ty.is_int() {
         let (sc_iv, _) = eval_rel_expr(scrutinee, state, fn_map, proved, all_loops_terminating)?;
-        if !sc_iv.fits_i64() {
+        if !sc_iv.fits_type(scrutinee.ty) {
             return None;
         }
         let mut rem_st = state.clone();
@@ -2563,7 +2699,8 @@ fn eval_rel_match_expr(
         return None;
     }
     let (j_iv, j_lin) = joined?;
-    if !j_iv.fits_i64() {
+    let ret_ty = arms.first().map_or(TypeId::I64, |a| a.body.ty);
+    if !j_iv.fits_type(ret_ty) {
         return None;
     }
     let final_lin = match j_lin {
@@ -2619,10 +2756,10 @@ fn abs_return_match_expr_rel(
         }
         return (returns.len() <= MAX_REL_PATHS).then_some(());
     }
-    if scrutinee.ty == TypeId::I64 {
+    if scrutinee.ty.is_int() {
         let (sc_iv, _) =
             eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
-        if !sc_iv.fits_i64() {
+        if !sc_iv.fits_type(scrutinee.ty) {
             return None;
         }
         let mut rem_st = state;
@@ -2710,10 +2847,10 @@ fn abs_exec_match_rel(
         if rem_true.is_some() || rem_false.is_some() {
             return None;
         }
-    } else if scrutinee.ty == TypeId::I64 {
+    } else if scrutinee.ty.is_int() {
         let (sc_iv, _) =
             eval_rel_expr(scrutinee, &mut state, fn_map, proved, all_loops_terminating)?;
-        if !sc_iv.fits_i64() {
+        if !sc_iv.fits_type(scrutinee.ty) {
             return None;
         }
         let mut rem_st = state;
@@ -2901,7 +3038,7 @@ fn abs_return_expr_rel(
         return Some(());
     }
     if let HirExprKind::MatchExpr { scrutinee, arms } = &expr.kind {
-        if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) {
+        if scrutinee.ty == TypeId::Bool || scrutinee.ty.is_int() {
             return abs_return_match_expr_rel(
                 scrutinee,
                 arms,
@@ -2942,7 +3079,20 @@ fn abs_exec_stmts_rel(
     let mut returns: Vec<ReturnPath> = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
-            HirStmtKind::Let { symbol, expr, .. } | HirStmtKind::Assign { symbol, expr } => {
+            HirStmtKind::Let {
+                symbol, ty, expr, ..
+            } => {
+                let (iv, lin) =
+                    eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
+                state.var_iv.insert(*symbol, iv);
+                state.var_ty.insert(*symbol, *ty);
+                if let Some(le) = lin {
+                    state.var_lin.insert(*symbol, le);
+                } else {
+                    state.var_lin.remove(symbol);
+                }
+            }
+            HirStmtKind::Assign { symbol, expr } => {
                 let (iv, lin) =
                     eval_rel_expr(expr, &mut state, fn_map, proved, all_loops_terminating)?;
                 state.var_iv.insert(*symbol, iv);
@@ -2960,9 +3110,7 @@ fn abs_exec_stmts_rel(
                 }
                 state = refine_rel_state(&state, cond, true);
             }
-            HirStmtKind::AssertEq { left, right }
-                if left.ty == TypeId::I64 && right.ty == TypeId::I64 =>
-            {
+            HirStmtKind::AssertEq { left, right } if left.ty.is_int() && right.ty.is_int() => {
                 let mut st_eq = state.clone();
                 let (l_iv, l_lin) =
                     eval_rel_expr(left, &mut st_eq, fn_map, proved, all_loops_terminating)?;
@@ -3090,7 +3238,7 @@ fn abs_exec_stmts_rel(
                 }
             }
             HirStmtKind::Match { scrutinee, arms }
-                if matches!(scrutinee.ty, TypeId::Bool | TypeId::I64) =>
+                if scrutinee.ty == TypeId::Bool || scrutinee.ty.is_int() =>
             {
                 let res = abs_exec_match_rel(
                     scrutinee,
@@ -3244,8 +3392,13 @@ fn abs_exec_while_rel(
     collect_assigned_vars(body, &mut modified);
     let mut inv_state = state;
     for &m in &modified {
-        let fk = inv_state.fresh_key(Interval::full_i64());
-        inv_state.var_iv.insert(m, Interval::full_i64());
+        let full = inv_state
+            .var_ty
+            .get(&m)
+            .and_then(|&t| Interval::full_for_type(t))
+            .unwrap_or_else(Interval::full_i64);
+        let fk = inv_state.fresh_key(full);
+        inv_state.var_iv.insert(m, full);
         inv_state.var_lin.insert(m, LinearExpr::from_key(fk));
     }
     for inv in invariants {
@@ -3639,16 +3792,16 @@ fn prove_fn_intervals_universally_with_summaries(
     fn_map: &HashMap<FnId, &HirFn>,
     proved: &HashMap<FnId, ProvedFnSummary>,
 ) -> FnProofOutcome {
-    if func.return_type != TypeId::I64
+    if !func.return_type.is_int()
         || func.param_inouts.iter().any(|&b| b)
-        || !func.params.iter().all(|(_, t)| *t == TypeId::I64)
+        || !func.params.iter().all(|(_, t)| t.is_int())
     {
         return FnProofOutcome {
             overflow_free: false,
             univ_proven: false,
             termination_proven: false,
             notes: vec![
-                "parámetros o retorno no i64 (el probador simbólico cubre funciones i64 puras)"
+                "parámetros o retorno no enteros (el probador simbólico cubre funciones enteras puras)"
                     .to_string(),
             ],
         };
@@ -4396,6 +4549,31 @@ fn bmi1_lsb_laws(x: i64, p: i64) -> i64
     }
     return c;
 }
+
+fn exact_width_u8_u16_u32_i32_safety(x: i64, y: i64) -> i64
+    requires(x >= 0 && x <= 200 && y >= 0 && y <= 50)
+    ensures(result >= 0 && result <= 255)
+{
+    let a = to_u8(x);
+    let b = to_u8(y);
+    let s = a + b;
+    let w = as_u8_wrap(x + 1000);
+    assert(to_i64(w) >= 0 && to_i64(w) <= 255);
+    assert_eq(to_i64(as_u8_wrap(256)), 0);
+    let w16 = as_u16_wrap(x + 70000);
+    assert(to_i64(w16) >= 0 && to_i64(w16) <= 65535);
+    assert_eq(to_i64(as_u16_wrap(65536)), 0);
+    let w32 = as_u32_wrap(x + 5000000000);
+    assert(to_i64(w32) >= 0 && to_i64(w32) <= 4294967295);
+    assert_eq(to_i64(as_u32_wrap(4294967296)), 0);
+    let wide = to_u16(s);
+    assert_eq(to_i64(wide), x + y);
+    let d32 = to_i32(x - y);
+    assert_eq(to_i64(d32), x - y);
+    let u32_val = to_u32(to_i64(wide));
+    assert_eq(to_i64(u32_val), x + y);
+    return to_i64(s);
+}
 "#;
     let limits = nex_syntax::ParseLimits {
         lex: nex_syntax::LexLimits {
@@ -4409,13 +4587,13 @@ fn bmi1_lsb_laws(x: i64, p: i64) -> i64
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 30
+    if rep.functions_checked != 31
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 30
-        || rep.termination_proven_functions != 30
+        || rep.universally_proven_functions != 31
+        || rep.termination_proven_functions != 31
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 30 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 31 funciones de referencia"
                 .to_string(),
         );
     }

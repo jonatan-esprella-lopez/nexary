@@ -194,6 +194,25 @@ pub(super) fn emit_builtin(
         | BuiltinOp::MapHasAllKeysStr
         | BuiltinOp::BytesIndexOf
         | BuiltinOp::BytesCrc16Ccitt => emit_builtin_tier27(op, args, ctx),
+        BuiltinOp::ToU8
+        | BuiltinOp::ToU16
+        | BuiltinOp::ToU32
+        | BuiltinOp::ToU64
+        | BuiltinOp::ToI8
+        | BuiltinOp::ToI16
+        | BuiltinOp::ToI32
+        | BuiltinOp::ToI64
+        | BuiltinOp::ToF32
+        | BuiltinOp::ToF64
+        | BuiltinOp::AsU8Wrap
+        | BuiltinOp::AsU16Wrap
+        | BuiltinOp::AsU32Wrap
+        | BuiltinOp::AsU64Bits
+        | BuiltinOp::AsI64Bits
+        | BuiltinOp::BytesGetU8
+        | BuiltinOp::BytesPushU8
+        | BuiltinOp::BytesReadU16Be
+        | BuiltinOp::BytesReadU32Be => emit_builtin_tier28(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -2177,6 +2196,122 @@ fn emit_builtin_tier27(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let data = emit_expr(&args[0], true, ctx);
             format!(
                 "{{ let __d = {data}; let mut __crc: u16 = 0xFFFF; for &__b in __d.iter() {{ __crc ^= u16::from(__b) << 8; for _ in 0..8 {{ __crc = if (__crc & 0x8000) != 0 {{ (__crc << 1) ^ 0x1021 }} else {{ __crc << 1 }}; }} }} i64::from(__crc) }}"
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_tier28(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
+        BuiltinOp::ToU8
+        | BuiltinOp::ToU16
+        | BuiltinOp::ToU32
+        | BuiltinOp::ToU64
+        | BuiltinOp::ToI8
+        | BuiltinOp::ToI16
+        | BuiltinOp::ToI32
+        | BuiltinOp::ToI64 => {
+            let x = emit_expr(&args[0], false, ctx);
+            let (target_ty, name) = match op {
+                BuiltinOp::ToU8 => (TypeId::U8, "u8"),
+                BuiltinOp::ToU16 => (TypeId::U16, "u16"),
+                BuiltinOp::ToU32 => (TypeId::U32, "u32"),
+                BuiltinOp::ToU64 => (TypeId::U64, "u64"),
+                BuiltinOp::ToI8 => (TypeId::I8, "i8"),
+                BuiltinOp::ToI16 => (TypeId::I16, "i16"),
+                BuiltinOp::ToI32 => (TypeId::I32, "i32"),
+                _ => (TypeId::I64, "i64"),
+            };
+            if args[0].ty == target_ty {
+                format!("({x})")
+            } else {
+                format!(
+                    "match {name}::try_from({x}) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: to_{name} out of range\") }}"
+                )
+            }
+        }
+        BuiltinOp::ToF32 => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::F32 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as f32)")
+            }
+        }
+        BuiltinOp::ToF64 => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::F64 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as f64)")
+            }
+        }
+        BuiltinOp::AsU8Wrap => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::U8 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as u8)")
+            }
+        }
+        BuiltinOp::AsU16Wrap => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::U16 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as u16)")
+            }
+        }
+        BuiltinOp::AsU32Wrap => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::U32 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as u32)")
+            }
+        }
+        BuiltinOp::AsU64Bits => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::U64 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as u64)")
+            }
+        }
+        BuiltinOp::AsI64Bits => {
+            let x = emit_expr(&args[0], false, ctx);
+            if args[0].ty == TypeId::I64 {
+                format!("({x})")
+            } else {
+                format!("(({x}) as i64)")
+            }
+        }
+        BuiltinOp::BytesGetU8 => {
+            let data = emit_expr(&args[0], true, ctx);
+            let idx = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __d = {data}; let __i = {idx}; if __i < 0 || (__i as usize) >= __d.len() {{ panic!(\"NX300: bytes_get_u8 index out of bounds\"); }} __d[__i as usize] }}"
+            )
+        }
+        BuiltinOp::BytesPushU8 => {
+            let data = emit_expr(&args[0], true, ctx);
+            let byte = emit_expr(&args[1], false, ctx);
+            format!("{{ let mut __d = ({data}).to_vec(); __d.push({byte}); __d }}")
+        }
+        BuiltinOp::BytesReadU16Be => {
+            let data = emit_expr(&args[0], true, ctx);
+            let off = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __d = {data}; let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u16_be negative offset\") }}; let __e = match __s.checked_add(2) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u16_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u16::from_be_bytes([__sl[0], __sl[1]]), None => panic!(\"NX300: bytes_read_u16_be out of bounds\") }} }}"
+            )
+        }
+        BuiltinOp::BytesReadU32Be => {
+            let data = emit_expr(&args[0], true, ctx);
+            let off = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __d = {data}; let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u32_be negative offset\") }}; let __e = match __s.checked_add(4) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u32_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u32::from_be_bytes([__sl[0], __sl[1], __sl[2], __sl[3]]), None => panic!(\"NX300: bytes_read_u32_be out of bounds\") }} }}"
             )
         }
         _ => unreachable!(),

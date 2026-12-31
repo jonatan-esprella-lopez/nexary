@@ -17,7 +17,15 @@ pub struct EnumId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TypeId {
     I64,
+    I32,
+    I16,
+    I8,
+    U64,
+    U32,
+    U16,
+    U8,
     F64,
+    F32,
     Bool,
     String,
     OptionI64,
@@ -57,7 +65,15 @@ impl TypeId {
         matches!(
             self,
             TypeId::I64
+                | TypeId::I32
+                | TypeId::I16
+                | TypeId::I8
+                | TypeId::U64
+                | TypeId::U32
+                | TypeId::U16
+                | TypeId::U8
                 | TypeId::F64
+                | TypeId::F32
                 | TypeId::Bool
                 | TypeId::OptionI64
                 | TypeId::OptionF64
@@ -67,10 +83,68 @@ impl TypeId {
         )
     }
 
+    pub fn is_int(self) -> bool {
+        matches!(
+            self,
+            TypeId::I8
+                | TypeId::I16
+                | TypeId::I32
+                | TypeId::I64
+                | TypeId::U8
+                | TypeId::U16
+                | TypeId::U32
+                | TypeId::U64
+        )
+    }
+
+    pub fn is_signed_int(self) -> bool {
+        matches!(self, TypeId::I8 | TypeId::I16 | TypeId::I32 | TypeId::I64)
+    }
+
+    pub fn is_unsigned_int(self) -> bool {
+        matches!(self, TypeId::U8 | TypeId::U16 | TypeId::U32 | TypeId::U64)
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, TypeId::F32 | TypeId::F64)
+    }
+
+    pub fn int_bits(self) -> Option<u32> {
+        match self {
+            TypeId::I8 | TypeId::U8 => Some(8),
+            TypeId::I16 | TypeId::U16 => Some(16),
+            TypeId::I32 | TypeId::U32 => Some(32),
+            TypeId::I64 | TypeId::U64 => Some(64),
+            _ => None,
+        }
+    }
+
+    pub fn int_bounds(self) -> Option<(i128, i128)> {
+        match self {
+            TypeId::U8 => Some((0, i128::from(u8::MAX))),
+            TypeId::U16 => Some((0, i128::from(u16::MAX))),
+            TypeId::U32 => Some((0, i128::from(u32::MAX))),
+            TypeId::U64 => Some((0, i128::from(u64::MAX))),
+            TypeId::I8 => Some((i128::from(i8::MIN), i128::from(i8::MAX))),
+            TypeId::I16 => Some((i128::from(i16::MIN), i128::from(i16::MAX))),
+            TypeId::I32 => Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+            TypeId::I64 => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
+            _ => None,
+        }
+    }
+
     pub fn rust_name(self) -> String {
         match self {
             TypeId::I64 => "i64".to_string(),
+            TypeId::I32 => "i32".to_string(),
+            TypeId::I16 => "i16".to_string(),
+            TypeId::I8 => "i8".to_string(),
+            TypeId::U64 => "u64".to_string(),
+            TypeId::U32 => "u32".to_string(),
+            TypeId::U16 => "u16".to_string(),
+            TypeId::U8 => "u8".to_string(),
             TypeId::F64 => "f64".to_string(),
+            TypeId::F32 => "f32".to_string(),
             TypeId::Bool => "bool".to_string(),
             TypeId::String => "String".to_string(),
             TypeId::OptionI64 => "Option<i64>".to_string(),
@@ -109,7 +183,15 @@ impl TypeId {
     pub fn display_name(self) -> &'static str {
         match self {
             TypeId::I64 => "i64",
+            TypeId::I32 => "i32",
+            TypeId::I16 => "i16",
+            TypeId::I8 => "i8",
+            TypeId::U64 => "u64",
+            TypeId::U32 => "u32",
+            TypeId::U16 => "u16",
+            TypeId::U8 => "u8",
             TypeId::F64 => "f64",
+            TypeId::F32 => "f32",
             TypeId::Bool => "bool",
             TypeId::String => "String",
             TypeId::OptionI64 => "Option<i64>",
@@ -1103,13 +1185,35 @@ pub enum BuiltinOp {
     MapHasAllKeysStr,
     BytesIndexOf,
     BytesCrc16Ccitt,
+    ToU8,
+    ToU16,
+    ToU32,
+    ToU64,
+    ToI8,
+    ToI16,
+    ToI32,
+    ToI64,
+    ToF32,
+    ToF64,
+    AsU8Wrap,
+    AsU16Wrap,
+    AsU32Wrap,
+    AsU64Bits,
+    AsI64Bits,
+    BytesGetU8,
+    BytesPushU8,
+    BytesReadU16Be,
+    BytesReadU32Be,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HirExprKind {
     IntLit(i64),
+    UIntLit(u64),
     /// IEEE-754 binary64 bit representation (`f64::to_bits`), preserving exact bit-level equality.
     FloatLit(u64),
+    /// IEEE-754 binary32 bit representation (`f32::to_bits`), preserving exact bit-level equality.
+    Float32Lit(u32),
     BoolLit(bool),
     StringLit(String),
     Var(SymbolId),

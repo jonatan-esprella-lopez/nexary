@@ -313,7 +313,7 @@ impl LspServer {
                     let fields: Vec<String> = st
                         .fields
                         .iter()
-                        .map(|(n, t)| format!("  {n}: {}", t.display_name()))
+                        .map(|(n, t)| format!("  {n}: {}", format_hir_type(*t, &hir)))
                         .collect();
                     return Some(json!({
                         "contents": {
@@ -329,7 +329,7 @@ impl LspServer {
                         .variants
                         .iter()
                         .map(|v| match v.payload {
-                            Some(p) => format!("  {}({})", v.name, p.display_name()),
+                            Some(p) => format!("  {}({})", v.name, format_hir_type(p, &hir)),
                             None => format!("  {}", v.name),
                         })
                         .collect();
@@ -346,7 +346,7 @@ impl LspServer {
                     let states: Vec<String> = app
                         .states
                         .iter()
-                        .map(|s| format!("  state {}: {}", s.name, s.ty.display_name()))
+                        .map(|s| format!("  state {}: {}", s.name, format_hir_type(s.ty, &hir)))
                         .collect();
                     let actions: Vec<String> = app
                         .handlers
@@ -502,14 +502,14 @@ impl LspServer {
                         items.push(json!({
                             "label": f.name,
                             "kind": 3,
-                            "detail": format!("-> {}", f.return_type.display_name())
+                            "detail": format!("-> {}", format_hir_type(f.return_type, &hir))
                         }));
                     }
                     for s in &hir.symbols {
                         items.push(json!({
                             "label": s.name,
                             "kind": 6,
-                            "detail": s.ty.display_name()
+                            "detail": format_hir_type(s.ty, &hir)
                         }));
                     }
                 }
@@ -2471,6 +2471,14 @@ fn format_hir_struct_name(idx: usize, hir: &HirProgram) -> String {
 
 fn format_hir_type(ty: TypeId, hir: &HirProgram) -> String {
     match ty {
+        TypeId::U8 => "u8".to_string(),
+        TypeId::U16 => "u16".to_string(),
+        TypeId::U32 => "u32".to_string(),
+        TypeId::U64 => "u64".to_string(),
+        TypeId::I8 => "i8".to_string(),
+        TypeId::I16 => "i16".to_string(),
+        TypeId::I32 => "i32".to_string(),
+        TypeId::F32 => "f32".to_string(),
         TypeId::Struct(sid) => format_hir_struct_name(sid.0 as usize, hir),
         TypeId::ListStruct(sid) => format!("List<{}>", format_hir_struct_name(sid.0 as usize, hir)),
         TypeId::OptionStruct(sid) => {
@@ -3255,8 +3263,8 @@ fn find_fn_missing_return_insert(
     ret_ty: &str,
 ) -> Option<(&'static str, u32, u32, String)> {
     let default_val = match ret_ty {
-        "i64" => "0",
-        "f64" => "0.0",
+        "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" => "0",
+        "f64" | "f32" => "0.0",
         "bool" => "false",
         "String" => "\"\"",
         "Bytes" => "bytes_new()",
@@ -5266,8 +5274,16 @@ fn encode_semantic_tokens(
                 } else if matches!(
                     word,
                     "i64"
+                        | "i32"
+                        | "i16"
+                        | "i8"
+                        | "u64"
+                        | "u32"
+                        | "u16"
+                        | "u8"
                         | "Int"
                         | "f64"
+                        | "f32"
                         | "Float"
                         | "bool"
                         | "Bool"

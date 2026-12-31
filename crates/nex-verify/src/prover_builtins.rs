@@ -539,6 +539,19 @@ pub(super) fn eval_rel_builtin(
         BuiltinOp::BitClearLsb | BuiltinOp::BitIsolateLsb | BuiltinOp::BitTrailingMask => {
             eval_rel_builtin_tier28(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::ToU8
+        | BuiltinOp::ToU16
+        | BuiltinOp::ToU32
+        | BuiltinOp::ToU64
+        | BuiltinOp::ToI8
+        | BuiltinOp::ToI16
+        | BuiltinOp::ToI32
+        | BuiltinOp::ToI64
+        | BuiltinOp::AsU8Wrap
+        | BuiltinOp::AsU16Wrap
+        | BuiltinOp::AsU32Wrap => {
+            eval_rel_builtin_tier29(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -2678,6 +2691,65 @@ fn eval_rel_builtin_tier28(
         }
         _ => None,
     }
+}
+
+#[inline(never)]
+pub(super) fn exact_width_cast_target(op: BuiltinOp) -> Option<TypeId> {
+    match op {
+        BuiltinOp::ToU8 => Some(TypeId::U8),
+        BuiltinOp::ToU16 => Some(TypeId::U16),
+        BuiltinOp::ToU32 => Some(TypeId::U32),
+        BuiltinOp::ToU64 => Some(TypeId::U64),
+        BuiltinOp::ToI8 => Some(TypeId::I8),
+        BuiltinOp::ToI16 => Some(TypeId::I16),
+        BuiltinOp::ToI32 => Some(TypeId::I32),
+        BuiltinOp::ToI64 => Some(TypeId::I64),
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier29(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 1 || !args[0].ty.is_int() {
+        return None;
+    }
+    let (a_iv, a_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    if !a_iv.fits_type(args[0].ty) {
+        return None;
+    }
+    if let Some(target_ty) = exact_width_cast_target(op) {
+        // Soundness: narrowing/signedness-changing casts MUST prove [lo, hi] ⊆ target.int_bounds().
+        if !a_iv.fits_type(target_ty) {
+            return None;
+        }
+        return Some((a_iv, a_lin));
+    }
+    let (max_val, modulus) = match op {
+        BuiltinOp::AsU8Wrap => (i128::from(u8::MAX), 1i128 << 8),
+        BuiltinOp::AsU16Wrap => (i128::from(u16::MAX), 1i128 << 16),
+        BuiltinOp::AsU32Wrap => (i128::from(u32::MAX), 1i128 << 32),
+        _ => return None,
+    };
+    if a_iv.lo == a_iv.hi {
+        let exact = a_iv.lo.rem_euclid(modulus);
+        return Some((
+            Interval::point_i128(exact),
+            Some(LinearExpr::from_const(exact)),
+        ));
+    }
+    if a_iv.lo >= 0 && a_iv.hi <= max_val {
+        return Some((a_iv, a_lin));
+    }
+    let res_iv = Interval { lo: 0, hi: max_val };
+    let rk = state.fresh_key(res_iv);
+    Some((res_iv, Some(LinearExpr::from_key(rk))))
 }
 
 #[inline(never)]

@@ -66,7 +66,15 @@ pub enum Terminator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     I64(i64),
+    I32(i32),
+    I16(i16),
+    I8(i8),
+    U64(u64),
+    U32(u32),
+    U16(u16),
+    U8(u8),
     F64(u64),
+    F32(u32),
     Bool(bool),
     String(String),
     OptionI64(Option<i64>),
@@ -113,7 +121,15 @@ impl Value {
     pub fn format_output(&self) -> String {
         match self {
             Value::I64(v) => v.to_string(),
+            Value::I32(v) => v.to_string(),
+            Value::I16(v) => v.to_string(),
+            Value::I8(v) => v.to_string(),
+            Value::U64(v) => v.to_string(),
+            Value::U32(v) => v.to_string(),
+            Value::U16(v) => v.to_string(),
+            Value::U8(v) => v.to_string(),
             Value::F64(bits) => f64::from_bits(*bits).to_string(),
+            Value::F32(bits) => f32::from_bits(*bits).to_string(),
             Value::Bool(b) => b.to_string(),
             Value::String(s) => s.clone(),
             Value::OptionI64(Some(v)) => format!("Some({v})"),
@@ -627,7 +643,9 @@ impl<'a> MoveState<'a> {
     fn check_expr(&mut self, expr: &HirExpr, mode: UseMode) -> Result<(), Diagnostic> {
         match &expr.kind {
             HirExprKind::IntLit(_)
+            | HirExprKind::UIntLit(_)
             | HirExprKind::FloatLit(_)
+            | HirExprKind::Float32Lit(_)
             | HirExprKind::BoolLit(_)
             | HirExprKind::StringLit(_)
             | HirExprKind::NoneLit => Ok(()),
@@ -855,6 +873,10 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapHasAllKeysStr
                     | BuiltinOp::BytesIndexOf
                     | BuiltinOp::BytesCrc16Ccitt
+                    | BuiltinOp::BytesGetU8
+                    | BuiltinOp::BytesPushU8
+                    | BuiltinOp::BytesReadU16Be
+                    | BuiltinOp::BytesReadU32Be
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -3540,8 +3562,20 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, Diagnostic> {
         self.tick(expr.span)?;
         match &expr.kind {
-            HirExprKind::IntLit(v) => Ok(Value::I64(*v)),
+            HirExprKind::IntLit(v) => match expr.ty {
+                TypeId::I8 => Ok(Value::I8(*v as i8)),
+                TypeId::I16 => Ok(Value::I16(*v as i16)),
+                TypeId::I32 => Ok(Value::I32(*v as i32)),
+                _ => Ok(Value::I64(*v)),
+            },
+            HirExprKind::UIntLit(v) => match expr.ty {
+                TypeId::U8 => Ok(Value::U8(*v as u8)),
+                TypeId::U16 => Ok(Value::U16(*v as u16)),
+                TypeId::U32 => Ok(Value::U32(*v as u32)),
+                _ => Ok(Value::U64(*v)),
+            },
             HirExprKind::FloatLit(bits) => Ok(Value::F64(*bits)),
+            HirExprKind::Float32Lit(bits) => Ok(Value::F32(*bits)),
             HirExprKind::BoolLit(b) => Ok(Value::Bool(*b)),
             HirExprKind::StringLit(s) => Ok(Value::String(s.clone())),
             HirExprKind::NoneLit => match expr.ty {
@@ -3610,8 +3644,23 @@ impl<'a> Runtime<'a> {
                         .checked_neg()
                         .map(Value::I64)
                         .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i64")),
+                    (UnaryOp::Neg, Value::I32(n)) => n
+                        .checked_neg()
+                        .map(Value::I32)
+                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i32")),
+                    (UnaryOp::Neg, Value::I16(n)) => n
+                        .checked_neg()
+                        .map(Value::I16)
+                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i16")),
+                    (UnaryOp::Neg, Value::I8(n)) => n
+                        .checked_neg()
+                        .map(Value::I8)
+                        .ok_or_else(|| Diagnostic::error("NX300", expr.span, "overflow i8")),
                     (UnaryOp::Neg, Value::F64(bits)) => {
                         Ok(Value::F64((-f64::from_bits(bits)).to_bits()))
+                    }
+                    (UnaryOp::Neg, Value::F32(bits)) => {
+                        Ok(Value::F32((-f32::from_bits(bits)).to_bits()))
                     }
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     _ => Err(Diagnostic::error(
@@ -4144,44 +4193,63 @@ impl<'a> Runtime<'a> {
             return Ok(Value::Bool(b));
         }
 
+        macro_rules! eval_int_bin {
+            ($op:expr, $a:expr, $b:expr, $wrap:ident, $ty_name:literal) => {
+                match $op {
+                    BinaryOp::Add => $a.checked_add($b).map(Value::$wrap).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, concat!("overflow ", $ty_name))
+                    }),
+                    BinaryOp::Sub => $a.checked_sub($b).map(Value::$wrap).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, concat!("overflow ", $ty_name))
+                    }),
+                    BinaryOp::Mul => $a.checked_mul($b).map(Value::$wrap).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, concat!("overflow ", $ty_name))
+                    }),
+                    BinaryOp::Div => {
+                        if $b == 0 {
+                            return Err(Diagnostic::error("NX300", span, "división por cero"));
+                        }
+                        $a.checked_div($b).map(Value::$wrap).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, concat!("overflow ", $ty_name))
+                        })
+                    }
+                    BinaryOp::Rem => {
+                        if $b == 0 {
+                            return Err(Diagnostic::error("NX300", span, "módulo por cero"));
+                        }
+                        $a.checked_rem($b).map(Value::$wrap).ok_or_else(|| {
+                            Diagnostic::error("NX300", span, concat!("overflow ", $ty_name))
+                        })
+                    }
+                    BinaryOp::Lt => Ok(Value::Bool($a < $b)),
+                    BinaryOp::Le => Ok(Value::Bool($a <= $b)),
+                    BinaryOp::Gt => Ok(Value::Bool($a > $b)),
+                    BinaryOp::Ge => Ok(Value::Bool($a >= $b)),
+                    BinaryOp::Eq => Ok(Value::Bool($a == $b)),
+                    BinaryOp::Ne => Ok(Value::Bool($a != $b)),
+                    _ => Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "tipos incompatibles en operación binaria",
+                    )),
+                }
+            };
+        }
+
         let lv = self.eval_expr(left, env)?;
         let rv = self.eval_expr(right, env)?;
         match (op, lv, rv) {
-            (BinaryOp::Add, Value::I64(a), Value::I64(b)) => a
-                .checked_add(b)
-                .map(Value::I64)
-                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
+            (op, Value::I64(a), Value::I64(b)) => eval_int_bin!(op, a, b, I64, "i64"),
+            (op, Value::I32(a), Value::I32(b)) => eval_int_bin!(op, a, b, I32, "i32"),
+            (op, Value::I16(a), Value::I16(b)) => eval_int_bin!(op, a, b, I16, "i16"),
+            (op, Value::I8(a), Value::I8(b)) => eval_int_bin!(op, a, b, I8, "i8"),
+            (op, Value::U64(a), Value::U64(b)) => eval_int_bin!(op, a, b, U64, "u64"),
+            (op, Value::U32(a), Value::U32(b)) => eval_int_bin!(op, a, b, U32, "u32"),
+            (op, Value::U16(a), Value::U16(b)) => eval_int_bin!(op, a, b, U16, "u16"),
+            (op, Value::U8(a), Value::U8(b)) => eval_int_bin!(op, a, b, U8, "u8"),
             (BinaryOp::Add, Value::String(a), Value::String(b)) => {
                 Ok(Value::String(format!("{a}{b}")))
             }
-            (BinaryOp::Sub, Value::I64(a), Value::I64(b)) => a
-                .checked_sub(b)
-                .map(Value::I64)
-                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
-            (BinaryOp::Mul, Value::I64(a), Value::I64(b)) => a
-                .checked_mul(b)
-                .map(Value::I64)
-                .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64")),
-            (BinaryOp::Div, Value::I64(a), Value::I64(b)) => {
-                if b == 0 {
-                    return Err(Diagnostic::error("NX300", span, "división por cero"));
-                }
-                a.checked_div(b)
-                    .map(Value::I64)
-                    .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64"))
-            }
-            (BinaryOp::Rem, Value::I64(a), Value::I64(b)) => {
-                if b == 0 {
-                    return Err(Diagnostic::error("NX300", span, "módulo por cero"));
-                }
-                a.checked_rem(b)
-                    .map(Value::I64)
-                    .ok_or_else(|| Diagnostic::error("NX300", span, "overflow i64"))
-            }
-            (BinaryOp::Lt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a < b)),
-            (BinaryOp::Le, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a <= b)),
-            (BinaryOp::Gt, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a > b)),
-            (BinaryOp::Ge, Value::I64(a), Value::I64(b)) => Ok(Value::Bool(a >= b)),
             (BinaryOp::Add, Value::F64(a), Value::F64(b)) => Ok(Value::F64(
                 (f64::from_bits(a) + f64::from_bits(b)).to_bits(),
             )),
@@ -4211,6 +4279,36 @@ impl<'a> Runtime<'a> {
             }
             (BinaryOp::Ne, Value::F64(a), Value::F64(b)) => {
                 Ok(Value::Bool(f64::from_bits(a) != f64::from_bits(b)))
+            }
+            (BinaryOp::Add, Value::F32(a), Value::F32(b)) => Ok(Value::F32(
+                (f32::from_bits(a) + f32::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Sub, Value::F32(a), Value::F32(b)) => Ok(Value::F32(
+                (f32::from_bits(a) - f32::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Mul, Value::F32(a), Value::F32(b)) => Ok(Value::F32(
+                (f32::from_bits(a) * f32::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Div, Value::F32(a), Value::F32(b)) => Ok(Value::F32(
+                (f32::from_bits(a) / f32::from_bits(b)).to_bits(),
+            )),
+            (BinaryOp::Lt, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) < f32::from_bits(b)))
+            }
+            (BinaryOp::Le, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) <= f32::from_bits(b)))
+            }
+            (BinaryOp::Gt, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) > f32::from_bits(b)))
+            }
+            (BinaryOp::Ge, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) >= f32::from_bits(b)))
+            }
+            (BinaryOp::Eq, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) == f32::from_bits(b)))
+            }
+            (BinaryOp::Ne, Value::F32(a), Value::F32(b)) => {
+                Ok(Value::Bool(f32::from_bits(a) != f32::from_bits(b)))
             }
             (BinaryOp::Eq, a, b) => Ok(Value::Bool(a == b)),
             (BinaryOp::Ne, a, b) => Ok(Value::Bool(a != b)),
@@ -4952,6 +5050,34 @@ fn bind_match_pattern(
         (Value::Bool(b), HirPattern::Bool(p)) => b == p,
         (Value::I64(v), HirPattern::Int(p)) => v == p,
         (Value::I64(v), HirPattern::IntRange(lo, hi)) => (*lo..=*hi).contains(v),
+        (Value::I32(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::I32(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::I16(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::I16(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::I8(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::I8(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::U64(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::U64(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::U32(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::U32(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::U16(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::U16(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
+        (Value::U8(v), HirPattern::Int(p)) => i128::from(*v) == i128::from(*p),
+        (Value::U8(v), HirPattern::IntRange(lo, hi)) => {
+            (i128::from(*lo)..=i128::from(*hi)).contains(&i128::from(*v))
+        }
         (v, HirPattern::Or(alts)) => alts.iter().any(|p| bind_match_pattern(v, p, env)),
         (
             Value::Enum {

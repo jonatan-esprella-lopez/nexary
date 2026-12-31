@@ -4103,3 +4103,313 @@ fn bad_assert_ne(x: i64) {
     assert_eq!(edit["range"]["start"]["character"], json!(15));
     assert_eq!(edit["range"]["end"]["character"], json!(15));
 }
+
+#[test]
+fn lsp_exact_width_systems_types_and_sprint37_docs() {
+    let uri = "file:///sprint37_systems.nex";
+    let src = "\
+fn pack_header(ver: u8, port: u16, seq: u32, ratio: f32) -> Bytes {
+    let buf0 = bytes_new();
+    let buf1 = bytes_push_u8(buf0, ver);
+    let _p = to_i64(port);
+    let _s = to_i64(seq);
+    let _r = to_f64(ratio);
+    return buf1;
+}
+
+fn demo(pkt: Bytes) -> bool {
+    let hdr_u8 = bytes_get_u8(pkt, 0);
+    let hdr_u16 = bytes_read_u16_be(pkt, 1);
+    let hdr_u32 = bytes_read_u32_be(pkt, 3);
+    let f32_v = to_f32(1.5);
+    let c_u8 = to_u8(200);
+    let c_u16 = to_u16(1024);
+    let c_u32 = to_u32(70000);
+    let c_u64 = to_u64(42);
+    let c_i8 = to_i8(-5);
+    let c_i16 = to_i16(-300);
+    let c_i32 = to_i32(-100000);
+    let c_i64 = to_i64(c_u8);
+    let c_f64 = to_f64(f32_v);
+    let w_u8 = as_u8_wrap(257);
+    let w_u16 = as_u16_wrap(65537);
+    let w_u32 = as_u32_wrap(4294967297);
+    let b_u64 = as_u64_bits(-1);
+    let b_i64 = as_i64_bits(b_u64);
+    let out = pack_header(hdr_u8, hdr_u16, hdr_u32, f32_v);
+    return (len(out) == 1)
+        && (to_i64(c_u16) == 1024)
+        && (to_i64(c_u32) == 70000)
+        && (to_i64(c_u64) == 42)
+        && (to_i64(c_i8) == -5)
+        && (to_i64(c_i16) == -300)
+        && (to_i64(c_i32) == -100000)
+        && (c_i64 == 200)
+        && (c_f64 > 1.0)
+        && (to_i64(w_u8) == 1)
+        && (to_i64(w_u16) == 1)
+        && (to_i64(w_u32) == 1)
+        && (b_i64 == -1);
+}
+";
+    let mut server = LspServer::new();
+    let open = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+    assert_eq!(
+        open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+        Some(0),
+        "sprint37_systems should produce 0 diagnostics: {:?}",
+        open[0]
+    );
+
+    // 1. inlayHint emits `: u8`, `: u16`, `: u32`, `: f32`, `: u64`, `: i8`, `: i16`, `: i32`
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":9,"character":0},"end":{"line":30,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    for (line_idx, expected_label) in [
+        (10usize, ": u8"),
+        (11, ": u16"),
+        (12, ": u32"),
+        (13, ": f32"),
+        (17, ": u64"),
+        (18, ": i8"),
+        (19, ": i16"),
+        (20, ": i32"),
+    ] {
+        assert!(
+            h_arr
+                .iter()
+                .any(|h| h["position"]["line"] == json!(line_idx)
+                    && h["label"] == json!(expected_label)),
+            "expected `{expected_label}` inlay hint on line {line_idx}, got {h_arr:?}"
+        );
+    }
+
+    // 2. Hover on `pack_header`, `hdr_u8`, and all 19 Sprint 37 builtins
+    let line0 = src.lines().next().expect("line 0");
+    let ph_col = line0.find("pack_header").expect("pack_header col");
+    let h_fn = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":10,"method":"textDocument/hover",
+        "params":{"textDocument":{"uri":uri},"position":{"line":0,"character":ph_col}}
+    }));
+    assert!(
+        h_fn[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("fn pack_header(...) -> Bytes"),
+        "expected pack_header hover: {:?}",
+        h_fn[0]
+    );
+
+    let line10 = src.lines().nth(10).expect("line 10");
+    let hu8_col = line10.find("hdr_u8").expect("hdr_u8 col");
+    let h_var = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":11,"method":"textDocument/hover",
+        "params":{"textDocument":{"uri":uri},"position":{"line":10,"character":hu8_col}}
+    }));
+    assert!(
+        h_var[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("let hdr_u8: u8"),
+        "expected hdr_u8 hover `let hdr_u8: u8`: {:?}",
+        h_var[0]
+    );
+
+    for (line_idx, needle, expect_sub) in [
+        (
+            2usize,
+            "bytes_push_u8",
+            "fn bytes_push_u8(data: Bytes, byte: u8) -> Bytes",
+        ),
+        (
+            10,
+            "bytes_get_u8",
+            "fn bytes_get_u8(data: Bytes, idx: i64) -> u8",
+        ),
+        (
+            11,
+            "bytes_read_u16_be",
+            "fn bytes_read_u16_be(data: Bytes, offset: i64) -> u16",
+        ),
+        (
+            12,
+            "bytes_read_u32_be",
+            "fn bytes_read_u32_be(data: Bytes, offset: i64) -> u32",
+        ),
+        (13, "to_f32", "fn to_f32(x: int | float) -> f32"),
+        (14, "to_u8", "fn to_u8(x: int | float) -> u8"),
+        (15, "to_u16", "fn to_u16(x: int | float) -> u16"),
+        (16, "to_u32", "fn to_u32(x: int | float) -> u32"),
+        (17, "to_u64", "fn to_u64(x: int | float) -> u64"),
+        (18, "to_i8", "fn to_i8(x: int | float) -> i8"),
+        (19, "to_i16", "fn to_i16(x: int | float) -> i16"),
+        (20, "to_i32", "fn to_i32(x: int | float) -> i32"),
+        (21, "to_i64", "fn to_i64(x: int | float) -> i64"),
+        (22, "to_f64", "fn to_f64(x: int | float) -> f64"),
+        (23, "as_u8_wrap", "fn as_u8_wrap(x: int) -> u8"),
+        (24, "as_u16_wrap", "fn as_u16_wrap(x: int) -> u16"),
+        (25, "as_u32_wrap", "fn as_u32_wrap(x: int) -> u32"),
+        (26, "as_u64_bits", "fn as_u64_bits(x: i64) -> u64"),
+        (27, "as_i64_bits", "fn as_i64_bits(x: u64) -> i64"),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}: {:?}",
+            h[0]
+        );
+    }
+
+    // 3. signatureHelp on `bytes_read_u16_be`, `bytes_push_u8`, and `to_u8`
+    let line11 = src.lines().nth(11).expect("line 11");
+    let offset_col = line11.find("1)").expect("offset col");
+    let sig1 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":11,"character":offset_col}}
+    }));
+    assert_eq!(
+        sig1[0]["result"]["signatures"][0]["label"],
+        json!("fn bytes_read_u16_be(data: Bytes, offset: i64) -> u16")
+    );
+    assert_eq!(sig1[0]["result"]["activeParameter"], json!(1));
+
+    let line2 = src.lines().nth(2).expect("line 2");
+    let ver_col = line2.find("ver)").expect("ver col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":2,"character":ver_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("fn bytes_push_u8(data: Bytes, byte: u8) -> Bytes")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    let line14 = src.lines().nth(14).expect("line 14");
+    let u8_arg_col = line14.find("200)").expect("200 col");
+    let sig3 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":132,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":14,"character":u8_arg_col}}
+    }));
+    assert_eq!(
+        sig3[0]["result"]["signatures"][0]["label"],
+        json!("fn to_u8(x: int | float) -> u8")
+    );
+    assert_eq!(sig3[0]["result"]["activeParameter"], json!(0));
+
+    // 4. Completion includes all 8 exact-width types and all 19 Sprint 37 builtins
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":10,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "i8",
+        "i16",
+        "i32",
+        "f32",
+        "to_u8",
+        "to_u16",
+        "to_u32",
+        "to_u64",
+        "to_i8",
+        "to_i16",
+        "to_i32",
+        "to_i64",
+        "to_f32",
+        "to_f64",
+        "as_u8_wrap",
+        "as_u16_wrap",
+        "as_u32_wrap",
+        "as_u64_bits",
+        "as_i64_bits",
+        "bytes_get_u8",
+        "bytes_push_u8",
+        "bytes_read_u16_be",
+        "bytes_read_u32_be",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 5. semanticTokens/full highlights `u8`, `u16`, `u32`, `f32` on line 0 as `TOK_TYPE` (1)
+    let sem = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":150,"method":"textDocument/semanticTokens/full",
+        "params":{"textDocument":{"uri":uri}}
+    }));
+    let raw_toks = sem[0]["result"]["data"]
+        .as_array()
+        .expect("semantic tokens data");
+    let mut cur_line = 0u64;
+    let mut cur_col = 0u64;
+    let mut line0_types: Vec<&str> = Vec::new();
+    for chunk in raw_toks.chunks_exact(5) {
+        let dl = chunk[0].as_u64().unwrap_or(0);
+        let dc = chunk[1].as_u64().unwrap_or(0);
+        let len_tok = chunk[2].as_u64().unwrap_or(0) as usize;
+        let tok_ty = chunk[3].as_u64().unwrap_or(99);
+        if dl > 0 {
+            cur_line += dl;
+            cur_col = dc;
+        } else {
+            cur_col += dc;
+        }
+        if cur_line == 0 && tok_ty == 1 {
+            let start = cur_col as usize;
+            if let Some(slice) = line0.get(start..start + len_tok) {
+                line0_types.push(slice);
+            }
+        }
+    }
+    for ty_kw in ["u8", "u16", "u32", "f32"] {
+        assert!(
+            line0_types.contains(&ty_kw),
+            "expected semantic token TOK_TYPE for `{ty_kw}`, got {line0_types:?}"
+        );
+    }
+
+    // 6. Missing return quick-fix for `fn missing_u8() -> u8` suggests `return 0;`
+    let bad_uri = "file:///sprint37_missing_u8.nex";
+    let bad_src = "fn missing_u8() -> u8 {\n    let x = to_u8(1);\n}\n";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":bad_uri,"languageId":"nexary","version":1,"text":bad_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":160,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":bad_uri},
+            "range":{"start":{"line":0,"character":0},"end":{"line":2,"character":1}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    assert!(
+        actions
+            .iter()
+            .any(|a| a["title"] == json!("Añadir 'return 0;' a la función")),
+        "expected `Añadir 'return 0;' a la función` quickfix for u8, got {actions:?}"
+    );
+}

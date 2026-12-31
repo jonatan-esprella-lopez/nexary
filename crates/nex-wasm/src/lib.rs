@@ -21,6 +21,7 @@ use std::time::Instant;
 
 const WASM_I32: u8 = 0x7F;
 const WASM_I64: u8 = 0x7E;
+const WASM_F32: u8 = 0x7D;
 const WASM_F64: u8 = 0x7C;
 const WASM_EMPTY: u8 = 0x40;
 
@@ -361,9 +362,16 @@ pub fn emit_wit_interface(
 
 fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
     match ty {
-        TypeId::I64 => Ok(Some(WASM_I64)),
+        TypeId::I8
+        | TypeId::U8
+        | TypeId::I16
+        | TypeId::U16
+        | TypeId::I32
+        | TypeId::U32
+        | TypeId::Bool => Ok(Some(WASM_I32)),
+        TypeId::I64 | TypeId::U64 => Ok(Some(WASM_I64)),
+        TypeId::F32 => Ok(Some(WASM_F32)),
         TypeId::F64 => Ok(Some(WASM_F64)),
-        TypeId::Bool => Ok(Some(WASM_I32)),
         TypeId::Unit => Ok(None),
         other => Err(WasmError::Unsupported(format!(
             "tipo '{}' aún no soportado en emisión directa Wasm",
@@ -1010,9 +1018,16 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(left)?;
                     self.emit_expr(right)?;
                     match left.ty {
-                        TypeId::I64 => self.code.push(0x52),  // i64.ne
-                        TypeId::Bool => self.code.push(0x47), // i32.ne
-                        TypeId::F64 => self.code.push(0x62),  // f64.ne
+                        TypeId::I64 | TypeId::U64 => self.code.push(0x52), // i64.ne
+                        TypeId::I8
+                        | TypeId::U8
+                        | TypeId::I16
+                        | TypeId::U16
+                        | TypeId::I32
+                        | TypeId::U32
+                        | TypeId::Bool => self.code.push(0x47), // i32.ne
+                        TypeId::F32 => self.code.push(0x5C),               // f32.ne
+                        TypeId::F64 => self.code.push(0x62),               // f64.ne
                         other => {
                             return Err(WasmError::Unsupported(format!(
                                 "assert_eq sobre '{}' aún no soportado en nex-wasm",
@@ -1037,12 +1052,56 @@ impl<'a> FnEmitter<'a> {
 
     fn emit_expr(&mut self, expr: &HirExpr) -> Result<(), WasmError> {
         match &expr.kind {
-            HirExprKind::IntLit(v) => {
-                self.code.push(0x42); // i64.const
-                write_sleb128_i64(&mut self.code, *v);
-            }
+            HirExprKind::IntLit(v) => match expr.ty {
+                TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, *v as i32);
+                }
+                TypeId::U8 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, i32::from(*v as u8));
+                }
+                TypeId::U16 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, i32::from(*v as u16));
+                }
+                TypeId::U32 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, (*v as u32) as i32);
+                }
+                _ => {
+                    self.code.push(0x42); // i64.const
+                    write_sleb128_i64(&mut self.code, *v);
+                }
+            },
+            HirExprKind::UIntLit(v) => match expr.ty {
+                TypeId::U8 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, i32::from(*v as u8));
+                }
+                TypeId::U16 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, i32::from(*v as u16));
+                }
+                TypeId::U32 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, (*v as u32) as i32);
+                }
+                TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                    self.code.push(0x41); // i32.const
+                    write_sleb128_i32(&mut self.code, *v as i32);
+                }
+                _ => {
+                    self.code.push(0x42); // i64.const
+                    write_sleb128_i64(&mut self.code, *v as i64);
+                }
+            },
             HirExprKind::FloatLit(bits) => {
                 self.code.push(0x44); // f64.const
+                self.code.extend_from_slice(&bits.to_le_bytes());
+            }
+            HirExprKind::Float32Lit(bits) => {
+                self.code.push(0x43); // f32.const
                 self.code.extend_from_slice(&bits.to_le_bytes());
             }
             HirExprKind::BoolLit(b) => {
@@ -1062,6 +1121,15 @@ impl<'a> FnEmitter<'a> {
                 self.emit_expr(operand)?;
                 match (op, expr.ty) {
                     (UnaryOp::Neg, TypeId::I64) => self.emit_checked_i64_neg(),
+                    (UnaryOp::Neg, ty @ (TypeId::I8 | TypeId::I16 | TypeId::I32)) => {
+                        self.code.push(0xAC); // i64.extend_i32_s
+                        self.emit_local_set(self.tmp_i64_a);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(self.tmp_i64_a);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                    }
+                    (UnaryOp::Neg, TypeId::F32) => self.code.push(0x8C), // f32.neg
                     (UnaryOp::Neg, TypeId::F64) => self.code.push(0x9A), // f64.neg
                     (UnaryOp::Not, TypeId::Bool) => self.code.push(0x45), // i32.eqz
                     _ => {
@@ -1115,6 +1183,156 @@ impl<'a> FnEmitter<'a> {
                         (TypeId::I64, BinaryOp::Le) => self.code.push(0x57),
                         (TypeId::I64, BinaryOp::Ge) => self.code.push(0x59),
 
+                        (TypeId::U64, BinaryOp::Add) => self.emit_checked_u64_add(),
+                        (TypeId::U64, BinaryOp::Sub) => self.emit_checked_u64_sub(),
+                        (TypeId::U64, BinaryOp::Mul) => self.emit_checked_u64_mul(),
+                        (TypeId::U64, BinaryOp::Div) => self.code.push(0x80), // i64.div_u
+                        (TypeId::U64, BinaryOp::Rem) => self.code.push(0x82), // i64.rem_u
+                        (TypeId::U64, BinaryOp::Eq) => self.code.push(0x51),
+                        (TypeId::U64, BinaryOp::Ne) => self.code.push(0x52),
+                        (TypeId::U64, BinaryOp::Lt) => self.code.push(0x54), // i64.lt_u
+                        (TypeId::U64, BinaryOp::Gt) => self.code.push(0x56), // i64.gt_u
+                        (TypeId::U64, BinaryOp::Le) => self.code.push(0x58), // i64.le_u
+                        (TypeId::U64, BinaryOp::Ge) => self.code.push(0x5A), // i64.ge_u
+
+                        (
+                            ty @ (TypeId::I8
+                            | TypeId::U8
+                            | TypeId::I16
+                            | TypeId::U16
+                            | TypeId::I32
+                            | TypeId::U32),
+                            BinaryOp::Add
+                            | BinaryOp::Sub
+                            | BinaryOp::Mul
+                            | BinaryOp::Div
+                            | BinaryOp::Rem,
+                        ) => {
+                            let is_unsigned = ty.is_unsigned_int();
+                            let ext_op = if is_unsigned { 0xAD } else { 0xAC }; // i64.extend_i32_u / _s
+                            self.code.push(ext_op);
+                            self.emit_local_set(self.tmp_i64_b);
+                            self.code.push(ext_op);
+                            self.emit_local_set(self.tmp_i64_a);
+                            match op {
+                                BinaryOp::Add => {
+                                    self.emit_local_get(self.tmp_i64_a);
+                                    self.emit_local_get(self.tmp_i64_b);
+                                    self.code.push(0x7C); // i64.add
+                                    self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                }
+                                BinaryOp::Sub => {
+                                    self.emit_local_get(self.tmp_i64_a);
+                                    self.emit_local_get(self.tmp_i64_b);
+                                    self.code.push(0x7D); // i64.sub
+                                    self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                }
+                                BinaryOp::Mul => {
+                                    self.emit_local_get(self.tmp_i64_a);
+                                    self.emit_local_get(self.tmp_i64_b);
+                                    self.code.push(0x7E); // i64.mul
+                                    if is_unsigned {
+                                        self.emit_check_u64_max_and_wrap(ty)?;
+                                    } else {
+                                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                    }
+                                }
+                                BinaryOp::Div => {
+                                    self.emit_local_get(self.tmp_i64_a);
+                                    self.emit_local_get(self.tmp_i64_b);
+                                    if is_unsigned {
+                                        self.code.push(0x80); // i64.div_u
+                                        self.code.push(0xA7); // i32.wrap_i64
+                                    } else {
+                                        self.code.push(0x7F); // i64.div_s
+                                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                    }
+                                }
+                                _ => {
+                                    if is_unsigned {
+                                        self.emit_local_get(self.tmp_i64_a);
+                                        self.emit_local_get(self.tmp_i64_b);
+                                        self.code.push(0x82); // i64.rem_u
+                                        self.code.push(0xA7); // i32.wrap_i64
+                                    } else {
+                                        let Some((lo, _)) = ty.int_bounds() else {
+                                            return Err(WasmError::Unsupported(
+                                                "tipo entero sin cotas".to_string(),
+                                            ));
+                                        };
+                                        self.emit_local_get(self.tmp_i64_a);
+                                        self.emit_i64_const(lo as i64);
+                                        self.code.push(0x51); // i64.eq
+                                        self.emit_local_get(self.tmp_i64_b);
+                                        self.emit_i64_const(-1);
+                                        self.code.push(0x51); // i64.eq
+                                        self.code.push(0x71); // i32.and
+                                        self.code.push(0x04); // if
+                                        self.code.push(WASM_EMPTY);
+                                        self.code.push(0x00); // unreachable
+                                        self.code.push(0x0B); // end
+                                        self.emit_local_get(self.tmp_i64_a);
+                                        self.emit_local_get(self.tmp_i64_b);
+                                        self.code.push(0x81); // i64.rem_s
+                                        self.emit_check_i64_in_bounds_and_wrap(ty)?;
+                                    }
+                                }
+                            }
+                        }
+                        (
+                            TypeId::I8
+                            | TypeId::U8
+                            | TypeId::I16
+                            | TypeId::U16
+                            | TypeId::I32
+                            | TypeId::U32,
+                            BinaryOp::Eq,
+                        ) => self.code.push(0x46),
+                        (
+                            TypeId::I8
+                            | TypeId::U8
+                            | TypeId::I16
+                            | TypeId::U16
+                            | TypeId::I32
+                            | TypeId::U32,
+                            BinaryOp::Ne,
+                        ) => self.code.push(0x47),
+                        (TypeId::I8 | TypeId::I16 | TypeId::I32, BinaryOp::Lt) => {
+                            self.code.push(0x48); // i32.lt_s
+                        }
+                        (TypeId::U8 | TypeId::U16 | TypeId::U32, BinaryOp::Lt) => {
+                            self.code.push(0x49); // i32.lt_u
+                        }
+                        (TypeId::I8 | TypeId::I16 | TypeId::I32, BinaryOp::Gt) => {
+                            self.code.push(0x4A); // i32.gt_s
+                        }
+                        (TypeId::U8 | TypeId::U16 | TypeId::U32, BinaryOp::Gt) => {
+                            self.code.push(0x4B); // i32.gt_u
+                        }
+                        (TypeId::I8 | TypeId::I16 | TypeId::I32, BinaryOp::Le) => {
+                            self.code.push(0x4C); // i32.le_s
+                        }
+                        (TypeId::U8 | TypeId::U16 | TypeId::U32, BinaryOp::Le) => {
+                            self.code.push(0x4D); // i32.le_u
+                        }
+                        (TypeId::I8 | TypeId::I16 | TypeId::I32, BinaryOp::Ge) => {
+                            self.code.push(0x4E); // i32.ge_s
+                        }
+                        (TypeId::U8 | TypeId::U16 | TypeId::U32, BinaryOp::Ge) => {
+                            self.code.push(0x4F); // i32.ge_u
+                        }
+
+                        (TypeId::F32, BinaryOp::Add) => self.code.push(0x92),
+                        (TypeId::F32, BinaryOp::Sub) => self.code.push(0x93),
+                        (TypeId::F32, BinaryOp::Mul) => self.code.push(0x94),
+                        (TypeId::F32, BinaryOp::Div) => self.code.push(0x95),
+                        (TypeId::F32, BinaryOp::Eq) => self.code.push(0x5B),
+                        (TypeId::F32, BinaryOp::Ne) => self.code.push(0x5C),
+                        (TypeId::F32, BinaryOp::Lt) => self.code.push(0x5D),
+                        (TypeId::F32, BinaryOp::Gt) => self.code.push(0x5E),
+                        (TypeId::F32, BinaryOp::Le) => self.code.push(0x5F),
+                        (TypeId::F32, BinaryOp::Ge) => self.code.push(0x60),
+
                         (TypeId::F64, BinaryOp::Add) => self.code.push(0xA0),
                         (TypeId::F64, BinaryOp::Sub) => self.code.push(0xA1),
                         (TypeId::F64, BinaryOp::Mul) => self.code.push(0xA2),
@@ -1150,1853 +1368,1911 @@ impl<'a> FnEmitter<'a> {
                 self.code.push(0x10); // call
                 write_uleb128(&mut self.code, u64::from(fidx));
             }
-            HirExprKind::Builtin { op, args } => match (op, args[0].ty) {
-                (BuiltinOp::Abs, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x99); // f64.abs
+            HirExprKind::Builtin { op, args } => {
+                if matches!(
+                    op,
+                    BuiltinOp::ToU8
+                        | BuiltinOp::ToU16
+                        | BuiltinOp::ToU32
+                        | BuiltinOp::ToU64
+                        | BuiltinOp::ToI8
+                        | BuiltinOp::ToI16
+                        | BuiltinOp::ToI32
+                        | BuiltinOp::ToI64
+                        | BuiltinOp::ToF32
+                        | BuiltinOp::ToF64
+                ) {
+                    let Some(arg0) = args.first() else {
+                        return Err(WasmError::Unsupported(
+                            "conversión numérica sin argumento".to_string(),
+                        ));
+                    };
+                    let dst_ty = match op {
+                        BuiltinOp::ToU8 => TypeId::U8,
+                        BuiltinOp::ToU16 => TypeId::U16,
+                        BuiltinOp::ToU32 => TypeId::U32,
+                        BuiltinOp::ToU64 => TypeId::U64,
+                        BuiltinOp::ToI8 => TypeId::I8,
+                        BuiltinOp::ToI16 => TypeId::I16,
+                        BuiltinOp::ToI32 => TypeId::I32,
+                        BuiltinOp::ToI64 => TypeId::I64,
+                        BuiltinOp::ToF32 => TypeId::F32,
+                        _ => TypeId::F64,
+                    };
+                    self.emit_checked_cast(arg0, dst_ty)?;
+                    return Ok(());
                 }
-                (BuiltinOp::Ceil, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x9B); // f64.ceil
+                if matches!(
+                    op,
+                    BuiltinOp::AsU8Wrap
+                        | BuiltinOp::AsU16Wrap
+                        | BuiltinOp::AsU32Wrap
+                        | BuiltinOp::AsU64Bits
+                        | BuiltinOp::AsI64Bits
+                ) {
+                    let Some(arg0) = args.first() else {
+                        return Err(WasmError::Unsupported(
+                            "conversión wrapping/bits sin argumento".to_string(),
+                        ));
+                    };
+                    let dst_ty = match op {
+                        BuiltinOp::AsU8Wrap => TypeId::U8,
+                        BuiltinOp::AsU16Wrap => TypeId::U16,
+                        BuiltinOp::AsU32Wrap => TypeId::U32,
+                        BuiltinOp::AsU64Bits => TypeId::U64,
+                        _ => TypeId::I64,
+                    };
+                    self.emit_wrap_or_bits_cast(arg0, dst_ty)?;
+                    return Ok(());
                 }
-                (BuiltinOp::Floor, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x9C); // f64.floor
-                }
-                (BuiltinOp::Trunc, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x9D); // f64.trunc
-                }
-                (BuiltinOp::Round, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x9E); // f64.nearest (IEEE-754 ties-to-even)
-                }
-                (BuiltinOp::Sqrt, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x9F); // f64.sqrt
-                }
-                (BuiltinOp::CopysignF64, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0xA6); // f64.copysign
-                }
-                (BuiltinOp::IsNanF64, TypeId::F64) => {
-                    let x_loc = self.alloc_local(WASM_F64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.code.push(0x62); // f64.ne (NaN != NaN -> 1)
-                }
-                (BuiltinOp::IsFiniteF64, TypeId::F64) => {
-                    let x_loc = self.alloc_local(WASM_F64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.code.push(0xA1); // f64.sub (Inf - Inf = NaN; finite - finite = 0.0)
-                    self.code.push(0x44); // f64.const 0.0
-                    self.code.extend_from_slice(&0.0f64.to_le_bytes());
-                    self.code.push(0x61); // f64.eq
-                }
-                (BuiltinOp::I64ToF64, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0xB9); // f64.convert_i64_s
-                }
-                (BuiltinOp::F64ToI64, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0xB0); // i64.trunc_f64_s (traps on NaN/Inf/out-of-range)
-                }
-                (BuiltinOp::Abs, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_checked_i64_abs();
-                }
-                (BuiltinOp::Min, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0xA4); // f64.min
-                }
-                (BuiltinOp::Max, TypeId::F64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0xA5); // f64.max
-                }
-                (BuiltinOp::Min | BuiltinOp::Max, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(self.tmp_i64_b);
-                    self.emit_local_set(self.tmp_i64_a);
-                    self.emit_local_get(self.tmp_i64_a);
-                    self.emit_local_get(self.tmp_i64_b);
-                    self.emit_local_get(self.tmp_i64_a);
-                    self.emit_local_get(self.tmp_i64_b);
-                    self.code
-                        .push(if *op == BuiltinOp::Min { 0x53 } else { 0x55 }); // lt_s / gt_s
-                    self.code.push(0x1B); // select
-                }
-                (BuiltinOp::Clamp, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let lo_loc = self.alloc_local(WASM_I64);
-                    let hi_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(lo_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(hi_loc);
-                    // Guard lo > hi -> unreachable
-                    self.emit_local_get(lo_loc);
-                    self.emit_local_get(hi_loc);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // v1 = if x < lo { lo } else { x }
-                    self.emit_local_get(lo_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(lo_loc);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x1B); // select
-                    self.emit_local_set(x_loc);
-                    // out = if v1 > hi { hi } else { v1 }
-                    self.emit_local_get(hi_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(hi_loc);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x1B); // select
-                }
-                (BuiltinOp::Clamp, TypeId::F64) => {
-                    let x_loc = self.alloc_local(WASM_F64);
-                    let lo_loc = self.alloc_local(WASM_F64);
-                    let hi_loc = self.alloc_local(WASM_F64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(lo_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(hi_loc);
-                    // Guard !(lo <= hi) (traps on lo > hi OR NaN bounds)
-                    self.emit_local_get(lo_loc);
-                    self.emit_local_get(hi_loc);
-                    self.code.push(0x65); // f64.le
-                    self.code.push(0x45); // i32.eqz
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // v1 = if x < lo { lo } else { x }
-                    self.emit_local_get(lo_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(lo_loc);
-                    self.code.push(0x63); // f64.lt
-                    self.code.push(0x1B); // select
-                    self.emit_local_set(x_loc);
-                    // out = if v1 > hi { hi } else { v1 }
-                    self.emit_local_get(hi_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(hi_loc);
-                    self.code.push(0x64); // f64.gt
-                    self.code.push(0x1B); // select
-                }
-                (BuiltinOp::BitAnd, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::BitOr, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x84); // i64.or
-                }
-                (BuiltinOp::BitXor, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x85); // i64.xor
-                }
-                (BuiltinOp::BitNot, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                }
-                (BuiltinOp::CountOnes, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x7B); // i64.popcnt
-                }
-                (BuiltinOp::LeadingZeros, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x79); // i64.clz
-                }
-                (BuiltinOp::TrailingZeros, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x7A); // i64.ctz
-                }
-                (BuiltinOp::LeadingOnes, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                    self.code.push(0x79); // i64.clz
-                }
-                (BuiltinOp::TrailingOnes, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                    self.code.push(0x7A); // i64.ctz
-                }
-                (BuiltinOp::NextMultipleOf, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let m = self.alloc_local(WASM_I64);
-                    let rem = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(m);
-                    // Trap if a < 0 || m <= 0
-                    self.emit_local_get(a);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(m);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(0x40); // void
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(a);
-                    self.emit_local_get(m);
-                    self.code.push(0x81); // i64.rem_s
-                    self.emit_local_set(rem);
-                    self.emit_local_get(rem);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(a);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(a);
-                    self.emit_local_get(m);
-                    self.emit_local_get(rem);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_checked_i64_add();
-                    self.code.push(0x0B); // end
-                }
-                (BuiltinOp::PowI64, TypeId::I64) => {
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let e_loc = self.alloc_local(WASM_I64);
-                    let acc_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(e_loc);
-                    // Guard e < 0 -> unreachable
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(1);
-                    self.emit_local_set(acc_loc);
-
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    // if e <= 0 { br 1 }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    // if (e & 1) != 0 { acc = checked_mul(acc, b) }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(acc_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_checked_i64_mul();
-                    self.emit_local_set(acc_loc);
-                    self.code.push(0x0B); // end
-                                          // e = e >> 1
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x87); // i64.shr_s
-                    self.emit_local_set(e_loc);
-                    // if e > 0 { b = checked_mul(b, b) }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(b_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_checked_i64_mul();
-                    self.emit_local_set(b_loc);
-                    self.code.push(0x0B); // end
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-
-                    self.emit_local_get(acc_loc);
-                }
-                (BuiltinOp::DivCeil | BuiltinOp::DivFloor, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let b = self.alloc_local(WASM_I64);
-                    let q = self.alloc_local(WASM_I64);
-                    let r = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b);
-                    // Trap if b == 0 || (a == i64::MIN && b == -1)
-                    self.emit_local_get(b);
-                    self.code.push(0x50); // i64.eqz
-                    self.emit_local_get(a);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(b);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x7F); // i64.div_s
-                    self.emit_local_set(q);
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x81); // i64.rem_s
-                    self.emit_local_set(r);
-                    // adjust = (r != 0) && ((r ^ b) >= 0 [ceil] / < 0 [floor])
-                    self.emit_local_get(r);
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.emit_local_get(r);
-                    self.emit_local_get(b);
-                    self.code.push(0x85); // i64.xor
-                    self.emit_i64_const(0);
-                    self.code.push(if *op == BuiltinOp::DivCeil {
-                        0x59 // i64.ge_s
-                    } else {
-                        0x53 // i64.lt_s
-                    });
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(q);
-                    self.emit_i64_const(1);
-                    self.code.push(if *op == BuiltinOp::DivCeil {
-                        0x7C // i64.add
-                    } else {
-                        0x7D // i64.sub
-                    });
-                    self.code.push(0x05); // else
-                    self.emit_local_get(q);
-                    self.code.push(0x0B); // end
-                }
-                (
-                    BuiltinOp::Shl
-                    | BuiltinOp::Shr
-                    | BuiltinOp::Sar
-                    | BuiltinOp::BitGet
-                    | BuiltinOp::BitSet
-                    | BuiltinOp::BitClear
-                    | BuiltinOp::BitToggle
-                    | BuiltinOp::RotateLeft
-                    | BuiltinOp::RotateRight,
-                    TypeId::I64,
-                ) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(self.tmp_i64_b);
-                    self.emit_local_set(self.tmp_i64_a);
-                    // Guard: shift/index < 0 || > 63 -> unreachable
-                    self.emit_local_get(self.tmp_i64_b);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(self.tmp_i64_b);
-                    self.emit_i64_const(63);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    match op {
-                        BuiltinOp::BitGet => {
-                            self.emit_local_get(self.tmp_i64_a);
-                            self.emit_local_get(self.tmp_i64_b);
-                            self.code.push(0x88); // i64.shr_u
-                            self.emit_i64_const(1);
-                            self.code.push(0x83); // i64.and
-                        }
-                        BuiltinOp::BitSet => {
-                            self.emit_local_get(self.tmp_i64_a);
-                            self.emit_i64_const(1);
-                            self.emit_local_get(self.tmp_i64_b);
-                            self.code.push(0x86); // i64.shl
-                            self.code.push(0x84); // i64.or
-                        }
-                        BuiltinOp::BitClear => {
-                            self.emit_local_get(self.tmp_i64_a);
-                            self.emit_i64_const(1);
-                            self.emit_local_get(self.tmp_i64_b);
-                            self.code.push(0x86); // i64.shl
-                            self.emit_i64_const(-1);
-                            self.code.push(0x85); // i64.xor
-                            self.code.push(0x83); // i64.and
-                        }
-                        BuiltinOp::BitToggle => {
-                            self.emit_local_get(self.tmp_i64_a);
-                            self.emit_i64_const(1);
-                            self.emit_local_get(self.tmp_i64_b);
-                            self.code.push(0x86); // i64.shl
-                            self.code.push(0x85); // i64.xor
-                        }
-                        _ => {
-                            self.emit_local_get(self.tmp_i64_a);
-                            self.emit_local_get(self.tmp_i64_b);
-                            self.code.push(match op {
-                                BuiltinOp::Shl => 0x86,        // i64.shl
-                                BuiltinOp::Shr => 0x88,        // i64.shr_u
-                                BuiltinOp::Sar => 0x87,        // i64.shr_s
-                                BuiltinOp::RotateLeft => 0x89, // i64.rotl
-                                _ => 0x8A,                     // i64.rotr
-                            });
-                        }
+                match (op, args[0].ty) {
+                    (BuiltinOp::Abs, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x99); // f64.abs
                     }
-                }
-                (BuiltinOp::BitMask, TypeId::I64) => {
-                    let n_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(n_loc);
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(1);
-                    self.emit_local_get(n_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x0B); // end
-                }
-                (BuiltinOp::BitExtract, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let off_loc = self.alloc_local(WASM_I64);
-                    let len_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(off_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(len_loc);
-                    // Guard off < 0 || off > 64 || len < 0 || len > 64
-                    self.emit_local_get(off_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(off_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(len_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(len_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // Guard off + len > 64
-                    self.emit_local_get(off_loc);
-                    self.emit_local_get(len_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // if len == 0 { 0 } else if len == 64 { x } else { (x >>_u off) & ((1 << len) - 1) }
-                    self.emit_local_get(len_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(len_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(x_loc);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(off_loc);
-                    self.code.push(0x88); // i64.shr_u
-                    self.emit_i64_const(1);
-                    self.emit_local_get(len_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x83); // i64.and
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::SaturatingPow, TypeId::I64) => {
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let e_loc = self.alloc_local(WASM_I64);
-                    let acc_loc = self.alloc_local(WASM_I64);
-                    let ma_loc = self.alloc_local(WASM_I64);
-                    let mb_loc = self.alloc_local(WASM_I64);
-                    let mp_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(e_loc);
-                    // Guard e < 0 -> unreachable
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(1);
-                    self.emit_local_set(acc_loc);
-
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    // if e <= 0 { br 1 }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    // if (e & 1) != 0 { acc = sat_mul(acc, b) }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(acc_loc);
-                    self.emit_local_set(ma_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_local_set(mb_loc);
-                    // sat_mul(ma_loc, mb_loc)
-                    self.emit_local_get(ma_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.emit_local_get(mb_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(ma_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(mb_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.emit_local_get(mb_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(ma_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(ma_loc);
-                    self.emit_local_get(mb_loc);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_set(mp_loc);
-                    self.emit_local_get(mp_loc);
-                    self.emit_local_get(ma_loc);
-                    self.code.push(0x7F); // i64.div_s
-                    self.emit_local_get(mb_loc);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(ma_loc);
-                    self.emit_local_get(mb_loc);
-                    self.code.push(0x85); // i64.xor
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x0B); // end sign if
-                    self.code.push(0x05); // else
-                    self.emit_local_get(mp_loc);
-                    self.code.push(0x0B); // end ov if
-                    self.code.push(0x0B); // end min-neg1 if
-                    self.code.push(0x0B); // end zero if
-                    self.emit_local_set(acc_loc);
-                    self.code.push(0x0B); // end odd if
-                                          // e = e >> 1
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x87); // i64.shr_s
-                    self.emit_local_set(e_loc);
-                    // if e > 0 { b = sat_mul(b, b) } (note: b*b >= 0 so overflow -> i64::MAX)
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(b_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_set(mp_loc);
-                    self.emit_local_get(mp_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7F); // i64.div_s (safe: b != 0 and b != -1 -> wait: if b == i64::MIN, mp = 0, 0 / i64::MIN = 0 != i64::MIN!)
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(mp_loc);
-                    self.code.push(0x0B); // end ov if
-                    self.code.push(0x0B); // end zero if
-                    self.emit_local_set(b_loc);
-                    self.code.push(0x0B); // end e>0 if
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                    self.emit_local_get(acc_loc);
-                }
-                (BuiltinOp::BitReplace, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let off_loc = self.alloc_local(WASM_I64);
-                    let w_loc = self.alloc_local(WASM_I64);
-                    let val_loc = self.alloc_local(WASM_I64);
-                    let mask_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(off_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(w_loc);
-                    self.emit_expr(&args[3])?;
-                    self.emit_local_set(val_loc);
-                    // Guard off < 0 || off > 64 || w < 0 || w > 64
-                    self.emit_local_get(off_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(off_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(w_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(w_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // Guard off + w > 64
-                    self.emit_local_get(off_loc);
-                    self.emit_local_get(w_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // if w == 0 { x } else if w == 64 { val } else { (x & !(mask << off)) | ((val & mask) << off) }
-                    self.emit_local_get(w_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(x_loc);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(w_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(val_loc);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(1);
-                    self.emit_local_get(w_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(mask_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(mask_loc);
-                    self.emit_local_get(off_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                    self.code.push(0x83); // i64.and
-                    self.emit_local_get(val_loc);
-                    self.emit_local_get(mask_loc);
-                    self.code.push(0x83); // i64.and
-                    self.emit_local_get(off_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.code.push(0x84); // i64.or
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::WrappingPow, TypeId::I64) => {
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let e_loc = self.alloc_local(WASM_I64);
-                    let acc_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(e_loc);
-                    // Guard e < 0 -> unreachable
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(1);
-                    self.emit_local_set(acc_loc);
-
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    // if e <= 0 { br 1 }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    // if (e & 1) != 0 { acc = acc.wrapping_mul(b) }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(acc_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_set(acc_loc);
-                    self.code.push(0x0B); // end
-                                          // e = e >> 1
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x87); // i64.shr_s
-                    self.emit_local_set(e_loc);
-                    // if e > 0 { b = b.wrapping_mul(b) }
-                    self.emit_local_get(e_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(b_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_set(b_loc);
-                    self.code.push(0x0B); // end
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                    self.emit_local_get(acc_loc);
-                }
-                (BuiltinOp::SignExtend, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let sh_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(64);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(sh_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(sh_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_local_get(sh_loc);
-                    self.code.push(0x87); // i64.shr_s
-                }
-                (BuiltinOp::ZeroExtend, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let sh_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(64);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(sh_loc);
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(sh_loc);
-                    self.code.push(0x86); // i64.shl
-                    self.emit_local_get(sh_loc);
-                    self.code.push(0x88); // i64.shr_u
-                }
-                (BuiltinOp::GcdI64, TypeId::I64) => {
-                    let u_loc = self.alloc_local(WASM_I64);
-                    let v_loc = self.alloc_local(WASM_I64);
-                    let r_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(u_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(v_loc);
-                    // u = u.unsigned_abs()
-                    self.emit_local_get(u_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_i64_const(0);
-                    self.emit_local_get(u_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(u_loc);
-                    self.code.push(0x0B); // end
-                                          // v = v.unsigned_abs()
-                    self.emit_local_get(v_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.emit_i64_const(0);
-                    self.emit_local_get(v_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(v_loc);
-                    self.code.push(0x0B); // end
-                                          // Euclidean loop
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(v_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    self.emit_local_get(u_loc);
-                    self.emit_local_get(v_loc);
-                    self.code.push(0x82); // i64.rem_u
-                    self.emit_local_set(r_loc);
-                    self.emit_local_get(v_loc);
-                    self.emit_local_set(u_loc);
-                    self.emit_local_get(r_loc);
-                    self.emit_local_set(v_loc);
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                                          // Trap if result == 2^63 (signed < 0)
-                    self.emit_local_get(u_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(u_loc);
-                }
-                (BuiltinOp::LcmI64, TypeId::I64) => {
-                    let u_orig = self.alloc_local(WASM_I64);
-                    let v_orig = self.alloc_local(WASM_I64);
-                    let u_loc = self.alloc_local(WASM_I64);
-                    let v_loc = self.alloc_local(WASM_I64);
-                    let r_loc = self.alloc_local(WASM_I64);
-                    let q_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(u_orig);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(v_orig);
-                    // if a == 0 || b == 0 { 0 } else { ... }
-                    self.emit_local_get(u_orig);
-                    self.code.push(0x50); // i64.eqz
-                    self.emit_local_get(v_orig);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if -> i64
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                                          // u_orig = u_orig.unsigned_abs()
-                    self.emit_local_get(u_orig);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if void
-                    self.code.push(WASM_EMPTY);
-                    self.emit_i64_const(0);
-                    self.emit_local_get(u_orig);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(u_orig);
-                    self.code.push(0x0B); // end if
-                                          // v_orig = v_orig.unsigned_abs()
-                    self.emit_local_get(v_orig);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if void
-                    self.code.push(WASM_EMPTY);
-                    self.emit_i64_const(0);
-                    self.emit_local_get(v_orig);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(v_orig);
-                    self.code.push(0x0B); // end if
-                                          // Euclidean loop: u_loc = u_orig; v_loc = v_orig
-                    self.emit_local_get(u_orig);
-                    self.emit_local_set(u_loc);
-                    self.emit_local_get(v_orig);
-                    self.emit_local_set(v_loc);
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(v_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    self.emit_local_get(u_loc);
-                    self.emit_local_get(v_loc);
-                    self.code.push(0x82); // i64.rem_u
-                    self.emit_local_set(r_loc);
-                    self.emit_local_get(v_loc);
-                    self.emit_local_set(u_loc);
-                    self.emit_local_get(r_loc);
-                    self.emit_local_set(v_loc);
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                                          // q = u_orig /u g (where g = u_loc)
-                    self.emit_local_get(u_orig);
-                    self.emit_local_get(u_loc);
-                    self.code.push(0x80); // i64.div_u
-                    self.emit_local_set(q_loc);
-                    // if q >u (i64::MAX /u v_orig) { unreachable }
-                    self.emit_local_get(q_loc);
-                    self.emit_i64_const(i64::MAX);
-                    self.emit_local_get(v_orig);
-                    self.code.push(0x80); // i64.div_u
-                    self.code.push(0x56); // i64.gt_u
-                    self.code.push(0x04); // if void
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end if
-                                          // return q * v_orig
-                    self.emit_local_get(q_loc);
-                    self.emit_local_get(v_orig);
-                    self.code.push(0x7E); // i64.mul
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::IsMultipleOf, TypeId::I64) => {
-                    let a_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    // if b == 0 { a == 0 } else if b == -1 { true } else { (a % b) == 0 }
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04); // if -> i32
-                    self.code.push(WASM_I32);
-                    self.emit_local_get(a_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x05); // else
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if -> i32
-                    self.code.push(WASM_I32);
-                    self.code.push(0x41); // i32.const 1
-                    self.code.push(0x01);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x81); // i64.rem_s
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::Ilog10, TypeId::I64) => {
-                    let n_loc = self.alloc_local(WASM_I64);
-                    let k_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(n_loc);
-                    // if x <= 0 { trap }
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x04); // if void
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end if
-                                          // k = 0; while n >= 10 { n = n / 10; k = k + 1; }
-                    self.emit_i64_const(0);
-                    self.emit_local_set(k_loc);
-                    self.code.push(0x02); // block (exit)
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x03); // loop
-                    self.code.push(WASM_EMPTY);
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(10);
-                    self.code.push(0x53); // i64.lt_s (exit if n < 10)
-                    self.code.push(0x0D); // br_if 1
-                    write_uleb128(&mut self.code, 1);
-                    self.emit_local_get(n_loc);
-                    self.emit_i64_const(10);
-                    self.code.push(0x80); // i64.div_u
-                    self.emit_local_set(n_loc);
-                    self.emit_local_get(k_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_local_set(k_loc);
-                    self.code.push(0x0C); // br 0
-                    write_uleb128(&mut self.code, 0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                    self.emit_local_get(k_loc);
-                }
-                (BuiltinOp::Ilog2Ceil, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // if x <= 0 { trap }
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x04); // if void
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end if
-                                          // if x == 1 { 0 } else { 64 - clz(x - 1) }
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(64);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x79); // i64.clz
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x0B); // end if
-                }
-                (BuiltinOp::MidpointCeil, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let b = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b);
-                    // (a | b) - ((a ^ b) >>_s 1)
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x84); // i64.or
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x85); // i64.xor
-                    self.emit_i64_const(1);
-                    self.code.push(0x87); // i64.shr_s
-                    self.code.push(0x7D); // i64.sub
-                }
-                (BuiltinOp::BitParity, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.code.push(0x7B); // i64.popcnt
-                    self.emit_i64_const(1);
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::BitExtractSigned, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let start_loc = self.alloc_local(WASM_I64);
-                    let width_loc = self.alloc_local(WASM_I64);
-                    let sum_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(start_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(width_loc);
-                    // Guard start < 0 || start > 63 || width < 1 || width > 64
-                    self.emit_local_get(start_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(start_loc);
-                    self.emit_i64_const(63);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(width_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(width_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // Guard start + width > 64
-                    self.emit_local_get(start_loc);
-                    self.emit_local_get(width_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_local_set(sum_loc);
-                    self.emit_local_get(sum_loc);
-                    self.emit_i64_const(64);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // (x << (64 - (start + width))) >>_s (64 - width)
-                    self.emit_local_get(x_loc);
-                    self.emit_i64_const(64);
-                    self.emit_local_get(sum_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x86); // i64.shl
-                    self.emit_i64_const(64);
-                    self.emit_local_get(width_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x87); // i64.shr_s
-                }
-                (BuiltinOp::IsPow2OrZero, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // (x >= 0) && ((x & (x - 1)) == 0)
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x59); // i64.ge_s
-                    self.emit_local_get(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x83); // i64.and
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x71); // i32.and
-                }
-                (BuiltinOp::CheckedMulAdd, TypeId::I64) => {
-                    let a_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let c_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    self.emit_expr(&args[2])?;
-                    self.emit_local_set(c_loc);
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.emit_checked_i64_mul();
-                    self.emit_local_get(c_loc);
-                    self.emit_checked_i64_add();
-                }
-                (BuiltinOp::AlignUpPow2, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let align_loc = self.alloc_local(WASM_I64);
-                    let mask_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(align_loc);
-                    // mask = align - 1
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(mask_loc);
-                    // Guard x < 0 || align <= 0 || (align & mask) != 0
-                    self.emit_local_get(x_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(align_loc);
-                    self.emit_local_get(mask_loc);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // checked (x + mask) & (mask ^ -1)
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(mask_loc);
-                    self.emit_checked_i64_add();
-                    self.emit_local_get(mask_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::AlignDownPow2, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let align_loc = self.alloc_local(WASM_I64);
-                    let mask_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(align_loc);
-                    // mask = align - 1
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(mask_loc);
-                    // Guard x < 0 || align <= 0 || (align & mask) != 0
-                    self.emit_local_get(x_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x72); // i32.or
-                    self.emit_local_get(align_loc);
-                    self.emit_local_get(mask_loc);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // x & (mask ^ -1)
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(mask_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x85); // i64.xor
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::IsAlignedPow2, TypeId::I64) => {
-                    let x_loc = self.alloc_local(WASM_I64);
-                    let align_loc = self.alloc_local(WASM_I64);
-                    let mask_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(align_loc);
-                    // mask = align - 1
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(mask_loc);
-                    // Guard align <= 0 || (align & mask) != 0
-                    self.emit_local_get(align_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.emit_local_get(align_loc);
-                    self.emit_local_get(mask_loc);
-                    self.code.push(0x83); // i64.and
-                    self.emit_i64_const(0);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_EMPTY);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // (x & mask) == 0
-                    self.emit_local_get(x_loc);
-                    self.emit_local_get(mask_loc);
-                    self.code.push(0x83); // i64.and
-                    self.code.push(0x50); // i64.eqz
-                }
-                (BuiltinOp::BitClearLsb, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::BitIsolateLsb, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.emit_local_get(x);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x83); // i64.and
-                }
-                (BuiltinOp::BitTrailingMask, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x85); // i64.xor
-                }
-                (BuiltinOp::SaturatingAdd, TypeId::I64) => {
-                    let a_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    // if b > 0 && a > i64::MAX - b { i64::MAX }
-                    // else if b < 0 && a < i64::MIN - b { i64::MIN }
-                    // else { a + b }
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(i64::MAX);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::SaturatingSub, TypeId::I64) => {
-                    let a_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    // if b < 0 && a > i64::MAX + b { i64::MAX }
-                    // else if b > 0 && a < i64::MIN + b { i64::MIN }
-                    // else { a - b }
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(i64::MAX);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7C); // i64.add
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::SaturatingMul, TypeId::I64) => {
-                    let a_loc = self.alloc_local(WASM_I64);
-                    let b_loc = self.alloc_local(WASM_I64);
-                    let p_loc = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a_loc);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b_loc);
-                    // if a == 0 || b == 0 { 0 }
-                    self.emit_local_get(a_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(0);
-                    self.code.push(0x05); // else
-                                          // if (a == i64::MIN && b == -1) || (b == i64::MIN && a == -1) { i64::MAX }
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.emit_local_get(b_loc);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(a_loc);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                                          // p = a.wrapping_mul(b); if p / a != b { ((a ^ b) < 0) ? i64::MIN : i64::MAX } else { p }
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_set(p_loc);
-                    self.emit_local_get(p_loc);
-                    self.emit_local_get(a_loc);
-                    self.code.push(0x7F); // i64.div_s (safe: a != 0 and not (i64::MIN, -1))
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x52); // i64.ne
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(a_loc);
-                    self.emit_local_get(b_loc);
-                    self.code.push(0x85); // i64.xor
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x0B); // end sign if
-                    self.code.push(0x05); // else (no overflow)
-                    self.emit_local_get(p_loc);
-                    self.code.push(0x0B); // end overflow if
-                    self.code.push(0x0B); // end min-neg1 if
-                    self.code.push(0x0B); // end zero if
-                }
-                (BuiltinOp::WrappingAdd, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x7C); // i64.add (exact two's-complement wrapping)
-                }
-                (BuiltinOp::WrappingSub, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x7D); // i64.sub
-                }
-                (BuiltinOp::WrappingMul, TypeId::I64) => {
-                    self.emit_expr(&args[0])?;
-                    self.emit_expr(&args[1])?;
-                    self.code.push(0x7E); // i64.mul
-                }
-                (BuiltinOp::Signum, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0xAD); // i64.extend_i32_u
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0xAD); // i64.extend_i32_u
-                    self.code.push(0x7D); // i64.sub
-                }
-                (BuiltinOp::IsPowerOfTwo, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // (x > 0) && ((x & (x - 1)) == 0)
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.emit_local_get(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x83); // i64.and
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x71); // i32.and
-                }
-                (BuiltinOp::Ilog2, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // if x <= 0 { trap }
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x04); // if void
-                    self.code.push(0x40);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(63);
-                    self.emit_local_get(x);
-                    self.code.push(0x79); // i64.clz
-                    self.code.push(0x7D); // i64.sub
-                }
-                (BuiltinOp::NextPowerOfTwo, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // if x > (1 << 62) { trap }
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1i64 << 62);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if void
-                    self.code.push(0x40);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                                          // if x <= 1 { 1 } else { 1 << (64 - clz(x - 1)) }
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(1);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(1);
-                    self.emit_i64_const(64);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x79); // i64.clz
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x86); // i64.shl
-                    self.code.push(0x0B); // end
-                }
-                (BuiltinOp::AbsDiff, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let b = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b);
-                    // if a >= b { checked_sub(a, b) } else { checked_sub(b, a) }
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x59); // i64.ge_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.emit_checked_i64_sub();
-                    self.code.push(0x05); // else
-                    self.emit_local_get(b);
-                    self.emit_local_get(a);
-                    self.emit_checked_i64_sub();
-                    self.code.push(0x0B); // end
-                }
-                (BuiltinOp::SwapBytes, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
-                    self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(32);
-                    self.code.push(0x8A); // i64.rotr
-                }
-                (BuiltinOp::ReverseBits, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_bit_swap_stage(x, 0x5555_5555_5555_5555_u64 as i64, 1);
-                    self.emit_bit_swap_stage(x, 0x3333_3333_3333_3333_u64 as i64, 2);
-                    self.emit_bit_swap_stage(x, 0x0F0F_0F0F_0F0F_0F0F_u64 as i64, 4);
-                    self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
-                    self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(32);
-                    self.code.push(0x8A); // i64.rotr
-                }
-                (BuiltinOp::Isqrt, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    let lo = self.alloc_local(WASM_I64);
-                    let hi = self.alloc_local(WASM_I64);
-                    let mid = self.alloc_local(WASM_I64);
-                    let ans = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    // Trap on x < 0
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(0x40); // void
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_i64_const(0);
-                    self.emit_local_set(lo);
-                    self.emit_i64_const(0);
-                    self.emit_local_set(ans);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(3_037_000_499);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(x);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(3_037_000_499);
-                    self.code.push(0x0B); // end
-                    self.emit_local_set(hi);
-                    // block { loop { br_if 1 (lo > hi); mid = (lo + hi) >> 1; ... } }
-                    self.code.push(0x02); // block
-                    self.code.push(0x40);
-                    self.code.push(0x03); // loop
-                    self.code.push(0x40);
-                    self.emit_local_get(lo);
-                    self.emit_local_get(hi);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x0D); // br_if 1
-                    self.code.push(1);
-                    self.emit_local_get(lo);
-                    self.emit_local_get(hi);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_i64_const(1);
-                    self.code.push(0x88); // i64.shr_u
-                    self.emit_local_set(mid);
-                    self.emit_local_get(mid);
-                    self.emit_local_get(mid);
-                    self.code.push(0x7E); // i64.mul
-                    self.emit_local_get(x);
-                    self.code.push(0x57); // i64.le_s
-                    self.code.push(0x04); // if
-                    self.code.push(0x40);
-                    self.emit_local_get(mid);
-                    self.emit_local_set(ans);
-                    self.emit_local_get(mid);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7C); // i64.add
-                    self.emit_local_set(lo);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(mid);
-                    self.emit_i64_const(1);
-                    self.code.push(0x7D); // i64.sub
-                    self.emit_local_set(hi);
-                    self.code.push(0x0B); // end if
-                    self.code.push(0x0C); // br 0
-                    self.code.push(0);
-                    self.code.push(0x0B); // end loop
-                    self.code.push(0x0B); // end block
-                    self.emit_local_get(ans);
-                }
-                (BuiltinOp::SaturatingAbs, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(0);
-                    self.code.push(0x59); // i64.ge_s
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(x);
-                    self.code.push(0x05); // else
-                    self.emit_local_get(x);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(0);
-                    self.emit_local_get(x);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x0B); // end outer if
-                }
-                (BuiltinOp::SaturatingNeg, TypeId::I64) => {
-                    let x = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(x);
-                    self.emit_local_get(x);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x04); // if (result i64)
-                    self.code.push(WASM_I64);
-                    self.emit_i64_const(i64::MAX);
-                    self.code.push(0x05); // else
-                    self.emit_i64_const(0);
-                    self.emit_local_get(x);
-                    self.code.push(0x7D); // i64.sub
-                    self.code.push(0x0B); // end
-                }
-                (BuiltinOp::Midpoint, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let b = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b);
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x83); // i64.and
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x85); // i64.xor
-                    self.emit_i64_const(1);
-                    self.code.push(0x87); // i64.shr_s
-                    self.code.push(0x7C); // i64.add
-                }
-                (BuiltinOp::DivEuclid | BuiltinOp::RemEuclid, TypeId::I64) => {
-                    let a = self.alloc_local(WASM_I64);
-                    let b = self.alloc_local(WASM_I64);
-                    let q = self.alloc_local(WASM_I64);
-                    let r = self.alloc_local(WASM_I64);
-                    self.emit_expr(&args[0])?;
-                    self.emit_local_set(a);
-                    self.emit_expr(&args[1])?;
-                    self.emit_local_set(b);
-                    // i64.div_s traps on b == 0 and on i64::MIN / -1 per W3C spec
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x7F); // i64.div_s
-                    self.emit_local_set(q);
-                    self.emit_local_get(a);
-                    self.emit_local_get(b);
-                    self.code.push(0x81); // i64.rem_s
-                    self.emit_local_set(r);
-
-                    // if r < 0 { if b > 0 { adj_pos } else { adj_neg } } else { base }
-                    self.emit_local_get(r);
-                    self.emit_i64_const(0);
-                    self.code.push(0x53); // i64.lt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_I64);
-                    self.emit_local_get(b);
-                    self.emit_i64_const(0);
-                    self.code.push(0x55); // i64.gt_s
-                    self.code.push(0x04); // if
-                    self.code.push(WASM_I64);
-                    if *op == BuiltinOp::DivEuclid {
-                        self.emit_local_get(q);
-                        self.emit_i64_const(1);
-                        self.code.push(0x7D); // q - 1
+                    (BuiltinOp::Ceil, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x9B); // f64.ceil
+                    }
+                    (BuiltinOp::Floor, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x9C); // f64.floor
+                    }
+                    (BuiltinOp::Trunc, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x9D); // f64.trunc
+                    }
+                    (BuiltinOp::Round, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x9E); // f64.nearest (IEEE-754 ties-to-even)
+                    }
+                    (BuiltinOp::Sqrt, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x9F); // f64.sqrt
+                    }
+                    (BuiltinOp::CopysignF64, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0xA6); // f64.copysign
+                    }
+                    (BuiltinOp::IsNanF64, TypeId::F64) => {
+                        let x_loc = self.alloc_local(WASM_F64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.code.push(0x62); // f64.ne (NaN != NaN -> 1)
+                    }
+                    (BuiltinOp::IsFiniteF64, TypeId::F64) => {
+                        let x_loc = self.alloc_local(WASM_F64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.code.push(0xA1); // f64.sub (Inf - Inf = NaN; finite - finite = 0.0)
+                        self.code.push(0x44); // f64.const 0.0
+                        self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                        self.code.push(0x61); // f64.eq
+                    }
+                    (BuiltinOp::I64ToF64, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0xB9); // f64.convert_i64_s
+                    }
+                    (BuiltinOp::F64ToI64, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0xB0); // i64.trunc_f64_s (traps on NaN/Inf/out-of-range)
+                    }
+                    (BuiltinOp::Abs, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_checked_i64_abs();
+                    }
+                    (BuiltinOp::Min, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0xA4); // f64.min
+                    }
+                    (BuiltinOp::Max, TypeId::F64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0xA5); // f64.max
+                    }
+                    (BuiltinOp::Min | BuiltinOp::Max, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(self.tmp_i64_b);
+                        self.emit_local_set(self.tmp_i64_a);
+                        self.emit_local_get(self.tmp_i64_a);
+                        self.emit_local_get(self.tmp_i64_b);
+                        self.emit_local_get(self.tmp_i64_a);
+                        self.emit_local_get(self.tmp_i64_b);
+                        self.code
+                            .push(if *op == BuiltinOp::Min { 0x53 } else { 0x55 }); // lt_s / gt_s
+                        self.code.push(0x1B); // select
+                    }
+                    (BuiltinOp::Clamp, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let lo_loc = self.alloc_local(WASM_I64);
+                        let hi_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(lo_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(hi_loc);
+                        // Guard lo > hi -> unreachable
+                        self.emit_local_get(lo_loc);
+                        self.emit_local_get(hi_loc);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // v1 = if x < lo { lo } else { x }
+                        self.emit_local_get(lo_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(lo_loc);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x1B); // select
+                        self.emit_local_set(x_loc);
+                        // out = if v1 > hi { hi } else { v1 }
+                        self.emit_local_get(hi_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(hi_loc);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x1B); // select
+                    }
+                    (BuiltinOp::Clamp, TypeId::F64) => {
+                        let x_loc = self.alloc_local(WASM_F64);
+                        let lo_loc = self.alloc_local(WASM_F64);
+                        let hi_loc = self.alloc_local(WASM_F64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(lo_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(hi_loc);
+                        // Guard !(lo <= hi) (traps on lo > hi OR NaN bounds)
+                        self.emit_local_get(lo_loc);
+                        self.emit_local_get(hi_loc);
+                        self.code.push(0x65); // f64.le
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // v1 = if x < lo { lo } else { x }
+                        self.emit_local_get(lo_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(lo_loc);
+                        self.code.push(0x63); // f64.lt
+                        self.code.push(0x1B); // select
+                        self.emit_local_set(x_loc);
+                        // out = if v1 > hi { hi } else { v1 }
+                        self.emit_local_get(hi_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(hi_loc);
+                        self.code.push(0x64); // f64.gt
+                        self.code.push(0x1B); // select
+                    }
+                    (BuiltinOp::BitAnd, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::BitOr, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x84); // i64.or
+                    }
+                    (BuiltinOp::BitXor, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x85); // i64.xor
+                    }
+                    (BuiltinOp::BitNot, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                    }
+                    (BuiltinOp::CountOnes, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x7B); // i64.popcnt
+                    }
+                    (BuiltinOp::LeadingZeros, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x79); // i64.clz
+                    }
+                    (BuiltinOp::TrailingZeros, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x7A); // i64.ctz
+                    }
+                    (BuiltinOp::LeadingOnes, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                        self.code.push(0x79); // i64.clz
+                    }
+                    (BuiltinOp::TrailingOnes, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                        self.code.push(0x7A); // i64.ctz
+                    }
+                    (BuiltinOp::NextMultipleOf, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let m = self.alloc_local(WASM_I64);
+                        let rem = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(m);
+                        // Trap if a < 0 || m <= 0
+                        self.emit_local_get(a);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(m);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(0x40); // void
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_local_get(a);
+                        self.emit_local_get(m);
+                        self.code.push(0x81); // i64.rem_s
+                        self.emit_local_set(rem);
+                        self.emit_local_get(rem);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(a);
                         self.code.push(0x05); // else
-                        self.emit_local_get(q);
+                        self.emit_local_get(a);
+                        self.emit_local_get(m);
+                        self.emit_local_get(rem);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_checked_i64_add();
+                        self.code.push(0x0B); // end
+                    }
+                    (BuiltinOp::PowI64, TypeId::I64) => {
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let e_loc = self.alloc_local(WASM_I64);
+                        let acc_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(e_loc);
+                        // Guard e < 0 -> unreachable
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
                         self.emit_i64_const(1);
-                        self.code.push(0x7C); // q + 1
-                    } else {
+                        self.emit_local_set(acc_loc);
+
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        // if e <= 0 { br 1 }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        // if (e & 1) != 0 { acc = checked_mul(acc, b) }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(acc_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_checked_i64_mul();
+                        self.emit_local_set(acc_loc);
+                        self.code.push(0x0B); // end
+                                              // e = e >> 1
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x87); // i64.shr_s
+                        self.emit_local_set(e_loc);
+                        // if e > 0 { b = checked_mul(b, b) }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(b_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_checked_i64_mul();
+                        self.emit_local_set(b_loc);
+                        self.code.push(0x0B); // end
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+
+                        self.emit_local_get(acc_loc);
+                    }
+                    (BuiltinOp::DivCeil | BuiltinOp::DivFloor, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let b = self.alloc_local(WASM_I64);
+                        let q = self.alloc_local(WASM_I64);
+                        let r = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b);
+                        // Trap if b == 0 || (a == i64::MIN && b == -1)
+                        self.emit_local_get(b);
+                        self.code.push(0x50); // i64.eqz
+                        self.emit_local_get(a);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(b);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x7F); // i64.div_s
+                        self.emit_local_set(q);
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x81); // i64.rem_s
+                        self.emit_local_set(r);
+                        // adjust = (r != 0) && ((r ^ b) >= 0 [ceil] / < 0 [floor])
+                        self.emit_local_get(r);
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
                         self.emit_local_get(r);
                         self.emit_local_get(b);
-                        self.code.push(0x7C); // r + b
-                        self.code.push(0x05); // else
-                        self.emit_local_get(r);
-                        self.emit_local_get(b);
-                        self.code.push(0x7D); // r - b
-                    }
-                    self.code.push(0x0B); // end inner if
-                    self.code.push(0x05); // else
-                    if *op == BuiltinOp::DivEuclid {
+                        self.code.push(0x85); // i64.xor
+                        self.emit_i64_const(0);
+                        self.code.push(if *op == BuiltinOp::DivCeil {
+                            0x59 // i64.ge_s
+                        } else {
+                            0x53 // i64.lt_s
+                        });
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
                         self.emit_local_get(q);
-                    } else {
-                        self.emit_local_get(r);
+                        self.emit_i64_const(1);
+                        self.code.push(if *op == BuiltinOp::DivCeil {
+                            0x7C // i64.add
+                        } else {
+                            0x7D // i64.sub
+                        });
+                        self.code.push(0x05); // else
+                        self.emit_local_get(q);
+                        self.code.push(0x0B); // end
                     }
-                    self.code.push(0x0B); // end outer if
+                    (
+                        BuiltinOp::Shl
+                        | BuiltinOp::Shr
+                        | BuiltinOp::Sar
+                        | BuiltinOp::BitGet
+                        | BuiltinOp::BitSet
+                        | BuiltinOp::BitClear
+                        | BuiltinOp::BitToggle
+                        | BuiltinOp::RotateLeft
+                        | BuiltinOp::RotateRight,
+                        TypeId::I64,
+                    ) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(self.tmp_i64_b);
+                        self.emit_local_set(self.tmp_i64_a);
+                        // Guard: shift/index < 0 || > 63 -> unreachable
+                        self.emit_local_get(self.tmp_i64_b);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(self.tmp_i64_b);
+                        self.emit_i64_const(63);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        match op {
+                            BuiltinOp::BitGet => {
+                                self.emit_local_get(self.tmp_i64_a);
+                                self.emit_local_get(self.tmp_i64_b);
+                                self.code.push(0x88); // i64.shr_u
+                                self.emit_i64_const(1);
+                                self.code.push(0x83); // i64.and
+                            }
+                            BuiltinOp::BitSet => {
+                                self.emit_local_get(self.tmp_i64_a);
+                                self.emit_i64_const(1);
+                                self.emit_local_get(self.tmp_i64_b);
+                                self.code.push(0x86); // i64.shl
+                                self.code.push(0x84); // i64.or
+                            }
+                            BuiltinOp::BitClear => {
+                                self.emit_local_get(self.tmp_i64_a);
+                                self.emit_i64_const(1);
+                                self.emit_local_get(self.tmp_i64_b);
+                                self.code.push(0x86); // i64.shl
+                                self.emit_i64_const(-1);
+                                self.code.push(0x85); // i64.xor
+                                self.code.push(0x83); // i64.and
+                            }
+                            BuiltinOp::BitToggle => {
+                                self.emit_local_get(self.tmp_i64_a);
+                                self.emit_i64_const(1);
+                                self.emit_local_get(self.tmp_i64_b);
+                                self.code.push(0x86); // i64.shl
+                                self.code.push(0x85); // i64.xor
+                            }
+                            _ => {
+                                self.emit_local_get(self.tmp_i64_a);
+                                self.emit_local_get(self.tmp_i64_b);
+                                self.code.push(match op {
+                                    BuiltinOp::Shl => 0x86,        // i64.shl
+                                    BuiltinOp::Shr => 0x88,        // i64.shr_u
+                                    BuiltinOp::Sar => 0x87,        // i64.shr_s
+                                    BuiltinOp::RotateLeft => 0x89, // i64.rotl
+                                    _ => 0x8A,                     // i64.rotr
+                                });
+                            }
+                        }
+                    }
+                    (BuiltinOp::BitMask, TypeId::I64) => {
+                        let n_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(n_loc);
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(1);
+                        self.emit_local_get(n_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x0B); // end
+                    }
+                    (BuiltinOp::BitExtract, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let off_loc = self.alloc_local(WASM_I64);
+                        let len_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(off_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(len_loc);
+                        // Guard off < 0 || off > 64 || len < 0 || len > 64
+                        self.emit_local_get(off_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(off_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(len_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(len_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // Guard off + len > 64
+                        self.emit_local_get(off_loc);
+                        self.emit_local_get(len_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // if len == 0 { 0 } else if len == 64 { x } else { (x >>_u off) & ((1 << len) - 1) }
+                        self.emit_local_get(len_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(len_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(x_loc);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(off_loc);
+                        self.code.push(0x88); // i64.shr_u
+                        self.emit_i64_const(1);
+                        self.emit_local_get(len_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x83); // i64.and
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::SaturatingPow, TypeId::I64) => {
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let e_loc = self.alloc_local(WASM_I64);
+                        let acc_loc = self.alloc_local(WASM_I64);
+                        let ma_loc = self.alloc_local(WASM_I64);
+                        let mb_loc = self.alloc_local(WASM_I64);
+                        let mp_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(e_loc);
+                        // Guard e < 0 -> unreachable
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(1);
+                        self.emit_local_set(acc_loc);
+
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        // if e <= 0 { br 1 }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        // if (e & 1) != 0 { acc = sat_mul(acc, b) }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(acc_loc);
+                        self.emit_local_set(ma_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_local_set(mb_loc);
+                        // sat_mul(ma_loc, mb_loc)
+                        self.emit_local_get(ma_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.emit_local_get(mb_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(ma_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(mb_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.emit_local_get(mb_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(ma_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(ma_loc);
+                        self.emit_local_get(mb_loc);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_set(mp_loc);
+                        self.emit_local_get(mp_loc);
+                        self.emit_local_get(ma_loc);
+                        self.code.push(0x7F); // i64.div_s
+                        self.emit_local_get(mb_loc);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(ma_loc);
+                        self.emit_local_get(mb_loc);
+                        self.code.push(0x85); // i64.xor
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x0B); // end sign if
+                        self.code.push(0x05); // else
+                        self.emit_local_get(mp_loc);
+                        self.code.push(0x0B); // end ov if
+                        self.code.push(0x0B); // end min-neg1 if
+                        self.code.push(0x0B); // end zero if
+                        self.emit_local_set(acc_loc);
+                        self.code.push(0x0B); // end odd if
+                                              // e = e >> 1
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x87); // i64.shr_s
+                        self.emit_local_set(e_loc);
+                        // if e > 0 { b = sat_mul(b, b) } (note: b*b >= 0 so overflow -> i64::MAX)
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(b_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_set(mp_loc);
+                        self.emit_local_get(mp_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7F); // i64.div_s (safe: b != 0 and b != -1 -> wait: if b == i64::MIN, mp = 0, 0 / i64::MIN = 0 != i64::MIN!)
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(mp_loc);
+                        self.code.push(0x0B); // end ov if
+                        self.code.push(0x0B); // end zero if
+                        self.emit_local_set(b_loc);
+                        self.code.push(0x0B); // end e>0 if
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                        self.emit_local_get(acc_loc);
+                    }
+                    (BuiltinOp::BitReplace, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let off_loc = self.alloc_local(WASM_I64);
+                        let w_loc = self.alloc_local(WASM_I64);
+                        let val_loc = self.alloc_local(WASM_I64);
+                        let mask_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(off_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(w_loc);
+                        self.emit_expr(&args[3])?;
+                        self.emit_local_set(val_loc);
+                        // Guard off < 0 || off > 64 || w < 0 || w > 64
+                        self.emit_local_get(off_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(off_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(w_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(w_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // Guard off + w > 64
+                        self.emit_local_get(off_loc);
+                        self.emit_local_get(w_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // if w == 0 { x } else if w == 64 { val } else { (x & !(mask << off)) | ((val & mask) << off) }
+                        self.emit_local_get(w_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(x_loc);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(w_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(val_loc);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(1);
+                        self.emit_local_get(w_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(mask_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(mask_loc);
+                        self.emit_local_get(off_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                        self.code.push(0x83); // i64.and
+                        self.emit_local_get(val_loc);
+                        self.emit_local_get(mask_loc);
+                        self.code.push(0x83); // i64.and
+                        self.emit_local_get(off_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.code.push(0x84); // i64.or
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::WrappingPow, TypeId::I64) => {
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let e_loc = self.alloc_local(WASM_I64);
+                        let acc_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(e_loc);
+                        // Guard e < 0 -> unreachable
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(1);
+                        self.emit_local_set(acc_loc);
+
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        // if e <= 0 { br 1 }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        // if (e & 1) != 0 { acc = acc.wrapping_mul(b) }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(acc_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_set(acc_loc);
+                        self.code.push(0x0B); // end
+                                              // e = e >> 1
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x87); // i64.shr_s
+                        self.emit_local_set(e_loc);
+                        // if e > 0 { b = b.wrapping_mul(b) }
+                        self.emit_local_get(e_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(b_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_set(b_loc);
+                        self.code.push(0x0B); // end
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                        self.emit_local_get(acc_loc);
+                    }
+                    (BuiltinOp::SignExtend, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let sh_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(64);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(sh_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(sh_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_local_get(sh_loc);
+                        self.code.push(0x87); // i64.shr_s
+                    }
+                    (BuiltinOp::ZeroExtend, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let sh_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(64);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(sh_loc);
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(sh_loc);
+                        self.code.push(0x86); // i64.shl
+                        self.emit_local_get(sh_loc);
+                        self.code.push(0x88); // i64.shr_u
+                    }
+                    (BuiltinOp::GcdI64, TypeId::I64) => {
+                        let u_loc = self.alloc_local(WASM_I64);
+                        let v_loc = self.alloc_local(WASM_I64);
+                        let r_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(u_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(v_loc);
+                        // u = u.unsigned_abs()
+                        self.emit_local_get(u_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(u_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(u_loc);
+                        self.code.push(0x0B); // end
+                                              // v = v.unsigned_abs()
+                        self.emit_local_get(v_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(v_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(v_loc);
+                        self.code.push(0x0B); // end
+                                              // Euclidean loop
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(v_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        self.emit_local_get(u_loc);
+                        self.emit_local_get(v_loc);
+                        self.code.push(0x82); // i64.rem_u
+                        self.emit_local_set(r_loc);
+                        self.emit_local_get(v_loc);
+                        self.emit_local_set(u_loc);
+                        self.emit_local_get(r_loc);
+                        self.emit_local_set(v_loc);
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                                              // Trap if result == 2^63 (signed < 0)
+                        self.emit_local_get(u_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_local_get(u_loc);
+                    }
+                    (BuiltinOp::LcmI64, TypeId::I64) => {
+                        let u_orig = self.alloc_local(WASM_I64);
+                        let v_orig = self.alloc_local(WASM_I64);
+                        let u_loc = self.alloc_local(WASM_I64);
+                        let v_loc = self.alloc_local(WASM_I64);
+                        let r_loc = self.alloc_local(WASM_I64);
+                        let q_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(u_orig);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(v_orig);
+                        // if a == 0 || b == 0 { 0 } else { ... }
+                        self.emit_local_get(u_orig);
+                        self.code.push(0x50); // i64.eqz
+                        self.emit_local_get(v_orig);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if -> i64
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                                              // u_orig = u_orig.unsigned_abs()
+                        self.emit_local_get(u_orig);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if void
+                        self.code.push(WASM_EMPTY);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(u_orig);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(u_orig);
+                        self.code.push(0x0B); // end if
+                                              // v_orig = v_orig.unsigned_abs()
+                        self.emit_local_get(v_orig);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if void
+                        self.code.push(WASM_EMPTY);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(v_orig);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(v_orig);
+                        self.code.push(0x0B); // end if
+                                              // Euclidean loop: u_loc = u_orig; v_loc = v_orig
+                        self.emit_local_get(u_orig);
+                        self.emit_local_set(u_loc);
+                        self.emit_local_get(v_orig);
+                        self.emit_local_set(v_loc);
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(v_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        self.emit_local_get(u_loc);
+                        self.emit_local_get(v_loc);
+                        self.code.push(0x82); // i64.rem_u
+                        self.emit_local_set(r_loc);
+                        self.emit_local_get(v_loc);
+                        self.emit_local_set(u_loc);
+                        self.emit_local_get(r_loc);
+                        self.emit_local_set(v_loc);
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                                              // q = u_orig /u g (where g = u_loc)
+                        self.emit_local_get(u_orig);
+                        self.emit_local_get(u_loc);
+                        self.code.push(0x80); // i64.div_u
+                        self.emit_local_set(q_loc);
+                        // if q >u (i64::MAX /u v_orig) { unreachable }
+                        self.emit_local_get(q_loc);
+                        self.emit_i64_const(i64::MAX);
+                        self.emit_local_get(v_orig);
+                        self.code.push(0x80); // i64.div_u
+                        self.code.push(0x56); // i64.gt_u
+                        self.code.push(0x04); // if void
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end if
+                                              // return q * v_orig
+                        self.emit_local_get(q_loc);
+                        self.emit_local_get(v_orig);
+                        self.code.push(0x7E); // i64.mul
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::IsMultipleOf, TypeId::I64) => {
+                        let a_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        // if b == 0 { a == 0 } else if b == -1 { true } else { (a % b) == 0 }
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x04); // if -> i32
+                        self.code.push(WASM_I32);
+                        self.emit_local_get(a_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x05); // else
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if -> i32
+                        self.code.push(WASM_I32);
+                        self.code.push(0x41); // i32.const 1
+                        self.code.push(0x01);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x81); // i64.rem_s
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::Ilog10, TypeId::I64) => {
+                        let n_loc = self.alloc_local(WASM_I64);
+                        let k_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(n_loc);
+                        // if x <= 0 { trap }
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x04); // if void
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end if
+                                              // k = 0; while n >= 10 { n = n / 10; k = k + 1; }
+                        self.emit_i64_const(0);
+                        self.emit_local_set(k_loc);
+                        self.code.push(0x02); // block (exit)
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x03); // loop
+                        self.code.push(WASM_EMPTY);
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(10);
+                        self.code.push(0x53); // i64.lt_s (exit if n < 10)
+                        self.code.push(0x0D); // br_if 1
+                        write_uleb128(&mut self.code, 1);
+                        self.emit_local_get(n_loc);
+                        self.emit_i64_const(10);
+                        self.code.push(0x80); // i64.div_u
+                        self.emit_local_set(n_loc);
+                        self.emit_local_get(k_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_local_set(k_loc);
+                        self.code.push(0x0C); // br 0
+                        write_uleb128(&mut self.code, 0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                        self.emit_local_get(k_loc);
+                    }
+                    (BuiltinOp::Ilog2Ceil, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // if x <= 0 { trap }
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x04); // if void
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end if
+                                              // if x == 1 { 0 } else { 64 - clz(x - 1) }
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(64);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x79); // i64.clz
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x0B); // end if
+                    }
+                    (BuiltinOp::MidpointCeil, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let b = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b);
+                        // (a | b) - ((a ^ b) >>_s 1)
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x84); // i64.or
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x85); // i64.xor
+                        self.emit_i64_const(1);
+                        self.code.push(0x87); // i64.shr_s
+                        self.code.push(0x7D); // i64.sub
+                    }
+                    (BuiltinOp::BitParity, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.code.push(0x7B); // i64.popcnt
+                        self.emit_i64_const(1);
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::BitExtractSigned, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let start_loc = self.alloc_local(WASM_I64);
+                        let width_loc = self.alloc_local(WASM_I64);
+                        let sum_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(start_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(width_loc);
+                        // Guard start < 0 || start > 63 || width < 1 || width > 64
+                        self.emit_local_get(start_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(start_loc);
+                        self.emit_i64_const(63);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(width_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(width_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // Guard start + width > 64
+                        self.emit_local_get(start_loc);
+                        self.emit_local_get(width_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_local_set(sum_loc);
+                        self.emit_local_get(sum_loc);
+                        self.emit_i64_const(64);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // (x << (64 - (start + width))) >>_s (64 - width)
+                        self.emit_local_get(x_loc);
+                        self.emit_i64_const(64);
+                        self.emit_local_get(sum_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x86); // i64.shl
+                        self.emit_i64_const(64);
+                        self.emit_local_get(width_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x87); // i64.shr_s
+                    }
+                    (BuiltinOp::IsPow2OrZero, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // (x >= 0) && ((x & (x - 1)) == 0)
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x59); // i64.ge_s
+                        self.emit_local_get(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x83); // i64.and
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x71); // i32.and
+                    }
+                    (BuiltinOp::CheckedMulAdd, TypeId::I64) => {
+                        let a_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let c_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        self.emit_expr(&args[2])?;
+                        self.emit_local_set(c_loc);
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.emit_checked_i64_mul();
+                        self.emit_local_get(c_loc);
+                        self.emit_checked_i64_add();
+                    }
+                    (BuiltinOp::AlignUpPow2, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let align_loc = self.alloc_local(WASM_I64);
+                        let mask_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(align_loc);
+                        // mask = align - 1
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(mask_loc);
+                        // Guard x < 0 || align <= 0 || (align & mask) != 0
+                        self.emit_local_get(x_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(align_loc);
+                        self.emit_local_get(mask_loc);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // checked (x + mask) & (mask ^ -1)
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(mask_loc);
+                        self.emit_checked_i64_add();
+                        self.emit_local_get(mask_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::AlignDownPow2, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let align_loc = self.alloc_local(WASM_I64);
+                        let mask_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(align_loc);
+                        // mask = align - 1
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(mask_loc);
+                        // Guard x < 0 || align <= 0 || (align & mask) != 0
+                        self.emit_local_get(x_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x72); // i32.or
+                        self.emit_local_get(align_loc);
+                        self.emit_local_get(mask_loc);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // x & (mask ^ -1)
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(mask_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x85); // i64.xor
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::IsAlignedPow2, TypeId::I64) => {
+                        let x_loc = self.alloc_local(WASM_I64);
+                        let align_loc = self.alloc_local(WASM_I64);
+                        let mask_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(align_loc);
+                        // mask = align - 1
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(mask_loc);
+                        // Guard align <= 0 || (align & mask) != 0
+                        self.emit_local_get(align_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.emit_local_get(align_loc);
+                        self.emit_local_get(mask_loc);
+                        self.code.push(0x83); // i64.and
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // (x & mask) == 0
+                        self.emit_local_get(x_loc);
+                        self.emit_local_get(mask_loc);
+                        self.code.push(0x83); // i64.and
+                        self.code.push(0x50); // i64.eqz
+                    }
+                    (BuiltinOp::BitClearLsb, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::BitIsolateLsb, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(x);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x83); // i64.and
+                    }
+                    (BuiltinOp::BitTrailingMask, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x85); // i64.xor
+                    }
+                    (BuiltinOp::SaturatingAdd, TypeId::I64) => {
+                        let a_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        // if b > 0 && a > i64::MAX - b { i64::MAX }
+                        // else if b < 0 && a < i64::MIN - b { i64::MIN }
+                        // else { a + b }
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(i64::MAX);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::SaturatingSub, TypeId::I64) => {
+                        let a_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        // if b < 0 && a > i64::MAX + b { i64::MAX }
+                        // else if b > 0 && a < i64::MIN + b { i64::MIN }
+                        // else { a - b }
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(i64::MAX);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7C); // i64.add
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::SaturatingMul, TypeId::I64) => {
+                        let a_loc = self.alloc_local(WASM_I64);
+                        let b_loc = self.alloc_local(WASM_I64);
+                        let p_loc = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a_loc);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b_loc);
+                        // if a == 0 || b == 0 { 0 }
+                        self.emit_local_get(a_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(0);
+                        self.code.push(0x05); // else
+                                              // if (a == i64::MIN && b == -1) || (b == i64::MIN && a == -1) { i64::MAX }
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.emit_local_get(b_loc);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(a_loc);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                                              // p = a.wrapping_mul(b); if p / a != b { ((a ^ b) < 0) ? i64::MIN : i64::MAX } else { p }
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_set(p_loc);
+                        self.emit_local_get(p_loc);
+                        self.emit_local_get(a_loc);
+                        self.code.push(0x7F); // i64.div_s (safe: a != 0 and not (i64::MIN, -1))
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x52); // i64.ne
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(a_loc);
+                        self.emit_local_get(b_loc);
+                        self.code.push(0x85); // i64.xor
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x0B); // end sign if
+                        self.code.push(0x05); // else (no overflow)
+                        self.emit_local_get(p_loc);
+                        self.code.push(0x0B); // end overflow if
+                        self.code.push(0x0B); // end min-neg1 if
+                        self.code.push(0x0B); // end zero if
+                    }
+                    (BuiltinOp::WrappingAdd, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x7C); // i64.add (exact two's-complement wrapping)
+                    }
+                    (BuiltinOp::WrappingSub, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x7D); // i64.sub
+                    }
+                    (BuiltinOp::WrappingMul, TypeId::I64) => {
+                        self.emit_expr(&args[0])?;
+                        self.emit_expr(&args[1])?;
+                        self.code.push(0x7E); // i64.mul
+                    }
+                    (BuiltinOp::Signum, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0xAD); // i64.extend_i32_u
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0xAD); // i64.extend_i32_u
+                        self.code.push(0x7D); // i64.sub
+                    }
+                    (BuiltinOp::IsPowerOfTwo, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // (x > 0) && ((x & (x - 1)) == 0)
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.emit_local_get(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x83); // i64.and
+                        self.code.push(0x50); // i64.eqz
+                        self.code.push(0x71); // i32.and
+                    }
+                    (BuiltinOp::Ilog2, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // if x <= 0 { trap }
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(63);
+                        self.emit_local_get(x);
+                        self.code.push(0x79); // i64.clz
+                        self.code.push(0x7D); // i64.sub
+                    }
+                    (BuiltinOp::NextPowerOfTwo, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // if x > (1 << 62) { trap }
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1i64 << 62);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                                              // if x <= 1 { 1 } else { 1 << (64 - clz(x - 1)) }
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(1);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(1);
+                        self.emit_i64_const(64);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x79); // i64.clz
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x86); // i64.shl
+                        self.code.push(0x0B); // end
+                    }
+                    (BuiltinOp::AbsDiff, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let b = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b);
+                        // if a >= b { checked_sub(a, b) } else { checked_sub(b, a) }
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x59); // i64.ge_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.emit_checked_i64_sub();
+                        self.code.push(0x05); // else
+                        self.emit_local_get(b);
+                        self.emit_local_get(a);
+                        self.emit_checked_i64_sub();
+                        self.code.push(0x0B); // end
+                    }
+                    (BuiltinOp::SwapBytes, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
+                        self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(32);
+                        self.code.push(0x8A); // i64.rotr
+                    }
+                    (BuiltinOp::ReverseBits, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_bit_swap_stage(x, 0x5555_5555_5555_5555_u64 as i64, 1);
+                        self.emit_bit_swap_stage(x, 0x3333_3333_3333_3333_u64 as i64, 2);
+                        self.emit_bit_swap_stage(x, 0x0F0F_0F0F_0F0F_0F0F_u64 as i64, 4);
+                        self.emit_bit_swap_stage(x, 0x00FF_00FF_00FF_00FF_u64 as i64, 8);
+                        self.emit_bit_swap_stage(x, 0x0000_FFFF_0000_FFFF_u64 as i64, 16);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(32);
+                        self.code.push(0x8A); // i64.rotr
+                    }
+                    (BuiltinOp::Isqrt, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        let lo = self.alloc_local(WASM_I64);
+                        let hi = self.alloc_local(WASM_I64);
+                        let mid = self.alloc_local(WASM_I64);
+                        let ans = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        // Trap on x < 0
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(0x40); // void
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_i64_const(0);
+                        self.emit_local_set(lo);
+                        self.emit_i64_const(0);
+                        self.emit_local_set(ans);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(3_037_000_499);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(x);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(3_037_000_499);
+                        self.code.push(0x0B); // end
+                        self.emit_local_set(hi);
+                        // block { loop { br_if 1 (lo > hi); mid = (lo + hi) >> 1; ... } }
+                        self.code.push(0x02); // block
+                        self.code.push(0x40);
+                        self.code.push(0x03); // loop
+                        self.code.push(0x40);
+                        self.emit_local_get(lo);
+                        self.emit_local_get(hi);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x0D); // br_if 1
+                        self.code.push(1);
+                        self.emit_local_get(lo);
+                        self.emit_local_get(hi);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_i64_const(1);
+                        self.code.push(0x88); // i64.shr_u
+                        self.emit_local_set(mid);
+                        self.emit_local_get(mid);
+                        self.emit_local_get(mid);
+                        self.code.push(0x7E); // i64.mul
+                        self.emit_local_get(x);
+                        self.code.push(0x57); // i64.le_s
+                        self.code.push(0x04); // if
+                        self.code.push(0x40);
+                        self.emit_local_get(mid);
+                        self.emit_local_set(ans);
+                        self.emit_local_get(mid);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7C); // i64.add
+                        self.emit_local_set(lo);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(mid);
+                        self.emit_i64_const(1);
+                        self.code.push(0x7D); // i64.sub
+                        self.emit_local_set(hi);
+                        self.code.push(0x0B); // end if
+                        self.code.push(0x0C); // br 0
+                        self.code.push(0);
+                        self.code.push(0x0B); // end loop
+                        self.code.push(0x0B); // end block
+                        self.emit_local_get(ans);
+                    }
+                    (BuiltinOp::SaturatingAbs, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(0);
+                        self.code.push(0x59); // i64.ge_s
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(x);
+                        self.code.push(0x05); // else
+                        self.emit_local_get(x);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(0);
+                        self.emit_local_get(x);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x0B); // end outer if
+                    }
+                    (BuiltinOp::SaturatingNeg, TypeId::I64) => {
+                        let x = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(x);
+                        self.emit_local_get(x);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if (result i64)
+                        self.code.push(WASM_I64);
+                        self.emit_i64_const(i64::MAX);
+                        self.code.push(0x05); // else
+                        self.emit_i64_const(0);
+                        self.emit_local_get(x);
+                        self.code.push(0x7D); // i64.sub
+                        self.code.push(0x0B); // end
+                    }
+                    (BuiltinOp::Midpoint, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let b = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b);
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x83); // i64.and
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x85); // i64.xor
+                        self.emit_i64_const(1);
+                        self.code.push(0x87); // i64.shr_s
+                        self.code.push(0x7C); // i64.add
+                    }
+                    (BuiltinOp::DivEuclid | BuiltinOp::RemEuclid, TypeId::I64) => {
+                        let a = self.alloc_local(WASM_I64);
+                        let b = self.alloc_local(WASM_I64);
+                        let q = self.alloc_local(WASM_I64);
+                        let r = self.alloc_local(WASM_I64);
+                        self.emit_expr(&args[0])?;
+                        self.emit_local_set(a);
+                        self.emit_expr(&args[1])?;
+                        self.emit_local_set(b);
+                        // i64.div_s traps on b == 0 and on i64::MIN / -1 per W3C spec
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x7F); // i64.div_s
+                        self.emit_local_set(q);
+                        self.emit_local_get(a);
+                        self.emit_local_get(b);
+                        self.code.push(0x81); // i64.rem_s
+                        self.emit_local_set(r);
+
+                        // if r < 0 { if b > 0 { adj_pos } else { adj_neg } } else { base }
+                        self.emit_local_get(r);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_I64);
+                        self.emit_local_get(b);
+                        self.emit_i64_const(0);
+                        self.code.push(0x55); // i64.gt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_I64);
+                        if *op == BuiltinOp::DivEuclid {
+                            self.emit_local_get(q);
+                            self.emit_i64_const(1);
+                            self.code.push(0x7D); // q - 1
+                            self.code.push(0x05); // else
+                            self.emit_local_get(q);
+                            self.emit_i64_const(1);
+                            self.code.push(0x7C); // q + 1
+                        } else {
+                            self.emit_local_get(r);
+                            self.emit_local_get(b);
+                            self.code.push(0x7C); // r + b
+                            self.code.push(0x05); // else
+                            self.emit_local_get(r);
+                            self.emit_local_get(b);
+                            self.code.push(0x7D); // r - b
+                        }
+                        self.code.push(0x0B); // end inner if
+                        self.code.push(0x05); // else
+                        if *op == BuiltinOp::DivEuclid {
+                            self.emit_local_get(q);
+                        } else {
+                            self.emit_local_get(r);
+                        }
+                        self.code.push(0x0B); // end outer if
+                    }
+                    _ => {
+                        return Err(WasmError::Unsupported(format!(
+                            "builtin {:?} aún no soportado en nex-wasm",
+                            op
+                        )));
+                    }
                 }
-                _ => {
-                    return Err(WasmError::Unsupported(format!(
-                        "builtin {:?} aún no soportado en nex-wasm",
-                        op
-                    )));
-                }
-            },
+            }
             HirExprKind::IfExpr {
                 cond,
                 then_expr,
@@ -3346,6 +3622,401 @@ impl<'a> FnEmitter<'a> {
         self.emit_local_get(self.tmp_i64_a);
         self.emit_local_get(self.tmp_i64_b);
         self.code.push(0x81); // i64.rem_s
+    }
+
+    fn emit_f64_const(&mut self, val: f64) {
+        self.code.push(0x44); // f64.const
+        self.code.extend_from_slice(&val.to_le_bytes());
+    }
+
+    fn emit_checked_u64_add(&mut self) {
+        // stack: [a, b] -> r = a + b; trap if r <_u a
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7C); // i64.add
+        self.emit_local_set(self.tmp_i64_r);
+
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x54); // i64.lt_u
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_r);
+    }
+
+    fn emit_checked_u64_sub(&mut self) {
+        // stack: [a, b] -> trap if a <_u b; a - b
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x54); // i64.lt_u
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7D); // i64.sub
+    }
+
+    fn emit_checked_u64_mul(&mut self) {
+        // stack: [a, b] -> r = a * b; trap if b != 0 && (r /_u b) != a
+        self.emit_local_set(self.tmp_i64_b);
+        self.emit_local_set(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_a);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x7E); // i64.mul
+        self.emit_local_set(self.tmp_i64_r);
+
+        self.emit_local_get(self.tmp_i64_b);
+        self.emit_i64_const(0);
+        self.code.push(0x52); // i64.ne (b != 0)
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_b);
+        self.code.push(0x80); // i64.div_u
+        self.emit_local_get(self.tmp_i64_a);
+        self.code.push(0x52); // i64.ne
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.code.push(0x0B); // end
+
+        self.emit_local_get(self.tmp_i64_r);
+    }
+
+    fn emit_check_i64_in_bounds_and_wrap(&mut self, target: TypeId) -> Result<(), WasmError> {
+        let Some((lo, hi)) = target.int_bounds() else {
+            return Err(WasmError::Unsupported(format!(
+                "tipo entero '{}' sin cotas",
+                target.display_name()
+            )));
+        };
+        // stack: [val_i64] -> [val_i32]
+        self.emit_local_set(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_i64_const(lo as i64);
+        self.code.push(0x53); // i64.lt_s
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_i64_const(hi as i64);
+        self.code.push(0x55); // i64.gt_s
+        self.code.push(0x72); // i32.or
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.emit_local_get(self.tmp_i64_r);
+        self.code.push(0xA7); // i32.wrap_i64
+        Ok(())
+    }
+
+    fn emit_check_u64_max_and_wrap(&mut self, target: TypeId) -> Result<(), WasmError> {
+        let Some((_, hi)) = target.int_bounds() else {
+            return Err(WasmError::Unsupported(format!(
+                "tipo entero '{}' sin cotas",
+                target.display_name()
+            )));
+        };
+        // stack: [val_u64] -> [val_i32]
+        self.emit_local_set(self.tmp_i64_r);
+        self.emit_local_get(self.tmp_i64_r);
+        self.emit_i64_const(hi as i64);
+        self.code.push(0x56); // i64.gt_u
+        self.code.push(0x04); // if
+        self.code.push(WASM_EMPTY);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+        self.emit_local_get(self.tmp_i64_r);
+        self.code.push(0xA7); // i32.wrap_i64
+        Ok(())
+    }
+
+    fn emit_checked_cast(&mut self, arg: &HirExpr, dst_ty: TypeId) -> Result<(), WasmError> {
+        let src_ty = arg.ty;
+        self.emit_expr(arg)?;
+        if src_ty == dst_ty {
+            return Ok(());
+        }
+        if dst_ty.is_float() {
+            let is_f64 = dst_ty == TypeId::F64;
+            return match src_ty {
+                TypeId::F32 => {
+                    self.code.push(0xBB); // f64.promote_f32
+                    Ok(())
+                }
+                TypeId::F64 => {
+                    self.code.push(0xB6); // f32.demote_f64
+                    Ok(())
+                }
+                TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                    self.code.push(0xAC); // i64.extend_i32_s
+                    self.code.push(if is_f64 { 0xB9 } else { 0xB4 }); // f64/f32.convert_i64_s
+                    Ok(())
+                }
+                TypeId::U8 | TypeId::U16 | TypeId::U32 | TypeId::Bool => {
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    self.code.push(if is_f64 { 0xBA } else { 0xB5 }); // f64/f32.convert_i64_u
+                    Ok(())
+                }
+                TypeId::I64 => {
+                    self.code.push(if is_f64 { 0xB9 } else { 0xB4 });
+                    Ok(())
+                }
+                TypeId::U64 => {
+                    self.code.push(if is_f64 { 0xBA } else { 0xB5 });
+                    Ok(())
+                }
+                other => Err(WasmError::Unsupported(format!(
+                    "conversión '{}' -> '{}' no soportada en nex-wasm",
+                    other.display_name(),
+                    dst_ty.display_name()
+                ))),
+            };
+        }
+        if src_ty.is_float() {
+            if src_ty == TypeId::F32 {
+                self.code.push(0xBB); // f64.promote_f32
+            }
+            let f_loc = self.alloc_local(WASM_F64);
+            self.emit_local_set(f_loc);
+            return match dst_ty {
+                TypeId::I64 => {
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(-9_223_372_036_854_775_808.0);
+                    self.code.push(0x66); // f64.ge
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(9_223_372_036_854_775_808.0);
+                    self.code.push(0x63); // f64.lt
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(f_loc);
+                    self.code.push(0xB0); // i64.trunc_f64_s
+                    Ok(())
+                }
+                TypeId::U64 => {
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(0.0);
+                    self.code.push(0x66); // f64.ge
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(18_446_744_073_709_551_616.0);
+                    self.code.push(0x63); // f64.lt
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(f_loc);
+                    self.code.push(0xB1); // i64.trunc_f64_u
+                    Ok(())
+                }
+                _ => {
+                    let Some((lo, hi)) = dst_ty.int_bounds() else {
+                        return Err(WasmError::Unsupported(format!(
+                            "conversión '{}' -> '{}' no soportada en nex-wasm",
+                            src_ty.display_name(),
+                            dst_ty.display_name()
+                        )));
+                    };
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(lo as f64);
+                    self.code.push(0x66); // f64.ge
+                    self.emit_local_get(f_loc);
+                    self.emit_f64_const(hi as f64);
+                    self.code.push(0x65); // f64.le
+                    self.code.push(0x71); // i32.and
+                    self.code.push(0x45); // i32.eqz
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(f_loc);
+                    self.code.push(if dst_ty.is_unsigned_int() {
+                        0xB1 // i64.trunc_f64_u
+                    } else {
+                        0xB0 // i64.trunc_f64_s
+                    });
+                    self.code.push(0xA7); // i32.wrap_i64
+                    Ok(())
+                }
+            };
+        }
+        // Integer / bool -> integer
+        match src_ty {
+            TypeId::U64 => {
+                if dst_ty == TypeId::I64 {
+                    self.emit_local_set(self.tmp_i64_r);
+                    self.emit_local_get(self.tmp_i64_r);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s (MSB set -> > i64::MAX)
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(self.tmp_i64_r);
+                    Ok(())
+                } else {
+                    self.emit_check_u64_max_and_wrap(dst_ty)
+                }
+            }
+            TypeId::I64 => {
+                if dst_ty == TypeId::U64 {
+                    self.emit_local_set(self.tmp_i64_r);
+                    self.emit_local_get(self.tmp_i64_r);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                    self.emit_local_get(self.tmp_i64_r);
+                    Ok(())
+                } else {
+                    self.emit_check_i64_in_bounds_and_wrap(dst_ty)
+                }
+            }
+            TypeId::Bool => {
+                if matches!(dst_ty, TypeId::I64 | TypeId::U64) {
+                    self.code.push(0xAD); // i64.extend_i32_u
+                }
+                Ok(())
+            }
+            ty if ty.is_int() => {
+                let is_signed = ty.is_signed_int();
+                self.code.push(if is_signed { 0xAC } else { 0xAD }); // i64.extend_i32_s / _u
+                if dst_ty == TypeId::U64 {
+                    if is_signed {
+                        self.emit_local_set(self.tmp_i64_r);
+                        self.emit_local_get(self.tmp_i64_r);
+                        self.emit_i64_const(0);
+                        self.code.push(0x53); // i64.lt_s
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                        self.emit_local_get(self.tmp_i64_r);
+                    }
+                    Ok(())
+                } else if dst_ty == TypeId::I64 {
+                    Ok(())
+                } else {
+                    self.emit_check_i64_in_bounds_and_wrap(dst_ty)
+                }
+            }
+            other => Err(WasmError::Unsupported(format!(
+                "conversión '{}' -> '{}' no soportada en nex-wasm",
+                other.display_name(),
+                dst_ty.display_name()
+            ))),
+        }
+    }
+
+    fn emit_wrap_or_bits_cast(&mut self, arg: &HirExpr, dst_ty: TypeId) -> Result<(), WasmError> {
+        let src_ty = arg.ty;
+        self.emit_expr(arg)?;
+        if matches!(dst_ty, TypeId::U64 | TypeId::I64) {
+            return match src_ty {
+                TypeId::U64 | TypeId::I64 => Ok(()),
+                TypeId::F64 => {
+                    self.code.push(0xBD); // i64.reinterpret_f64
+                    Ok(())
+                }
+                TypeId::F32 => {
+                    self.code.push(0xBC); // i32.reinterpret_f32
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    Ok(())
+                }
+                TypeId::I8 | TypeId::I16 | TypeId::I32 => {
+                    self.code.push(0xAC); // i64.extend_i32_s
+                    Ok(())
+                }
+                TypeId::U8 | TypeId::U16 | TypeId::U32 | TypeId::Bool => {
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    Ok(())
+                }
+                other => Err(WasmError::Unsupported(format!(
+                    "bitcast '{}' -> '{}' no soportado en nex-wasm",
+                    other.display_name(),
+                    dst_ty.display_name()
+                ))),
+            };
+        }
+        // dst_ty is U8 | U16 | U32 (canonical zero-extended in WASM_I32)
+        match src_ty {
+            TypeId::F32 | TypeId::F64 => {
+                if src_ty == TypeId::F32 {
+                    self.code.push(0xBB); // f64.promote_f32
+                }
+                let f_loc = self.alloc_local(WASM_F64);
+                self.emit_local_set(f_loc);
+                // Pure Wasm 1.0 MVP non-trapping saturating conversion to i64, then wrap & mask
+                self.emit_local_get(f_loc);
+                self.emit_local_get(f_loc);
+                self.code.push(0x62); // f64.ne (NaN)
+                self.code.push(0x04); // if (result i64)
+                self.code.push(WASM_I64);
+                self.emit_i64_const(0);
+                self.code.push(0x05); // else
+                self.emit_local_get(f_loc);
+                self.emit_f64_const(-9_223_372_036_854_775_808.0);
+                self.code.push(0x65); // f64.le
+                self.code.push(0x04); // if (result i64)
+                self.code.push(WASM_I64);
+                self.emit_i64_const(i64::MIN);
+                self.code.push(0x05); // else
+                self.emit_local_get(f_loc);
+                self.emit_f64_const(9_223_372_036_854_775_808.0);
+                self.code.push(0x66); // f64.ge
+                self.code.push(0x04); // if (result i64)
+                self.code.push(WASM_I64);
+                self.emit_i64_const(i64::MAX);
+                self.code.push(0x05); // else
+                self.emit_local_get(f_loc);
+                self.code.push(0xB0); // i64.trunc_f64_s
+                self.code.push(0x0B); // end ge
+                self.code.push(0x0B); // end le
+                self.code.push(0x0B); // end nan
+                self.code.push(0xA7); // i32.wrap_i64
+            }
+            TypeId::U64 | TypeId::I64 => {
+                self.code.push(0xA7); // i32.wrap_i64
+            }
+            ty if ty.is_int() || ty == TypeId::Bool => {}
+            other => {
+                return Err(WasmError::Unsupported(format!(
+                    "wrap cast '{}' -> '{}' no soportado en nex-wasm",
+                    other.display_name(),
+                    dst_ty.display_name()
+                )));
+            }
+        }
+        match dst_ty {
+            TypeId::U8 => {
+                self.code.push(0x41); // i32.const 0xFF
+                write_sleb128_i32(&mut self.code, 0xFF);
+                self.code.push(0x71); // i32.and
+            }
+            TypeId::U16 => {
+                self.code.push(0x41); // i32.const 0xFFFF
+                write_sleb128_i32(&mut self.code, 0xFFFF);
+                self.code.push(0x71); // i32.and
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

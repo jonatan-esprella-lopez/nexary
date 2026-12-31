@@ -231,11 +231,41 @@ fn decode_status<T>(status: i64, val: T) -> Result<T, CraneliftError> {
     }
 }
 
+fn is_numeric_type(ty: TypeId) -> bool {
+    matches!(
+        ty,
+        TypeId::I8
+            | TypeId::I16
+            | TypeId::I32
+            | TypeId::I64
+            | TypeId::U8
+            | TypeId::U16
+            | TypeId::U32
+            | TypeId::U64
+            | TypeId::F32
+            | TypeId::F64
+            | TypeId::Bool
+    )
+}
+
+fn masked_int_imm(ty: TypeId, bits: u64) -> i64 {
+    let masked = match ty {
+        TypeId::I8 | TypeId::U8 => bits & u64::from(u8::MAX),
+        TypeId::I16 | TypeId::U16 => bits & u64::from(u16::MAX),
+        TypeId::I32 | TypeId::U32 => bits & u64::from(u32::MAX),
+        _ => bits,
+    };
+    masked as i64
+}
+
 fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
     match ty {
-        TypeId::I64 => Ok(types::I64),
+        TypeId::I8 | TypeId::U8 | TypeId::Bool => Ok(types::I8),
+        TypeId::I16 | TypeId::U16 => Ok(types::I16),
+        TypeId::I32 | TypeId::U32 => Ok(types::I32),
+        TypeId::I64 | TypeId::U64 => Ok(types::I64),
+        TypeId::F32 => Ok(types::F32),
         TypeId::F64 => Ok(types::F64),
-        TypeId::Bool => Ok(types::I8),
         other => Err(CraneliftError::UnsupportedFeature(format!(
             "tipo '{:?}' no soportado en backend numérico Cranelift",
             other
@@ -244,13 +274,8 @@ fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
 }
 
 fn is_numeric_fn(f: &HirFn) -> bool {
-    f.params
-        .iter()
-        .all(|(_, ty)| matches!(ty, TypeId::I64 | TypeId::F64 | TypeId::Bool))
-        && matches!(
-            f.return_type,
-            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::Unit
-        )
+    f.params.iter().all(|(_, ty)| is_numeric_type(*ty))
+        && (is_numeric_type(f.return_type) || f.return_type == TypeId::Unit)
 }
 
 fn build_host_isa() -> Result<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CraneliftError>
@@ -383,8 +408,8 @@ fn declare_and_define_numeric_module<M: Module>(
                 if ret_ty != TypeId::Unit {
                     let default_val = match ret_ty {
                         TypeId::F64 => lowerer.builder.ins().f64const(0.0),
-                        TypeId::Bool => lowerer.builder.ins().iconst(types::I8, 0),
-                        _ => lowerer.builder.ins().iconst(types::I64, 0),
+                        TypeId::F32 => lowerer.builder.ins().f32const(0.0),
+                        other => lowerer.builder.ins().iconst(clif_type(other)?, 0),
                     };
                     lowerer
                         .builder
@@ -937,8 +962,10 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let lv = self.lower_expr(left)?;
                 let rv = self.lower_expr(right)?;
                 let is_eq = match left.ty {
-                    TypeId::F64 => self.builder.ins().fcmp(FloatCC::Equal, lv, rv),
-                    TypeId::I64 | TypeId::Bool => self.builder.ins().icmp(IntCC::Equal, lv, rv),
+                    TypeId::F32 | TypeId::F64 => self.builder.ins().fcmp(FloatCC::Equal, lv, rv),
+                    ty if ty.is_int() || ty == TypeId::Bool => {
+                        self.builder.ins().icmp(IntCC::Equal, lv, rv)
+                    }
                     other => {
                         return Err(CraneliftError::UnsupportedFeature(format!(
                             "assert_eq sobre '{}' no soportado en backend Cranelift",
@@ -964,8 +991,19 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
     fn lower_expr(&mut self, expr: &HirExpr) -> Result<Value, CraneliftError> {
         match &expr.kind {
-            HirExprKind::IntLit(v) => Ok(self.builder.ins().iconst(types::I64, *v)),
+            HirExprKind::IntLit(v) => {
+                let cty = clif_type(expr.ty)?;
+                Ok(self
+                    .builder
+                    .ins()
+                    .iconst(cty, masked_int_imm(expr.ty, *v as u64)))
+            }
+            HirExprKind::UIntLit(v) => {
+                let cty = clif_type(expr.ty)?;
+                Ok(self.builder.ins().iconst(cty, masked_int_imm(expr.ty, *v)))
+            }
             HirExprKind::FloatLit(bits) => Ok(self.builder.ins().f64const(f64::from_bits(*bits))),
+            HirExprKind::Float32Lit(bits) => Ok(self.builder.ins().f32const(f32::from_bits(*bits))),
             HirExprKind::BoolLit(b) => Ok(self.builder.ins().iconst(types::I8, i64::from(*b))),
             HirExprKind::Var(sid) => {
                 if let Some(&(ptr, cty)) = self.inout_ptrs.get(sid) {
@@ -981,13 +1019,23 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let v = self.lower_expr(operand)?;
                 match op {
                     UnaryOp::Neg => {
-                        if expr.ty == TypeId::F64 {
+                        if expr.ty.is_float() {
                             Ok(self.builder.ins().fneg(v))
-                        } else {
+                        } else if expr.ty == TypeId::I64 {
                             let zero = self.builder.ins().iconst(types::I64, 0);
                             let (res, ov) = self.builder.ins().ssub_overflow(zero, v);
                             self.branch_if_overflow(ov);
                             Ok(res)
+                        } else if matches!(expr.ty, TypeId::I8 | TypeId::I16 | TypeId::I32) {
+                            let w = self.widen_to_i64(v, expr.ty);
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let res = self.builder.ins().isub(zero, w);
+                            self.check_i64_in_bounds_and_reduce(res, expr.ty)
+                        } else {
+                            Err(CraneliftError::UnsupportedFeature(format!(
+                                "negación unaria no soportada para '{}'",
+                                expr.ty.display_name()
+                            )))
                         }
                     }
                     UnaryOp::Not => {
@@ -1032,7 +1080,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let l = self.lower_expr(left)?;
                 let r = self.lower_expr(right)?;
 
-                if left.ty == TypeId::F64 {
+                if left.ty.is_float() {
                     return match op {
                         BinaryOp::Add => Ok(self.builder.ins().fadd(l, r)),
                         BinaryOp::Sub => Ok(self.builder.ins().fsub(l, r)),
@@ -1047,7 +1095,200 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                             Ok(self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r))
                         }
                         other => Err(CraneliftError::UnsupportedFeature(format!(
-                            "operador binario {other:?} no válido para f64"
+                            "operador binario {other:?} no válido para '{}'",
+                            left.ty.display_name()
+                        ))),
+                    };
+                }
+
+                if matches!(
+                    left.ty,
+                    TypeId::I8 | TypeId::U8 | TypeId::I16 | TypeId::U16 | TypeId::I32 | TypeId::U32
+                ) {
+                    let is_unsigned = left.ty.is_unsigned_int();
+                    return match op {
+                        BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
+                            let lw = self.widen_to_i64(l, left.ty);
+                            let rw = self.widen_to_i64(r, right.ty);
+                            match op {
+                                BinaryOp::Add => {
+                                    let res = self.builder.ins().iadd(lw, rw);
+                                    self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                }
+                                BinaryOp::Sub => {
+                                    let res = self.builder.ins().isub(lw, rw);
+                                    self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                }
+                                _ => {
+                                    let res = self.builder.ins().imul(lw, rw);
+                                    if is_unsigned {
+                                        let Some((_, hi)) = left.ty.int_bounds() else {
+                                            return Err(CraneliftError::Backend(
+                                                "tipo entero sin cotas".to_string(),
+                                            ));
+                                        };
+                                        let hi_v = self.builder.ins().iconst(types::I64, hi as i64);
+                                        let ov = self.builder.ins().icmp(
+                                            IntCC::UnsignedGreaterThan,
+                                            res,
+                                            hi_v,
+                                        );
+                                        self.branch_if_overflow(ov);
+                                        Ok(self.builder.ins().ireduce(clif_type(left.ty)?, res))
+                                    } else {
+                                        self.check_i64_in_bounds_and_reduce(res, left.ty)
+                                    }
+                                }
+                            }
+                        }
+                        BinaryOp::Div | BinaryOp::Rem => {
+                            let lw = self.widen_to_i64(l, left.ty);
+                            let rw = self.widen_to_i64(r, right.ty);
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let is_zero = self.builder.ins().icmp(IntCC::Equal, rw, zero);
+                            let non_zero_bb = self.builder.create_block();
+                            self.builder.ins().brif(
+                                is_zero,
+                                self.div_zero_bb,
+                                &[],
+                                non_zero_bb,
+                                &[],
+                            );
+                            self.builder.switch_to_block(non_zero_bb);
+                            self.builder.seal_block(non_zero_bb);
+
+                            if is_unsigned {
+                                let res = if *op == BinaryOp::Div {
+                                    self.builder.ins().udiv(lw, rw)
+                                } else {
+                                    self.builder.ins().urem(lw, rw)
+                                };
+                                Ok(self.builder.ins().ireduce(clif_type(left.ty)?, res))
+                            } else {
+                                let Some((lo, _)) = left.ty.int_bounds() else {
+                                    return Err(CraneliftError::Backend(
+                                        "tipo entero sin cotas".to_string(),
+                                    ));
+                                };
+                                let min_v = self.builder.ins().iconst(types::I64, lo as i64);
+                                let neg_one = self.builder.ins().iconst(types::I64, -1);
+                                let is_min = self.builder.ins().icmp(IntCC::Equal, lw, min_v);
+                                let is_neg1 = self.builder.ins().icmp(IntCC::Equal, rw, neg_one);
+                                let is_min_ov = self.builder.ins().band(is_min, is_neg1);
+                                self.branch_if_overflow(is_min_ov);
+
+                                let res = if *op == BinaryOp::Div {
+                                    self.builder.ins().sdiv(lw, rw)
+                                } else {
+                                    self.builder.ins().srem(lw, rw)
+                                };
+                                self.check_i64_in_bounds_and_reduce(res, left.ty)
+                            }
+                        }
+                        BinaryOp::Eq => Ok(self.builder.ins().icmp(IntCC::Equal, l, r)),
+                        BinaryOp::Ne => Ok(self.builder.ins().icmp(IntCC::NotEqual, l, r)),
+                        BinaryOp::Lt => Ok(self.builder.ins().icmp(
+                            if is_unsigned {
+                                IntCC::UnsignedLessThan
+                            } else {
+                                IntCC::SignedLessThan
+                            },
+                            l,
+                            r,
+                        )),
+                        BinaryOp::Le => Ok(self.builder.ins().icmp(
+                            if is_unsigned {
+                                IntCC::UnsignedLessThanOrEqual
+                            } else {
+                                IntCC::SignedLessThanOrEqual
+                            },
+                            l,
+                            r,
+                        )),
+                        BinaryOp::Gt => Ok(self.builder.ins().icmp(
+                            if is_unsigned {
+                                IntCC::UnsignedGreaterThan
+                            } else {
+                                IntCC::SignedGreaterThan
+                            },
+                            l,
+                            r,
+                        )),
+                        BinaryOp::Ge => Ok(self.builder.ins().icmp(
+                            if is_unsigned {
+                                IntCC::UnsignedGreaterThanOrEqual
+                            } else {
+                                IntCC::SignedGreaterThanOrEqual
+                            },
+                            l,
+                            r,
+                        )),
+                        other => Err(CraneliftError::UnsupportedFeature(format!(
+                            "operador binario {other:?} no válido para '{}'",
+                            left.ty.display_name()
+                        ))),
+                    };
+                }
+
+                if left.ty == TypeId::U64 {
+                    return match op {
+                        BinaryOp::Add => {
+                            let sum = self.builder.ins().iadd(l, r);
+                            let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, sum, l);
+                            self.branch_if_overflow(ov);
+                            Ok(sum)
+                        }
+                        BinaryOp::Sub => {
+                            let ov = self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r);
+                            self.branch_if_overflow(ov);
+                            Ok(self.builder.ins().isub(l, r))
+                        }
+                        BinaryOp::Mul => {
+                            let hi = self.builder.ins().umulhi(l, r);
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let ov = self.builder.ins().icmp(IntCC::NotEqual, hi, zero);
+                            self.branch_if_overflow(ov);
+                            Ok(self.builder.ins().imul(l, r))
+                        }
+                        BinaryOp::Div | BinaryOp::Rem => {
+                            let zero = self.builder.ins().iconst(types::I64, 0);
+                            let is_zero = self.builder.ins().icmp(IntCC::Equal, r, zero);
+                            let non_zero_bb = self.builder.create_block();
+                            self.builder.ins().brif(
+                                is_zero,
+                                self.div_zero_bb,
+                                &[],
+                                non_zero_bb,
+                                &[],
+                            );
+                            self.builder.switch_to_block(non_zero_bb);
+                            self.builder.seal_block(non_zero_bb);
+                            if *op == BinaryOp::Div {
+                                Ok(self.builder.ins().udiv(l, r))
+                            } else {
+                                Ok(self.builder.ins().urem(l, r))
+                            }
+                        }
+                        BinaryOp::Eq => Ok(self.builder.ins().icmp(IntCC::Equal, l, r)),
+                        BinaryOp::Ne => Ok(self.builder.ins().icmp(IntCC::NotEqual, l, r)),
+                        BinaryOp::Lt => Ok(self.builder.ins().icmp(IntCC::UnsignedLessThan, l, r)),
+                        BinaryOp::Le => {
+                            Ok(self
+                                .builder
+                                .ins()
+                                .icmp(IntCC::UnsignedLessThanOrEqual, l, r))
+                        }
+                        BinaryOp::Gt => {
+                            Ok(self.builder.ins().icmp(IntCC::UnsignedGreaterThan, l, r))
+                        }
+                        BinaryOp::Ge => {
+                            Ok(self
+                                .builder
+                                .ins()
+                                .icmp(IntCC::UnsignedGreaterThanOrEqual, l, r))
+                        }
+                        other => Err(CraneliftError::UnsupportedFeature(format!(
+                            "operador binario {other:?} no válido para u64"
                         ))),
                     };
                 }
@@ -2424,8 +2665,307 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let xm1 = self.builder.ins().iadd_imm(x, -1);
                 Ok(self.builder.ins().bxor(x, xm1))
             }
+            BuiltinOp::ToU8
+            | BuiltinOp::ToU16
+            | BuiltinOp::ToU32
+            | BuiltinOp::ToU64
+            | BuiltinOp::ToI8
+            | BuiltinOp::ToI16
+            | BuiltinOp::ToI32
+            | BuiltinOp::ToI64
+            | BuiltinOp::ToF32
+            | BuiltinOp::ToF64 => {
+                let Some(arg0) = args.first() else {
+                    return Err(CraneliftError::Backend(
+                        "conversión numérica sin argumento".to_string(),
+                    ));
+                };
+                let dst_ty = match op {
+                    BuiltinOp::ToU8 => TypeId::U8,
+                    BuiltinOp::ToU16 => TypeId::U16,
+                    BuiltinOp::ToU32 => TypeId::U32,
+                    BuiltinOp::ToU64 => TypeId::U64,
+                    BuiltinOp::ToI8 => TypeId::I8,
+                    BuiltinOp::ToI16 => TypeId::I16,
+                    BuiltinOp::ToI32 => TypeId::I32,
+                    BuiltinOp::ToI64 => TypeId::I64,
+                    BuiltinOp::ToF32 => TypeId::F32,
+                    _ => TypeId::F64,
+                };
+                let v = self.lower_expr(arg0)?;
+                self.lower_checked_cast(v, arg0.ty, dst_ty)
+            }
+            BuiltinOp::AsU8Wrap
+            | BuiltinOp::AsU16Wrap
+            | BuiltinOp::AsU32Wrap
+            | BuiltinOp::AsU64Bits
+            | BuiltinOp::AsI64Bits => {
+                let Some(arg0) = args.first() else {
+                    return Err(CraneliftError::Backend(
+                        "conversión wrapping/bits sin argumento".to_string(),
+                    ));
+                };
+                let dst_ty = match op {
+                    BuiltinOp::AsU8Wrap => TypeId::U8,
+                    BuiltinOp::AsU16Wrap => TypeId::U16,
+                    BuiltinOp::AsU32Wrap => TypeId::U32,
+                    BuiltinOp::AsU64Bits => TypeId::U64,
+                    _ => TypeId::I64,
+                };
+                let v = self.lower_expr(arg0)?;
+                self.lower_wrap_or_bits_cast(v, arg0.ty, dst_ty)
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
+            ))),
+        }
+    }
+
+    fn widen_to_i64(&mut self, val: Value, ty: TypeId) -> Value {
+        match ty {
+            TypeId::I8 | TypeId::I16 | TypeId::I32 => self.builder.ins().sextend(types::I64, val),
+            TypeId::U8 | TypeId::U16 | TypeId::U32 | TypeId::Bool => {
+                self.builder.ins().uextend(types::I64, val)
+            }
+            _ => val,
+        }
+    }
+
+    fn check_i64_in_bounds_and_reduce(
+        &mut self,
+        val_i64: Value,
+        target: TypeId,
+    ) -> Result<Value, CraneliftError> {
+        let Some((lo, hi)) = target.int_bounds() else {
+            return Err(CraneliftError::UnsupportedFeature(format!(
+                "tipo entero '{}' sin cotas",
+                target.display_name()
+            )));
+        };
+        let lo_v = self.builder.ins().iconst(types::I64, lo as i64);
+        let hi_v = self.builder.ins().iconst(types::I64, hi as i64);
+        let too_low = self
+            .builder
+            .ins()
+            .icmp(IntCC::SignedLessThan, val_i64, lo_v);
+        let too_high = self
+            .builder
+            .ins()
+            .icmp(IntCC::SignedGreaterThan, val_i64, hi_v);
+        let bad = self.builder.ins().bor(too_low, too_high);
+        self.branch_if_overflow(bad);
+        let cty = clif_type(target)?;
+        if cty == types::I64 {
+            Ok(val_i64)
+        } else {
+            Ok(self.builder.ins().ireduce(cty, val_i64))
+        }
+    }
+
+    fn lower_checked_cast(
+        &mut self,
+        val: Value,
+        src_ty: TypeId,
+        dst_ty: TypeId,
+    ) -> Result<Value, CraneliftError> {
+        if src_ty == dst_ty {
+            return Ok(val);
+        }
+        if dst_ty.is_float() {
+            let dst_cty = clif_type(dst_ty)?;
+            return match src_ty {
+                TypeId::F32 => Ok(self.builder.ins().fpromote(types::F64, val)),
+                TypeId::F64 => Ok(self.builder.ins().fdemote(types::F32, val)),
+                ty if ty.is_signed_int() => {
+                    let w = self.widen_to_i64(val, ty);
+                    Ok(self.builder.ins().fcvt_from_sint(dst_cty, w))
+                }
+                ty if ty.is_unsigned_int() || ty == TypeId::Bool => {
+                    let w = self.widen_to_i64(val, ty);
+                    Ok(self.builder.ins().fcvt_from_uint(dst_cty, w))
+                }
+                other => Err(CraneliftError::UnsupportedFeature(format!(
+                    "conversión '{}' -> '{}' no soportada en Cranelift",
+                    other.display_name(),
+                    dst_ty.display_name()
+                ))),
+            };
+        }
+        if src_ty.is_float() {
+            let f = if src_ty == TypeId::F32 {
+                self.builder.ins().fpromote(types::F64, val)
+            } else {
+                val
+            };
+            let one = self.builder.ins().iconst(types::I8, 1);
+            return match dst_ty {
+                TypeId::I64 => {
+                    let lo = self.builder.ins().f64const(-9_223_372_036_854_775_808.0);
+                    let hi = self.builder.ins().f64const(9_223_372_036_854_775_808.0);
+                    let ge_lo = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, f, lo);
+                    let lt_hi = self.builder.ins().fcmp(FloatCC::LessThan, f, hi);
+                    let in_range = self.builder.ins().band(ge_lo, lt_hi);
+                    let bad = self.builder.ins().bxor(in_range, one);
+                    self.branch_if_overflow(bad);
+                    Ok(self.builder.ins().fcvt_to_sint_sat(types::I64, f))
+                }
+                TypeId::U64 => {
+                    let lo = self.builder.ins().f64const(0.0);
+                    let hi = self.builder.ins().f64const(18_446_744_073_709_551_616.0);
+                    let ge_lo = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, f, lo);
+                    let lt_hi = self.builder.ins().fcmp(FloatCC::LessThan, f, hi);
+                    let in_range = self.builder.ins().band(ge_lo, lt_hi);
+                    let bad = self.builder.ins().bxor(in_range, one);
+                    self.branch_if_overflow(bad);
+                    Ok(self.builder.ins().fcvt_to_uint_sat(types::I64, f))
+                }
+                _ => {
+                    let Some((lo, hi)) = dst_ty.int_bounds() else {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "conversión '{}' -> '{}' no soportada en Cranelift",
+                            src_ty.display_name(),
+                            dst_ty.display_name()
+                        )));
+                    };
+                    let lo_f = self.builder.ins().f64const(lo as f64);
+                    let hi_f = self.builder.ins().f64const(hi as f64);
+                    let ge_lo = self
+                        .builder
+                        .ins()
+                        .fcmp(FloatCC::GreaterThanOrEqual, f, lo_f);
+                    let le_hi = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, f, hi_f);
+                    let in_range = self.builder.ins().band(ge_lo, le_hi);
+                    let bad = self.builder.ins().bxor(in_range, one);
+                    self.branch_if_overflow(bad);
+                    let i = if dst_ty.is_unsigned_int() {
+                        self.builder.ins().fcvt_to_uint_sat(types::I64, f)
+                    } else {
+                        self.builder.ins().fcvt_to_sint_sat(types::I64, f)
+                    };
+                    Ok(self.builder.ins().ireduce(clif_type(dst_ty)?, i))
+                }
+            };
+        }
+        // Integer / bool -> integer
+        match src_ty {
+            TypeId::U64 => {
+                if dst_ty == TypeId::I64 {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let too_big = self.builder.ins().icmp(IntCC::SignedLessThan, val, zero);
+                    self.branch_if_overflow(too_big);
+                    Ok(val)
+                } else {
+                    let Some((_, hi)) = dst_ty.int_bounds() else {
+                        return Err(CraneliftError::UnsupportedFeature(format!(
+                            "conversión u64 -> '{}' no soportada",
+                            dst_ty.display_name()
+                        )));
+                    };
+                    let hi_v = self.builder.ins().iconst(types::I64, hi as i64);
+                    let too_big = self
+                        .builder
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThan, val, hi_v);
+                    self.branch_if_overflow(too_big);
+                    Ok(self.builder.ins().ireduce(clif_type(dst_ty)?, val))
+                }
+            }
+            TypeId::I64 => {
+                if dst_ty == TypeId::U64 {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let is_neg = self.builder.ins().icmp(IntCC::SignedLessThan, val, zero);
+                    self.branch_if_overflow(is_neg);
+                    Ok(val)
+                } else {
+                    self.check_i64_in_bounds_and_reduce(val, dst_ty)
+                }
+            }
+            ty if ty.is_int() || ty == TypeId::Bool => {
+                let w = self.widen_to_i64(val, ty);
+                if dst_ty == TypeId::U64 {
+                    if ty.is_signed_int() {
+                        let zero = self.builder.ins().iconst(types::I64, 0);
+                        let is_neg = self.builder.ins().icmp(IntCC::SignedLessThan, w, zero);
+                        self.branch_if_overflow(is_neg);
+                    }
+                    Ok(w)
+                } else if dst_ty == TypeId::I64 {
+                    Ok(w)
+                } else {
+                    self.check_i64_in_bounds_and_reduce(w, dst_ty)
+                }
+            }
+            other => Err(CraneliftError::UnsupportedFeature(format!(
+                "conversión '{}' -> '{}' no soportada en Cranelift",
+                other.display_name(),
+                dst_ty.display_name()
+            ))),
+        }
+    }
+
+    fn lower_wrap_or_bits_cast(
+        &mut self,
+        val: Value,
+        src_ty: TypeId,
+        dst_ty: TypeId,
+    ) -> Result<Value, CraneliftError> {
+        if matches!(dst_ty, TypeId::U64 | TypeId::I64) {
+            return match src_ty {
+                TypeId::U64 | TypeId::I64 => Ok(val),
+                TypeId::F64 => Ok(self.builder.ins().bitcast(types::I64, MemFlags::new(), val)),
+                TypeId::F32 => {
+                    let b32 = self.builder.ins().bitcast(types::I32, MemFlags::new(), val);
+                    Ok(self.builder.ins().uextend(types::I64, b32))
+                }
+                ty if ty.is_signed_int() => Ok(self.builder.ins().sextend(types::I64, val)),
+                ty if ty.is_unsigned_int() || ty == TypeId::Bool => {
+                    Ok(self.builder.ins().uextend(types::I64, val))
+                }
+                other => Err(CraneliftError::UnsupportedFeature(format!(
+                    "bitcast '{}' -> '{}' no soportado en Cranelift",
+                    other.display_name(),
+                    dst_ty.display_name()
+                ))),
+            };
+        }
+        let dst_cty = clif_type(dst_ty)?;
+        let Some(dst_bits) = dst_ty.int_bits() else {
+            return Err(CraneliftError::UnsupportedFeature(format!(
+                "destino wrap '{}' inválido en Cranelift",
+                dst_ty.display_name()
+            )));
+        };
+        match src_ty {
+            TypeId::F32 | TypeId::F64 => {
+                let i = self.builder.ins().fcvt_to_sint_sat(types::I64, val);
+                Ok(self.builder.ins().ireduce(dst_cty, i))
+            }
+            TypeId::U64 | TypeId::I64 => Ok(self.builder.ins().ireduce(dst_cty, val)),
+            TypeId::Bool => {
+                if dst_cty == types::I8 {
+                    Ok(val)
+                } else {
+                    Ok(self.builder.ins().uextend(dst_cty, val))
+                }
+            }
+            ty if ty.is_int() => {
+                let Some(src_bits) = ty.int_bits() else {
+                    return Ok(val);
+                };
+                if src_bits == dst_bits {
+                    Ok(val)
+                } else if src_bits > dst_bits {
+                    Ok(self.builder.ins().ireduce(dst_cty, val))
+                } else if ty.is_signed_int() {
+                    Ok(self.builder.ins().sextend(dst_cty, val))
+                } else {
+                    Ok(self.builder.ins().uextend(dst_cty, val))
+                }
+            }
+            other => Err(CraneliftError::UnsupportedFeature(format!(
+                "wrap cast '{}' -> '{}' no soportado en Cranelift",
+                other.display_name(),
+                dst_ty.display_name()
             ))),
         }
     }

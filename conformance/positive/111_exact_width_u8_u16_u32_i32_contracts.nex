@@ -1,0 +1,51 @@
+fn u8_safe_add(lhs: u8, rhs: u8) -> u8 requires((to_i64(lhs) <= 120) && (to_i64(rhs) <= 120)) ensures((to_i64(result) == (to_i64(lhs) + to_i64(rhs))) && (to_i64(result) <= 240)) {
+    return lhs + rhs;
+}
+
+fn u8_safe_sub(lhs: u8, rhs: u8) -> u8 requires(lhs >= rhs) ensures((to_i64(result) == (to_i64(lhs) - to_i64(rhs))) && (to_i64(result) >= 0)) {
+    return lhs - rhs;
+}
+
+fn u16_pack_pair(hi_byte: u8, lo_byte: u8) -> u16 ensures((to_i64(result) >= 0) && (to_i64(result) <= 65535)) {
+    let hi_wide = to_u16(hi_byte) * to_u16(256);
+    let lo_wide = to_u16(lo_byte);
+    return hi_wide + lo_wide;
+}
+
+fn u32_safe_sum_and_wrap(raw_val: i64, offset: u16) -> u32 requires((raw_val >= 0) && (raw_val <= 1000000)) ensures((to_i64(result) >= 0) && (to_i64(result) <= 1065535)) {
+    let low_u8 = as_u8_wrap(raw_val);
+    assert((to_i64(low_u8) >= 0) && (to_i64(low_u8) <= 255));
+    assert_eq(to_i64(as_u8_wrap(256)), 0);
+    assert_eq(to_i64(as_u16_wrap(65536)), 0);
+    assert_eq(to_i64(as_u32_wrap(4294967296)), 0);
+    return to_u32(raw_val) + to_u32(offset);
+}
+
+fn i32_bounded_delta(first: i32, second: i32) -> i32 requires((((to_i64(first) >= -10000) && (to_i64(first) <= 10000)) && (to_i64(second) >= -10000)) && (to_i64(second) <= 10000)) ensures((to_i64(result) >= -20000) && (to_i64(result) <= 20000)) {
+    return first - second;
+}
+
+fn main() -> i64 {
+    let sum8 = u8_safe_add(to_u8(100), to_u8(25));
+    let diff8 = u8_safe_sub(to_u8(90), to_u8(40));
+    let packed = u16_pack_pair(to_u8(1), to_u8(2));
+    let sum32 = u32_safe_sum_and_wrap(1000, to_u16(24));
+    let delta32 = i32_bounded_delta(to_i32(500), to_i32(750));
+    print(to_i64(sum8));
+    print(to_i64(diff8));
+    print(to_i64(packed));
+    print(to_i64(sum32));
+    print(to_i64(delta32));
+    return 0;
+}
+test "exact width u8 u16 u32 i32 contracts" {
+    assert_eq(to_i64(u8_safe_add(to_u8(100), to_u8(25))), 125);
+    assert_eq(to_i64(u8_safe_sub(to_u8(90), to_u8(40))), 50);
+    assert_eq(to_i64(u16_pack_pair(to_u8(1), to_u8(2))), 258);
+    assert_eq(to_i64(u32_safe_sum_and_wrap(1000, to_u16(24))), 1024);
+    assert_eq(to_i64(i32_bounded_delta(to_i32(500), to_i32(750))), -250);
+    assert_eq(to_i64(as_u8_wrap(256)), 0);
+    assert_eq(to_i64(as_u16_wrap(65536)), 0);
+    assert_eq(to_i64(as_u32_wrap(4294967296)), 0);
+}
+

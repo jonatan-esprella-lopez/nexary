@@ -8,7 +8,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.wasm_programs_checked, 250);
     assert!(rep.contracts_cases_verified >= 100);
-    assert_eq!(rep.contracts_universally_proven, 30);
+    assert_eq!(rep.contracts_universally_proven, 31);
     assert_eq!(rep.capability_matrix_checked, 160);
     assert!(rep.path_traversal_cases_blocked >= 12);
     assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2169,7 +2169,7 @@ fn bad_lcm_pair(a: i64, b: i64) -> i64
 #[test]
 fn ilog2_ceil_midpoint_ceil_and_parity_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 30);
+    assert_eq!(ref_rep.1, 31);
 
     let src = r#"
 fn ilog2_ceil_bounds_and_exact(x: i64) -> i64
@@ -2282,7 +2282,7 @@ fn bad_ilog2_ceil_nonneg(x: i64) -> i64
 #[test]
 fn bit_extract_signed_pow2_or_zero_and_mul_add_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 30);
+    assert_eq!(ref_rep.1, 31);
 
     let src = r#"
 fn bit_extract_signed_bounds_and_idempotence(x: i64, start: i64) -> i64
@@ -2410,7 +2410,7 @@ fn bad_checked_mul_add_sum_overflow(a: i64, c: i64) -> i64
 #[test]
 fn align_pow2_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 30);
+    assert_eq!(ref_rep.1, 31);
 
     let src = r#"
 fn align_up_down_const(x: i64) -> i64
@@ -2552,7 +2552,7 @@ fn bad_is_aligned_zero(x: i64) -> i64
 #[test]
 fn bmi1_lsb_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 30);
+    assert_eq!(ref_rep.1, 31);
 
     let src = r#"
 fn bmi1_const_and_pow2_laws(p: i64) -> i64
@@ -2739,5 +2739,158 @@ fn bad_bit_isolate_lsb_no_req(x: i64) -> i64
         "bit_isolate_lsb(x) >= 0 without x >= 0 MUST NOT universally prove"
     );
     let err5 = verify_contracts_bounded(&b5).expect_err("must catch i64::MIN counterexample");
+    assert!(err5.contains("CONTRAEJEMPLO"));
+}
+
+#[test]
+fn exact_width_systems_types_prover() {
+    let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
+    assert_eq!(ref_rep.1, 31);
+
+    let src = r#"
+fn safe_u8_add(a: u8, b: u8) -> u8
+    requires(to_i64(a) <= 100 && to_i64(b) <= 100)
+    ensures(to_i64(result) == to_i64(a) + to_i64(b) && to_i64(result) <= 200)
+{
+    return a + b;
+}
+
+fn safe_u8_sub(a: u8, b: u8) -> u8
+    requires(a >= b)
+    ensures(to_i64(result) == to_i64(a) - to_i64(b) && to_i64(result) >= 0)
+{
+    return a - b;
+}
+
+fn safe_u16_mul_and_widen(a: u8, b: u8) -> u16
+    requires(to_i64(a) <= 200 && to_i64(b) <= 200)
+    ensures(to_i64(result) >= 0 && to_i64(result) <= 40000)
+{
+    return to_u16(a) * to_u16(b);
+}
+
+fn safe_u32_add_and_wrap(x: i64, y: u16) -> u32
+    requires(x >= 0 && x <= 1000000)
+    ensures(to_i64(result) >= 0 && to_i64(result) <= 1065535)
+{
+    let wu8 = as_u8_wrap(x);
+    assert(to_i64(wu8) >= 0 && to_i64(wu8) <= 255);
+    assert_eq(to_i64(as_u8_wrap(256)), 0);
+    assert_eq(to_i64(as_u16_wrap(65536)), 0);
+    assert_eq(to_i64(as_u32_wrap(4294967296)), 0);
+    return to_u32(x) + to_u32(y);
+}
+
+fn safe_i32_diff_and_neg(a: i32, b: i32) -> i32
+    requires(to_i64(a) >= -1000 && to_i64(a) <= 1000 && to_i64(b) >= -1000 && to_i64(b) <= 1000)
+    ensures(to_i64(result) >= -2000 && to_i64(result) <= 2000)
+{
+    return -(a - b);
+}
+
+fn safe_narrow_to_u8(x: i64) -> u8
+    requires(x >= 0 && x <= 255)
+    ensures(to_i64(result) == x)
+{
+    return to_u8(x);
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    let rep = verify_contracts_bounded(&mir).expect("all 6 Tier-29 contracts must verify");
+    assert_eq!(rep.functions_checked, 6);
+    assert_eq!(rep.universally_proven_functions, 6);
+    assert_eq!(rep.termination_proven_functions, 6);
+    for f in &rep.functions {
+        assert_eq!(
+            f.proof_level, "universally_proven",
+            "{} must be universally proven (notes: {:?})",
+            f.name, f.proof_notes
+        );
+        assert!(f.overflow_free_proven);
+        assert!(f.termination_proven);
+    }
+
+    // Soundness 1: unchecked u8 a + b can overflow [0, 255]!
+    let bad_u8_add = r#"
+fn bad_u8_add(a: u8, b: u8) -> u8
+    ensures(to_i64(result) >= 0)
+{
+    return a + b;
+}
+"#;
+    let b1 = lower_and_check(&analyze(&parse(bad_u8_add).expect("p")).expect("s")).expect("m");
+    let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+    assert!(
+        !ov1 && !univ1,
+        "unchecked u8 addition can overflow and MUST NOT prove"
+    );
+    let err1 = verify_contracts_bounded(&b1).expect_err("must catch u8 overflow counterexample");
+    assert!(err1.contains("CONTRAEJEMPLO"));
+
+    // Soundness 2: unchecked u8 a - b without a >= b can underflow below 0!
+    let bad_u8_sub = r#"
+fn bad_u8_sub(a: u8, b: u8) -> u8
+    ensures(to_i64(result) >= 0)
+{
+    return a - b;
+}
+"#;
+    let b2 = lower_and_check(&analyze(&parse(bad_u8_sub).expect("p")).expect("s")).expect("m");
+    let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+    assert!(
+        !ov2 && !univ2,
+        "unchecked u8 subtraction without a >= b can underflow and MUST NOT prove"
+    );
+    let err2 = verify_contracts_bounded(&b2).expect_err("must catch u8 underflow counterexample");
+    assert!(err2.contains("CONTRAEJEMPLO"));
+
+    // Soundness 3: unchecked to_u8(x) without 0 <= x <= 255 MUST NOT prove!
+    let bad_to_u8 = r#"
+fn bad_to_u8(x: i64) -> u8
+    ensures(to_i64(result) >= 0)
+{
+    return to_u8(x);
+}
+"#;
+    let b3 = lower_and_check(&analyze(&parse(bad_to_u8).expect("p")).expect("s")).expect("m");
+    let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+    assert!(
+        !ov3 && !univ3,
+        "unchecked to_u8(x) without bounds MUST NOT prove"
+    );
+    let err3 = verify_contracts_bounded(&b3).expect_err("must catch to_u8 counterexample");
+    assert!(err3.contains("CONTRAEJEMPLO"));
+
+    // Soundness 4: off-by-one to_u8(x) with 0 <= x <= 256 MUST NOT prove!
+    let bad_to_u8_off = r#"
+fn bad_to_u8_256(x: i64) -> u8
+    requires(x >= 0 && x <= 256)
+    ensures(to_i64(result) >= 0)
+{
+    return to_u8(x);
+}
+"#;
+    let b4 = lower_and_check(&analyze(&parse(bad_to_u8_off).expect("p")).expect("s")).expect("m");
+    let (ov4, univ4, _) = prove_fn_intervals_universally(&b4.hir.functions[0]);
+    assert!(
+        !ov4 && !univ4,
+        "to_u8(x) with upper bound 256 MUST NOT prove"
+    );
+
+    // Soundness 5: unchecked i32 unary negation can overflow at i32::MIN!
+    let bad_i32_neg = r#"
+fn bad_i32_neg(a: i32) -> i32
+    ensures(to_i64(result) >= -2147483648)
+{
+    return -a;
+}
+"#;
+    let b5 = lower_and_check(&analyze(&parse(bad_i32_neg).expect("p")).expect("s")).expect("m");
+    let (ov5, univ5, _) = prove_fn_intervals_universally(&b5.hir.functions[0]);
+    assert!(
+        !ov5 && !univ5,
+        "unchecked i32 negation at i32::MIN can overflow and MUST NOT prove"
+    );
+    let err5 = verify_contracts_bounded(&b5).expect_err("must catch i32::MIN counterexample");
     assert!(err5.contains("CONTRAEJEMPLO"));
 }

@@ -284,5 +284,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "crypto_vault.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../wire_codec.nex",
+        None,
+        "wire_codec.rs",
+    )?;
     Ok(())
 }

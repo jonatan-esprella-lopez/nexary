@@ -740,5 +740,20 @@
       "chip_bar(\"${1:Etiquetas}\", [\"${2:All}|${3:4}\", \"${4:Errors}|${5:1}\"], ${6:chip_idx}, \"${7:chip_}\");"
     ],
     "description": "Barra horizontal interactiva de chips accesible ('Etiqueta|valor', ArrowLeft/ArrowRight, soporte RTL) en view"
+  },
+  "NEXARY Wire Header Systems Parser": {
+    "prefix": "wire-header",
+    "body": [
+      "fn ${1:parse_header}(pkt: Bytes) -> u32 {",
+      "    let version = bytes_get_u8(pkt, 0);",
+      "    let flags = bytes_get_u8(pkt, 1);",
+      "    let payload_len = bytes_read_u16_be(pkt, 2);",
+      "    let seq = bytes_read_u32_be(pkt, 4);",
+      "    let _ = to_u8(to_i64(version) + to_i64(flags));",
+      "    let _ = to_u16(payload_len);",
+      "    return seq;",
+      "}"
+    ],
+    "description": "Decodificador de cabecera de protocolo binario con tipos exact-width (u8, u16, u32) y primitivas Bytes big-endian"
   }
 }

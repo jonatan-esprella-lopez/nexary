@@ -1,0 +1,86 @@
+const MAX_BYTE: u8 = 255;
+const MIN_I8: i8 = -128;
+
+struct PacketHeader {
+    version: u8,
+    port: u16,
+    seq: u32,
+    gain: f32,
+}
+
+fn bump_byte(inout target: u8, delta: u8) -> u8 {
+    target = target + delta;
+    return target;
+}
+
+fn classify_byte(val: u8) -> String {
+    match val {
+        0 => {
+            return "zero";
+        }
+        1..=127 => {
+            return "low";
+        }
+        _ => {
+            return "high";
+        }
+    }
+}
+
+fn main() -> i64 {
+    let a: u8 = 200;
+    let b: u8 = 55;
+    assert_eq(a + b, MAX_BYTE);
+    assert_eq(to_string(a + b), "255");
+    let mut cur: u8 = 10;
+    let updated: u8 = bump_byte(inout cur, 5);
+    assert_eq(cur, 15);
+    assert_eq(updated, 15);
+    let s8: i8 = MIN_I8;
+    let s16: i16 = -32768;
+    let s32: i32 = -2147483648;
+    assert_eq(to_i64(s8), -128);
+    assert_eq(to_i64(s16), -32768);
+    assert_eq(to_i64(s32), -2147483648);
+    let w16: u16 = 65535;
+    let w32: u32 = 4294967295;
+    let w64: u64 = 18446744073709551615;
+    assert_eq(as_i64_bits(w64), -1);
+    assert_eq(as_u64_bits(-1), w64);
+    assert_eq(as_u8_wrap(258), 2);
+    assert_eq(as_u16_wrap(65538), 2);
+    assert_eq(as_u32_wrap(4294967298), 2);
+    let x_u8: u8 = to_u8(42);
+    let x_u16: u16 = to_u16(x_u8);
+    let x_u32: u32 = to_u32(x_u16);
+    let x_u64: u64 = to_u64(x_u32);
+    let x_i8: i8 = to_i8(x_u8);
+    let x_i16: i16 = to_i16(x_i8);
+    let x_i32: i32 = to_i32(x_i16);
+    let x_i64: i64 = to_i64(x_i32);
+    assert_eq(x_i64, 42);
+    assert_eq(to_u64(42), x_u64);
+    let r32: f32 = 1.5;
+    let neg32: f32 = -r32;
+    assert_eq(r32 + 0.5, 2.0);
+    assert_eq(neg32, -1.5);
+    assert_eq(to_f64(r32), 1.5);
+    assert_eq(to_f32(2.5), 2.5);
+    assert_eq(to_f32(3), 3.0);
+    let hdr = PacketHeader { version: 1, port: 443, seq: 1000, gain: 0.5 };
+    let hdr_copy = PacketHeader { version: 1, port: 443, seq: 1000, gain: 0.5 };
+    assert_eq(hdr, hdr_copy);
+    assert_eq(hdr.version, 1);
+    assert_eq(hdr.port, 443);
+    assert_eq(hdr.seq, 1000);
+    assert_eq(hdr.gain, 0.5);
+    assert_eq(classify_byte(0), "zero");
+    assert_eq(classify_byte(42), "low");
+    assert_eq(classify_byte(200), "high");
+    assert_ne(w16, 0);
+    assert_ne(w32, 0);
+    print(MAX_BYTE);
+    print(hdr.port);
+    print(to_string(r32));
+    return 0;
+}

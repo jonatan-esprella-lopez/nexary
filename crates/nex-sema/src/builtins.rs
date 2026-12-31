@@ -6667,6 +6667,156 @@ impl<'a> SemaCtx<'a> {
                     TypeId::OptionI64,
                 ))
             }
+            "to_u8" | "to_u16" | "to_u32" | "to_u64" | "to_i8" | "to_i16" | "to_i32" | "to_i64"
+            | "as_u8_wrap" | "as_u16_wrap" | "as_u32_wrap" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento entero"),
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if !x.ty.is_int() {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere un tipo entero (recibido '{}')",
+                            x.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = match callee {
+                    "to_u8" => (BuiltinOp::ToU8, TypeId::U8),
+                    "to_u16" => (BuiltinOp::ToU16, TypeId::U16),
+                    "to_u32" => (BuiltinOp::ToU32, TypeId::U32),
+                    "to_u64" => (BuiltinOp::ToU64, TypeId::U64),
+                    "to_i8" => (BuiltinOp::ToI8, TypeId::I8),
+                    "to_i16" => (BuiltinOp::ToI16, TypeId::I16),
+                    "to_i32" => (BuiltinOp::ToI32, TypeId::I32),
+                    "to_i64" => (BuiltinOp::ToI64, TypeId::I64),
+                    "as_u8_wrap" => (BuiltinOp::AsU8Wrap, TypeId::U8),
+                    "as_u16_wrap" => (BuiltinOp::AsU16Wrap, TypeId::U16),
+                    _ => (BuiltinOp::AsU32Wrap, TypeId::U32),
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![x] }, ret_ty))
+            }
+            "to_f32" | "to_f64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento numérico"),
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if !(x.ty.is_int() || x.ty.is_float()) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere un tipo entero o flotante (recibido '{}')",
+                            x.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = if callee == "to_f32" {
+                    (BuiltinOp::ToF32, TypeId::F32)
+                } else {
+                    (BuiltinOp::ToF64, TypeId::F64)
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![x] }, ret_ty))
+            }
+            "as_u64_bits" | "as_i64_bits" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento i64 o u64"),
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if !matches!(x.ty, TypeId::I64 | TypeId::U64) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere i64 o u64 (recibido '{}')",
+                            x.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = if callee == "as_u64_bits" {
+                    (BuiltinOp::AsU64Bits, TypeId::U64)
+                } else {
+                    (BuiltinOp::AsI64Bits, TypeId::I64)
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![x] }, ret_ty))
+            }
+            "bytes_get_u8" | "bytes_read_u16_be" | "bytes_read_u32_be" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (Bytes, i64)"),
+                    ));
+                }
+                let data = self.analyze_expr(&args[0])?;
+                let idx = self.analyze_expr(&args[1])?;
+                if data.ty != TypeId::Bytes || idx.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "{callee} requiere (Bytes, i64) (recibido '{}', '{}')",
+                            data.ty.display_name(),
+                            idx.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = match callee {
+                    "bytes_get_u8" => (BuiltinOp::BytesGetU8, TypeId::U8),
+                    "bytes_read_u16_be" => (BuiltinOp::BytesReadU16Be, TypeId::U16),
+                    _ => (BuiltinOp::BytesReadU32Be, TypeId::U32),
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![data, idx],
+                    },
+                    ret_ty,
+                ))
+            }
+            "bytes_push_u8" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_push_u8 espera 2 argumentos (Bytes, u8)",
+                    ));
+                }
+                let data = self.analyze_expr(&args[0])?;
+                let val = self.analyze_expr_with_hint(&args[1], Some(TypeId::U8))?;
+                if data.ty != TypeId::Bytes || val.ty != TypeId::U8 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!(
+                            "bytes_push_u8 requiere (Bytes, u8) (recibido '{}', '{}')",
+                            data.ty.display_name(),
+                            val.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesPushU8,
+                        args: vec![data, val],
+                    },
+                    TypeId::Bytes,
+                ))
+            }
             _ => Err(self.undefined_fn_error(span, callee)),
         }
     }
@@ -7001,6 +7151,25 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "bytes_xor_repeat",
     "bytes_rle_encode",
     "bytes_rle_decode",
+    "to_u8",
+    "to_u16",
+    "to_u32",
+    "to_u64",
+    "to_i8",
+    "to_i16",
+    "to_i32",
+    "to_i64",
+    "to_f32",
+    "to_f64",
+    "as_u8_wrap",
+    "as_u16_wrap",
+    "as_u32_wrap",
+    "as_u64_bits",
+    "as_i64_bits",
+    "bytes_get_u8",
+    "bytes_push_u8",
+    "bytes_read_u16_be",
+    "bytes_read_u32_be",
     "sha256_hex",
     "bit_and",
     "bit_or",

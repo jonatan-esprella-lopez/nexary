@@ -148,21 +148,21 @@ pub fn analyze_with_policy(
             ));
         }
         let declared_ty = ctx.resolve_type_ref(&c.ty)?;
-        if !matches!(
-            declared_ty,
-            TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String
-        ) {
+        if !(declared_ty.is_int()
+            || declared_ty.is_float()
+            || matches!(declared_ty, TypeId::Bool | TypeId::String))
+        {
             return Err(Diagnostic::error(
                 "NX300",
                 c.ty.span,
                 format!(
-                    "const '{}' solo soporta tipos primitivos i64, f64, bool o String (recibido '{}')",
+                    "const '{}' solo soporta tipos primitivos enteros, flotantes, bool o String (recibido '{}')",
                     c.name,
                     declared_ty.display_name()
                 ),
             ));
         }
-        let val = ctx.eval_const_expr(&c.value)?;
+        let val = ctx.eval_const_expr_with_hint(&c.value, Some(declared_ty))?;
         if val.ty() != declared_ty {
             return Err(Diagnostic::error(
                 "NX300",
@@ -791,7 +791,10 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
 #[derive(Debug, Clone)]
 enum ConstVal {
     I64(i64),
+    TypedInt(i64, TypeId),
+    UInt(u64, TypeId),
     F64(u64),
+    F32(u32),
     Bool(bool),
     String(String),
 }
@@ -800,7 +803,9 @@ impl ConstVal {
     fn ty(&self) -> TypeId {
         match self {
             Self::I64(_) => TypeId::I64,
+            Self::TypedInt(_, ty) | Self::UInt(_, ty) => *ty,
             Self::F64(_) => TypeId::F64,
+            Self::F32(_) => TypeId::F32,
             Self::Bool(_) => TypeId::Bool,
             Self::String(_) => TypeId::String,
         }
@@ -813,9 +818,24 @@ impl ConstVal {
                 ty: TypeId::I64,
                 span,
             },
+            Self::TypedInt(v, ty) => HirExpr {
+                kind: HirExprKind::IntLit(*v),
+                ty: *ty,
+                span,
+            },
+            Self::UInt(v, ty) => HirExpr {
+                kind: HirExprKind::UIntLit(*v),
+                ty: *ty,
+                span,
+            },
             Self::F64(bits) => HirExpr {
                 kind: HirExprKind::FloatLit(*bits),
                 ty: TypeId::F64,
+                span,
+            },
+            Self::F32(bits) => HirExpr {
+                kind: HirExprKind::Float32Lit(*bits),
+                ty: TypeId::F32,
                 span,
             },
             Self::Bool(b) => HirExpr {
@@ -829,6 +849,154 @@ impl ConstVal {
                 span,
             },
         }
+    }
+}
+
+fn parse_u64_literal(raw: &str) -> Option<u64> {
+    if raw.starts_with('-') {
+        return None;
+    }
+    let clean: String = raw.chars().filter(|&c| c != '_').collect();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        u64::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        u64::from_str_radix(oct, 8).ok()
+    } else {
+        clean.parse::<u64>().ok()
+    }
+}
+
+fn parse_i128_literal(raw: &str) -> Option<i128> {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let clean: String = body.chars().filter(|&c| c != '_').collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let mag = if let Some(hex) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
+        u128::from_str_radix(hex, 16).ok()?
+    } else if let Some(bin) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
+        u128::from_str_radix(bin, 2).ok()?
+    } else if let Some(oct) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
+        u128::from_str_radix(oct, 8).ok()?
+    } else {
+        clean.parse::<u128>().ok()?
+    };
+    if neg {
+        if mag == (i128::MAX as u128) + 1 {
+            Some(i128::MIN)
+        } else if mag <= i128::MAX as u128 {
+            Some(-(mag as i128))
+        } else {
+            None
+        }
+    } else {
+        i128::try_from(mag).ok()
+    }
+}
+
+fn parse_f32_literal(raw: &str) -> Option<f32> {
+    let clean: String = raw.chars().filter(|&c| c != '_').collect();
+    clean.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn is_int_literal_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::IntLit(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => matches!(operand.kind, ExprKind::IntLit(_)),
+        _ => false,
+    }
+}
+
+fn is_float_literal_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::FloatLit(_) => true,
+        ExprKind::Unary {
+            op: UnaryOp::Neg,
+            operand,
+        } => matches!(operand.kind, ExprKind::FloatLit(_)),
+        _ => false,
+    }
+}
+
+fn parse_pattern_int_for_type(
+    raw: &str,
+    ty: TypeId,
+    span: Span,
+    ctx_label: &str,
+) -> Result<i64, Diagnostic> {
+    let Some((lo, hi)) = ty.int_bounds() else {
+        return Err(Diagnostic::error(
+            "NX300",
+            span,
+            format!("tipo '{}' no admite patrón entero", ty.display_name()),
+        ));
+    };
+    let Some(v) = parse_i128_literal(raw) else {
+        return Err(Diagnostic::error(
+            "NX300",
+            span,
+            format!(
+                "literal {} fuera de rango en {ctx_label}: '{raw}'",
+                ty.display_name()
+            ),
+        ));
+    };
+    if v < lo || v > hi {
+        return Err(Diagnostic::error(
+            "NX300",
+            span,
+            format!(
+                "literal entero '{raw}' fuera de rango para tipo '{}' en {ctx_label}",
+                ty.display_name()
+            ),
+        ));
+    }
+    i64::try_from(v).map_err(|_| {
+        Diagnostic::error(
+            "NX300",
+            span,
+            format!(
+                "patrón entero '{raw}' de tipo '{}' excede el rango i64 soportado en patrones",
+                ty.display_name()
+            ),
+        )
+    })
+}
+
+fn pattern_range_is_exhaustive(lo: i64, hi: i64, ty: TypeId) -> bool {
+    if let Some((bound_lo, bound_hi)) = ty.int_bounds() {
+        i128::from(lo) == bound_lo && i128::from(hi) == bound_hi
+    } else {
+        false
     }
 }
 
@@ -914,15 +1082,87 @@ struct SemaCtx<'a> {
 }
 
 impl<'a> SemaCtx<'a> {
-    fn eval_const_expr(&self, expr: &Expr) -> Result<ConstVal, Diagnostic> {
+    fn eval_const_expr_with_hint(
+        &self,
+        expr: &Expr,
+        expected: Option<TypeId>,
+    ) -> Result<ConstVal, Diagnostic> {
         match &expr.kind {
             ExprKind::IntLit(raw) => {
+                if let Some(target) = expected {
+                    if target.is_unsigned_int() {
+                        let Some(v) = parse_u64_literal(raw) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                    target.display_name()
+                                ),
+                            ));
+                        };
+                        let Some((_, hi)) = target.int_bounds() else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "tipo entero inválido",
+                            ));
+                        };
+                        if i128::from(v) > hi {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                    target.display_name()
+                                ),
+                            ));
+                        }
+                        return Ok(ConstVal::UInt(v, target));
+                    }
+                    if matches!(target, TypeId::I8 | TypeId::I16 | TypeId::I32) {
+                        let Some(v) = parse_i128_literal(raw) else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                    target.display_name()
+                                ),
+                            ));
+                        };
+                        let Some((lo, hi)) = target.int_bounds() else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "tipo entero inválido",
+                            ));
+                        };
+                        if v < lo || v > hi {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                    target.display_name()
+                                ),
+                            ));
+                        }
+                        return Ok(ConstVal::TypedInt(v as i64, target));
+                    }
+                }
                 let v = parse_i64_literal(raw).ok_or_else(|| {
                     Diagnostic::error("NX300", expr.span, "literal i64 fuera de rango")
                 })?;
                 Ok(ConstVal::I64(v))
             }
             ExprKind::FloatLit(raw) => {
+                if expected == Some(TypeId::F32) {
+                    let v = parse_f32_literal(raw).ok_or_else(|| {
+                        Diagnostic::error("NX300", expr.span, "literal f32 inválido o no finito")
+                    })?;
+                    return Ok(ConstVal::F32(v.to_bits()));
+                }
                 let v = parse_f64_literal(raw).ok_or_else(|| {
                     Diagnostic::error("NX300", expr.span, "literal f64 inválido o no finito")
                 })?;
@@ -938,12 +1178,77 @@ impl<'a> SemaCtx<'a> {
                 )
             }),
             ExprKind::Unary { op, operand } => {
-                let val = self.eval_const_expr(operand)?;
+                if *op == UnaryOp::Neg {
+                    if let ExprKind::IntLit(raw) = &operand.kind {
+                        if let Some(target) = expected {
+                            if target.is_unsigned_int() {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    expr.span,
+                                    format!(
+                                        "literal entero negativo '-{raw}' fuera de rango para tipo '{}'",
+                                        target.display_name()
+                                    ),
+                                ));
+                            }
+                            if matches!(target, TypeId::I8 | TypeId::I16 | TypeId::I32) {
+                                let neg_raw = format!("-{raw}");
+                                let Some(v) = parse_i128_literal(&neg_raw) else {
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        expr.span,
+                                        format!(
+                                            "literal entero '{neg_raw}' fuera de rango para tipo '{}'",
+                                            target.display_name()
+                                        ),
+                                    ));
+                                };
+                                let Some((lo, hi)) = target.int_bounds() else {
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        expr.span,
+                                        "tipo entero inválido",
+                                    ));
+                                };
+                                if v < lo || v > hi {
+                                    return Err(Diagnostic::error(
+                                        "NX300",
+                                        expr.span,
+                                        format!(
+                                            "literal entero '{neg_raw}' fuera de rango para tipo '{}'",
+                                            target.display_name()
+                                        ),
+                                    ));
+                                }
+                                return Ok(ConstVal::TypedInt(v as i64, target));
+                            }
+                        }
+                    }
+                }
+                let val = self.eval_const_expr_with_hint(operand, expected)?;
                 match (op, val) {
                     (UnaryOp::Neg, ConstVal::I64(v)) => {
                         v.checked_neg().map(ConstVal::I64).ok_or_else(|| {
                             Diagnostic::error("NX300", expr.span, "overflow i64 en constante")
                         })
+                    }
+                    (UnaryOp::Neg, ConstVal::TypedInt(v, ty)) => {
+                        let Some((lo, hi)) = ty.int_bounds() else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "overflow en constante",
+                            ));
+                        };
+                        let r = -i128::from(v);
+                        if r < lo || r > hi {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!("overflow '{}' en constante", ty.display_name()),
+                            ));
+                        }
+                        Ok(ConstVal::TypedInt(r as i64, ty))
                     }
                     (UnaryOp::Neg, ConstVal::F64(bits)) => {
                         let f = -f64::from_bits(bits);
@@ -956,6 +1261,17 @@ impl<'a> SemaCtx<'a> {
                         }
                         Ok(ConstVal::F64(f.to_bits()))
                     }
+                    (UnaryOp::Neg, ConstVal::F32(bits)) => {
+                        let f = -f32::from_bits(bits);
+                        if !f.is_finite() {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "constante f32 no finita",
+                            ));
+                        }
+                        Ok(ConstVal::F32(f.to_bits()))
+                    }
                     (UnaryOp::Not, ConstVal::Bool(b)) => Ok(ConstVal::Bool(!b)),
                     _ => Err(Diagnostic::error(
                         "NX300",
@@ -965,8 +1281,8 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let lv = self.eval_const_expr(left)?;
-                let rv = self.eval_const_expr(right)?;
+                let lv = self.eval_const_expr_with_hint(left, expected)?;
+                let rv = self.eval_const_expr_with_hint(right, expected)?;
                 match (op, lv, rv) {
                     (BinaryOp::Add, ConstVal::I64(a), ConstVal::I64(b)) => {
                         a.checked_add(b).map(ConstVal::I64).ok_or_else(|| {
@@ -1001,6 +1317,80 @@ impl<'a> SemaCtx<'a> {
                             )
                         })
                     }
+                    (
+                        op @ (BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Rem),
+                        ConstVal::TypedInt(a, ta),
+                        ConstVal::TypedInt(b, tb),
+                    ) if ta == tb => {
+                        let Some((lo, hi)) = ta.int_bounds() else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "overflow en constante",
+                            ));
+                        };
+                        let ai = i128::from(a);
+                        let bi = i128::from(b);
+                        let r = match op {
+                            BinaryOp::Add => ai.checked_add(bi),
+                            BinaryOp::Sub => ai.checked_sub(bi),
+                            BinaryOp::Mul => ai.checked_mul(bi),
+                            BinaryOp::Div => ai.checked_div(bi),
+                            _ => ai.checked_rem(bi),
+                        }
+                        .filter(|&v| v >= lo && v <= hi)
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "overflow o división por cero '{}' en constante",
+                                    ta.display_name()
+                                ),
+                            )
+                        })?;
+                        Ok(ConstVal::TypedInt(r as i64, ta))
+                    }
+                    (
+                        op @ (BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Mul
+                        | BinaryOp::Div
+                        | BinaryOp::Rem),
+                        ConstVal::UInt(a, ta),
+                        ConstVal::UInt(b, tb),
+                    ) if ta == tb => {
+                        let Some((_, hi)) = ta.int_bounds() else {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "overflow en constante",
+                            ));
+                        };
+                        let r = match op {
+                            BinaryOp::Add => a.checked_add(b),
+                            BinaryOp::Sub => a.checked_sub(b),
+                            BinaryOp::Mul => a.checked_mul(b),
+                            BinaryOp::Div => a.checked_div(b),
+                            _ => a.checked_rem(b),
+                        }
+                        .filter(|&v| i128::from(v) <= hi)
+                        .ok_or_else(|| {
+                            Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                format!(
+                                    "overflow o división por cero '{}' en constante",
+                                    ta.display_name()
+                                ),
+                            )
+                        })?;
+                        Ok(ConstVal::UInt(r, ta))
+                    }
                     (BinaryOp::Add, ConstVal::String(a), ConstVal::String(b)) => {
                         Ok(ConstVal::String(format!("{a}{b}")))
                     }
@@ -1025,6 +1415,28 @@ impl<'a> SemaCtx<'a> {
                             ));
                         }
                         Ok(ConstVal::F64(r.to_bits()))
+                    }
+                    (
+                        op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div),
+                        ConstVal::F32(ab),
+                        ConstVal::F32(bb),
+                    ) => {
+                        let a = f32::from_bits(ab);
+                        let b = f32::from_bits(bb);
+                        let r = match op {
+                            BinaryOp::Add => a + b,
+                            BinaryOp::Sub => a - b,
+                            BinaryOp::Mul => a * b,
+                            _ => a / b,
+                        };
+                        if !r.is_finite() {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr.span,
+                                "resultado f32 no finito en expresión constante",
+                            ));
+                        }
+                        Ok(ConstVal::F32(r.to_bits()))
                     }
                     (BinaryOp::And, ConstVal::Bool(a), ConstVal::Bool(b)) => {
                         Ok(ConstVal::Bool(a && b))
@@ -1111,7 +1523,15 @@ impl<'a> SemaCtx<'a> {
         }
         match (t.name.as_str(), t.args.as_slice()) {
             ("i64" | "Int", []) => Ok(TypeId::I64),
+            ("i32", []) => Ok(TypeId::I32),
+            ("i16", []) => Ok(TypeId::I16),
+            ("i8", []) => Ok(TypeId::I8),
+            ("u64", []) => Ok(TypeId::U64),
+            ("u32", []) => Ok(TypeId::U32),
+            ("u16", []) => Ok(TypeId::U16),
+            ("u8", []) => Ok(TypeId::U8),
             ("f64" | "Float", []) => Ok(TypeId::F64),
+            ("f32", []) => Ok(TypeId::F32),
             ("bool" | "Bool", []) => Ok(TypeId::Bool),
             ("String", []) => Ok(TypeId::String),
             ("Bytes", []) => Ok(TypeId::Bytes),
@@ -2770,7 +3190,15 @@ impl<'a> SemaCtx<'a> {
     fn type_mangle(ty: TypeId) -> String {
         match ty {
             TypeId::I64 => "i64".to_string(),
+            TypeId::I32 => "i32".to_string(),
+            TypeId::I16 => "i16".to_string(),
+            TypeId::I8 => "i8".to_string(),
+            TypeId::U64 => "u64".to_string(),
+            TypeId::U32 => "u32".to_string(),
+            TypeId::U16 => "u16".to_string(),
+            TypeId::U8 => "u8".to_string(),
             TypeId::F64 => "f64".to_string(),
+            TypeId::F32 => "f32".to_string(),
             TypeId::Bool => "bool".to_string(),
             TypeId::String => "String".to_string(),
             TypeId::OptionI64 => "Opt_i64".to_string(),
@@ -3457,7 +3885,7 @@ impl<'a> SemaCtx<'a> {
                     };
                     (st_info.name.clone(), *fty)
                 };
-                let mut hv = self.analyze_expr(expr)?;
+                let mut hv = self.analyze_expr_with_hint(expr, Some(expected_ty))?;
                 coerce_contextual_expr(&mut hv, expected_ty);
                 if hv.ty != expected_ty {
                     return Err(Diagnostic::error(
@@ -3511,8 +3939,7 @@ impl<'a> SemaCtx<'a> {
                 HirStmtKind::Assert(hir_expr)
             }
             StmtKind::AssertEq { left, right } => {
-                let hl = self.analyze_expr(left)?;
-                let hr = self.analyze_expr(right)?;
+                let (hl, hr) = self.analyze_pair_with_literal_hint(left, right, None)?;
                 if hl.ty != hr.ty {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -3530,8 +3957,7 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             StmtKind::AssertNe { left, right } => {
-                let hl = self.analyze_expr(left)?;
-                let hr = self.analyze_expr(right)?;
+                let (hl, hr) = self.analyze_pair_with_literal_hint(left, right, None)?;
                 if hl.ty != hr.ty {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -4041,6 +4467,13 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultEnum(_)
                         | TypeId::Bool
                         | TypeId::I64
+                        | TypeId::I32
+                        | TypeId::I16
+                        | TypeId::I8
+                        | TypeId::U64
+                        | TypeId::U32
+                        | TypeId::U16
+                        | TypeId::U8
                         | TypeId::Enum(_)
                         | TypeId::Struct(_)
                 ) {
@@ -4244,14 +4677,18 @@ impl<'a> SemaCtx<'a> {
                             }
                             HirPattern::Bool(false)
                         }
-                        (TypeId::I64, Pattern::Int(raw)) => {
-                            let Some(v) = parse_i64_literal(raw) else {
-                                self.pop_scope();
-                                return Err(Diagnostic::error(
-                                    "NX300",
-                                    arm.span,
-                                    format!("literal i64 fuera de rango en patrón match: '{raw}'"),
-                                ));
+                        (ty, Pattern::Int(raw)) if ty.is_int() => {
+                            let v = match parse_pattern_int_for_type(
+                                raw,
+                                *ty,
+                                arm.span,
+                                "patrón match",
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
                             };
                             if !has_guard && !seen_ints.insert(v) {
                                 self.pop_scope();
@@ -4263,16 +4700,30 @@ impl<'a> SemaCtx<'a> {
                             }
                             HirPattern::Int(v)
                         }
-                        (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                            let (Some(lo), Some(hi)) =
-                                (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
-                            else {
-                                self.pop_scope();
-                                return Err(Diagnostic::error(
-                                    "NX300",
-                                    arm.span,
-                                    format!("rango i64 fuera de rango en patrón match: '{lo_s}..={hi_s}'"),
-                                ));
+                        (ty, Pattern::IntRange(lo_s, hi_s)) if ty.is_int() => {
+                            let lo = match parse_pattern_int_for_type(
+                                lo_s,
+                                *ty,
+                                arm.span,
+                                "patrón match",
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
+                            };
+                            let hi = match parse_pattern_int_for_type(
+                                hi_s,
+                                *ty,
+                                arm.span,
+                                "patrón match",
+                            ) {
+                                Ok(v) => v,
+                                Err(d) => {
+                                    self.pop_scope();
+                                    return Err(d);
+                                }
                             };
                             if lo > hi {
                                 self.pop_scope();
@@ -4282,7 +4733,7 @@ impl<'a> SemaCtx<'a> {
                                     format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
                                 ));
                             }
-                            if !has_guard && lo == i64::MIN && hi == i64::MAX {
+                            if !has_guard && pattern_range_is_exhaustive(lo, hi, *ty) {
                                 seen_wild = true;
                             }
                             HirPattern::IntRange(lo, hi)
@@ -4693,31 +5144,69 @@ impl<'a> SemaCtx<'a> {
         })
     }
 
+    #[inline(never)]
+    fn analyze_pair_with_literal_hint(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<TypeId>,
+    ) -> Result<(HirExpr, HirExpr), Diagnostic> {
+        let l_int = is_int_literal_expr(left);
+        let r_int = is_int_literal_expr(right);
+        let l_flt = is_float_literal_expr(left);
+        let r_flt = is_float_literal_expr(right);
+        let l_lit = l_int || l_flt;
+        let r_lit = r_int || r_flt;
+
+        if !l_lit && r_lit {
+            let hl = self.analyze_expr(left)?;
+            let r_hint = if (r_int && hl.ty.is_int()) || (r_flt && hl.ty.is_float()) {
+                Some(hl.ty)
+            } else {
+                None
+            };
+            let hr = self.analyze_expr_with_hint(right, r_hint)?;
+            Ok((hl, hr))
+        } else if l_lit && !r_lit {
+            let hr = self.analyze_expr(right)?;
+            let l_hint = if (l_int && hr.ty.is_int()) || (l_flt && hr.ty.is_float()) {
+                Some(hr.ty)
+            } else {
+                None
+            };
+            let hl = self.analyze_expr_with_hint(left, l_hint)?;
+            Ok((hl, hr))
+        } else if l_int && r_int {
+            let hint = expected.filter(|t| t.is_int());
+            let hl = self.analyze_expr_with_hint(left, hint)?;
+            let hr = self.analyze_expr_with_hint(right, hint)?;
+            Ok((hl, hr))
+        } else if l_flt && r_flt {
+            let hint = expected.filter(|t| t.is_float());
+            let hl = self.analyze_expr_with_hint(left, hint)?;
+            let hr = self.analyze_expr_with_hint(right, hint)?;
+            Ok((hl, hr))
+        } else {
+            let hl = self.analyze_expr(left)?;
+            let hr = self.analyze_expr(right)?;
+            Ok((hl, hr))
+        }
+    }
+
     fn analyze_expr(&mut self, expr: &Expr) -> Result<HirExpr, Diagnostic> {
         self.analyze_expr_with_hint(expr, None)
     }
 
+    #[inline(never)]
     fn analyze_expr_with_hint(
         &mut self,
         expr: &Expr,
         expected: Option<TypeId>,
     ) -> Result<HirExpr, Diagnostic> {
         let (kind, ty) = match &expr.kind {
-            ExprKind::IntLit(raw) => {
-                let val = parse_i64_literal(raw).ok_or_else(|| {
-                    Diagnostic::error("NX300", expr.span, "literal i64 fuera de rango")
-                })?;
-                (HirExprKind::IntLit(val), TypeId::I64)
-            }
+            ExprKind::IntLit(raw) => return self.analyze_int_lit_expr(raw, expr.span, expected),
             ExprKind::FloatLit(raw) => {
-                let val = parse_f64_literal(raw).ok_or_else(|| {
-                    Diagnostic::error(
-                        "NX300",
-                        expr.span,
-                        "literal f64 inválido o fuera de rango finito IEEE-754",
-                    )
-                })?;
-                (HirExprKind::FloatLit(val.to_bits()), TypeId::F64)
+                return self.analyze_float_lit_expr(raw, expr.span, expected)
             }
             ExprKind::BoolLit(b) => (HirExprKind::BoolLit(*b), TypeId::Bool),
             ExprKind::StringLit(s) => (HirExprKind::StringLit(s.clone()), TypeId::String),
@@ -4732,133 +5221,411 @@ impl<'a> SemaCtx<'a> {
                 }
             }
             ExprKind::Unary { op, operand } => {
-                let ho = self.analyze_expr(operand)?;
-                match op {
-                    UnaryOp::Neg => {
-                        if !matches!(ho.ty, TypeId::I64 | TypeId::F64) {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "negación requiere i64 o f64",
-                            ));
-                        }
-                        let ty = ho.ty;
-                        (
-                            HirExprKind::Unary {
-                                op: *op,
-                                operand: Box::new(ho),
-                            },
-                            ty,
-                        )
-                    }
-                    UnaryOp::Not => {
-                        if ho.ty != TypeId::Bool {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "operador '!' requiere bool",
-                            ));
-                        }
-                        (
-                            HirExprKind::Unary {
-                                op: *op,
-                                operand: Box::new(ho),
-                            },
-                            TypeId::Bool,
-                        )
-                    }
-                }
+                return self.analyze_unary_expr(*op, operand, expr.span, expected);
             }
             ExprKind::Binary { op, left, right } => {
-                let hl = self.analyze_expr(left)?;
-                let hr = self.analyze_expr(right)?;
-                let out_ty = match op {
-                    BinaryOp::Add => match (hl.ty, hr.ty) {
-                        (TypeId::I64, TypeId::I64) => TypeId::I64,
-                        (TypeId::F64, TypeId::F64) => TypeId::F64,
-                        (TypeId::String, TypeId::String) => TypeId::String,
-                        _ => {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                format!(
-                                    "operador '+' requiere operandos homogéneos i64, f64 o String (sin conversión implícita: '{}' vs '{}')",
-                                    hl.ty.display_name(),
-                                    hr.ty.display_name()
-                                ),
-                            ));
-                        }
-                    },
-                    BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => match (hl.ty, hr.ty) {
-                        (TypeId::I64, TypeId::I64) => TypeId::I64,
-                        (TypeId::F64, TypeId::F64) => TypeId::F64,
-                        _ => {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                format!(
-                                    "operador aritmético requiere operandos homogéneos i64 o f64 (sin conversión implícita: '{}' vs '{}')",
-                                    hl.ty.display_name(),
-                                    hr.ty.display_name()
-                                ),
-                            ));
-                        }
-                    },
-                    BinaryOp::Rem => {
-                        if hl.ty != TypeId::I64 || hr.ty != TypeId::I64 {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "operador '%' requiere i64",
-                            ));
-                        }
-                        TypeId::I64
+                return self.analyze_binary_expr(*op, left, right, expr.span, expected);
+            }
+            _ => return self.analyze_expr_compound(expr, expected),
+        };
+
+        Ok(HirExpr {
+            kind,
+            ty,
+            span: expr.span,
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_int_lit_expr(
+        &mut self,
+        raw: &str,
+        span: Span,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let expr_span = span;
+        let (kind, ty) = {
+            if let Some(target) = expected {
+                if target.is_unsigned_int() {
+                    let Some(v) = parse_u64_literal(raw) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                target.display_name()
+                            ),
+                        ));
+                    };
+                    let Some((_, hi)) = target.int_bounds() else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            "tipo entero inválido",
+                        ));
+                    };
+                    if i128::from(v) > hi {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                target.display_name()
+                            ),
+                        ));
                     }
-                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                        match (hl.ty, hr.ty) {
-                            (TypeId::I64, TypeId::I64) | (TypeId::F64, TypeId::F64) => TypeId::Bool,
-                            _ => {
+                    return Ok(HirExpr {
+                        kind: HirExprKind::UIntLit(v),
+                        ty: target,
+                        span: expr_span,
+                    });
+                }
+                if matches!(target, TypeId::I8 | TypeId::I16 | TypeId::I32) {
+                    let Some(v) = parse_i128_literal(raw) else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                target.display_name()
+                            ),
+                        ));
+                    };
+                    let Some((lo, hi)) = target.int_bounds() else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            "tipo entero inválido",
+                        ));
+                    };
+                    if v < lo || v > hi {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "literal entero '{raw}' fuera de rango para tipo '{}'",
+                                target.display_name()
+                            ),
+                        ));
+                    }
+                    return Ok(HirExpr {
+                        kind: HirExprKind::IntLit(v as i64),
+                        ty: target,
+                        span: expr_span,
+                    });
+                }
+            }
+            let val = parse_i64_literal(raw).ok_or_else(|| {
+                Diagnostic::error("NX300", expr_span, "literal i64 fuera de rango")
+            })?;
+            (HirExprKind::IntLit(val), TypeId::I64)
+        };
+        Ok(HirExpr {
+            kind,
+            ty,
+            span: expr_span,
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_float_lit_expr(
+        &mut self,
+        raw: &str,
+        span: Span,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, Diagnostic> {
+        if expected == Some(TypeId::F32) {
+            let val = parse_f32_literal(raw).ok_or_else(|| {
+                Diagnostic::error(
+                    "NX300",
+                    span,
+                    "literal f32 inválido o fuera de rango finito IEEE-754",
+                )
+            })?;
+            return Ok(HirExpr {
+                kind: HirExprKind::Float32Lit(val.to_bits()),
+                ty: TypeId::F32,
+                span,
+            });
+        }
+        let val = parse_f64_literal(raw).ok_or_else(|| {
+            Diagnostic::error(
+                "NX300",
+                span,
+                "literal f64 inválido o fuera de rango finito IEEE-754",
+            )
+        })?;
+        Ok(HirExpr {
+            kind: HirExprKind::FloatLit(val.to_bits()),
+            ty: TypeId::F64,
+            span,
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_unary_expr(
+        &mut self,
+        op: UnaryOp,
+        operand: &Expr,
+        span: Span,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let expr_span = span;
+        let op = &op;
+        let (kind, ty) = {
+            if *op == UnaryOp::Neg {
+                if let ExprKind::IntLit(raw) = &operand.kind {
+                    if let Some(target) = expected {
+                        if target.is_unsigned_int() {
+                            return Err(Diagnostic::error(
+                                "NX300",
+                                expr_span,
+                                format!(
+                                    "literal entero negativo '-{raw}' fuera de rango para tipo '{}'",
+                                    target.display_name()
+                                ),
+                            ));
+                        }
+                        if matches!(target, TypeId::I8 | TypeId::I16 | TypeId::I32) {
+                            let neg_raw = format!("-{raw}");
+                            let Some(v) = parse_i128_literal(&neg_raw) else {
                                 return Err(Diagnostic::error(
                                     "NX300",
-                                    expr.span,
+                                    expr_span,
                                     format!(
-                                        "comparación ordenada requiere operandos homogéneos i64 o f64 (recibido '{}' vs '{}')",
-                                        hl.ty.display_name(),
-                                        hr.ty.display_name()
+                                        "literal entero '{neg_raw}' fuera de rango para tipo '{}'",
+                                        target.display_name()
+                                    ),
+                                ));
+                            };
+                            let Some((lo, hi)) = target.int_bounds() else {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    expr_span,
+                                    "tipo entero inválido",
+                                ));
+                            };
+                            if v < lo || v > hi {
+                                return Err(Diagnostic::error(
+                                    "NX300",
+                                    expr_span,
+                                    format!(
+                                        "literal entero '{neg_raw}' fuera de rango para tipo '{}'",
+                                        target.display_name()
                                     ),
                                 ));
                             }
+                            return Ok(HirExpr {
+                                kind: HirExprKind::IntLit(v as i64),
+                                ty: target,
+                                span: expr_span,
+                            });
                         }
                     }
-                    BinaryOp::Eq | BinaryOp::Ne => {
-                        if hl.ty != hr.ty {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "igualdad requiere operandos del mismo tipo",
-                            ));
-                        }
-                        TypeId::Bool
+                }
+            }
+            let op_hint = if *op == UnaryOp::Neg && expected == Some(TypeId::F32) {
+                Some(TypeId::F32)
+            } else {
+                None
+            };
+            let ho = self.analyze_expr_with_hint(operand, op_hint)?;
+            match op {
+                UnaryOp::Neg => {
+                    if !(ho.ty.is_signed_int() || ho.ty.is_float()) {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "negación requiere entero con signo o punto flotante (recibido '{}')",
+                                ho.ty.display_name()
+                            ),
+                        ));
                     }
-                    BinaryOp::And | BinaryOp::Or => {
-                        if hl.ty != TypeId::Bool || hr.ty != TypeId::Bool {
-                            return Err(Diagnostic::error(
-                                "NX300",
-                                expr.span,
-                                "operador lógico requiere bool",
-                            ));
-                        }
-                        TypeId::Bool
+                    let ty = ho.ty;
+                    (
+                        HirExprKind::Unary {
+                            op: *op,
+                            operand: Box::new(ho),
+                        },
+                        ty,
+                    )
+                }
+                UnaryOp::Not => {
+                    if ho.ty != TypeId::Bool {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            "operador '!' requiere bool",
+                        ));
                     }
-                };
+                    (
+                        HirExprKind::Unary {
+                            op: *op,
+                            operand: Box::new(ho),
+                        },
+                        TypeId::Bool,
+                    )
+                }
+            }
+        };
+        Ok(HirExpr {
+            kind,
+            ty,
+            span: expr_span,
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_binary_expr(
+        &mut self,
+        op: BinaryOp,
+        left: &Expr,
+        right: &Expr,
+        span: Span,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let expr_span = span;
+        let op = &op;
+        let (kind, ty) = {
+            let (hl, hr) = if matches!(op, BinaryOp::And | BinaryOp::Or) {
                 (
-                    HirExprKind::Binary {
-                        op: *op,
-                        left: Box::new(hl),
-                        right: Box::new(hr),
-                    },
-                    out_ty,
+                    self.analyze_expr_with_hint(left, None)?,
+                    self.analyze_expr_with_hint(right, None)?,
                 )
+            } else {
+                let bin_hint = match op {
+                    BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Rem => expected,
+                    _ => None,
+                };
+                self.analyze_pair_with_literal_hint(left, right, bin_hint)?
+            };
+            let out_ty = match op {
+                BinaryOp::Add => {
+                    if hl.ty == hr.ty
+                        && (hl.ty.is_int() || hl.ty.is_float() || hl.ty == TypeId::String)
+                    {
+                        hl.ty
+                    } else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "operador '+' requiere operandos homogéneos numéricos o String (sin conversión implícita: '{}' vs '{}')",
+                                hl.ty.display_name(),
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                }
+                BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                    if hl.ty == hr.ty && (hl.ty.is_int() || hl.ty.is_float()) {
+                        hl.ty
+                    } else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "operador aritmético requiere operandos numéricos homogéneos (sin conversión implícita: '{}' vs '{}')",
+                                hl.ty.display_name(),
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                }
+                BinaryOp::Rem => {
+                    if hl.ty != hr.ty || !hl.ty.is_int() {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "operador '%' requiere operandos enteros homogéneos (recibido '{}' vs '{}')",
+                                hl.ty.display_name(),
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                    hl.ty
+                }
+                BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                    if hl.ty == hr.ty && (hl.ty.is_int() || hl.ty.is_float()) {
+                        TypeId::Bool
+                    } else {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "comparación ordenada requiere operandos numéricos homogéneos (recibido '{}' vs '{}')",
+                                hl.ty.display_name(),
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                }
+                BinaryOp::Eq | BinaryOp::Ne => {
+                    if hl.ty != hr.ty {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            format!(
+                                "igualdad requiere operandos del mismo tipo ('{}' vs '{}')",
+                                hl.ty.display_name(),
+                                hr.ty.display_name()
+                            ),
+                        ));
+                    }
+                    TypeId::Bool
+                }
+                BinaryOp::And | BinaryOp::Or => {
+                    if hl.ty != TypeId::Bool || hr.ty != TypeId::Bool {
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            expr_span,
+                            "operador lógico requiere bool",
+                        ));
+                    }
+                    TypeId::Bool
+                }
+            };
+            (
+                HirExprKind::Binary {
+                    op: *op,
+                    left: Box::new(hl),
+                    right: Box::new(hr),
+                },
+                out_ty,
+            )
+        };
+        Ok(HirExpr {
+            kind,
+            ty,
+            span: expr_span,
+        })
+    }
+
+    #[inline(never)]
+    fn analyze_expr_compound(
+        &mut self,
+        expr: &Expr,
+        expected: Option<TypeId>,
+    ) -> Result<HirExpr, Diagnostic> {
+        let (kind, ty) = match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Ident(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. } => {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    expr.span,
+                    "expresión despachada fuera de ruta",
+                ));
             }
             ExprKind::Call { callee, args } => {
                 if let Some(sig) = self.fn_sigs.get(callee).cloned() {
@@ -5378,15 +6145,15 @@ impl<'a> SemaCtx<'a> {
             }
             ExprKind::ToString(inner) => {
                 let hi = self.analyze_expr(inner)?;
-                if !matches!(
-                    hi.ty,
-                    TypeId::I64 | TypeId::F64 | TypeId::Bool | TypeId::String | TypeId::Enum(_)
-                ) {
+                if !(hi.ty.is_int()
+                    || hi.ty.is_float()
+                    || matches!(hi.ty, TypeId::Bool | TypeId::String | TypeId::Enum(_)))
+                {
                     return Err(Diagnostic::error(
                         "NX300",
                         inner.span,
                         format!(
-                            "to_string(...) requiere i64, f64, bool, String o enum (recibido '{}')",
+                            "to_string(...) requiere entero, flotante, bool, String o enum (recibido '{}')",
                             hi.ty.display_name()
                         ),
                     ));
@@ -6328,25 +7095,13 @@ impl<'a> SemaCtx<'a> {
                 Ok((HirPattern::Bind(sym), true))
             }
             (TypeId::Bool, Pattern::Bool(b)) => Ok((HirPattern::Bool(*b), false)),
-            (TypeId::I64, Pattern::Int(raw)) => {
-                let Some(v) = parse_i64_literal(raw) else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        format!("literal i64 fuera de rango en patrón de tupla: '{raw}'"),
-                    ));
-                };
+            (ty, Pattern::Int(raw)) if ty.is_int() => {
+                let v = parse_pattern_int_for_type(raw, ty, span, "patrón de tupla")?;
                 Ok((HirPattern::Int(v), false))
             }
-            (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
-                else {
-                    return Err(Diagnostic::error(
-                        "NX300",
-                        span,
-                        format!("rango i64 fuera de rango en patrón de tupla: '{lo_s}..={hi_s}'"),
-                    ));
-                };
+            (ty, Pattern::IntRange(lo_s, hi_s)) if ty.is_int() => {
+                let lo = parse_pattern_int_for_type(lo_s, ty, span, "patrón de tupla")?;
+                let hi = parse_pattern_int_for_type(hi_s, ty, span, "patrón de tupla")?;
                 if lo > hi {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -6356,7 +7111,7 @@ impl<'a> SemaCtx<'a> {
                 }
                 Ok((
                     HirPattern::IntRange(lo, hi),
-                    lo == i64::MIN && hi == i64::MAX,
+                    pattern_range_is_exhaustive(lo, hi, ty),
                 ))
             }
             (ty, Pattern::Or(alts)) => {
@@ -6545,14 +7300,8 @@ impl<'a> SemaCtx<'a> {
         let mut hir_alts = Vec::with_capacity(alts.len());
         for alt in alts {
             match (scrutinee_ty, alt) {
-                (TypeId::I64, Pattern::Int(raw)) => {
-                    let Some(v) = parse_i64_literal(raw) else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            span,
-                            format!("literal i64 fuera de rango en patrón '|': '{raw}'"),
-                        ));
-                    };
+                (ty, Pattern::Int(raw)) if ty.is_int() => {
+                    let v = parse_pattern_int_for_type(raw, ty, span, "patrón '|'")?;
                     if !seen_ints.insert(v) {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -6562,15 +7311,9 @@ impl<'a> SemaCtx<'a> {
                     }
                     hir_alts.push(HirPattern::Int(v));
                 }
-                (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                    let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
-                    else {
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            span,
-                            format!("rango i64 fuera de rango en patrón '|': '{lo_s}..={hi_s}'"),
-                        ));
-                    };
+                (ty, Pattern::IntRange(lo_s, hi_s)) if ty.is_int() => {
+                    let lo = parse_pattern_int_for_type(lo_s, ty, span, "patrón '|'")?;
+                    let hi = parse_pattern_int_for_type(hi_s, ty, span, "patrón '|'")?;
                     if lo > hi {
                         return Err(Diagnostic::error(
                             "NX300",
@@ -6578,7 +7321,7 @@ impl<'a> SemaCtx<'a> {
                             format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
                         ));
                     }
-                    if lo == i64::MIN && hi == i64::MAX {
+                    if pattern_range_is_exhaustive(lo, hi, ty) {
                         *seen_wild = true;
                     }
                     hir_alts.push(HirPattern::IntRange(lo, hi));
@@ -6709,6 +7452,13 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultEnum(_)
                 | TypeId::Bool
                 | TypeId::I64
+                | TypeId::I32
+                | TypeId::I16
+                | TypeId::I8
+                | TypeId::U64
+                | TypeId::U32
+                | TypeId::U16
+                | TypeId::U8
                 | TypeId::Enum(_)
                 | TypeId::Struct(_)
         ) {
@@ -6907,14 +7657,13 @@ impl<'a> SemaCtx<'a> {
                     }
                     HirPattern::Bool(false)
                 }
-                (TypeId::I64, Pattern::Int(raw)) => {
-                    let Some(v) = parse_i64_literal(raw) else {
-                        self.pop_scope();
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            arm.span,
-                            format!("literal i64 fuera de rango en patrón match: '{raw}'"),
-                        ));
+                (ty, Pattern::Int(raw)) if ty.is_int() => {
+                    let v = match parse_pattern_int_for_type(raw, *ty, arm.span, "patrón match") {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
                     };
                     if !has_guard && !seen_ints.insert(v) {
                         self.pop_scope();
@@ -6926,15 +7675,22 @@ impl<'a> SemaCtx<'a> {
                     }
                     HirPattern::Int(v)
                 }
-                (TypeId::I64, Pattern::IntRange(lo_s, hi_s)) => {
-                    let (Some(lo), Some(hi)) = (parse_i64_literal(lo_s), parse_i64_literal(hi_s))
-                    else {
-                        self.pop_scope();
-                        return Err(Diagnostic::error(
-                            "NX300",
-                            arm.span,
-                            format!("rango i64 fuera de rango en patrón match: '{lo_s}..={hi_s}'"),
-                        ));
+                (ty, Pattern::IntRange(lo_s, hi_s)) if ty.is_int() => {
+                    let lo = match parse_pattern_int_for_type(lo_s, *ty, arm.span, "patrón match")
+                    {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
+                    let hi = match parse_pattern_int_for_type(hi_s, *ty, arm.span, "patrón match")
+                    {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
                     };
                     if lo > hi {
                         self.pop_scope();
@@ -6944,7 +7700,7 @@ impl<'a> SemaCtx<'a> {
                             format!("rango vacío en patrón match: {lo}..={hi} (lo > hi)"),
                         ));
                     }
-                    if !has_guard && lo == i64::MIN && hi == i64::MAX {
+                    if !has_guard && pattern_range_is_exhaustive(lo, hi, *ty) {
                         seen_wild = true;
                     }
                     HirPattern::IntRange(lo, hi)
