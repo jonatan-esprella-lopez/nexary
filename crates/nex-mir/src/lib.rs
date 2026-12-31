@@ -1187,7 +1187,7 @@ impl<'a> MoveState<'a> {
                         expr.span,
                         format!("uso tras move de variable '{}'", info.name),
                     )
-                    .with_help("los valores String tienen semántica de movimiento afín"));
+                    .with_help("los valores String tienen semántica de movimiento afín; para prestarlos sin moverlos, declara el parámetro como 'ref'"));
                 }
                 let is_copy = match info.ty {
                     TypeId::Enum(eid) => self.hir.enums[eid.0 as usize].is_unit_only(),

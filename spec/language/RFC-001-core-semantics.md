@@ -27,6 +27,7 @@
 - `let [mut] ident [: Type] = expr;` — sin shadowing en el mismo ámbito (`NX300`).
 - Asignación `ident = expr;` solo si la variable fue declarada `mut` (`NX400`).
 - `fn name(param: Type, ...) [-> Type] [effects(io, net, ...)] { ... }`
+- **Funciones como valor**: un parámetro puede ser de tipo `fn(A, ref B) -> R`. Se le pasa el nombre de una función o un closure `|x| expr`, que puede leer variables de fuera pero no moverlas ni mutarlas (`NX400`). El compilador crea una copia especializada por llamada; por eso una función no puede guardarse en variables, estructuras ni listas, devolverse, ni recibirse en métodos (`NX300`). El cuerpo de un closure es una expresión.
 - `if cond { ... } [else { ... }]` — `cond` debe ser `bool`.
 - `while cond { ... }` — iteración acotada (en el intérprete de referencia se aplica un límite de pasos para evitar loops infinitos en tests/fuzz).
 - `return [expr];`
@@ -36,12 +37,17 @@
 ## 4. Ownership y Moves (MIR v0.1)
 - `i64`, `bool`, `()` implementan semántica `Copy`.
 - `String` tiene semántica afín (`Move`): asignarlo o pasarlo por valor a una función o `print` mueve el valor (en el subconjunto compatible con `starter`, `print(s)` puede tomar préstamo implícito `&String` si se usa en modo compatibilidad, o en modo estricto move; para compatibilidad exacta con `starter`, `print` toma lectura prestada `&T` sin consumir la variable, mientras que `let b = a;` sobre `String` mueve `a` y rechaza uso posterior de `a` con `NX400`!).
+- **Préstamo de solo lectura**: `fn f(ref x: T)` recibe `x` sin moverlo; se llama como `f(x)`. Dentro de `f`, `x` no puede moverse ni mutarse, y quien llama no puede moverlo ni mutarlo en la misma llamada (`NX400`). No existen referencias almacenables ni devueltas, así que no hay anotaciones de lifetime.
+- **Préstamo exclusivo**: `fn f(inout x: T)`, llamado como `f(inout x)`.
 - Uso de variable no inicializada o movida -> `NX400`.
 - Mutación de variable inmutable -> `NX400`.
 
 ## 5. Efectos y Capacidades
 - Efectos estáticos rastreados por función/módulo: `io`, `net`, `fs`, `ui`, `clock`, `random`, `camera`.
 - Una función o programa que invoca un efecto restringido sin que el manifiesto conceda la capacidad correspondiente falla en compilación con `NX500` (*deny-by-default*).
+
+- `read_file(path)` y `write_file(path, text)` exigen `fs` y solo acceden al directorio de trabajo: rechazan rutas absolutas, `..` y enlaces simbólicos que salgan de él. `read_stdin()` y `args()` usan `io`. No están disponibles en `app` ni en los backends Cranelift y Wasm.
+- Un contrato (`requires`, `ensures`, `invariant`, `decreases`) no puede llamar a una función con efectos, aunque esta no los declare ni los tenga directamente (`NX500`).
 
 ## 6. Códigos de diagnóstico estables
 | Rango | Categoría |
