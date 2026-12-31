@@ -2,7 +2,9 @@
 name = "nex-verify"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Verify: 3-way differential fuzzer (MIR unopt == MIR opt == Cranelift), exhaustive capability soundness (E12), and parser fuzz invariants"
 
 [dependencies]

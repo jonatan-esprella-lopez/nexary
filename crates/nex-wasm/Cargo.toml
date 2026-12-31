@@ -2,7 +2,9 @@
 name = "nex-wasm"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY direct W3C WebAssembly 1.0 binary backend (#![forbid(unsafe_code)], zero rustc dependency)"
 
 [dependencies]

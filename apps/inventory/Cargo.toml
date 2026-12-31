@@ -2,7 +2,9 @@
 name = "nexary-app-inventory"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY reference offline-first Inventory app with SQLite, Shield capabilities, and Canvas UI (NX-013, NX-021)"
 
 [dependencies]

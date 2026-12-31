@@ -2,7 +2,9 @@
 name = "nexary-app-counter"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY reference desktop app: Counter + 100k Virtualized List + Accessibility (NX-010, NX-011)"
 
 [dependencies]

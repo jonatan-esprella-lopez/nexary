@@ -2,7 +2,9 @@
 name = "nex-ffi"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY audited C ABI v1 FFI boundary crate (NX-017, isolated TCB)"
 
 [lib]

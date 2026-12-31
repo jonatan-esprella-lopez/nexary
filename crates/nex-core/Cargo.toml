@@ -2,7 +2,9 @@
 name = "nex-core"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Core: unidirectional Action/Update model, typed SQLite storage, HTTP/TLS contracts, and C ABI v1"
 
 [dependencies]

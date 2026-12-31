@@ -2,7 +2,9 @@
 name = "nex-mir"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Forge MIR CFG, ownership/move checker (NX400), safe constant folding, and reference evaluator"
 
 [dependencies]

@@ -15,6 +15,10 @@
 </p>
 
 <p align="center">
+  Creado por <a href="https://github.com/jonatan-esprella-lopez"><b>Jonatan Esprella Lopez</b></a>
+</p>
+
+<p align="center">
   <a href="#inicio-rápido">Inicio rápido</a> ·
   <a href="#el-lenguaje-en-un-minuto">El lenguaje</a> ·
   <a href="#pruebas-integradas">Pruebas</a> ·
@@ -401,9 +405,11 @@ cargo run -p nex-cli -- verify --deep
 
 Si encuentras un fallo de seguridad, sigue las indicaciones de [SECURITY.md](SECURITY.md).
 
-## Licencia
+## Autoría y licencia
 
-Puedes elegir entre [MIT](LICENSE-MIT) y [Apache 2.0](LICENSE-APACHE).
+NEXARY es un proyecto creado por **[Jonatan Esprella Lopez](https://github.com/jonatan-esprella-lopez)**.
+
+Puedes usarlo bajo licencia [MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE), la que prefieras. Si lo redistribuyes, conserva el aviso de autoría y el archivo [NOTICE](NOTICE). Para citarlo en un trabajo, usa [CITATION.cff](CITATION.cff).
 
 <p align="center">
   <picture>

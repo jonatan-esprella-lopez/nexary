@@ -2,7 +2,9 @@
 name = "nex-ui"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Canvas UI backends: deterministic headless test/a11y backend and native winit+softbuffer desktop shell"
 
 [dependencies]

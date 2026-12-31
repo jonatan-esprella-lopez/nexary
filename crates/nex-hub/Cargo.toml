@@ -2,7 +2,9 @@
 name = "nex-hub"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Hub immutable SemVer registry and tenant-isolated build coordinator (NX-031, NX-032)"
 
 [dependencies]

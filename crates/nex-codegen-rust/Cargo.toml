@@ -2,7 +2,9 @@
 name = "nex-codegen-rust"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Forge safe Rust backend (#![forbid(unsafe_code)], checked arithmetic, source maps)"
 
 [dependencies]

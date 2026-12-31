@@ -2,7 +2,9 @@
 name = "nex-lsp"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Language Server Protocol (LSP) server: live diagnostics, hover, completion, definition, formatting (NX-023)"
 
 [[bin]]

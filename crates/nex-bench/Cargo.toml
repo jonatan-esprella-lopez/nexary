@@ -2,7 +2,9 @@
 name = "nex-bench"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Benchmark Lab (B01, B02, B04, B09, B10) and Hyperion safe Codec spike"
 
 [dependencies]

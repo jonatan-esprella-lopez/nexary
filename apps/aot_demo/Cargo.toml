@@ -2,7 +2,9 @@
 name = "nexary-app-aot-demo"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "End-to-end AOT compilation proof of real .nex reactive CanvasApp modules against nex-ui and SQLite"
 
 [dependencies]

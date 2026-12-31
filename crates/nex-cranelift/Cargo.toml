@@ -2,7 +2,9 @@
 name = "nex-cranelift"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Forge Cranelift direct native machine-code backend spike (NX-027, E11)"
 
 [dependencies]

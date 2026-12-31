@@ -2,7 +2,9 @@
 name = "nex-shield"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Shield capability manifest validator, deny-by-default broker, grants, SBOM and provenance"
 
 [dependencies]

@@ -2,7 +2,9 @@
 name = "nex-sema"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Forge semantic analysis: HIR, SymbolId, TypeId, EffectSet, capability & target validation"
 
 [dependencies]

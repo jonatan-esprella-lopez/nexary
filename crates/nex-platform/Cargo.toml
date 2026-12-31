@@ -2,7 +2,9 @@
 name = "nex-platform"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Platform traits, lifecycle state machine, and Windows/Linux desktop adapters"
 
 [dependencies]

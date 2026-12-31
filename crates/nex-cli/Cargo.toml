@@ -2,7 +2,9 @@
 name = "nex-cli"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY CLI (new, check, build, run, test, fmt, doctor, bench, audit, verify, package)"
 
 [[bin]]

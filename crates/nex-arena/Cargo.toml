@@ -2,7 +2,9 @@
 name = "nex-arena"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Memory Research (NX-026, E04): Perceus unique-reuse vs Arc persistent tree vs bump Arena"
 
 [dependencies]

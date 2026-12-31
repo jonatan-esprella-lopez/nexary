@@ -2,7 +2,9 @@
 name = "nex-syntax"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Forge lexer, Pratt parser, AST, diagnostics, and source formatter"
 
 [dependencies]

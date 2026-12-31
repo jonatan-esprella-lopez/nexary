@@ -2,7 +2,9 @@
 name = "nex-query"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY content-addressed incremental compiler query DAG cache (E10, arquitectura/06_escalabilidad.md)"
 
 [dependencies]

@@ -2,7 +2,9 @@
 name = "nex-ui-ir"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NEXARY Canvas renderer-independent UI IR, stable-key virtualized lists, Flex/RTL layout, DisplayList, and SemanticsTree"
 
 [dependencies]
