@@ -593,6 +593,7 @@ pub fn analyze_with_policy(
         }
     }
 
+    let uninstantiated_contract_fns = uninstantiated_contract_fns(program, &ctx);
     let hir_functions: Vec<HirFn> = ctx.hir_functions.into_iter().flatten().collect();
 
     Ok(HirProgram {
@@ -606,7 +607,41 @@ pub fn analyze_with_policy(
         apps: hir_apps,
         tests: hir_tests,
         main_stmts,
+        uninstantiated_contract_fns,
     })
+}
+
+fn uninstantiated_contract_fns(program: &Program, ctx: &SemaCtx) -> Vec<String> {
+    let has_contract = |f: &FnDecl| !f.requires.is_empty() || !f.ensures.is_empty();
+    let used_fns: HashSet<&str> = ctx
+        .fn_instantiations
+        .keys()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let used_impls: HashSet<usize> = ctx
+        .generic_impl_instantiated
+        .iter()
+        .map(|&(idx, _)| idx)
+        .collect();
+    let fns = program
+        .functions
+        .iter()
+        .filter(|f| {
+            !f.type_params.is_empty() && has_contract(f) && !used_fns.contains(f.name.as_str())
+        })
+        .map(|f| f.name.clone());
+    let methods = ctx
+        .generic_impls
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| !used_impls.contains(idx))
+        .flat_map(|(_, imp)| {
+            imp.methods
+                .iter()
+                .filter(|m| has_contract(m))
+                .map(|m| format!("{}::{}", imp.target_type, m.name))
+        });
+    fns.chain(methods).collect()
 }
 
 fn coerce_contextual_expr(expr: &mut HirExpr, expected: TypeId) {

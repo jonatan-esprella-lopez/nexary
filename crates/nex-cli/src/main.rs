@@ -42,7 +42,7 @@ use nex_shield::{
 use nex_syntax::{format_program, load_program_with_package_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
 use nex_ui_ir::{build_scene, Theme, UiNode, UiNodeKind};
-use nex_verify::{run_all_invariants, verify_contracts_bounded, VerifyReport};
+use nex_verify::{run_all_invariants, verify_contracts_bounded, ContractCheckReport, VerifyReport};
 use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wit_interface};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -658,32 +658,34 @@ fn resolve_single_entry_and_policy(
     }
 }
 
+fn contracts_verdict(all_proven: bool) -> &'static str {
+    if all_proven {
+        "OK"
+    } else {
+        "SIN DEMOSTRAR"
+    }
+}
+
+fn append_unproven(human: &mut String, unproven: &[String]) {
+    if !unproven.is_empty() {
+        human.push_str("\n  no demostradas (pueden ser falsas): ");
+        human.push_str(&unproven.join(" | "));
+    }
+}
+
+fn strict_contracts_error(label: &str, report: &ContractCheckReport) -> String {
+    format!(
+        "STRICT CONTRACTS FAILED ({label}): {}/{} universally_proven; pendientes: {}",
+        report.universally_proven_functions,
+        report.functions_with_contracts(),
+        report.unproven_descriptions().join(" | ")
+    )
+}
+
 fn enforce_strict_contracts(label: &str, mir: &MirProgram) -> Result<(usize, usize), String> {
     let report = verify_contracts_bounded(mir)?;
-    if report.universally_proven_functions < report.functions_checked {
-        let unproved: Vec<String> = report
-            .functions
-            .iter()
-            .filter(|f| f.proof_level != "universally_proven")
-            .map(|f| {
-                if f.proof_notes.is_empty() {
-                    format!("{} ({})", f.name, f.proof_level)
-                } else {
-                    format!(
-                        "{} ({}: {})",
-                        f.name,
-                        f.proof_level,
-                        f.proof_notes.join("; ")
-                    )
-                }
-            })
-            .collect();
-        return Err(format!(
-            "STRICT CONTRACTS FAILED ({label}): {}/{} universally_proven; pendientes: {}",
-            report.universally_proven_functions,
-            report.functions_checked,
-            unproved.join(" | ")
-        ));
+    if !report.all_contracts_hold {
+        return Err(strict_contracts_error(label, &report));
     }
     Ok((
         report.functions_checked,
@@ -1380,29 +1382,41 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
     let wasm_mode = args.iter().any(|a| a == "--wasm");
 
     if cranelift_mode || wasm_mode {
-        let target_fn = match flag_value(args, "--fn") {
-            Some(name) => mir.hir.functions.iter().find(|f| f.name == name),
-            None => mir.hir.functions.iter().find(|f| {
-                f.return_type == nex_sema::TypeId::I64
-                    && f.params.len() <= 4
-                    && f.param_inouts.iter().all(|&b| !b)
-                    && f.params.iter().all(|(_, ty)| *ty == nex_sema::TypeId::I64)
-            }),
+        let Some(fn_name) = flag_value(args, "--fn") else {
+            emit_err(
+                "run",
+                json_mode,
+                vec![],
+                "--cranelift y --wasm ejecutan una sola función, no el programa completo: especifica --fn <nombre> y sus --arg, o usa --native o --eval"
+                    .to_string(),
+            );
+            return 1;
         };
+        let target_fn = mir.hir.functions.iter().find(|f| f.name == fn_name);
         let Some(func) = target_fn else {
             emit_err(
                 "run",
                 json_mode,
                 vec![],
-                "no se encontró función numérica i64 compatible (especifica --fn <nombre>)"
-                    .to_string(),
+                format!("no se encontró la función '{fn_name}'"),
             );
             return 1;
         };
         let mut fn_args = Vec::new();
         for (idx, flag) in ["--arg", "--arg2", "--arg3", "--arg4"].iter().enumerate() {
             if func.params.len() > idx {
-                let raw = flag_value(args, flag).unwrap_or("0");
+                let Some(raw) = flag_value(args, flag) else {
+                    emit_err(
+                        "run",
+                        json_mode,
+                        vec![],
+                        format!(
+                            "falta {flag}: '{fn_name}' requiere {} argumento(s)",
+                            func.params.len()
+                        ),
+                    );
+                    return 1;
+                };
                 match raw.parse::<i64>() {
                     Ok(v) => fn_args.push(v),
                     Err(_) => {
@@ -2462,6 +2476,8 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                 total_admissible_verified: usize,
                 total_grid_cases: usize,
                 functions: Vec<nex_verify::ContractFnSummary>,
+                skipped_functions: Vec<nex_verify::SkippedContractFn>,
+                all_contracts_hold: bool,
             }
             #[derive(Serialize)]
             struct WorkspaceContractsOut {
@@ -2473,10 +2489,12 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                 total_admissible_verified: usize,
                 total_grid_cases: usize,
                 members: Vec<MemberContractsOut>,
+                all_contracts_hold: bool,
             }
 
             let mut members_out = Vec::with_capacity(ws.members.len());
             let mut total_fns = 0usize;
+            let mut total_declared = 0usize;
             let mut total_univ = 0usize;
             let mut total_term = 0usize;
             let mut total_adm = 0usize;
@@ -2510,28 +2528,13 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                         return 1;
                     }
                 };
-                if strict_contracts
-                    && report.universally_proven_functions < report.functions_checked
-                {
-                    for f in report
-                        .functions
-                        .iter()
-                        .filter(|f| f.proof_level != "universally_proven")
-                    {
-                        if f.proof_notes.is_empty() {
-                            unproved_msgs
-                                .push(format!("{}::{} ({})", member.name, f.name, f.proof_level));
-                        } else {
-                            unproved_msgs.push(format!(
-                                "{}::{} ({}: {})",
-                                member.name,
-                                f.name,
-                                f.proof_level,
-                                f.proof_notes.join("; ")
-                            ));
-                        }
-                    }
-                }
+                unproved_msgs.extend(
+                    report
+                        .unproven_descriptions()
+                        .into_iter()
+                        .map(|d| format!("{}::{d}", member.name)),
+                );
+                total_declared += report.functions_with_contracts();
                 total_fns += report.functions_checked;
                 total_univ += report.universally_proven_functions;
                 total_term += report.termination_proven_functions;
@@ -2546,6 +2549,8 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                     total_admissible_verified: report.total_admissible_verified,
                     total_grid_cases: report.total_grid_cases,
                     functions: report.functions,
+                    skipped_functions: report.skipped_functions,
+                    all_contracts_hold: report.all_contracts_hold,
                 });
             }
 
@@ -2555,7 +2560,7 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                     json_mode,
                     vec![],
                     format!(
-                        "STRICT CONTRACTS FAILED ({contract_target}): {total_univ}/{total_fns} universally_proven; pendientes: {}",
+                        "STRICT CONTRACTS FAILED ({contract_target}): {total_univ}/{total_declared} universally_proven; pendientes: {}",
                         unproved_msgs.join(" | ")
                     ),
                 );
@@ -2570,14 +2575,17 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
                 total_admissible_verified: total_adm,
                 total_grid_cases: total_grid,
                 members: members_out,
+                all_contracts_hold: unproved_msgs.is_empty(),
             };
-            let human = format!(
-                "WORKSPACE CONTRACTS OK ({contract_target}): {} paquete(s), {} función(es) ({} universally_proven), {} casos admisibles verificados",
+            let mut human = format!(
+                "WORKSPACE CONTRACTS {} ({contract_target}): {} paquete(s), {} función(es) ({} universally_proven), {} casos admisibles verificados",
+                contracts_verdict(out.all_contracts_hold),
                 out.members_checked,
                 out.functions_checked,
                 out.universally_proven_functions,
                 out.total_admissible_verified
             );
+            append_unproven(&mut human, &unproved_msgs);
             emit_ok("verify", json_mode, out, &human);
             return 0;
         }
@@ -2615,42 +2623,20 @@ fn cmd_verify(args: &[String], json_mode: bool) -> u8 {
         };
         match verify_contracts_bounded(&mir) {
             Ok(report) => {
-                if strict_contracts
-                    && report.universally_proven_functions < report.functions_checked
-                {
-                    let unproved: Vec<String> = report
-                        .functions
-                        .iter()
-                        .filter(|f| f.proof_level != "universally_proven")
-                        .map(|f| {
-                            if f.proof_notes.is_empty() {
-                                format!("{} ({})", f.name, f.proof_level)
-                            } else {
-                                format!(
-                                    "{} ({}: {})",
-                                    f.name,
-                                    f.proof_level,
-                                    f.proof_notes.join("; ")
-                                )
-                            }
-                        })
-                        .collect();
-                    let msg = format!(
-                        "STRICT CONTRACTS FAILED ({contract_target}): {}/{} universally_proven; pendientes: {}",
-                        report.universally_proven_functions,
-                        report.functions_checked,
-                        unproved.join(" | ")
-                    );
+                if strict_contracts && !report.all_contracts_hold {
+                    let msg = strict_contracts_error(contract_target, &report);
                     emit_err("verify", json_mode, vec![], msg);
                     return 1;
                 }
-                let human = format!(
-                    "CONTRACTS OK ({contract_target}): {} función(es) ({} universally_proven), {} casos admisibles verificados ({} en grilla)",
-                    report.functions_checked,
+                let mut human = format!(
+                    "CONTRACTS {} ({contract_target}): {} función(es) ({} universally_proven), {} casos admisibles verificados ({} en grilla)",
+                    contracts_verdict(report.all_contracts_hold),
+                    report.functions_with_contracts(),
                     report.universally_proven_functions,
                     report.total_admissible_verified,
                     report.total_grid_cases
                 );
+                append_unproven(&mut human, &report.unproven_descriptions());
                 emit_ok("verify", json_mode, report, &human);
                 return 0;
             }

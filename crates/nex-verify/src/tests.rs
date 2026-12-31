@@ -2902,3 +2902,87 @@ fn four_way_adt_differential_cranelift_wasm_mir_matches() {
         .expect("all 10 structured ADT programs must match across MIR/Cranelift/Wasm");
     assert_eq!(checked, 10);
 }
+
+fn contract_report(src: &str) -> ContractCheckReport {
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    verify_contracts_bounded(&mir).expect("no counterexample in the grid")
+}
+
+#[test]
+fn false_contract_missed_by_grid_is_not_reported_as_holding() {
+    let rep = contract_report(
+        "fn f(x: i64) -> i64 requires(x >= 0 && x <= 1000000) ensures(result >= 0) { if x == 777123 { return -1; } return x; }",
+    );
+    assert_eq!(rep.functions_checked, 1);
+    assert_eq!(rep.universally_proven_functions, 0);
+    assert!(!rep.all_contracts_hold);
+    assert_eq!(rep.unproven_descriptions().len(), 1);
+}
+
+#[test]
+fn unsupported_contract_functions_are_reported_as_skipped() {
+    let rep = contract_report(
+        r#"
+fn by_list(xs: List<i64>) -> i64 ensures(result <= 3) { return len(xs); }
+fn by_inout(inout x: i64) -> i64 ensures(result >= 0) { x = 1; return x; }
+fn by_arity(a: i64, b: i64, c: i64, d: i64) -> i64 ensures(result == 0) { return 0; }
+"#,
+    );
+    let names: Vec<&str> = rep
+        .skipped_functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names, ["by_list", "by_inout", "by_arity"]);
+    assert_eq!(rep.functions_with_contracts(), 3);
+    assert!(!rep.all_contracts_hold);
+}
+
+#[test]
+fn nullary_contracts_are_checked() {
+    let rep = contract_report("fn one() -> i64 ensures(result == 1) { return 1; }");
+    assert_eq!(rep.functions_checked, 1);
+    assert!(rep.all_contracts_hold);
+
+    let bad = "fn one() -> i64 ensures(result == 2) { return 1; }";
+    let mir = lower_and_check(&analyze(&parse(bad).expect("p")).expect("s")).expect("m");
+    assert!(verify_contracts_bounded(&mir)
+        .expect_err("must find counterexample")
+        .contains("CONTRAEJEMPLO"));
+}
+
+#[test]
+fn uninstantiated_generic_contracts_are_reported_as_skipped() {
+    let rep = contract_report(
+        r#"
+struct Cell<T> { v: T }
+impl<T> Cell<T> { fn n(self) -> i64 ensures(result == 0) { return 1; } }
+fn unused<T>(x: T, n: i64) -> i64 ensures(result == 0) { return n; }
+fn used<T>(x: T, n: i64) -> i64 ensures(result == n) { return n; }
+print(used(1, 2));
+"#,
+    );
+    let names: Vec<&str> = rep
+        .skipped_functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(names, ["unused", "Cell::n"]);
+    assert_eq!(rep.functions_checked, 1);
+    assert!(!rep.all_contracts_hold);
+}
+
+#[test]
+fn loop_invariants_without_function_contracts_are_checked() {
+    let loop_fn = |bound: &str| {
+        format!(
+            "fn g(n: i64) -> i64 {{ let mut i = 0; while i < 3 invariant(i >= 0 && i {bound} 3) decreases(3 - i) {{ i = i + 1; }} return i; }}"
+        )
+    };
+    let rep = contract_report(&loop_fn("<="));
+    assert_eq!(rep.functions_checked, 1);
+    assert!(rep.all_contracts_hold);
+
+    let mir = lower_and_check(&analyze(&parse(&loop_fn("<")).expect("p")).expect("s")).expect("m");
+    assert!(verify_contracts_bounded(&mir).is_err());
+}

@@ -45,6 +45,13 @@ pub struct ContractFnSummary {
     pub proof_notes: Vec<String>,
 }
 
+/// Function that declares a contract but could not be analysed at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedContractFn {
+    pub name: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractCheckReport {
     pub functions_checked: usize,
@@ -53,7 +60,44 @@ pub struct ContractCheckReport {
     pub total_grid_cases: usize,
     pub total_admissible_verified: usize,
     pub functions: Vec<ContractFnSummary>,
+    /// Functions with contracts that were neither tested nor proven.
+    #[serde(default)]
+    pub skipped_functions: Vec<SkippedContractFn>,
+    /// `true` only when every declared contract is universally proven. Surviving the bounded
+    /// grid without a counterexample is not enough.
     pub all_contracts_hold: bool,
+}
+
+impl ContractCheckReport {
+    /// Number of functions declaring a contract, including those that could not be analysed.
+    pub fn functions_with_contracts(&self) -> usize {
+        self.functions_checked + self.skipped_functions.len()
+    }
+
+    /// One description per function whose contract is not universally proven.
+    pub fn unproven_descriptions(&self) -> Vec<String> {
+        let unproven = self
+            .functions
+            .iter()
+            .filter(|f| f.proof_level != "universally_proven")
+            .map(|f| {
+                if f.proof_notes.is_empty() {
+                    format!("{} ({})", f.name, f.proof_level)
+                } else {
+                    format!(
+                        "{} ({}: {})",
+                        f.name,
+                        f.proof_level,
+                        f.proof_notes.join("; ")
+                    )
+                }
+            });
+        let skipped = self
+            .skipped_functions
+            .iter()
+            .map(|f| format!("{} (no analizada: {})", f.name, f.reason));
+        unproven.chain(skipped).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2435,6 +2479,29 @@ fn collect_assigned_vars(stmts: &[HirStmt], out: &mut BTreeSet<SymbolId>) {
     }
 }
 
+/// Whether any loop declares `invariant(...)` or `decreases(...)`.
+fn stmts_have_loop_contracts(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        HirStmtKind::While {
+            invariants,
+            decreases,
+            body,
+            ..
+        } => !invariants.is_empty() || decreases.is_some() || stmts_have_loop_contracts(body),
+        HirStmtKind::If {
+            then_stmts,
+            else_stmts,
+            ..
+        } => stmts_have_loop_contracts(then_stmts) || stmts_have_loop_contracts(else_stmts),
+        HirStmtKind::For { body, .. }
+        | HirStmtKind::ForRange { body, .. }
+        | HirStmtKind::Scope(body)
+        | HirStmtKind::Spawn(body) => stmts_have_loop_contracts(body),
+        HirStmtKind::Match { arms, .. } => arms.iter().any(|a| stmts_have_loop_contracts(&a.body)),
+        _ => false,
+    })
+}
+
 fn stmts_have_unannotated_while(stmts: &[HirStmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
         HirStmtKind::While {
@@ -4483,6 +4550,15 @@ fn compute_modular_proofs(mir: &MirProgram) -> HashMap<FnId, FnProofOutcome> {
 ///    overflow-freedom and universal `ensures(...)` validity over all $2^{64}$ `i64` inputs when possible.
 pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport, String> {
     let mut summaries = Vec::new();
+    let mut skipped_functions: Vec<SkippedContractFn> = mir
+        .hir
+        .uninstantiated_contract_fns
+        .iter()
+        .map(|name| SkippedContractFn {
+            name: name.clone(),
+            reason: "función genérica nunca instanciada".to_string(),
+        })
+        .collect();
     let mut total_grid = 0usize;
     let mut total_admissible = 0usize;
     let mut universally_proven_functions = 0usize;
@@ -4491,29 +4567,40 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
     let modular_proofs = compute_modular_proofs(mir);
 
     for func in &mir.hir.functions {
-        if func.requires.is_empty() && func.ensures.is_empty() {
-            continue;
-        }
-        if func.param_inouts.iter().any(|&b| b) {
-            continue;
-        }
-        if func.params.is_empty() || func.params.len() > 3 {
+        if func.requires.is_empty()
+            && func.ensures.is_empty()
+            && !stmts_have_loop_contracts(&func.body)
+        {
             continue;
         }
         let compact = func.params.len() >= 3;
-        let mut domains = Vec::with_capacity(func.params.len());
-        let mut supported = true;
-        for &(_, pty) in &func.params {
-            if let Some(dom) = param_domain(pty, compact) {
-                domains.push(dom);
-            } else {
-                supported = false;
-                break;
+        let domains = if func.param_inouts.iter().any(|&b| b) {
+            Err("parámetros inout no soportados".to_string())
+        } else if func.params.len() > 3 {
+            Err(format!(
+                "{} parámetros (máximo soportado: 3)",
+                func.params.len()
+            ))
+        } else {
+            func.params
+                .iter()
+                .enumerate()
+                .map(|(idx, &(_, pty))| {
+                    param_domain(pty, compact)
+                        .ok_or_else(|| format!("tipo del parámetro {} no soportado", idx + 1))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let domains = match domains {
+            Ok(d) => d,
+            Err(reason) => {
+                skipped_functions.push(SkippedContractFn {
+                    name: func.name.clone(),
+                    reason,
+                });
+                continue;
             }
-        }
-        if !supported {
-            continue;
-        }
+        };
 
         let cases = build_cartesian_cases(&domains);
         let mut admissible = 0usize;
@@ -4568,6 +4655,8 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
         });
     }
 
+    let all_contracts_hold =
+        skipped_functions.is_empty() && universally_proven_functions == summaries.len();
     Ok(ContractCheckReport {
         functions_checked: summaries.len(),
         universally_proven_functions,
@@ -4575,7 +4664,8 @@ pub fn verify_contracts_bounded(mir: &MirProgram) -> Result<ContractCheckReport,
         total_grid_cases: total_grid,
         total_admissible_verified: total_admissible,
         functions: summaries,
-        all_contracts_hold: true,
+        skipped_functions,
+        all_contracts_hold,
     })
 }
 

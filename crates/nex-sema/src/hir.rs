@@ -764,6 +764,10 @@ pub struct HirProgram {
     pub apps: Vec<HirApp>,
     pub tests: Vec<HirTest>,
     pub main_stmts: Vec<HirStmt>,
+    /// Generic functions and methods with contracts that were never instantiated, so they have
+    /// no entry in `functions` and nothing can be verified about them.
+    #[serde(default)]
+    pub uninstantiated_contract_fns: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
