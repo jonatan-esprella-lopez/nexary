@@ -1,0 +1,6 @@
+fn both(ref a: List<i64>, inout b: List<i64>) {
+    b = append(b, len(a));
+}
+let mut xs = [1];
+both(xs, inout xs);
+print(xs);

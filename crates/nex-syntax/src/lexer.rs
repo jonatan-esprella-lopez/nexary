@@ -11,8 +11,8 @@ pub struct LexLimits {
 impl Default for LexLimits {
     fn default() -> Self {
         Self {
-            max_source_bytes: 65_536,
-            max_tokens: 4_096,
+            max_source_bytes: 4_194_304,
+            max_tokens: 1_000_000,
         }
     }
 }

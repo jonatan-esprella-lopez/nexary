@@ -1,0 +1,4 @@
+fn take(ref xs: List<i64>) -> List<i64> {
+    return xs;
+}
+print(take([1]));

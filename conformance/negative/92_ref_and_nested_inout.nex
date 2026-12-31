@@ -1,0 +1,9 @@
+fn grow(inout xs: List<i64>) -> i64 {
+    xs = append(xs, 1);
+    return len(xs);
+}
+fn at(ref xs: List<i64>, i: i64) -> i64 {
+    return xs[i];
+}
+let mut xs = [1];
+print(at(xs, grow(inout xs)));

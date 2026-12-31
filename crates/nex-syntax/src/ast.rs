@@ -465,6 +465,9 @@ pub struct Param {
     pub name: String,
     pub ty: TypeRef,
     pub is_inout: bool,
+    /// `ref` parameter: borrowed read-only, so the caller keeps ownership.
+    #[serde(default)]
+    pub is_ref: bool,
     pub destructure: Option<ParamStructPattern>,
     #[serde(default)]
     pub tuple_destructure: Option<Vec<(bool, String)>>,

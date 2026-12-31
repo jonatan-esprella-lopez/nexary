@@ -45,7 +45,7 @@ fn test_depth_and_size_limits() {
     let err = parse(&deep).expect_err("must hit depth limit");
     assert_eq!(err.code, "NX200");
 
-    let huge = " ".repeat(70_000);
+    let huge = " ".repeat(4_194_305);
     let err = lex(&huge).expect_err("must hit size limit");
     assert_eq!(err.code, "NX100");
 }

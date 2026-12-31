@@ -104,10 +104,16 @@ pub fn format_program(prog: &Program) -> String {
                     if p.is_inout {
                         out.push_str("inout ");
                     }
+                    if p.is_ref {
+                        out.push_str("ref ");
+                    }
                     out.push_str("self");
                 } else {
                     if p.is_inout {
                         out.push_str("inout ");
+                    }
+                    if p.is_ref {
+                        out.push_str("ref ");
                     }
                     if let Some(pat) = &p.destructure {
                         format_param_struct_pattern(pat, &mut out);
@@ -168,10 +174,16 @@ pub fn format_program(prog: &Program) -> String {
                     if p.is_inout {
                         out.push_str("inout ");
                     }
+                    if p.is_ref {
+                        out.push_str("ref ");
+                    }
                     out.push_str("self");
                 } else {
                     if p.is_inout {
                         out.push_str("inout ");
+                    }
+                    if p.is_ref {
+                        out.push_str("ref ");
                     }
                     if let Some(pat) = &p.destructure {
                         format_param_struct_pattern(pat, &mut out);
@@ -1118,6 +1130,9 @@ fn format_fn(func: &FnDecl, out: &mut String) {
         }
         if p.is_inout {
             out.push_str("inout ");
+        }
+        if p.is_ref {
+            out.push_str("ref ");
         }
         if let Some(pat) = &p.destructure {
             format_param_struct_pattern(pat, out);

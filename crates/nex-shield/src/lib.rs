@@ -264,11 +264,16 @@ impl FileGrant {
             }
         }
         let joined = self.root.join(&clean);
-        // Check symlink escape if file already exists
-        if joined.exists() {
+        // The deepest existing ancestor must stay inside the root, so neither the file nor a
+        // symlinked parent directory can escape it.
+        let existing = joined
+            .ancestors()
+            .take_while(|p| p.starts_with(&self.root))
+            .find(|p| p.symlink_metadata().is_ok());
+        if let Some(existing) = existing {
             let canon_root = std::fs::canonicalize(&self.root)
                 .map_err(|e| ShieldError::PathTraversal(e.to_string()))?;
-            let canon_target = std::fs::canonicalize(&joined)
+            let canon_target = std::fs::canonicalize(existing)
                 .map_err(|e| ShieldError::PathTraversal(e.to_string()))?;
             if !canon_target.starts_with(&canon_root) {
                 return Err(ShieldError::PathTraversal(

@@ -1,0 +1,43 @@
+// grep mínimo: nexary run apps/grep.nex --allow-fs -- <patrón> [archivo...]
+// Sin archivos lee la entrada estándar.
+capability fs;
+
+fn print_matches(ref text: String, ref pattern: String, ref prefix: String) -> i64 {
+    let mut n = 0;
+    let mut found = 0;
+    for line in str_lines(text) {
+        n = n + 1;
+        if contains(line, pattern) {
+            found = found + 1;
+            print(prefix + to_string(n) + ":" + line);
+        }
+    }
+    return found;
+}
+
+let argv = args();
+if len(argv) == 0 {
+    print("uso: grep <patrón> [archivo...]");
+} else {
+    if len(argv) == 1 {
+        match read_stdin() {
+            Ok(text) => {
+                let found = print_matches(text, argv[0], "");
+            }
+            Err(e) => {
+                print("error: " + e);
+            }
+        }
+    } else {
+        for path in list_drop(argv, 1) {
+            match read_file(path) {
+                Ok(text) => {
+                    let found = print_matches(text, argv[0], path + ":");
+                }
+                Err(e) => {
+                    print("error: " + path + ": " + e);
+                }
+            }
+        }
+    }
+}

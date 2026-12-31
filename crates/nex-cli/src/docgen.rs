@@ -165,7 +165,13 @@ fn format_fn_signature(f: &FnDecl) -> String {
         .params
         .iter()
         .map(|p| {
-            let prefix = if p.is_inout { "inout " } else { "" };
+            let prefix = if p.is_inout {
+                "inout "
+            } else if p.is_ref {
+                "ref "
+            } else {
+                ""
+            };
             format!("{prefix}{}: {}", p.name, format_type_ref(&p.ty))
         })
         .collect();

@@ -778,6 +778,8 @@ pub struct HirFn {
     pub is_async: bool,
     pub params: Vec<(SymbolId, TypeId)>,
     pub param_inouts: Vec<bool>,
+    #[serde(default)]
+    pub param_refs: Vec<bool>,
     pub return_type: TypeId,
     pub effects: EffectSet,
     pub requires: Vec<HirExpr>,
@@ -1285,6 +1287,11 @@ pub enum BuiltinOp {
     AsyncJoin2,
     AsyncHttpGet,
     AsyncTcpRoundtrip,
+    /// Host I/O: `read_file`, `write_file` (effect `fs`), `read_stdin`, `args` (effect `io`).
+    ReadFile,
+    WriteFile,
+    ReadStdin,
+    Args,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1397,4 +1404,13 @@ pub enum HirExprKind {
         scrutinee: Box<HirExpr>,
         arms: Vec<HirMatchExprArm>,
     },
+}
+
+/// Variable a borrowed argument points into (`xs`, `s.field`), or `None` for a temporary value.
+pub fn borrowed_root(expr: &HirExpr) -> Option<SymbolId> {
+    match &expr.kind {
+        HirExprKind::Var(sid) => Some(*sid),
+        HirExprKind::FieldAccess { target, .. } => borrowed_root(target),
+        _ => None,
+    }
 }

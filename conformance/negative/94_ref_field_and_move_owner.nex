@@ -1,0 +1,6 @@
+struct S { n: String }
+fn f(ref a: String, s: S) -> i64 {
+    return len(a) + len(s.n);
+}
+let s = S { n: "x" };
+print(f(s.n, s));

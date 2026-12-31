@@ -258,8 +258,71 @@ impl<'a> SemaCtx<'a> {
             "async_yield" | "async_join2" | "async_http_get" | "async_tcp_roundtrip" => {
                 self.analyze_builtin_call_async(callee, args, span)
             }
+            "read_file" | "write_file" | "read_stdin" | "args" => {
+                self.analyze_builtin_call_host_io(callee, args, span)
+            }
             _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
         }
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_host_io(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        let (op, arity, ty, effect) = match callee {
+            "read_file" => (BuiltinOp::ReadFile, 1, TypeId::ResultString, Effect::Fs),
+            "write_file" => (BuiltinOp::WriteFile, 2, TypeId::ResultI64, Effect::Fs),
+            "read_stdin" => (BuiltinOp::ReadStdin, 0, TypeId::ResultString, Effect::Io),
+            _ => (BuiltinOp::Args, 0, TypeId::ListString, Effect::Io),
+        };
+        if self.in_app_handler || self.in_app_view {
+            return Err(Diagnostic::error(
+                "NX500",
+                span,
+                format!("{callee} no está disponible dentro de 'app'"),
+            ));
+        }
+        if !self.policy.allowed_capabilities.contains(&effect) {
+            return Err(Diagnostic::error(
+                "NX500",
+                span,
+                format!(
+                    "{callee} requiere capacidad '{}' autorizada en manifest.json (deny-by-default)",
+                    effect.as_str()
+                ),
+            )
+            .with_help("declara filesystem en manifest.json o ejecuta con --allow-fs"));
+        }
+        if args.len() != arity {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "{callee} espera {arity} argumento(s), se recibieron {}",
+                    args.len()
+                ),
+            ));
+        }
+        let mut hir_args = Vec::with_capacity(arity);
+        for a in args {
+            let ha = self.analyze_expr(a)?;
+            if ha.ty != TypeId::String {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    a.span,
+                    format!(
+                        "{callee} requiere String (recibido '{}')",
+                        ha.ty.display_name()
+                    ),
+                ));
+            }
+            hir_args.push(ha);
+        }
+        self.inferred_effects.insert(effect);
+        Ok((HirExprKind::Builtin { op, args: hir_args }, ty))
     }
 
     #[inline(never)]
@@ -7358,4 +7421,8 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "async_join2",
     "async_http_get",
     "async_tcp_roundtrip",
+    "read_file",
+    "write_file",
+    "read_stdin",
+    "args",
 ];

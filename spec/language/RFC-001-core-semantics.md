@@ -6,8 +6,8 @@
 
 ## 1. Codificación y límites de seguridad (DoS prevention)
 - Fuente estrictamente UTF-8 válido.
-- Tamaño máximo de archivo fuente: `65_536` bytes (configurable en perfil extendido, error `NX100`).
-- Número máximo de tokens: `4_096` (`NX100`).
+- Tamaño máximo de archivo fuente: `4_194_304` bytes (configurable, error `NX100`).
+- Número máximo de tokens: `1_000_000` (`NX100`).
 - Profundidad máxima de anidamiento de expresiones y bloques: `48` (`NX200`).
 - Longitud máxima de cadena de operadores binarios en una misma expresión: `48` (`NX200`).
 - Cada token y nodo AST registra un `Span { start, end, line, col }` exacto en bytes UTF-8.

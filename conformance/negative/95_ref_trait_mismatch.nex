@@ -1,0 +1,4 @@
+struct S { n: i64 }
+trait T { fn get(ref self) -> i64; }
+impl T for S { fn get(self) -> i64 { return self.n; } }
+print(1);

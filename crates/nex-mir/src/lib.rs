@@ -7,8 +7,8 @@ mod builtins;
 pub mod opt;
 
 use nex_sema::{
-    BuiltinOp, EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
-    HirStmtKind, HirViewItem, StructId, SymbolId, TypeId,
+    borrowed_root, BuiltinOp, EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern,
+    HirProgram, HirStmt, HirStmtKind, HirViewItem, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
@@ -234,7 +234,16 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
 
     let mut functions = Vec::with_capacity(optimized_hir.functions.len());
     for f in &optimized_hir.functions {
-        let cfg = check_and_build_cfg(&optimized_hir, &f.params, &f.body)?;
+        let cfg = {
+            let borrowed: HashSet<SymbolId> = f
+                .params
+                .iter()
+                .zip(&f.param_refs)
+                .filter(|(_, &is_ref)| is_ref)
+                .map(|(&(sid, _), _)| sid)
+                .collect();
+            check_and_build_cfg(&optimized_hir, &f.params, borrowed, &f.body)?
+        };
         functions.push(MirFunction {
             id: f.id,
             name: f.name.clone(),
@@ -243,10 +252,15 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
     }
 
     for t in &optimized_hir.tests {
-        let _ = check_and_build_cfg(&optimized_hir, &[], &t.body)?;
+        let _ = check_and_build_cfg(&optimized_hir, &[], HashSet::new(), &t.body)?;
     }
 
-    let main_cfg = check_and_build_cfg(&optimized_hir, &[], &optimized_hir.main_stmts)?;
+    let main_cfg = check_and_build_cfg(
+        &optimized_hir,
+        &[],
+        HashSet::new(),
+        &optimized_hir.main_stmts,
+    )?;
     Ok(MirProgram {
         functions,
         main_cfg,
@@ -258,12 +272,15 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
 fn check_and_build_cfg(
     hir: &HirProgram,
     params: &[(SymbolId, TypeId)],
+    borrowed: HashSet<SymbolId>,
     stmts: &[HirStmt],
 ) -> Result<MirCfg, Diagnostic> {
     let mut state = MoveState {
         hir,
         initialized: HashSet::new(),
         moved: HashSet::new(),
+        borrowed,
+        inout_uses: Vec::new(),
         blocks: vec![BasicBlock {
             id: BlockId(0),
             ops: Vec::new(),
@@ -285,6 +302,10 @@ struct MoveState<'a> {
     hir: &'a HirProgram,
     initialized: HashSet<SymbolId>,
     moved: HashSet<SymbolId>,
+    /// `ref` parameters: readable, but owned by the caller.
+    borrowed: HashSet<SymbolId>,
+    /// Every `inout` argument seen so far, in evaluation order.
+    inout_uses: Vec<SymbolId>,
     blocks: Vec<BasicBlock>,
     current: BlockId,
 }
@@ -370,6 +391,49 @@ impl<'a> MoveState<'a> {
             | HirPattern::EnumVariant { bind: None, .. }
             | HirPattern::Wildcard => {}
         }
+    }
+
+    /// Matching on a `ref` parameter reads a copy of it instead of consuming it.
+    fn scrutinee_mode(&self, scrutinee: &HirExpr) -> UseMode {
+        match scrutinee.kind {
+            HirExprKind::Var(sid) if self.borrowed.contains(&sid) => UseMode::BorrowRead,
+            _ => UseMode::MoveOrCopy,
+        }
+    }
+
+    /// `ref` arguments are read-only borrows that must outlive the evaluation of every other
+    /// argument, so none of them may move or mutate the borrowed variable.
+    fn check_call_args(&mut self, callee: FnId, args: &[HirExpr]) -> Result<(), Diagnostic> {
+        let hir = self.hir;
+        let refs = hir
+            .functions
+            .get(callee.0 as usize)
+            .map_or(&[][..], |f| f.param_refs.as_slice());
+        let first_inout = self.inout_uses.len();
+        for (idx, arg) in args.iter().enumerate() {
+            let mode = if refs.get(idx).copied().unwrap_or(false) {
+                UseMode::BorrowRead
+            } else {
+                UseMode::MoveOrCopy
+            };
+            self.check_expr(arg, mode)?;
+        }
+        for (arg, _) in args.iter().zip(refs).filter(|(_, &is_ref)| is_ref) {
+            let Some(sid) = borrowed_root(arg) else {
+                continue;
+            };
+            if self.moved.contains(&sid) || self.inout_uses[first_inout..].contains(&sid) {
+                return Err(Diagnostic::error(
+                    "NX400",
+                    arg.span,
+                    format!(
+                        "conflicto de préstamo: '{}' está prestada como 'ref' y se mueve o muta en la misma llamada",
+                        hir.symbols[sid.0 as usize].name
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn check_stmts(&mut self, stmts: &[HirStmt]) -> Result<(), Diagnostic> {
@@ -626,7 +690,7 @@ impl<'a> MoveState<'a> {
                 self.current = exit_bb;
             }
             HirStmtKind::Match { scrutinee, arms } => {
-                self.check_expr(scrutinee, UseMode::MoveOrCopy)?;
+                self.check_expr(scrutinee, self.scrutinee_mode(scrutinee))?;
                 let join_bb = self.new_block();
                 let before_moved = self.moved.clone();
                 let mut merged_moved = before_moved.clone();
@@ -741,6 +805,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrPadLeft
                     | BuiltinOp::StrPadRight
                     | BuiltinOp::StrLines
+                    | BuiltinOp::ReadFile
+                    | BuiltinOp::WriteFile
                     | BuiltinOp::StrChars
                     | BuiltinOp::StrSplitWhitespace
                     | BuiltinOp::StrReplaceFirst
@@ -1028,7 +1094,7 @@ impl<'a> MoveState<'a> {
                 Ok(())
             }
             HirExprKind::MatchExpr { scrutinee, arms } => {
-                self.check_expr(scrutinee, UseMode::MoveOrCopy)?;
+                self.check_expr(scrutinee, self.scrutinee_mode(scrutinee))?;
                 let before_moved = self.moved.clone();
                 let mut merged_moved: HashSet<SymbolId> = HashSet::new();
                 for arm in arms {
@@ -1103,6 +1169,7 @@ impl<'a> MoveState<'a> {
                     ));
                 }
                 self.push_op(MirOp::Assign { symbol: *sid });
+                self.inout_uses.push(*sid);
                 Ok(())
             }
             HirExprKind::Var(sid) => {
@@ -1127,6 +1194,14 @@ impl<'a> MoveState<'a> {
                     other => other.is_copy(),
                 };
                 if (!is_copy || mode == UseMode::Move) && mode != UseMode::BorrowRead {
+                    if self.borrowed.contains(sid) {
+                        return Err(Diagnostic::error(
+                            "NX400",
+                            expr.span,
+                            format!("no se puede mover '{}': es un préstamo 'ref'", info.name),
+                        )
+                        .with_help("quita 'ref' del parámetro para recibirlo en propiedad"));
+                    }
                     self.moved.insert(*sid);
                     self.push_op(MirOp::Move { symbol: *sid });
                 } else {
@@ -1145,9 +1220,7 @@ impl<'a> MoveState<'a> {
                 self.check_expr(right, sub_mode)
             }
             HirExprKind::Call { callee, args } => {
-                for arg in args {
-                    self.check_expr(arg, UseMode::MoveOrCopy)?;
-                }
+                self.check_call_args(*callee, args)?;
                 self.push_op(MirOp::Call { callee: *callee });
                 Ok(())
             }
@@ -1200,6 +1273,37 @@ impl NetClient for OfflineNetClient {
     }
 }
 
+/// Files, standard input and arguments backing `.nex` `read_file` / `write_file` /
+/// `read_stdin` / `args`.
+pub trait HostIo: std::fmt::Debug {
+    fn read_file(&self, path: &str) -> Result<String, String>;
+    fn write_file(&self, path: &str, contents: &str) -> Result<(), String>;
+    fn read_stdin(&self) -> Result<String, String>;
+    fn args(&self) -> Vec<String>;
+}
+
+/// Default `HostIo` without access to the outside world.
+#[derive(Debug, Default, Clone)]
+pub struct NoHostIo;
+
+impl HostIo for NoHostIo {
+    fn read_file(&self, _path: &str) -> Result<String, String> {
+        Err("sin acceso a archivos en este host".to_string())
+    }
+
+    fn write_file(&self, _path: &str, _contents: &str) -> Result<(), String> {
+        Err("sin acceso a archivos en este host".to_string())
+    }
+
+    fn read_stdin(&self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn args(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// Reference interpreter for differential testing against generated Rust binaries.
 pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
     evaluate_with_stats(mir).map(|(out, _)| out)
@@ -1217,6 +1321,7 @@ pub fn evaluate_with_stats(mir: &MirProgram) -> Result<(Vec<String>, usize), Dia
         max_steps: 100_000,
         store: &mut store,
         net: &net,
+        io: &NoHostIo,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1272,6 +1377,7 @@ pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> C
         max_steps: 50_000,
         store: &mut store,
         net: &net,
+        io: &NoHostIo,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1334,20 +1440,35 @@ pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> C
     ContractEvalOutcome::Verified(ret)
 }
 
+/// Step budget of the reference interpreter in tests.
+const DEFAULT_MAX_STEPS: usize = 100_000;
+
 /// Evaluates `mir` against capability-scoped `KvStore` (fs) and `NetClient` (net/TLS).
 pub fn evaluate_with_host(
     mir: &MirProgram,
     store: &mut dyn KvStore,
     net: &dyn NetClient,
 ) -> Result<Vec<String>, Diagnostic> {
+    evaluate_with_host_io(mir, store, net, &NoHostIo, DEFAULT_MAX_STEPS)
+}
+
+/// Like [`evaluate_with_host`], with access to files, stdin and program arguments.
+pub fn evaluate_with_host_io(
+    mir: &MirProgram,
+    store: &mut dyn KvStore,
+    net: &dyn NetClient,
+    io: &dyn HostIo,
+    max_steps: usize,
+) -> Result<Vec<String>, Diagnostic> {
     let mut inputs = HashMap::new();
     let mut rt = Runtime {
         hir: &mir.hir,
         output: Vec::new(),
         steps: 0,
-        max_steps: 100_000,
+        max_steps,
         store,
         net,
+        io,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1384,6 +1505,7 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             max_steps: 100_000,
             store: &mut store,
             net: &net,
+            io: &NoHostIo,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -1426,6 +1548,7 @@ pub fn eval_pure_view(
         max_steps: 50_000,
         store: &mut store,
         net: &net,
+        io: &NoHostIo,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -2613,6 +2736,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         max_steps: 10_000,
         store: &mut store,
         net: &net,
+        io: &NoHostIo,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -2951,6 +3075,7 @@ impl AppRuntime {
                 max_steps: 50_000,
                 store: store.as_mut(),
                 net: net.as_ref(),
+                io: &NoHostIo,
                 inputs: &mut inputs,
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
@@ -2992,6 +3117,7 @@ impl AppRuntime {
             max_steps: 10_000,
             store: &mut store,
             net: &net,
+            io: &NoHostIo,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3056,6 +3182,7 @@ impl AppRuntime {
                 max_steps: 50_000,
                 store: self.store.as_mut(),
                 net: self.net.as_ref(),
+                io: &NoHostIo,
                 inputs: &mut self.inputs,
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
@@ -3092,6 +3219,7 @@ impl AppRuntime {
             max_steps: 50_000,
             store: self.store.as_mut(),
             net: self.net.as_ref(),
+            io: &NoHostIo,
             inputs: &mut self.inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3116,6 +3244,7 @@ impl AppRuntime {
             max_steps: 50_000,
             store: &mut dummy_store,
             net: &dummy_net,
+            io: &NoHostIo,
             inputs: &mut view_inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3149,6 +3278,7 @@ struct Runtime<'a> {
     max_steps: usize,
     store: &'a mut dyn KvStore,
     net: &'a dyn NetClient,
+    io: &'a dyn HostIo,
     inputs: &'a mut HashMap<String, String>,
     channels: Vec<ChannelState>,
     cancel_tokens: Vec<CancelTokenState>,
@@ -6153,6 +6283,7 @@ print(bytes_to_hex(bs));
             max_steps: 100_000,
             store: &mut store,
             net: &net,
+            io: &NoHostIo,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),

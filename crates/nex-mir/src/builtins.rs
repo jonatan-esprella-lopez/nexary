@@ -11,6 +11,9 @@ impl<'a> Runtime<'a> {
         env: &mut HashMap<SymbolId, Value>,
     ) -> Result<Value, Diagnostic> {
         match op {
+            BuiltinOp::ReadFile | BuiltinOp::WriteFile | BuiltinOp::ReadStdin | BuiltinOp::Args => {
+                self.eval_host_io(op, args, span, env)
+            }
             BuiltinOp::CharsLen
             | BuiltinOp::StrSlice
             | BuiltinOp::StrIndexOf
@@ -303,6 +306,31 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::BytesReadU32Be => self.eval_builtin_tier28(op, args, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
+    }
+
+    #[inline(never)]
+    fn eval_host_io(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        let mut texts = Vec::with_capacity(args.len());
+        for a in args {
+            let Value::String(text) = self.eval_expr(a, env)? else {
+                return Err(Diagnostic::error("NX300", span, "se esperaba String"));
+            };
+            texts.push(text);
+        }
+        Ok(match (op, texts.as_slice()) {
+            (BuiltinOp::ReadFile, [path]) => Value::ResultString(self.io.read_file(path)),
+            (BuiltinOp::WriteFile, [path, text]) => {
+                Value::ResultI64(self.io.write_file(path, text).map(|()| text.len() as i64))
+            }
+            (BuiltinOp::ReadStdin, []) => Value::ResultString(self.io.read_stdin()),
+            _ => Value::ListString(self.io.args()),
+        })
     }
 
     #[inline(never)]

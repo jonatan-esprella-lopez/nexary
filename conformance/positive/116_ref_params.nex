@@ -1,0 +1,98 @@
+struct User {
+    name: String,
+    tags: List<String>,
+    age: i64,
+}
+
+trait Sized {
+    fn size(ref self) -> i64;
+}
+
+impl User {
+    fn label(ref self, ref sep: String) -> String {
+        return (self.name + sep) + to_string(self.age);
+    }
+    fn birthday(inout self) {
+        self.age = self.age + 1;
+    }
+}
+
+impl Sized for User {
+    fn size(ref self) -> i64 {
+        return len(self.tags);
+    }
+}
+
+fn get(ref xs: List<i64>, i: i64) -> i64 {
+    return xs[i];
+}
+
+fn sum(ref xs: List<i64>) -> i64 {
+    let mut total = 0;
+    for x in xs {
+        total = total + x;
+    }
+    return total;
+}
+
+fn sum_by_index(ref xs: List<i64>) -> i64 {
+    let mut total = 0;
+    let mut i = 0;
+    while i < len(xs) {
+        total = total + get(xs, i);
+        i = i + 1;
+    }
+    return total;
+}
+
+fn same(ref a: String, ref b: String) -> bool {
+    return a == b;
+}
+
+fn first_or<T>(ref xs: List<String>, ref fallback: T, other: T) -> i64 {
+    return len(xs);
+}
+
+fn describe(ref o: Option<String>) -> String {
+    match o {
+        Some(s) => {
+            return "some " + s;
+        }
+        None => {
+            return "none";
+        }
+    }
+}
+
+fn push_len(inout out: List<i64>, ref src: List<i64>) {
+    out = append(out, len(src));
+}
+
+fn scaled(ref k: i64, x: i64) -> i64 requires((((k >= 0) && (k <= 10)) && (x >= 0)) && (x <= 10)) ensures((result >= 0) && (result <= 100)) {
+    return k * x;
+}
+
+let xs = [10, 20, 30];
+print(sum(xs));
+print(sum_by_index(xs));
+print(get(xs, 0) + get([7, 8], 1));
+let s = "hola";
+print(same(s, s));
+print(same(s, "adios"));
+let mut u = User { name: "Ada", tags: ["a", "b"], age: 36 };
+print(u.label(": "));
+u.birthday();
+print(u.label("="));
+print(u.size());
+print(same(u.name, "Ada"));
+print(first_or(u.tags, u.name, "z"));
+let o = Some("x");
+print(describe(o));
+print(describe(o));
+let mut out: List<i64> = [];
+push_len(inout out, xs);
+push_len(inout out, xs);
+print(out);
+print(scaled(3, 4));
+let ref = 5;
+print(ref);

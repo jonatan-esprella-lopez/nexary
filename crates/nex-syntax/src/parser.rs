@@ -103,6 +103,21 @@ impl Parser {
         }
     }
 
+    /// Parses an optional `inout` / `ref` parameter mode. `ref` is contextual, so it stays
+    /// available as an ordinary identifier.
+    fn parse_param_mode(&mut self) -> (bool, bool) {
+        if self.peek().kind == TokenKind::Inout {
+            self.bump();
+            return (true, false);
+        }
+        let is_ref = matches!(&self.peek().kind, TokenKind::Ident(name) if name == "ref")
+            && matches!(self.peek_next().map(|t| &t.kind), Some(TokenKind::Ident(_)));
+        if is_ref {
+            self.bump();
+        }
+        (false, is_ref)
+    }
+
     fn parse_type_ref(&mut self, depth: usize) -> Result<TypeRef, Diagnostic> {
         if depth > self.limits.max_depth {
             return Err(Diagnostic::error(
@@ -587,12 +602,7 @@ impl Parser {
             let mut params = Vec::new();
             if self.peek().kind != TokenKind::RParen {
                 loop {
-                    let is_inout = if self.peek().kind == TokenKind::Inout {
-                        self.bump();
-                        true
-                    } else {
-                        false
-                    };
+                    let (is_inout, is_ref) = self.parse_param_mode();
                     let (pname, pspan) = self.expect_ident("parámetro de método en trait")?;
                     let (ty, span) = if params.is_empty()
                         && pname == "self"
@@ -616,6 +626,7 @@ impl Parser {
                         name: pname,
                         ty,
                         is_inout,
+                        is_ref,
                         destructure: None,
                         tuple_destructure: None,
                         span,
@@ -1611,19 +1622,14 @@ impl Parser {
         let mut params = Vec::new();
         if self.peek().kind != TokenKind::RParen {
             loop {
-                let is_inout = if self.peek().kind == TokenKind::Inout {
-                    self.bump();
-                    true
-                } else {
-                    false
-                };
+                let (is_inout, is_ref) = self.parse_param_mode();
                 if self.peek().kind == TokenKind::LParen {
                     let lp = self.bump();
-                    if is_inout {
+                    if is_inout || is_ref {
                         return Err(Diagnostic::error(
                             "NX200",
                             lp.span,
-                            "no se puede combinar 'inout' con desestructuración de tupla en parámetro",
+                            "no se puede combinar 'inout' ni 'ref' con desestructuración de tupla en parámetro",
                         ));
                     }
                     let mut bindings = Vec::new();
@@ -1662,6 +1668,7 @@ impl Parser {
                         name: synth_name,
                         ty,
                         is_inout: false,
+                        is_ref: false,
                         destructure: None,
                         tuple_destructure: Some(bindings),
                         span,
@@ -1675,11 +1682,11 @@ impl Parser {
                 }
                 let (pname, pspan) = self.expect_ident("nombre de parámetro")?;
                 if self.peek().kind == TokenKind::LBrace {
-                    if is_inout {
+                    if is_inout || is_ref {
                         return Err(Diagnostic::error(
                             "NX200",
                             pspan,
-                            "no se puede combinar 'inout' con desestructuración de struct en parámetro",
+                            "no se puede combinar 'inout' ni 'ref' con desestructuración de struct en parámetro",
                         ));
                     }
                     self.bump();
@@ -1734,6 +1741,7 @@ impl Parser {
                         name: synth_name,
                         ty,
                         is_inout: false,
+                        is_ref: false,
                         destructure: Some(ParamStructPattern {
                             struct_name: pname,
                             fields,
@@ -1767,6 +1775,7 @@ impl Parser {
                         name: pname,
                         ty,
                         is_inout,
+                        is_ref,
                         destructure: None,
                         tuple_destructure: None,
                         span,

@@ -1,0 +1,5 @@
+fn both(ref a: String, b: String) -> i64 {
+    return len(a) + len(b);
+}
+let s = "x";
+print(both(s, s));

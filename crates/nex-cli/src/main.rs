@@ -22,8 +22,8 @@ use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_hub::{PackageRegistry, PackageRelease, SemVer};
 use nex_mir::{
-    eval_pure_view, evaluate, evaluate_with_host, lower_and_check, run_unit_tests, AppRuntime,
-    KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
+    eval_pure_view, evaluate, evaluate_with_host_io, lower_and_check, run_unit_tests, AppRuntime,
+    HostIo, KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
     UnitTestResult,
 };
 use nex_platform::TargetOs;
@@ -33,11 +33,11 @@ use nex_query::{
     run_e10_scaling, BuildStats, E10ScalingReport, ResolvedTarget,
 };
 use nex_sandbox::{run_pure_wasm_i64, run_sandboxed_i64, run_signed_sandboxed_i64};
-use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
+use nex_sema::{analyze, analyze_with_policy, CompilePolicy, Effect};
 use nex_shield::{
     build_sbom, sha256_hex, sign_bundle, sign_plugin, verify_bundle_signature, AppManifest,
-    BundleSignature, CapabilityBroker, NetworkGrant, PluginSignature, ProvenanceAttestation,
-    SbomComponent,
+    BundleSignature, CapabilityBroker, FileGrant, NetworkGrant, PluginSignature,
+    ProvenanceAttestation, SbomComponent,
 };
 use nex_syntax::{format_program, load_program_with_package_imports, parse, Diagnostic};
 use nex_ui::{desktop::run_desktop_window, CanvasApp, HeadlessSession};
@@ -63,6 +63,9 @@ struct JsonResult<T: Serialize> {
     error: Option<String>,
 }
 
+/// Step budget of `nexary run`: stops runaway loops without limiting real programs.
+const RUN_MAX_STEPS: usize = 2_000_000_000;
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
@@ -70,6 +73,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // Everything after `--` belongs to the `.nex` program, not to this CLI.
+    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let program_args = args.get(split + 1..).unwrap_or_default();
+    let args = &args[..split];
+    if args.is_empty() {
+        print_help();
+        return ExitCode::from(1);
+    }
     let json_mode = args.iter().any(|a| a == "--json");
     let cmd = args[0].as_str();
     let rest = &args[1..];
@@ -78,7 +89,7 @@ fn main() -> ExitCode {
         "new" => cmd_new(rest, json_mode),
         "check" => cmd_check(rest, json_mode),
         "build" => cmd_build(rest, json_mode),
-        "run" => cmd_run(rest, json_mode),
+        "run" => cmd_run(rest, program_args, json_mode),
         "test" => cmd_test(rest, json_mode),
         "fmt" => cmd_fmt(rest, json_mode),
         "doc" => cmd_doc(rest, json_mode),
@@ -116,7 +127,7 @@ fn print_help() {
            nexary new <dir> [--template counter|inventory|app|workspace] [--json]\n\
            nexary check [file.nex | project_dir | nexary.toml] [--manifest manifest.json] [--target <t>] [--incremental] [--strict-contracts] [--json]\n\
            nexary build [file.nex | project_dir | nexary.toml] [-o out.rs] [--app] [--compile] [--emit-obj out.obj] [--emit-wasm out.wasm] [--emit-wit out.wit] [--manifest manifest.json] [--target <t>] [--json]\n\
-           nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--db rel_name.db]\n\
+           nexary run [file.nex | project_dir | nexary.toml] [--eval|--native|--cranelift|--wasm] [--fn name] [--arg i64] [--arg2 i64] [--arg3 i64] [--arg4 i64] [--manifest manifest.json] [--allow-fs] [--db rel_name.db] [-- args...]\n\
            nexary test [file.nex | project_dir | conformance_dir] [--manifest manifest.json] [--json]\n\
            nexary fmt <file.nex> [--check]\n\
            nexary doc [file.nex | project_dir | workspace_dir] [-o out.md | out_dir] [--manifest manifest.json] [--json]\n\
@@ -229,6 +240,14 @@ fn emit_err(cmd: &str, json_mode: bool, diags: Vec<Diagnostic>, msg: String) {
 }
 
 fn load_policy(args: &[String]) -> Result<CompilePolicy, String> {
+    let mut policy = load_manifest_policy(args)?;
+    if args.iter().any(|a| a == "--allow-fs") {
+        policy.allowed_capabilities.insert(Effect::Fs);
+    }
+    Ok(policy)
+}
+
+fn load_manifest_policy(args: &[String]) -> Result<CompilePolicy, String> {
     let target = flag_value(args, "--target").map(|s| s.to_string());
     if let Some(mpath) = flag_value(args, "--manifest") {
         let raw = fs::read_to_string(mpath).map_err(|e| format!("no se pudo leer {mpath}: {e}"))?;
@@ -239,6 +258,62 @@ fn load_policy(args: &[String]) -> Result<CompilePolicy, String> {
             target,
             ..Default::default()
         })
+    }
+}
+
+/// Real files, stdin and arguments for interpreted programs. The compiler has already checked
+/// that the program holds the capabilities it uses.
+#[derive(Debug)]
+struct CliHostIo {
+    files: FileGrant,
+    program_args: Vec<String>,
+}
+
+impl CliHostIo {
+    fn new(program_args: &[String]) -> Result<Self, String> {
+        let manifest = AppManifest::parse_json(
+            r#"{
+              "schema_version": 1,
+              "application": {"id": "org.nexary.cli.run", "version": "0.1.0"},
+              "targets": ["windows", "linux"],
+              "capabilities": {"filesystem": {"scope": "user_selected"}},
+              "plugins": {"default_policy": "deny", "allow": []},
+              "resources": {"cache_budget_bytes": 1048576}
+            }"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let cwd = env::current_dir().map_err(|e| e.to_string())?;
+        let files = CapabilityBroker::new(manifest)
+            .and_then(|broker| broker.grant_filesystem(cwd))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            files,
+            program_args: program_args.to_vec(),
+        })
+    }
+
+    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+        self.files
+            .resolve_relative(Path::new(path))
+            .map_err(|_| format!("ruta no permitida: '{path}'"))
+    }
+}
+
+impl HostIo for CliHostIo {
+    fn read_file(&self, path: &str) -> Result<String, String> {
+        fs::read_to_string(self.resolve(path)?).map_err(|e| e.to_string())
+    }
+
+    fn write_file(&self, path: &str, contents: &str) -> Result<(), String> {
+        fs::write(self.resolve(path)?, contents).map_err(|e| e.to_string())
+    }
+
+    fn read_stdin(&self) -> Result<String, String> {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())
+    }
+
+    fn args(&self) -> Vec<String> {
+        self.program_args.clone()
     }
 }
 
@@ -1361,7 +1436,7 @@ fn compile_aot_app_binary(
     Ok(bin_dest.to_path_buf())
 }
 
-fn cmd_run(args: &[String], json_mode: bool) -> u8 {
+fn cmd_run(args: &[String], program_args: &[String], json_mode: bool) -> u8 {
     let (file_path, policy) = match resolve_single_entry_and_policy(args, "run") {
         Ok(pair) => pair,
         Err(e) => {
@@ -1623,7 +1698,11 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
                 return 2;
             }
         }
-        match Command::new(&bin_file).output() {
+        match Command::new(&bin_file)
+            .args(program_args)
+            .stdin(std::process::Stdio::inherit())
+            .output()
+        {
             Ok(o) if o.status.success() => {
                 let stdout = String::from_utf8_lossy(&o.stdout).to_string();
                 let lines: Vec<String> = stdout.lines().map(|s| s.to_string()).collect();
@@ -1663,7 +1742,15 @@ fn cmd_run(args: &[String], json_mode: bool) -> u8 {
                 return 1;
             }
         };
-        let eval_res = evaluate_with_host(&mir, store.as_mut(), net.as_ref());
+        let io = match CliHostIo::new(program_args) {
+            Ok(io) => io,
+            Err(e) => {
+                emit_err("run", json_mode, vec![], e);
+                return 1;
+            }
+        };
+        let eval_res =
+            evaluate_with_host_io(&mir, store.as_mut(), net.as_ref(), &io, RUN_MAX_STEPS);
         match eval_res {
             Ok(lines) => {
                 let human = lines.join("\n");

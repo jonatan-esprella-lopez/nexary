@@ -5,8 +5,8 @@
 
 use nex_syntax::{
     AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, MatchArm,
-    MatchExprArm, Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef, UnaryOp,
-    ViewDecl, ViewItem, ViewItemKind,
+    MatchExprArm, Param, Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef,
+    UnaryOp, ViewDecl, ViewItem, ViewItemKind,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -29,11 +29,19 @@ pub const KNOWN_TARGETS: &[&str] = &[
     "aarch64-apple-ios",
 ];
 
+/// Parameter types, `(inout, ref)` modes and return type compared for trait conformance.
+type MethodShape = (Vec<TypeId>, Vec<(bool, bool)>, TypeId);
+
+fn param_modes(params: &[Param]) -> Vec<(bool, bool)> {
+    params.iter().map(|p| (p.is_inout, p.is_ref)).collect()
+}
+
 #[derive(Debug, Clone)]
 struct FnSig {
     id: FnId,
     params: Vec<TypeId>,
     param_inouts: Vec<bool>,
+    param_refs: Vec<bool>,
     return_type: TypeId,
     effects: EffectSet,
     is_async: bool,
@@ -355,6 +363,7 @@ pub fn analyze_with_policy(
                 id: fn_id,
                 params,
                 param_inouts,
+                param_refs: f.params.iter().map(|p| p.is_ref).collect(),
                 return_type,
                 effects,
                 is_async: f.is_async,
@@ -409,8 +418,7 @@ pub fn analyze_with_policy(
             ));
         };
 
-        let mut impl_method_sigs: HashMap<String, (Vec<TypeId>, Vec<bool>, TypeId)> =
-            HashMap::new();
+        let mut impl_method_sigs: HashMap<String, MethodShape> = HashMap::new();
         for m in &imp.methods {
             if ctx.method_sigs.contains_key(&(target_ty, m.name.clone())) {
                 return Err(Diagnostic::error(
@@ -450,13 +458,17 @@ pub fn analyze_with_policy(
                 id: fn_id,
                 params: params.clone(),
                 param_inouts: param_inouts.clone(),
+                param_refs: m.params.iter().map(|p| p.is_ref).collect(),
                 return_type,
                 effects,
                 is_async: m.is_async,
             };
             ctx.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
-            impl_method_sigs.insert(m.name.clone(), (params, param_inouts, return_type));
+            impl_method_sigs.insert(
+                m.name.clone(),
+                (params, param_modes(&m.params), return_type),
+            );
             method_entries.push((target_ty, full_name, sig, m));
         }
 
@@ -483,8 +495,7 @@ pub fn analyze_with_policy(
                 ));
             }
             for req in &tr_decl.methods {
-                let Some((got_params, got_inouts, got_ret)) = impl_method_sigs.get(&req.name)
-                else {
+                let Some((got_params, got_modes, got_ret)) = impl_method_sigs.get(&req.name) else {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -495,21 +506,21 @@ pub fn analyze_with_policy(
                     ));
                 };
                 let mut exp_params = Vec::with_capacity(req.params.len());
-                let mut exp_inouts = Vec::with_capacity(req.params.len());
+                let mut exp_modes = Vec::with_capacity(req.params.len());
                 for p in &req.params {
                     if p.ty.name == "Self" && p.ty.args.is_empty() {
                         exp_params.push(target_ty);
                     } else {
                         exp_params.push(ctx.resolve_type_ref(&p.ty)?);
                     }
-                    exp_inouts.push(p.is_inout);
+                    exp_modes.push((p.is_inout, p.is_ref));
                 }
                 let exp_ret = match &req.return_type {
                     Some(t) if t.name == "Self" && t.args.is_empty() => target_ty,
                     Some(t) => ctx.resolve_type_ref(t)?,
                     None => TypeId::Unit,
                 };
-                if *got_params != exp_params || *got_inouts != exp_inouts || *got_ret != exp_ret {
+                if *got_params != exp_params || *got_modes != exp_modes || *got_ret != exp_ret {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -2012,8 +2023,7 @@ impl<'a> SemaCtx<'a> {
         imp: &ImplDecl,
         target_ty: TypeId,
     ) -> Result<(), Diagnostic> {
-        let mut impl_method_sigs: HashMap<String, (Vec<TypeId>, Vec<bool>, TypeId)> =
-            HashMap::new();
+        let mut impl_method_sigs: HashMap<String, MethodShape> = HashMap::new();
         let mut entries: Vec<(String, FnSig, &FnDecl)> = Vec::new();
 
         for m in &imp.methods {
@@ -2055,13 +2065,17 @@ impl<'a> SemaCtx<'a> {
                 id: fn_id,
                 params: params.clone(),
                 param_inouts: param_inouts.clone(),
+                param_refs: m.params.iter().map(|p| p.is_ref).collect(),
                 return_type,
                 effects,
                 is_async: m.is_async,
             };
             self.method_sigs
                 .insert((target_ty, m.name.clone()), sig.clone());
-            impl_method_sigs.insert(m.name.clone(), (params, param_inouts, return_type));
+            impl_method_sigs.insert(
+                m.name.clone(),
+                (params, param_modes(&m.params), return_type),
+            );
             entries.push((full_name, sig, m));
         }
 
@@ -2087,8 +2101,7 @@ impl<'a> SemaCtx<'a> {
                 ));
             }
             for req in &tr_decl.methods {
-                let Some((got_params, got_inouts, got_ret)) = impl_method_sigs.get(&req.name)
-                else {
+                let Some((got_params, got_modes, got_ret)) = impl_method_sigs.get(&req.name) else {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -2099,21 +2112,21 @@ impl<'a> SemaCtx<'a> {
                     ));
                 };
                 let mut exp_params = Vec::with_capacity(req.params.len());
-                let mut exp_inouts = Vec::with_capacity(req.params.len());
+                let mut exp_modes = Vec::with_capacity(req.params.len());
                 for p in &req.params {
                     if p.ty.name == "Self" && p.ty.args.is_empty() {
                         exp_params.push(target_ty);
                     } else {
                         exp_params.push(self.resolve_type_ref(&p.ty)?);
                     }
-                    exp_inouts.push(p.is_inout);
+                    exp_modes.push((p.is_inout, p.is_ref));
                 }
                 let exp_ret = match &req.return_type {
                     Some(t) if t.name == "Self" && t.args.is_empty() => target_ty,
                     Some(t) => self.resolve_type_ref(t)?,
                     None => TypeId::Unit,
                 };
-                if *got_params != exp_params || *got_inouts != exp_inouts || *got_ret != exp_ret {
+                if *got_params != exp_params || *got_modes != exp_modes || *got_ret != exp_ret {
                     return Err(Diagnostic::error(
                         "NX300",
                         imp.span,
@@ -2374,6 +2387,7 @@ impl<'a> SemaCtx<'a> {
             id: fn_id,
             params,
             param_inouts,
+            param_refs: decl.params.iter().map(|p| p.is_ref).collect(),
             return_type,
             effects,
             is_async: decl.is_async,
@@ -2538,11 +2552,11 @@ impl<'a> SemaCtx<'a> {
             return Ok(());
         }
         for p in &f.params {
-            if p.is_inout {
+            if p.is_inout || p.is_ref {
                 return Err(Diagnostic::error(
                     "NX300",
                     p.span,
-                    "las funciones 'async fn' no pueden tener parámetros 'inout'",
+                    "las funciones 'async fn' no pueden tener parámetros 'inout' ni 'ref'",
                 ));
             }
         }
@@ -3000,6 +3014,7 @@ impl<'a> SemaCtx<'a> {
             is_async: f.is_async,
             params,
             param_inouts: sig.param_inouts,
+            param_refs: sig.param_refs,
             return_type: sig.return_type,
             effects: sig.effects,
             requires,
@@ -3265,6 +3280,12 @@ impl<'a> SemaCtx<'a> {
                 }
                 if matches!(op, BuiltinOp::AsyncHttpGet | BuiltinOp::AsyncTcpRoundtrip) {
                     return Some(Effect::Net);
+                }
+                if matches!(op, BuiltinOp::ReadFile | BuiltinOp::WriteFile) {
+                    return Some(Effect::Fs);
+                }
+                if matches!(op, BuiltinOp::ReadStdin | BuiltinOp::Args) {
+                    return Some(Effect::Io);
                 }
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }

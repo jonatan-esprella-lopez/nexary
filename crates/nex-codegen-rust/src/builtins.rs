@@ -8,6 +8,14 @@ pub(super) fn emit_builtin(
     ctx: &EmitCtx,
 ) -> String {
     match op {
+        BuiltinOp::ReadFile => format!("nex_read_file({})", emit_ref(&args[0], ctx)),
+        BuiltinOp::WriteFile => format!(
+            "nex_write_file({}, {})",
+            emit_ref(&args[0], ctx),
+            emit_ref(&args[1], ctx)
+        ),
+        BuiltinOp::ReadStdin => "nex_read_stdin()".to_string(),
+        BuiltinOp::Args => "std::env::args().skip(1).collect::<Vec<String>>()".to_string(),
         BuiltinOp::Abs
         | BuiltinOp::Sqrt
         | BuiltinOp::Floor
