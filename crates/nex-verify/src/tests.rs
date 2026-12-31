@@ -8,7 +8,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.wasm_programs_checked, 250);
     assert!(rep.contracts_cases_verified >= 100);
-    assert_eq!(rep.contracts_universally_proven, 28);
+    assert_eq!(rep.contracts_universally_proven, 29);
     assert_eq!(rep.capability_matrix_checked, 160);
     assert!(rep.path_traversal_cases_blocked >= 12);
     assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2169,7 +2169,7 @@ fn bad_lcm_pair(a: i64, b: i64) -> i64
 #[test]
 fn ilog2_ceil_midpoint_ceil_and_parity_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 28);
+    assert_eq!(ref_rep.1, 29);
 
     let src = r#"
 fn ilog2_ceil_bounds_and_exact(x: i64) -> i64
@@ -2282,7 +2282,7 @@ fn bad_ilog2_ceil_nonneg(x: i64) -> i64
 #[test]
 fn bit_extract_signed_pow2_or_zero_and_mul_add_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 28);
+    assert_eq!(ref_rep.1, 29);
 
     let src = r#"
 fn bit_extract_signed_bounds_and_idempotence(x: i64, start: i64) -> i64
@@ -2404,5 +2404,147 @@ fn bad_checked_mul_add_sum_overflow(a: i64, c: i64) -> i64
     assert!(
         !ov4 && !univ4,
         "checked_mul_add addition overflow MUST NOT prove"
+    );
+}
+
+#[test]
+fn align_pow2_prover() {
+    let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
+    assert_eq!(ref_rep.1, 29);
+
+    let src = r#"
+fn align_up_down_const(x: i64) -> i64
+    requires(x >= 0 && x <= 100000)
+    ensures(result >= 0 && result <= 100000)
+{
+    assert_eq(align_up_pow2(0, 8), 0);
+    assert_eq(align_up_pow2(1, 8), 8);
+    assert_eq(align_up_pow2(8, 8), 8);
+    assert_eq(align_up_pow2(13, 8), 16);
+    assert_eq(align_up_pow2(x, 1), x);
+    assert_eq(align_down_pow2(0, 8), 0);
+    assert_eq(align_down_pow2(7, 8), 0);
+    assert_eq(align_down_pow2(8, 8), 8);
+    assert_eq(align_down_pow2(13, 8), 8);
+    assert_eq(align_down_pow2(x, 1), x);
+    let up = align_up_pow2(x, 8);
+    assert(up >= x && up - x <= 7);
+    assert(is_aligned_pow2(up, 8));
+    assert_eq(align_up_pow2(up, 8), up);
+    let dn = align_down_pow2(x, 8);
+    assert(dn >= 0 && dn <= x && x - dn <= 7);
+    assert(is_aligned_pow2(dn, 8));
+    assert_eq(align_down_pow2(dn, 8), dn);
+    return up;
+}
+
+fn align_symbolic_pow2(x: i64, a: i64) -> i64
+    requires(x >= 0 && x <= 4096 && a >= 1 && a <= 64 && is_power_of_two(a))
+    ensures(result >= 0 && result <= 4159)
+{
+    let up = align_up_pow2(x, a);
+    assert(up >= x && up - x <= a - 1);
+    assert(is_aligned_pow2(up, a));
+    let dn = align_down_pow2(x, a);
+    assert(dn >= 0 && dn <= x && x - dn <= a - 1);
+    assert(is_aligned_pow2(dn, a));
+    assert(is_aligned_pow2(0, a));
+    assert(is_aligned_pow2(x, 1));
+    assert(!is_aligned_pow2(13, 8));
+    assert(is_aligned_pow2(-16, 8));
+    assert(!is_aligned_pow2(-15, 8));
+    return up;
+}
+
+fn align_guarded_branch(x: i64) -> i64
+    requires(x >= 0 && x <= 10000)
+    ensures(result >= x && result <= 10015)
+{
+    if is_aligned_pow2(x, 16) {
+        assert_eq(align_up_pow2(x, 16), x);
+        assert_eq(align_down_pow2(x, 16), x);
+        return x;
+    }
+    return align_up_pow2(x, 16);
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    let rep = verify_contracts_bounded(&mir).expect("all 3 Tier-27 contracts must verify");
+    assert_eq!(rep.functions_checked, 3);
+    assert_eq!(rep.universally_proven_functions, 3);
+    assert_eq!(rep.termination_proven_functions, 3);
+    for f in &rep.functions {
+        assert_eq!(
+            f.proof_level, "universally_proven",
+            "{} must be universally proven (notes: {:?})",
+            f.name, f.proof_notes
+        );
+        assert!(f.overflow_free_proven);
+        assert!(f.termination_proven);
+    }
+
+    // Soundness 1: align_up_pow2(x, 6) non-power-of-two MUST NOT prove!
+    let bad_nonpow2 = r#"
+fn bad_align_up_nonpow2(x: i64) -> i64
+    requires(x >= 0 && x <= 1000)
+    ensures(result >= 0)
+{
+    return align_up_pow2(x, 6);
+}
+"#;
+    let b1 = lower_and_check(&analyze(&parse(bad_nonpow2).expect("p")).expect("s")).expect("m");
+    let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+    assert!(
+        !ov1 && !univ1,
+        "align_up_pow2(x, 6) traps (non-pow2) and MUST NOT prove"
+    );
+
+    // Soundness 2: align_down_pow2(-1, 8) negative x MUST NOT prove!
+    let bad_neg = r#"
+fn bad_align_down_neg(x: i64) -> i64
+    ensures(result >= 0 || result < 0)
+{
+    return align_down_pow2(-1, 8);
+}
+"#;
+    let b2 = lower_and_check(&analyze(&parse(bad_neg).expect("p")).expect("s")).expect("m");
+    let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+    assert!(
+        !ov2 && !univ2,
+        "align_down_pow2(-1, 8) traps (negative x) and MUST NOT prove"
+    );
+
+    // Soundness 3: unchecked overflow align_up_pow2(x, 4096) without upper bound MUST NOT prove!
+    let bad_ov = r#"
+fn bad_align_up_overflow(x: i64) -> i64
+    requires(x >= 0)
+    ensures(result >= x)
+{
+    return align_up_pow2(x, 4096);
+}
+"#;
+    let b3 = lower_and_check(&analyze(&parse(bad_ov).expect("p")).expect("s")).expect("m");
+    let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+    assert!(
+        !ov3 && !univ3,
+        "align_up_pow2(x, 4096) without upper bound can overflow and MUST NOT prove"
+    );
+
+    // Soundness 4: is_aligned_pow2(x, 0) zero alignment MUST NOT prove!
+    let bad_zero = r#"
+fn bad_is_aligned_zero(x: i64) -> i64
+    ensures(result == 0)
+{
+    if is_aligned_pow2(x, 0) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+    let b4 = lower_and_check(&analyze(&parse(bad_zero).expect("p")).expect("s")).expect("m");
+    let (ov4, univ4, _) = prove_fn_intervals_universally(&b4.hir.functions[0]);
+    assert!(
+        !ov4 && !univ4,
+        "is_aligned_pow2(x, 0) traps (zero align) and MUST NOT prove"
     );
 }

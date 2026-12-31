@@ -1054,6 +1054,43 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible horizontal multi-meter bar group (`Role::List` + `Role::ListItem`,
+    /// RTL-aware, single-pass DrawCmds). Each meter uses `"label|val|max|tone"` (`ok`/`warn`/`crit`/`info`).
+    pub fn meter_bar(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        meters: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::MeterBar {
+                title: title.into(),
+                meters,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive tab strip (`Role::TabList` + focusable `Role::Tab`,
+    /// `ArrowLeft`/`ArrowRight` navigation via `_tstrip_` keys, RTL-aware).
+    /// Each tab uses `"label|badge"` or `"label"`.
+    pub fn tab_strip(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        tabs: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::TabStrip {
+                title: title.into(),
+                tabs,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1382,6 +1419,18 @@ pub enum UiNodeKind {
         active_idx: usize,
         action_prefix: String,
     },
+    /// Accessible horizontal multi-meter bar group (`Role::List` + `Role::ListItem`, RTL-aware).
+    MeterBar {
+        title: String,
+        meters: Vec<String>,
+    },
+    /// Accessible interactive tab strip (`Role::TabList` + focusable `Role::Tab`, RTL-aware).
+    TabStrip {
+        title: String,
+        tabs: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1534,9 +1583,14 @@ pub fn resolve_arrow_key(
             }
         }
         SemanticRole::Tab => {
+            let marker = if cur_key.contains("_tstrip_") {
+                "_tstrip_"
+            } else {
+                "_tab_"
+            };
             let prefix = cur_key
-                .rsplit_once("_tab_")
-                .map(|(p, _)| format!("{p}_tab_"));
+                .rsplit_once(marker)
+                .map(|(p, _)| format!("{p}{marker}"));
             let siblings: Vec<&SemanticNode> = semantics
                 .nodes
                 .iter()

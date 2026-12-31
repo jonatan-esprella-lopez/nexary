@@ -1,0 +1,129 @@
+fn parse_align_bytes(idx: i64) -> Option<i64> {
+    if idx == 0 {
+        return Some(64);
+    } else {
+        if idx == 1 {
+            return Some(128);
+        } else {
+            if idx == 2 {
+                return Some(256);
+            }
+        }
+    }
+    return None;
+}
+
+fn resolve_align(idx: i64) -> i64 {
+    return if let Some(sz) = parse_align_bytes(idx) { sz } else { 64 };
+}
+
+fn is_large_pool(idx: i64) -> bool {
+    return matches(parse_align_bytes(idx), Some(sz) if sz >= 128);
+}
+
+fn build_tabs() -> List<String> {
+    return ["Slab|64B", "Arena|128B", "Huge|256B"];
+}
+
+fn build_meters(mode: i64) -> List<String> {
+    let align_sz = resolve_align(mode);
+    let raw_req = if mode == 1 { 300 } else if mode == 2 { 600 } else { 100 };
+    let up_val = align_up_pow2(raw_req, align_sz);
+    let down_val = align_down_pow2(raw_req, align_sz);
+    let budget = if mode == 1 { 512 } else if mode == 2 { 1024 } else { 256 };
+    let tone = if up_val >= budget { "crit" } else if (up_val * 4) >= (budget * 3) { "warn" } else { "ok" };
+    return [(((("Aligned|" + to_string(up_val)) + "|") + to_string(budget)) + "|") + tone, ((("Floor|" + to_string(down_val)) + "|") + to_string(budget)) + "|ok", ((("Slack|" + to_string(up_val - raw_req)) + "|") + to_string(align_sz)) + "|info"];
+}
+
+fn build_diag_rows(mode: i64) -> List<String> {
+    let align_sz = resolve_align(mode);
+    let raw_req = if mode == 1 { 300 } else if mode == 2 { 600 } else { 100 };
+    let up_val = align_up_pow2(raw_req, align_sz);
+    let mode_lbl = if mode == 1 { "arena" } else if mode == 2 { "huge" } else { "slab" };
+    let big_tag = if is_large_pool(mode) { "big" } else { "small" };
+    let aln_ok = is_aligned_pow2(up_val, align_sz) && !is_aligned_pow2(raw_req, align_sz);
+    let aln_tag = if aln_ok { "ok" } else { "bad" };
+    let fma_v = f64_fma(2.0, 3.0, 4.0);
+    let mid_v = f64_midpoint(10.0, 20.0);
+    let math_tag = if (fma_v == 10.0) && (mid_v == 15.0) { "ok" } else { "bad" };
+    let wc = str_count_words("  arena   slab  pool ");
+    let hex_ok = str_is_ascii_hex("deadBEEF09") && !str_is_ascii_hex("0xZZ");
+    let hex_tag = if hex_ok { "hex" } else { "bad" };
+    let uniq_ok = list_all_unique_i64([64, 128, 256]) && !list_all_unique_i64([64, 64, 128]);
+    let uniq_tag = if uniq_ok { "ok" } else { "bad" };
+    let deltas = list_deltas_i64([64, 128, 256]);
+    let hot_cnt = map_count_values_gt_i64(map { "slab": 64, "arena": 256, "huge": 512 }, 100);
+    let h1 = bytes_fnv1a64(bytes_from_str("nex"));
+    let h2 = bytes_fnv1a64(bytes_from_str("ary"));
+    let fnv_tag = if (h1 != 0) && (h1 != h2) { "ok" } else { "bad" };
+    return [((("Align|mode=" + mode_lbl) + " up=") + to_string(up_val)) + (" sz=" + big_tag), (("Pow2|aln=" + aln_tag) + " fma_mid=") + math_tag, ((("Text|wc=" + to_string(wc)) + " ") + hex_tag) + (" uniq=" + uniq_tag), ((("Data|d0=" + to_string(deltas[0])) + " gt=") + to_string(hot_cnt)) + (" fnv=" + fnv_tag)];
+}
+app AllocatorInspector {
+    theme rtl(is_rtl);
+    state tab_idx: i64 = 0;
+    state is_rtl: bool = false;
+    on "pool_0" {
+        tab_idx = 0;
+    }
+    on "pool_1" {
+        tab_idx = 1;
+    }
+    on "pool_2" {
+        tab_idx = 2;
+    }
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+    view {
+        heading("NEXARY Allocator Inspector");
+        tab_strip("Pool Class", build_tabs(), tab_idx, "pool_");
+        meter_bar("Budget Meters", build_meters(tab_idx));
+        key_value_list("Telemetria Tier-26", build_diag_rows(tab_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "allocator inspector matches pow2 align and tier26 stdlib" {
+    assert_eq(resolve_align(0), 64);
+    assert_eq(resolve_align(1), 128);
+    assert_eq(resolve_align(2), 256);
+    assert_eq(resolve_align(99), 64);
+    assert(!is_large_pool(0));
+    assert(is_large_pool(1));
+    assert(is_large_pool(2));
+    assert(!is_large_pool(99));
+    assert(matches(parse_align_bytes(0), Some(64)));
+    assert(matches(parse_align_bytes(99), None));
+    assert_eq(align_up_pow2(100, 64), 128);
+    assert_eq(align_up_pow2(128, 64), 128);
+    assert_eq(align_up_pow2(0, 64), 0);
+    assert_eq(align_down_pow2(100, 64), 64);
+    assert_eq(align_down_pow2(128, 64), 128);
+    assert_eq(align_down_pow2(0, 64), 0);
+    assert(is_aligned_pow2(128, 64));
+    assert(!is_aligned_pow2(100, 64));
+    assert_eq(f64_fma(2.0, 3.0, 4.0), 10.0);
+    assert_eq(f64_midpoint(10.0, 20.0), 15.0);
+    assert_eq(str_count_words("  arena   slab  pool "), 3);
+    assert(str_is_ascii_hex("deadBEEF09"));
+    assert(!str_is_ascii_hex("0xZZ"));
+    assert(list_all_unique_i64([64, 128, 256]));
+    assert(!list_all_unique_i64([64, 64, 128]));
+    let deltas = list_deltas_i64([64, 128, 256]);
+    assert_eq(len(deltas), 2);
+    assert_eq(deltas[0], 64);
+    assert_eq(deltas[1], 128);
+    assert_eq(map_count_values_gt_i64(map { "slab": 64, "arena": 256, "huge": 512 }, 100), 2);
+    let h1 = bytes_fnv1a64(bytes_from_str("nex"));
+    let h2 = bytes_fnv1a64(bytes_from_str("ary"));
+    assert(h1 != 0);
+    assert(h1 != h2);
+    assert_eq(h1, bytes_fnv1a64(bytes_from_str("nex")));
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "Align|mode=slab up=128 sz=small");
+    assert_eq(rows[1], "Pow2|aln=ok fma_mid=ok");
+    assert_eq(rows[2], "Text|wc=3 hex uniq=ok");
+    assert_eq(rows[3], "Data|d0=64 gt=2 fnv=ok");
+}
+

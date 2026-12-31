@@ -795,6 +795,9 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrTruncateWords
                     | BuiltinOp::StrIsAsciiAlnum
                     | BuiltinOp::StrCollapseSpaces
+                    | BuiltinOp::StrCountWords
+                    | BuiltinOp::StrReverseWords
+                    | BuiltinOp::StrIsAsciiHex
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -823,6 +826,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListUniqueI64
                     | BuiltinOp::ListCountGtI64
                     | BuiltinOp::ListZipSumI64
+                    | BuiltinOp::ListAllUniqueI64
+                    | BuiltinOp::ListDeltasI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -842,6 +847,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapFilterValuesGtI64
                     | BuiltinOp::MapDiffKeysStr
                     | BuiltinOp::MapIntersectKeysStr
+                    | BuiltinOp::MapCountValuesGtI64
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -2417,6 +2423,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::MeterBar { title, meters } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(mtrs) = rt.eval_expr(meters, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        meters.span,
+                        "meter_bar(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::MeterBar {
+                    title: t,
+                    meters: mtrs,
+                });
+            }
+            HirViewItem::TabStrip {
+                title,
+                tabs,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(tbs) = rt.eval_expr(tabs, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        tabs.span,
+                        "tab_strip(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "tab_strip(...) requiere i64 en pestaña activa",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::TabStrip {
+                    title: t,
+                    tabs: tbs,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2698,6 +2747,16 @@ pub enum RenderedViewItem {
     RadioGroup {
         title: String,
         options: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
+    MeterBar {
+        title: String,
+        meters: Vec<String>,
+    },
+    TabStrip {
+        title: String,
+        tabs: Vec<String>,
         active_idx: usize,
         action_prefix: String,
     },

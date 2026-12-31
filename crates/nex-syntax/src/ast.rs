@@ -418,6 +418,16 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    MeterBar {
+        title: Expr,
+        meters: Expr,
+    },
+    TabStrip {
+        title: Expr,
+        tabs: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -704,6 +714,11 @@ pub enum ExprKind {
     MatchExpr {
         scrutinee: Box<Expr>,
         arms: Vec<MatchExprArm>,
+    },
+    Matches {
+        expr: Box<Expr>,
+        pattern: Pattern,
+        guard: Option<Box<Expr>>,
     },
 }
 

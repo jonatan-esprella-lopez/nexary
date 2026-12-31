@@ -169,6 +169,18 @@ pub(super) fn emit_builtin(
         | BuiltinOp::MapIntersectKeysStr
         | BuiltinOp::BytesRleEncode
         | BuiltinOp::BytesRleDecode => emit_builtin_tier25(op, args, ctx),
+        BuiltinOp::AlignUpPow2
+        | BuiltinOp::AlignDownPow2
+        | BuiltinOp::IsAlignedPow2
+        | BuiltinOp::F64Fma
+        | BuiltinOp::F64DivEuclid
+        | BuiltinOp::F64Midpoint
+        | BuiltinOp::StrCountWords
+        | BuiltinOp::StrReverseWords
+        | BuiltinOp::StrIsAsciiHex
+        | BuiltinOp::ListAllUniqueI64
+        | BuiltinOp::ListDeltasI64
+        | BuiltinOp::MapCountValuesGtI64 => emit_builtin_tier26(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -1996,6 +2008,85 @@ fn emit_builtin_tier25(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let data = emit_expr(&args[0], true, ctx);
             format!(
                 "{{ let __d = {data}; if __d.len() % 2 != 0 {{ Err::<Vec<u8>, String>(String::from(\"bytes_rle_decode: longitud impar\")) }} else {{ let mut __out = Vec::<u8>::new(); let mut __total: usize = 0; let mut __err: Option<String> = None; for &[__c, __b] in __d.as_chunks::<2>().0.iter() {{ if __c == 0 {{ __err = Some(String::from(\"bytes_rle_decode: conteo cero\")); break; }} __total = __total.saturating_add(__c as usize); if __total > 16_777_216 {{ __err = Some(String::from(\"bytes_rle_decode: tamano maximo excedido\")); break; }} __out.resize(__total, __b); }} match __err {{ Some(__e) => Err::<Vec<u8>, String>(__e), None => Ok(__out) }} }} }}"
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_tier26(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
+        BuiltinOp::AlignUpPow2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            let align = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __a: i64 = ({align}); assert!(__x >= 0 && __a > 0 && (__a & (__a - 1)) == 0, \"align_up_pow2 invalid args\"); let __mask = __a - 1; match __x.checked_add(__mask) {{ Some(__s) => __s & !__mask, None => panic!(\"align_up_pow2 overflow\"), }} }}"
+            )
+        }
+        BuiltinOp::AlignDownPow2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            let align = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __a: i64 = ({align}); assert!(__x >= 0 && __a > 0 && (__a & (__a - 1)) == 0, \"align_down_pow2 invalid args\"); __x & !(__a - 1) }}"
+            )
+        }
+        BuiltinOp::IsAlignedPow2 => {
+            let x = emit_expr(&args[0], false, ctx);
+            let align = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); let __a: i64 = ({align}); assert!(__a > 0 && (__a & (__a - 1)) == 0, \"is_aligned_pow2 invalid align\"); (__x & (__a - 1)) == 0 }}"
+            )
+        }
+        BuiltinOp::F64Fma => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            let c = emit_expr(&args[2], false, ctx);
+            format!("(({a}).mul_add({b}, {c}))")
+        }
+        BuiltinOp::F64DivEuclid => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).div_euclid({b}))")
+        }
+        BuiltinOp::F64Midpoint => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!("(({a}).midpoint({b}))")
+        }
+        BuiltinOp::StrCountWords => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!("{{ let __s = {s}; __s.split_whitespace().count() as i64 }}")
+        }
+        BuiltinOp::StrReverseWords => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; __s.split_whitespace().rev().collect::<Vec<&str>>().join(\" \") }}"
+            )
+        }
+        BuiltinOp::StrIsAsciiHex => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; !__s.is_empty() && __s.bytes().all(|__b| __b.is_ascii_hexdigit()) }}"
+            )
+        }
+        BuiltinOp::ListAllUniqueI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __xs = {xs}; let mut __seen = std::collections::HashSet::<i64>::with_capacity(__xs.len()); __xs.iter().all(|&__v| __seen.insert(__v)) }}"
+            )
+        }
+        BuiltinOp::ListDeltasI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __xs = {xs}; let mut __out = Vec::<i64>::with_capacity(__xs.len().saturating_sub(1)); for __w in __xs.windows(2) {{ match __w[1].checked_sub(__w[0]) {{ Some(__d) => __out.push(__d), None => panic!(\"list_deltas_i64 overflow\"), }} }} __out }}"
+            )
+        }
+        BuiltinOp::MapCountValuesGtI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            let threshold = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __m = {m}; let __t: i64 = ({threshold}); __m.values().filter(|&&__v| __v > __t).count() as i64 }}"
             )
         }
         _ => unreachable!(),

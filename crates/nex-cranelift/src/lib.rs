@@ -2355,6 +2355,60 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.branch_if_overflow(ov_add);
                 Ok(res)
             }
+            BuiltinOp::AlignUpPow2 => {
+                let x = self.lower_expr(&args[0])?;
+                let align = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let mask = self.builder.ins().iadd_imm(align, -1);
+                let neg_x = self.builder.ins().icmp(IntCC::SignedLessThan, x, zero);
+                let bad_align = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, align, zero);
+                let masked = self.builder.ins().band(align, mask);
+                let not_pow2 = self.builder.ins().icmp(IntCC::NotEqual, masked, zero);
+                let b1 = self.builder.ins().bor(neg_x, bad_align);
+                let bad = self.builder.ins().bor(b1, not_pow2);
+                self.branch_if_overflow(bad);
+                let (sum, ov_add) = self.builder.ins().sadd_overflow(x, mask);
+                self.branch_if_overflow(ov_add);
+                let inv_mask = self.builder.ins().bnot(mask);
+                Ok(self.builder.ins().band(sum, inv_mask))
+            }
+            BuiltinOp::AlignDownPow2 => {
+                let x = self.lower_expr(&args[0])?;
+                let align = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let mask = self.builder.ins().iadd_imm(align, -1);
+                let neg_x = self.builder.ins().icmp(IntCC::SignedLessThan, x, zero);
+                let bad_align = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, align, zero);
+                let masked = self.builder.ins().band(align, mask);
+                let not_pow2 = self.builder.ins().icmp(IntCC::NotEqual, masked, zero);
+                let b1 = self.builder.ins().bor(neg_x, bad_align);
+                let bad = self.builder.ins().bor(b1, not_pow2);
+                self.branch_if_overflow(bad);
+                let inv_mask = self.builder.ins().bnot(mask);
+                Ok(self.builder.ins().band(x, inv_mask))
+            }
+            BuiltinOp::IsAlignedPow2 => {
+                let x = self.lower_expr(&args[0])?;
+                let align = self.lower_expr(&args[1])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let mask = self.builder.ins().iadd_imm(align, -1);
+                let bad_align = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, align, zero);
+                let masked = self.builder.ins().band(align, mask);
+                let not_pow2 = self.builder.ins().icmp(IntCC::NotEqual, masked, zero);
+                let bad = self.builder.ins().bor(bad_align, not_pow2);
+                self.branch_if_overflow(bad);
+                let rem = self.builder.ins().band(x, mask);
+                Ok(self.builder.ins().icmp(IntCC::Equal, rem, zero))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
             ))),
@@ -3864,5 +3918,98 @@ fn cma(a: i64, b: i64, c: i64) -> i64 {
             fcma.call(i64::MAX, 2, -i64::MAX),
             Err(CraneliftError::RuntimeOverflow)
         );
+    }
+
+    #[test]
+    fn cranelift_executes_align_up_down_and_is_aligned_pow2() {
+        let src = r#"
+fn aup(x: i64, align: i64) -> i64 {
+    return align_up_pow2(x, align);
+}
+
+fn adn(x: i64, align: i64) -> i64 {
+    return align_down_pow2(x, align);
+}
+
+fn ia(x: i64, align: i64) -> i64 {
+    if is_aligned_pow2(x, align) {
+        return 1;
+    }
+    return 0;
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+
+        let faup = compile_binary_i64_fn(&mir, "aup").expect("aup");
+        assert_eq!(faup.call(0, 1), Ok(0));
+        assert_eq!(faup.call(1, 1), Ok(1));
+        assert_eq!(faup.call(8, 1), Ok(8));
+        assert_eq!(faup.call(9, 1), Ok(9));
+        assert_eq!(faup.call(0, 8), Ok(0));
+        assert_eq!(faup.call(1, 8), Ok(8));
+        assert_eq!(faup.call(8, 8), Ok(8));
+        assert_eq!(faup.call(9, 8), Ok(16));
+        assert_eq!(faup.call(0, 4096), Ok(0));
+        assert_eq!(faup.call(1, 4096), Ok(4096));
+        assert_eq!(faup.call(8, 4096), Ok(4096));
+        assert_eq!(faup.call(9, 4096), Ok(4096));
+        assert_eq!(faup.call(4096, 4096), Ok(4096));
+        assert_eq!(faup.call(4097, 4096), Ok(8192));
+        assert_eq!(faup.call(i64::MAX - 7, 8), Ok(i64::MAX - 7));
+        assert_eq!(faup.call(0, 6), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(faup.call(8, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(faup.call(8, -8), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(faup.call(8, i64::MIN), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(faup.call(-1, 8), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(faup.call(i64::MAX, 8), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(
+            faup.call(i64::MAX - 6, 8),
+            Err(CraneliftError::RuntimeOverflow)
+        );
+
+        let fadn = compile_binary_i64_fn(&mir, "adn").expect("adn");
+        assert_eq!(fadn.call(0, 1), Ok(0));
+        assert_eq!(fadn.call(1, 1), Ok(1));
+        assert_eq!(fadn.call(8, 1), Ok(8));
+        assert_eq!(fadn.call(9, 1), Ok(9));
+        assert_eq!(fadn.call(0, 8), Ok(0));
+        assert_eq!(fadn.call(1, 8), Ok(0));
+        assert_eq!(fadn.call(8, 8), Ok(8));
+        assert_eq!(fadn.call(9, 8), Ok(8));
+        assert_eq!(fadn.call(0, 4096), Ok(0));
+        assert_eq!(fadn.call(1, 4096), Ok(0));
+        assert_eq!(fadn.call(8, 4096), Ok(0));
+        assert_eq!(fadn.call(9, 4096), Ok(0));
+        assert_eq!(fadn.call(4096, 4096), Ok(4096));
+        assert_eq!(fadn.call(4097, 4096), Ok(4096));
+        assert_eq!(fadn.call(i64::MAX, 8), Ok(i64::MAX - 7));
+        assert_eq!(fadn.call(0, 6), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fadn.call(8, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fadn.call(8, -8), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fadn.call(8, i64::MIN), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fadn.call(-1, 8), Err(CraneliftError::RuntimeOverflow));
+
+        let fia = compile_binary_i64_fn(&mir, "ia").expect("ia");
+        assert_eq!(fia.call(0, 1), Ok(1));
+        assert_eq!(fia.call(1, 1), Ok(1));
+        assert_eq!(fia.call(-1, 1), Ok(1));
+        assert_eq!(fia.call(0, 8), Ok(1));
+        assert_eq!(fia.call(1, 8), Ok(0));
+        assert_eq!(fia.call(8, 8), Ok(1));
+        assert_eq!(fia.call(9, 8), Ok(0));
+        assert_eq!(fia.call(-8, 8), Ok(1));
+        assert_eq!(fia.call(-9, 8), Ok(0));
+        assert_eq!(fia.call(0, 4096), Ok(1));
+        assert_eq!(fia.call(1, 4096), Ok(0));
+        assert_eq!(fia.call(8, 4096), Ok(0));
+        assert_eq!(fia.call(9, 4096), Ok(0));
+        assert_eq!(fia.call(4096, 4096), Ok(1));
+        assert_eq!(fia.call(-4096, 4096), Ok(1));
+        assert_eq!(fia.call(i64::MIN, 4096), Ok(1));
+        assert_eq!(fia.call(0, 6), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fia.call(8, 0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fia.call(8, -8), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fia.call(8, i64::MIN), Err(CraneliftError::RuntimeOverflow));
     }
 }

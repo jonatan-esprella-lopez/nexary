@@ -270,5 +270,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "market_desk.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../allocator_inspector.nex",
+        None,
+        "allocator_inspector.rs",
+    )?;
     Ok(())
 }

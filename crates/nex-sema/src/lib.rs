@@ -533,6 +533,16 @@ pub enum HirViewItem {
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    MeterBar {
+        title: HirExpr,
+        meters: HirExpr,
+    },
+    TabStrip {
+        title: HirExpr,
+        tabs: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1084,6 +1094,18 @@ pub enum BuiltinOp {
     MapIntersectKeysStr,
     BytesRleEncode,
     BytesRleDecode,
+    AlignUpPow2,
+    AlignDownPow2,
+    IsAlignedPow2,
+    F64Fma,
+    F64DivEuclid,
+    F64Midpoint,
+    StrCountWords,
+    StrReverseWords,
+    StrIsAsciiHex,
+    ListAllUniqueI64,
+    ListDeltasI64,
+    MapCountValuesGtI64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1943,6 +1965,9 @@ fn collect_hir_expr_vars(expr: &HirExpr, out: &mut HashSet<SymbolId>) {
         HirExprKind::MatchExpr { scrutinee, arms } => {
             collect_hir_expr_vars(scrutinee, out);
             for arm in arms {
+                if let Some(g) = &arm.guard {
+                    collect_hir_expr_vars(g, out);
+                }
                 collect_hir_expr_vars(&arm.body, out);
             }
         }
@@ -3857,9 +3882,16 @@ impl<'a> SemaCtx<'a> {
                 .find_impure_effect(cond)
                 .or_else(|| self.find_impure_effect(then_expr))
                 .or_else(|| self.find_impure_effect(else_expr)),
-            HirExprKind::MatchExpr { scrutinee, arms } => self
-                .find_impure_effect(scrutinee)
-                .or_else(|| arms.iter().find_map(|a| self.find_impure_effect(&a.body))),
+            HirExprKind::MatchExpr { scrutinee, arms } => {
+                self.find_impure_effect(scrutinee).or_else(|| {
+                    arms.iter().find_map(|a| {
+                        a.guard
+                            .as_deref()
+                            .and_then(|g| self.find_impure_effect(g))
+                            .or_else(|| self.find_impure_effect(&a.body))
+                    })
+                })
+            }
             HirExprKind::Builtin { op, args } => {
                 if matches!(
                     op,
@@ -6968,6 +7000,72 @@ impl<'a> SemaCtx<'a> {
                         arms,
                     },
                     ty,
+                )
+            }
+            ExprKind::Matches {
+                expr: scrutinee,
+                pattern,
+                guard,
+            } => {
+                let hs = self.analyze_expr(scrutinee)?;
+                self.push_scope();
+                let mut bound_names = HashSet::new();
+                let (hpat, is_irrefutable) =
+                    match self.analyze_subpattern(pattern, hs.ty, expr.span, &mut bound_names) {
+                        Ok(v) => v,
+                        Err(d) => {
+                            self.pop_scope();
+                            return Err(d);
+                        }
+                    };
+                let hguard_res = match guard {
+                    Some(g) => self.analyze_expr(g).and_then(|hg| {
+                        if hg.ty != TypeId::Bool {
+                            Err(Diagnostic::error(
+                                "NX300",
+                                g.span,
+                                format!(
+                                    "guarda 'if' en matches(...) debe ser bool (recibido '{}')",
+                                    hg.ty.display_name()
+                                ),
+                            ))
+                        } else {
+                            Ok(Some(Box::new(hg)))
+                        }
+                    }),
+                    None => Ok(None),
+                };
+                self.pop_scope();
+                let hguard = hguard_res?;
+                let needs_fallback = hguard.is_some() || !is_irrefutable;
+                let mut arms = vec![HirMatchExprArm {
+                    pattern: hpat,
+                    guard: hguard,
+                    body: HirExpr {
+                        kind: HirExprKind::BoolLit(true),
+                        ty: TypeId::Bool,
+                        span: expr.span,
+                    },
+                    span: expr.span,
+                }];
+                if needs_fallback {
+                    arms.push(HirMatchExprArm {
+                        pattern: HirPattern::Wildcard,
+                        guard: None,
+                        body: HirExpr {
+                            kind: HirExprKind::BoolLit(false),
+                            ty: TypeId::Bool,
+                            span: expr.span,
+                        },
+                        span: expr.span,
+                    });
+                }
+                (
+                    HirExprKind::MatchExpr {
+                        scrutinee: Box::new(hs),
+                        arms,
+                    },
+                    TypeId::Bool,
                 )
             }
             ExprKind::MatchExpr { scrutinee, arms } => {

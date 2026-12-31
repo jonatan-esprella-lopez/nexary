@@ -3531,3 +3531,317 @@ fn bad_if_let(opt: Option<i64>) -> i64 {
     assert_eq!(edit["range"]["start"]["character"], json!(38));
     assert_eq!(edit["range"]["end"]["character"], json!(38));
 }
+
+#[test]
+fn lsp_matches_expr_inlay_hints_missing_pattern_quickfix_and_sprint34_docs() {
+    let uri = "file:///sprint34_demo.nex";
+    let src = "\
+fn check_pos(n: i64) -> bool {
+    return n > 0;
+}
+
+fn demo(opt: Option<i64>, pair_opt: Option<(i64, String)>) -> bool {
+    let ok_single = matches(opt, Some(val) if check_pos(val));
+    let ok_pair = matches(pair_opt, Some((code, tag)) if code > 0 && len(tag) > 0);
+    let _aup = align_up_pow2(13, 8);
+    let _adn = align_down_pow2(13, 8);
+    let _alg = is_aligned_pow2(16, 8);
+    let _fma = f64_fma(2.0, 3.0, 4.0);
+    let _deu = f64_div_euclid(7.5, 2.0);
+    let _mid = f64_midpoint(1.0, 3.0);
+    let _cw = str_count_words(\"nexary sprint 34\");
+    let _rw = str_reverse_words(\"alpha beta\");
+    let _hx = str_is_ascii_hex(\"deadBEEF\");
+    let _au = list_all_unique_i64([1, 2, 3]);
+    let _dl = list_deltas_i64([10, 14, 19]);
+    let _mg = map_count_values_gt_i64(map { \"a\": 3, \"b\": 10 }, 5);
+    let _fh = bytes_fnv1a64(bytes_from_str(\"nexary\"));
+    return ok_single && ok_pair && _alg && _hx && _au && (_aup >= _adn) && (_cw > 0) && (_mg >= 0) && (_fh != 0) && (len(_dl) > 0) && (len(_rw) > 0) && (_fma > 0.0) && (_deu > 0.0) && (_mid > 0.0);
+}
+
+app MeterMini {
+    state active: i64 = 0;
+    view {
+        meter_bar(\"CPU\", [\"Core0|65|ok\", \"Core1|82|warn\"]);
+        tab_strip(\"Vistas\", [\"Resumen\", \"Métricas\", \"Logs\"], active, \"tab_\");
+    }
+}
+";
+    let mut server = LspServer::new();
+    let open = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+    assert_eq!(
+        open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+        Some(0),
+        "sprint34_demo should produce 0 diagnostics: {:?}",
+        open[0]
+    );
+
+    // 1. inlayHint emits `: i64` and `: String` for pattern bindings inside `matches(...)` + call-site param `n:`
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":4,"character":0},"end":{"line":8,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+            && h["label"] == json!(": bool")
+            && h["kind"] == json!(1)),
+        "expected `: bool` hint on line 5 (`ok_single`), got {h_arr:?}"
+    );
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+            && h["label"] == json!(": i64")
+            && h["kind"] == json!(1)),
+        "expected `: i64` hint on line 5 (`val` inside matches), got {h_arr:?}"
+    );
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(5)
+            && h["label"] == json!("n:")
+            && h["kind"] == json!(2)),
+        "expected parameter hint `n:` inside `matches` guard on line 5, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `code` in matches tuple pattern, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(6) && h["label"] == json!(": String")),
+        "expected `: String` hint for `tag` in matches tuple pattern, got {h_arr:?}"
+    );
+
+    // 2. Hover, go-to-definition, and references on `val` bound inside `matches(...)`
+    let line5 = src.lines().nth(5).expect("line 5");
+    let val_use_col = line5.find("check_pos(val)").expect("call") + "check_pos(".len();
+    let val_hover = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":10,"method":"textDocument/hover",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col}}
+    }));
+    assert!(
+        val_hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("let val: i64"),
+        "hover on `val` must show `let val: i64`: {:?}",
+        val_hover[0]
+    );
+    let val_def = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":11,"method":"textDocument/definition",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col}}
+    }));
+    assert_eq!(val_def[0]["result"]["range"]["start"]["line"], json!(5));
+    let val_refs = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":12,"method":"textDocument/references",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":val_use_col},"context":{"includeDeclaration":true}}
+    }));
+    assert_eq!(
+        val_refs[0]["result"].as_array().map(|a| a.len()),
+        Some(2),
+        "expected 2 references for `val` inside matches(...)"
+    );
+
+    // 2b. Semantic tokens highlight `matches(` as keyword (type 0)
+    let sem = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":15,"method":"textDocument/semanticTokens/full",
+        "params":{"textDocument":{"uri":uri}}
+    }));
+    let sem_data = sem[0]["result"]["data"]
+        .as_array()
+        .expect("semantic tokens data");
+    let mut decoded = Vec::new();
+    let mut cur_line = 0u64;
+    let mut cur_col = 0u64;
+    for chunk in sem_data.as_chunks::<5>().0 {
+        let dl = chunk[0].as_u64().unwrap_or(0);
+        let ds = chunk[1].as_u64().unwrap_or(0);
+        let len = chunk[2].as_u64().unwrap_or(0);
+        let ty = chunk[3].as_u64().unwrap_or(0);
+        cur_line += dl;
+        cur_col = if dl == 0 { cur_col + ds } else { ds };
+        decoded.push((cur_line, cur_col, len, ty));
+    }
+    let matches_col = line5.find("matches(").expect("matches col") as u64;
+    assert!(
+        decoded.contains(&(5, matches_col, 7, 0)),
+        "expected `matches(` to be highlighted as keyword token (0): {decoded:?}"
+    );
+
+    // 3. Hover docs on all 15 Sprint 34 symbols with exact signatures
+    for (line_idx, needle, expect_sub) in [
+        (
+            7usize,
+            "align_up_pow2",
+            "fn align_up_pow2(x: i64, align: i64) -> i64",
+        ),
+        (
+            8,
+            "align_down_pow2",
+            "fn align_down_pow2(x: i64, align: i64) -> i64",
+        ),
+        (
+            9,
+            "is_aligned_pow2",
+            "fn is_aligned_pow2(x: i64, align: i64) -> bool",
+        ),
+        (10, "f64_fma", "fn f64_fma(a: f64, b: f64, c: f64) -> f64"),
+        (
+            11,
+            "f64_div_euclid",
+            "fn f64_div_euclid(a: f64, b: f64) -> f64",
+        ),
+        (12, "f64_midpoint", "fn f64_midpoint(a: f64, b: f64) -> f64"),
+        (
+            13,
+            "str_count_words",
+            "fn str_count_words(s: String) -> i64",
+        ),
+        (
+            14,
+            "str_reverse_words",
+            "fn str_reverse_words(s: String) -> String",
+        ),
+        (
+            15,
+            "str_is_ascii_hex",
+            "fn str_is_ascii_hex(s: String) -> bool",
+        ),
+        (
+            16,
+            "list_all_unique_i64",
+            "fn list_all_unique_i64(xs: List<i64>) -> bool",
+        ),
+        (
+            17,
+            "list_deltas_i64",
+            "fn list_deltas_i64(xs: List<i64>) -> List<i64>",
+        ),
+        (
+            18,
+            "map_count_values_gt_i64",
+            "fn map_count_values_gt_i64(m: Map<String, i64>, threshold: i64) -> i64",
+        ),
+        (19, "bytes_fnv1a64", "fn bytes_fnv1a64(data: Bytes) -> i64"),
+        (
+            26,
+            "meter_bar",
+            "meter_bar(title: String, meters: List<String>)",
+        ),
+        (
+            27,
+            "tab_strip",
+            "tab_strip(title: String, tabs: List<String>, active_idx: i64, action_prefix: String)",
+        ),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}"
+        );
+    }
+
+    // 4. signatureHelp on `tab_strip` and `meter_bar`
+    let line27 = src.lines().nth(27).expect("line 27");
+    let tab_col = line27.find("active,").expect("arg3 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":27,"character":tab_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!(
+            "tab_strip(title: String, tabs: List<String>, active_idx: i64, action_prefix: String)"
+        )
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+    let line26 = src.lines().nth(26).expect("line 26");
+    let mtr_col = line26.find("[\"Core0").expect("arg2 col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":26,"character":mtr_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("meter_bar(title: String, meters: List<String>)")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    // 5. Completion includes all 15 Sprint 34 symbols + `matches`
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "matches",
+        "align_up_pow2",
+        "align_down_pow2",
+        "is_aligned_pow2",
+        "f64_fma",
+        "f64_div_euclid",
+        "f64_midpoint",
+        "str_count_words",
+        "str_reverse_words",
+        "str_is_ascii_hex",
+        "list_all_unique_i64",
+        "list_deltas_i64",
+        "map_count_values_gt_i64",
+        "bytes_fnv1a64",
+        "meter_bar",
+        "tab_strip",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 6. Missing pattern comma in `matches(expr)` preferred NX200 quick-fix `codeAction`
+    let bad_uri = "file:///sprint34_matches_qf.nex";
+    let bad_src = "\
+fn bad_matches(opt: Option<i64>) -> bool {
+    let ok = matches(opt);
+    return ok;
+}
+";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":bad_uri,"languageId":"nexary","version":1,"text":bad_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":bad_uri},
+            "range":{"start":{"line":1,"character":4},"end":{"line":1,"character":26}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    let qf = actions
+        .iter()
+        .find(|a| a["title"] == json!("Añadir ', _' a matches(...)"))
+        .expect("expected missing pattern in matches(...) quickfix");
+    assert_eq!(qf["isPreferred"], json!(true));
+    let edit = &qf["edit"]["changes"][bad_uri][0];
+    assert_eq!(edit["newText"], json!(", _"));
+    assert_eq!(edit["range"]["start"]["line"], json!(1));
+    assert_eq!(edit["range"]["start"]["character"], json!(24));
+    assert_eq!(edit["range"]["end"]["character"], json!(24));
+}

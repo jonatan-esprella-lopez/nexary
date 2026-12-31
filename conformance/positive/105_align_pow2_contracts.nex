@@ -1,0 +1,64 @@
+fn align_page_up(sz: i64) -> i64 requires((sz >= 0) && (sz <= 1048576)) ensures((result >= sz) && (result <= 1052671)) {
+    let aligned = align_up_pow2(sz, 4096);
+    assert((aligned >= sz) && ((aligned - sz) <= 4095));
+    assert(is_aligned_pow2(aligned, 4096));
+    assert_eq(align_up_pow2(aligned, 4096), aligned);
+    assert_eq(align_up_pow2(0, 8), 0);
+    assert_eq(align_up_pow2(13, 8), 16);
+    assert_eq(align_up_pow2(sz, 1), sz);
+    return aligned;
+}
+
+fn align_cache_down(addr: i64) -> i64 requires((addr >= 0) && (addr <= 1048576)) ensures((result >= 0) && (result <= addr)) {
+    let base = align_down_pow2(addr, 64);
+    assert(((base >= 0) && (base <= addr)) && ((addr - base) <= 63));
+    assert(is_aligned_pow2(base, 64));
+    assert_eq(align_down_pow2(base, 64), base);
+    assert_eq(align_down_pow2(0, 8), 0);
+    assert_eq(align_down_pow2(13, 8), 8);
+    assert_eq(align_down_pow2(addr, 1), addr);
+    return base;
+}
+
+fn align_dynamic_pow2(val: i64, stride: i64) -> i64 requires(((((val >= 0) && (val <= 65536)) && (stride >= 1)) && (stride <= 256)) && is_power_of_two(stride)) ensures((result >= val) && (result <= 65791)) {
+    let up = align_up_pow2(val, stride);
+    assert((up >= val) && ((up - val) <= (stride - 1)));
+    assert(is_aligned_pow2(up, stride));
+    let dn = align_down_pow2(val, stride);
+    assert(((dn >= 0) && (dn <= val)) && ((val - dn) <= (stride - 1)));
+    assert(is_aligned_pow2(dn, stride));
+    assert(is_aligned_pow2(0, stride));
+    assert(is_aligned_pow2(val, 1));
+    return up;
+}
+
+fn main() -> i64 {
+    let p = align_page_up(5000);
+    let c = align_cache_down(130);
+    let d = align_dynamic_pow2(100, 16);
+    print(p);
+    print(c);
+    print(d);
+    return 0;
+}
+test "align_up_pow2 align_down_pow2 and is_aligned_pow2 contracts" {
+    assert_eq(align_page_up(0), 0);
+    assert_eq(align_page_up(1), 4096);
+    assert_eq(align_page_up(4096), 4096);
+    assert_eq(align_page_up(5000), 8192);
+    assert_eq(align_cache_down(0), 0);
+    assert_eq(align_cache_down(63), 0);
+    assert_eq(align_cache_down(64), 64);
+    assert_eq(align_cache_down(130), 128);
+    assert_eq(align_dynamic_pow2(0, 16), 0);
+    assert_eq(align_dynamic_pow2(100, 16), 112);
+    assert_eq(align_dynamic_pow2(100, 1), 100);
+    assert_eq(align_dynamic_pow2(128, 64), 128);
+    assert(is_aligned_pow2(0, 64));
+    assert(is_aligned_pow2(128, 64));
+    assert(is_aligned_pow2(-64, 64));
+    assert(!is_aligned_pow2(65, 64));
+    assert(!is_aligned_pow2(-63, 64));
+    assert(is_aligned_pow2(42, 1));
+}
+

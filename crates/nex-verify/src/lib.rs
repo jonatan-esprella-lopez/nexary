@@ -24,7 +24,10 @@ use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
 mod prover_builtins;
-use prover_builtins::{eval_rel_builtin, eval_rel_is_multiple_of, eval_rel_is_pow2_or_zero};
+use prover_builtins::{
+    eval_rel_builtin, eval_rel_is_aligned_pow2, eval_rel_is_multiple_of, eval_rel_is_pow2_or_zero,
+    is_proven_pow2,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContractFnSummary {
@@ -801,6 +804,9 @@ struct RelState {
     sym_lcm: HashMap<(SymKey, SymKey), SymKey>,
     sym_midpoint_ceil: HashMap<(SymKey, SymKey), SymKey>,
     sym_parity: HashMap<SymKey, SymKey>,
+    sym_pow2: BTreeSet<SymKey>,
+    sym_aligned_bits: HashMap<SymKey, u32>,
+    sym_aligned_sym: BTreeSet<(SymKey, SymKey)>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
@@ -823,6 +829,9 @@ impl RelState {
             sym_lcm: HashMap::new(),
             sym_midpoint_ceil: HashMap::new(),
             sym_parity: HashMap::new(),
+            sym_pow2: BTreeSet::new(),
+            sym_aligned_bits: HashMap::new(),
+            sym_aligned_sym: BTreeSet::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
             feasible: true,
@@ -1160,6 +1169,22 @@ impl RelState {
                 sym_parity.insert(k, va);
             }
         }
+        let sym_pow2: BTreeSet<SymKey> = self
+            .sym_pow2
+            .intersection(&other.sym_pow2)
+            .copied()
+            .collect();
+        let mut sym_aligned_bits = HashMap::new();
+        for (&k, &b1) in &self.sym_aligned_bits {
+            if let Some(&b2) = other.sym_aligned_bits.get(&k) {
+                sym_aligned_bits.insert(k, b1.min(b2));
+            }
+        }
+        let sym_aligned_sym: BTreeSet<(SymKey, SymKey)> = self
+            .sym_aligned_sym
+            .intersection(&other.sym_aligned_sym)
+            .copied()
+            .collect();
         Self {
             next_key: self.next_key.max(other.next_key),
             sym_intervals,
@@ -1175,6 +1200,9 @@ impl RelState {
             sym_lcm,
             sym_midpoint_ceil,
             sym_parity,
+            sym_pow2,
+            sym_aligned_bits,
+            sym_aligned_sym,
             var_iv,
             var_lin,
             feasible: true,
@@ -1692,6 +1720,14 @@ fn eval_rel_pred_safe(
             eval_rel_expr(&args[0], &mut st_a, fn_map, proved, &mut term_dummy).is_some()
                 && eval_rel_expr(&args[1], &mut st_b, fn_map, proved, &mut term_dummy).is_some()
         }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsAlignedPow2,
+            args,
+        } if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 => {
+            let mut st_full = state.clone();
+            let mut term_dummy = true;
+            eval_rel_expr(expr, &mut st_full, fn_map, proved, &mut term_dummy).is_some()
+        }
         _ => false,
     }
 }
@@ -1742,6 +1778,23 @@ fn stmts_have_unannotated_while(stmts: &[HirStmt]) -> bool {
 }
 
 fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
+    let (target, expected) = match &expr.kind {
+        HirExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => (operand.as_ref(), false),
+        _ => (expr, true),
+    };
+    if let HirExprKind::Builtin {
+        op: BuiltinOp::IsAlignedPow2,
+        args,
+    } = &target.kind
+    {
+        if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 {
+            return eval_rel_is_aligned_pow2(&args[0], &args[1], state) == Some(expected);
+        }
+        return false;
+    }
     match &expr.kind {
         HirExprKind::BoolLit(b) => *b,
         HirExprKind::Unary {
@@ -1805,10 +1858,19 @@ fn eval_rel_pred_holds(expr: &HirExpr, state: &RelState) -> bool {
             op: BuiltinOp::IsPowerOfTwo,
             args,
         } if args.len() == 1 && args[0].ty == TypeId::I64 => {
-            if let Some(iv) = eval_linear_expr(&args[0], state).and_then(|l| l.bound_in(state)) {
-                if iv.lo == iv.hi {
-                    let v = iv.lo;
-                    return v > 0 && (v & (v - 1)) == 0;
+            if let Some(al) = eval_linear_expr(&args[0], state) {
+                if al.constant == 0 && al.coeffs.len() == 1 {
+                    if let Some((&sk, &1)) = al.coeffs.iter().next() {
+                        if state.sym_pow2.contains(&sk) {
+                            return true;
+                        }
+                    }
+                }
+                if let Some(iv) = al.bound_in(state) {
+                    if iv.lo == iv.hi {
+                        let v = iv.lo;
+                        return v > 0 && (v & (v - 1)) == 0;
+                    }
                 }
             }
             false
@@ -1909,6 +1971,11 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
             const MAX_POW2: i128 = 1i128 << 62;
             if assume_true {
                 if let Some(al) = eval_linear_expr(&args[0], &out) {
+                    if al.constant == 0 && al.coeffs.len() == 1 {
+                        if let Some((&sk, &1)) = al.coeffs.iter().next() {
+                            out.sym_pow2.insert(sk);
+                        }
+                    }
                     if let Some(d_ge1) = LinearExpr::from_const(1).sub(&al) {
                         out.assume_linear_le_zero(&d_ge1);
                     }
@@ -1980,6 +2047,44 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
             if let Some(known) = eval_rel_is_multiple_of(&args[0], &args[1], &out) {
                 if known != assume_true {
                     out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            return out;
+        }
+        HirExprKind::Builtin {
+            op: BuiltinOp::IsAlignedPow2,
+            args,
+        } if args.len() == 2 && args[0].ty == TypeId::I64 && args[1].ty == TypeId::I64 => {
+            if let Some(known) = eval_rel_is_aligned_pow2(&args[0], &args[1], &out) {
+                if known != assume_true {
+                    out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                }
+            }
+            if assume_true {
+                let x_lin = eval_linear_expr(&args[0], &out);
+                let a_lin = eval_linear_expr(&args[1], &out);
+                let a_iv = a_lin.as_ref().and_then(|l| l.bound_in(&out));
+                if let (Some(xl), Some(aiv)) = (x_lin.as_ref(), a_iv) {
+                    if xl.constant == 0
+                        && xl.coeffs.len() == 1
+                        && is_proven_pow2(aiv, a_lin.as_ref(), &out)
+                    {
+                        if let Some((&kx, &1)) = xl.coeffs.iter().next() {
+                            if aiv.lo == aiv.hi {
+                                let bits = aiv.lo.trailing_zeros();
+                                let entry = out.sym_aligned_bits.entry(kx).or_insert(0);
+                                if bits > *entry {
+                                    *entry = bits;
+                                }
+                            } else if let Some(al) = a_lin.as_ref() {
+                                if al.constant == 0 && al.coeffs.len() == 1 {
+                                    if let Some((&ka, &1)) = al.coeffs.iter().next() {
+                                        out.sym_aligned_sym.insert((kx, ka));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             return out;
@@ -4171,18 +4276,54 @@ fn bit_extract_signed_pow2_or_zero_and_mul_add_laws(x: i64, a: i64, b: i64) -> i
     assert_eq(checked_mul_add(3, 4, 5), 17);
     return ma;
 }
+
+fn align_pow2_laws(x: i64, a: i64) -> i64
+    requires(x >= 0 && x <= 1000000 && a >= 1 && a <= 64 && is_power_of_two(a))
+    ensures(result >= 0 && result <= 1000063)
+{
+    assert_eq(align_up_pow2(0, 8), 0);
+    assert_eq(align_up_pow2(1, 8), 8);
+    assert_eq(align_up_pow2(8, 8), 8);
+    assert_eq(align_up_pow2(13, 8), 16);
+    assert_eq(align_up_pow2(x, 1), x);
+    assert_eq(align_down_pow2(0, 8), 0);
+    assert_eq(align_down_pow2(7, 8), 0);
+    assert_eq(align_down_pow2(8, 8), 8);
+    assert_eq(align_down_pow2(13, 8), 8);
+    assert_eq(align_down_pow2(x, 1), x);
+    assert(is_aligned_pow2(0, 8));
+    assert(is_aligned_pow2(16, 8));
+    assert(!is_aligned_pow2(13, 8));
+    assert(is_aligned_pow2(x, 1));
+    assert(is_aligned_pow2(0, a));
+    let u8 = align_up_pow2(x, 8);
+    assert(u8 >= x && u8 - x <= 7);
+    assert(is_aligned_pow2(u8, 8));
+    assert_eq(align_up_pow2(u8, 8), u8);
+    let d8 = align_down_pow2(x, 8);
+    assert(d8 >= 0 && d8 <= x && x - d8 <= 7);
+    assert(is_aligned_pow2(d8, 8));
+    assert_eq(align_down_pow2(d8, 8), d8);
+    let ua = align_up_pow2(x, a);
+    assert(ua >= x && ua - x <= a - 1);
+    assert(is_aligned_pow2(ua, a));
+    let da = align_down_pow2(x, a);
+    assert(da >= 0 && da <= x && x - da <= a - 1);
+    assert(is_aligned_pow2(da, a));
+    return ua;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 28
+    if rep.functions_checked != 29
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 28
-        || rep.termination_proven_functions != 28
+        || rep.universally_proven_functions != 29
+        || rep.termination_proven_functions != 29
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 28 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 29 funciones de referencia"
                 .to_string(),
         );
     }

@@ -257,6 +257,18 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::MapIntersectKeysStr
             | BuiltinOp::BytesRleEncode
             | BuiltinOp::BytesRleDecode => self.eval_builtin_tier25(op, args, span, env),
+            BuiltinOp::AlignUpPow2
+            | BuiltinOp::AlignDownPow2
+            | BuiltinOp::IsAlignedPow2
+            | BuiltinOp::F64Fma
+            | BuiltinOp::F64DivEuclid
+            | BuiltinOp::F64Midpoint
+            | BuiltinOp::StrCountWords
+            | BuiltinOp::StrReverseWords
+            | BuiltinOp::StrIsAsciiHex
+            | BuiltinOp::ListAllUniqueI64
+            | BuiltinOp::ListDeltasI64
+            | BuiltinOp::MapCountValuesGtI64 => self.eval_builtin_tier26(op, args, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -5851,6 +5863,217 @@ impl<'a> Runtime<'a> {
                     out.resize(total, byte);
                 }
                 Ok(Value::ResultBytes(Ok(out)))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin_tier26(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match op {
+            BuiltinOp::AlignUpPow2 => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "align_up_pow2 espera i64"));
+                };
+                let Value::I64(align) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "align_up_pow2 espera i64 en align",
+                    ));
+                };
+                if x < 0 || align <= 0 || (align & (align - 1)) != 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "align_up_pow2 requiere x >= 0 y align potencia de dos positiva",
+                    ));
+                }
+                let mask = align - 1;
+                let sum = x.checked_add(mask).ok_or_else(|| {
+                    Diagnostic::error("NX300", span, "desbordamiento i64 en align_up_pow2")
+                })?;
+                Ok(Value::I64(sum & !mask))
+            }
+            BuiltinOp::AlignDownPow2 => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "align_down_pow2 espera i64",
+                    ));
+                };
+                let Value::I64(align) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "align_down_pow2 espera i64 en align",
+                    ));
+                };
+                if x < 0 || align <= 0 || (align & (align - 1)) != 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "align_down_pow2 requiere x >= 0 y align potencia de dos positiva",
+                    ));
+                }
+                Ok(Value::I64(x & !(align - 1)))
+            }
+            BuiltinOp::IsAlignedPow2 => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_aligned_pow2 espera i64",
+                    ));
+                };
+                let Value::I64(align) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_aligned_pow2 espera i64 en align",
+                    ));
+                };
+                if align <= 0 || (align & (align - 1)) != 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "is_aligned_pow2 requiere align potencia de dos positiva",
+                    ));
+                }
+                Ok(Value::Bool((x & (align - 1)) == 0))
+            }
+            BuiltinOp::F64Fma => {
+                let Value::F64(ab) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_fma espera f64"));
+                };
+                let Value::F64(bb) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_fma espera f64"));
+                };
+                let Value::F64(cb) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_fma espera f64"));
+                };
+                Ok(Value::F64(
+                    f64::from_bits(ab)
+                        .mul_add(f64::from_bits(bb), f64::from_bits(cb))
+                        .to_bits(),
+                ))
+            }
+            BuiltinOp::F64DivEuclid => {
+                let Value::F64(ab) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_div_euclid espera f64",
+                    ));
+                };
+                let Value::F64(bb) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_div_euclid espera f64",
+                    ));
+                };
+                Ok(Value::F64(
+                    f64::from_bits(ab).div_euclid(f64::from_bits(bb)).to_bits(),
+                ))
+            }
+            BuiltinOp::F64Midpoint => {
+                let Value::F64(ab) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_midpoint espera f64"));
+                };
+                let Value::F64(bb) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_midpoint espera f64"));
+                };
+                Ok(Value::F64(
+                    f64::from_bits(ab).midpoint(f64::from_bits(bb)).to_bits(),
+                ))
+            }
+            BuiltinOp::StrCountWords => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_count_words espera String",
+                    ));
+                };
+                Ok(Value::I64(s.split_whitespace().count() as i64))
+            }
+            BuiltinOp::StrReverseWords => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_reverse_words espera String",
+                    ));
+                };
+                Ok(Value::String(
+                    s.split_whitespace().rev().collect::<Vec<&str>>().join(" "),
+                ))
+            }
+            BuiltinOp::StrIsAsciiHex => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_is_ascii_hex espera String",
+                    ));
+                };
+                Ok(Value::Bool(
+                    !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()),
+                ))
+            }
+            BuiltinOp::ListAllUniqueI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_all_unique_i64 espera List<i64>",
+                    ));
+                };
+                let mut seen = HashSet::with_capacity(xs.len());
+                Ok(Value::Bool(xs.iter().all(|&v| seen.insert(v))))
+            }
+            BuiltinOp::ListDeltasI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_deltas_i64 espera List<i64>",
+                    ));
+                };
+                let mut out = Vec::with_capacity(xs.len().saturating_sub(1));
+                for w in xs.windows(2) {
+                    let d = w[1].checked_sub(w[0]).ok_or_else(|| {
+                        Diagnostic::error("NX300", span, "desbordamiento i64 en list_deltas_i64")
+                    })?;
+                    out.push(d);
+                }
+                Ok(Value::ListI64(out))
+            }
+            BuiltinOp::MapCountValuesGtI64 => {
+                let Value::MapStringI64(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_count_values_gt_i64 espera Map<String, i64>",
+                    ));
+                };
+                let Value::I64(threshold) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_count_values_gt_i64 espera i64",
+                    ));
+                };
+                let count = m.values().filter(|&&v| v > threshold).count() as i64;
+                Ok(Value::I64(count))
             }
             _ => unreachable!(),
         }

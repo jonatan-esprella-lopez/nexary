@@ -2019,6 +2019,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::radio_group(format!(\"rgrp_{idx}_{{__nex_key_seq}}\"), {t}, {opts}, ({act}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::MeterBar { title, meters } => {
+                let t = emit_display_string(title, ctx);
+                let mtrs = emit_expr(meters, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::meter_bar(format!(\"mbar_{idx}_{{__nex_key_seq}}\"), {t}, {mtrs}));\n"
+                ));
+            }
+            HirViewItem::TabStrip {
+                title,
+                tabs,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let tbs = emit_expr(tabs, false, ctx);
+                let act = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::tab_strip(format!(\"tstr_{idx}_{{__nex_key_seq}}\"), {t}, {tbs}, ({act}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,

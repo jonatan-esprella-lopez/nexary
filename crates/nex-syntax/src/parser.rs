@@ -927,8 +927,18 @@ impl Parser {
                 span: elem_span.merge(close.span),
             });
         }
+        self.parse_leaf_view_item(&elem, elem_span, depth)
+    }
+
+    #[inline(never)]
+    fn parse_leaf_view_item(
+        &mut self,
+        elem: &str,
+        elem_span: Span,
+        depth: usize,
+    ) -> Result<ViewItem, Diagnostic> {
         self.expect(TokenKind::LParen, "'('")?;
-        let kind = match elem.as_str() {
+        let kind = match elem {
             "heading" => {
                 let e = self.parse_expr(0, depth + 1)?;
                 ViewItemKind::Heading(e)
@@ -1410,6 +1420,27 @@ impl Parser {
                 ViewItemKind::RadioGroup {
                     title,
                     options,
+                    active_idx: Box::new(active_idx),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
+            "meter_bar" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let meters = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::MeterBar { title, meters }
+            }
+            "tab_strip" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let tabs = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_idx = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::TabStrip {
+                    title,
+                    tabs,
                     active_idx: Box::new(active_idx),
                     action_prefix: Box::new(action_prefix),
                 }
@@ -3001,6 +3032,34 @@ impl Parser {
         start: Span,
         depth: usize,
     ) -> Result<Expr, Diagnostic> {
+        if name == "matches" && self.peek().kind == TokenKind::LParen {
+            self.bump();
+            let expr = self.parse_expr_allow_struct_lit(depth + 1)?;
+            if self.peek().kind != TokenKind::Comma {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    self.peek().span,
+                    "matches(expr, patrón) requiere una coma seguida de un patrón",
+                ));
+            }
+            self.bump();
+            let (pattern, _) = self.parse_pattern_inner(true)?;
+            let guard = if self.peek().kind == TokenKind::If {
+                self.bump();
+                Some(Box::new(self.parse_expr_allow_struct_lit(depth + 1)?))
+            } else {
+                None
+            };
+            let close = self.expect(TokenKind::RParen, "')'")?;
+            return Ok(Expr {
+                kind: ExprKind::Matches {
+                    expr: Box::new(expr),
+                    pattern,
+                    guard,
+                },
+                span: start.merge(close.span),
+            });
+        }
         if self.peek().kind == TokenKind::LParen {
             self.bump();
             let mut args = Vec::new();

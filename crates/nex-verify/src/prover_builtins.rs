@@ -533,6 +533,9 @@ pub(super) fn eval_rel_builtin(
         BuiltinOp::BitExtractSigned | BuiltinOp::IsPow2OrZero | BuiltinOp::CheckedMulAdd => {
             eval_rel_builtin_tier26(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::AlignUpPow2 | BuiltinOp::AlignDownPow2 | BuiltinOp::IsAlignedPow2 => {
+            eval_rel_builtin_tier27(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -2196,6 +2199,315 @@ fn eval_rel_builtin_tier26(
             let final_lin =
                 exact_lin.or_else(|| Some(LinearExpr::from_key(state.fresh_key(res_iv))));
             Some((res_iv, final_lin))
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn is_pow2_i128(v: i128) -> bool {
+    (1..=(1i128 << 62)).contains(&v) && (v & (v - 1)) == 0
+}
+
+#[inline(never)]
+pub(super) fn is_proven_pow2(iv: Interval, lin: Option<&LinearExpr>, state: &RelState) -> bool {
+    if !iv.fits_i64() || iv.lo < 1 || iv.hi > (1i128 << 62) {
+        return false;
+    }
+    if iv.lo == iv.hi {
+        return is_pow2_i128(iv.lo);
+    }
+    if let Some(sk) = single_sym_key(lin) {
+        if state.sym_pow2.contains(&sk) {
+            return true;
+        }
+    }
+    // Interval [1, 2] contains only powers of two (1 and 2).
+    iv.lo >= 1 && iv.hi <= 2
+}
+
+#[inline(never)]
+fn align_up_i128(x: i128, a: i128) -> i128 {
+    let mask = a - 1;
+    (x + mask) & !mask
+}
+
+#[inline(never)]
+fn align_down_i128(x: i128, a: i128) -> i128 {
+    x & !(a - 1)
+}
+
+#[inline(never)]
+fn max_pow2_le_i128(v: i128) -> i128 {
+    1i128 << (127 - v.leading_zeros())
+}
+
+#[inline(never)]
+fn eval_rel_is_aligned_pow2_core(
+    x_iv: Interval,
+    x_lin: Option<&LinearExpr>,
+    a_iv: Interval,
+    a_lin: Option<&LinearExpr>,
+    state: &RelState,
+) -> Option<bool> {
+    if !x_iv.fits_i64() || !is_proven_pow2(a_iv, a_lin, state) {
+        return None;
+    }
+    if a_iv.lo == 1 && a_iv.hi == 1 {
+        return Some(true);
+    }
+    if x_iv.lo == 0 && x_iv.hi == 0 {
+        return Some(true);
+    }
+    if a_iv.lo == a_iv.hi {
+        let a = a_iv.lo;
+        let k = a.trailing_zeros();
+        let mask = (a as u64) - 1;
+        if x_iv.lo == x_iv.hi {
+            return Some(((x_iv.lo as i64 as u64) & mask) == 0);
+        }
+        if let Some(xl) = x_lin {
+            if let Some(div_bits) = linear_divisible_pow2_bits(xl) {
+                if div_bits >= k {
+                    return Some(true);
+                }
+            }
+            if let Some(kx) = single_sym_key(Some(xl)) {
+                if state
+                    .sym_aligned_bits
+                    .get(&kx)
+                    .is_some_and(|&bits| bits >= k)
+                {
+                    return Some(true);
+                }
+            }
+        }
+        if x_iv.lo >= 0 {
+            let lo_down = align_down_i128(x_iv.lo, a);
+            let hi_down = align_down_i128(x_iv.hi, a);
+            if lo_down == hi_down && x_iv.lo > lo_down {
+                return Some(false);
+            }
+        }
+        if (x_iv.lo >= 1 && x_iv.hi < a) || (x_iv.hi <= -1 && x_iv.lo > -a) {
+            return Some(false);
+        }
+    }
+    if let (Some(kx), Some(ka)) = (single_sym_key(x_lin), single_sym_key(a_lin)) {
+        if state.sym_aligned_sym.contains(&(kx, ka)) {
+            return Some(true);
+        }
+    }
+    None
+}
+
+#[inline(never)]
+pub(super) fn eval_rel_is_aligned_pow2(
+    x_expr: &HirExpr,
+    a_expr: &HirExpr,
+    state: &RelState,
+) -> Option<bool> {
+    let empty_fns = HashMap::new();
+    let empty_proved = HashMap::new();
+    let mut st = state.clone();
+    let mut term_dummy = true;
+    let (x_iv, x_lin) = eval_rel_expr(x_expr, &mut st, &empty_fns, &empty_proved, &mut term_dummy)?;
+    let (a_iv, a_lin) = eval_rel_expr(a_expr, &mut st, &empty_fns, &empty_proved, &mut term_dummy)?;
+    eval_rel_is_aligned_pow2_core(x_iv, x_lin.as_ref(), a_iv, a_lin.as_ref(), &st)
+}
+
+#[inline(never)]
+fn record_align_sym_fact(
+    rk: SymKey,
+    a_iv: Interval,
+    a_lin: Option<&LinearExpr>,
+    state: &mut RelState,
+) {
+    if a_iv.lo == a_iv.hi {
+        let bits = a_iv.lo.trailing_zeros();
+        let entry = state.sym_aligned_bits.entry(rk).or_insert(0);
+        if bits > *entry {
+            *entry = bits;
+        }
+    } else if let Some(ka) = single_sym_key(a_lin) {
+        state.sym_aligned_sym.insert((rk, ka));
+    }
+}
+
+#[inline(never)]
+fn assume_align_up_facts(
+    rk: SymKey,
+    rlin: &LinearExpr,
+    x_lin: Option<&LinearExpr>,
+    a_iv: Interval,
+    a_lin: Option<&LinearExpr>,
+    state: &mut RelState,
+) {
+    record_align_sym_fact(rk, a_iv, a_lin, state);
+    if let Some(xl) = x_lin {
+        // Sound bound: res >= x  (x - res <= 0)
+        if let Some(d_ge) = xl.sub(rlin) {
+            state.assume_linear_le_zero(&d_ge);
+        }
+        // Sound bound: res - x <= align - 1  (res - x - align + 1 <= 0)
+        if let Some(al) = a_lin {
+            if let Some(d_ub) = rlin
+                .sub(xl)
+                .and_then(|e| e.sub(al))
+                .and_then(|e| e.add(&LinearExpr::from_const(1)))
+            {
+                state.assume_linear_le_zero(&d_ub);
+            }
+        } else if let Some(d_ub) = rlin
+            .sub(xl)
+            .and_then(|e| e.sub(&LinearExpr::from_const(a_iv.hi - 1)))
+        {
+            state.assume_linear_le_zero(&d_ub);
+        }
+    }
+}
+
+#[inline(never)]
+fn assume_align_down_facts(
+    rk: SymKey,
+    rlin: &LinearExpr,
+    x_lin: Option<&LinearExpr>,
+    a_iv: Interval,
+    a_lin: Option<&LinearExpr>,
+    state: &mut RelState,
+) {
+    record_align_sym_fact(rk, a_iv, a_lin, state);
+    if let Some(xl) = x_lin {
+        // Sound bound: res <= x  (res - x <= 0)
+        if let Some(d_le) = rlin.sub(xl) {
+            state.assume_linear_le_zero(&d_le);
+        }
+        // Sound bound: x - res <= align - 1  (x - res - align + 1 <= 0)
+        if let Some(al) = a_lin {
+            if let Some(d_ub) = xl
+                .sub(rlin)
+                .and_then(|e| e.sub(al))
+                .and_then(|e| e.add(&LinearExpr::from_const(1)))
+            {
+                state.assume_linear_le_zero(&d_ub);
+            }
+        } else if let Some(d_ub) = xl
+            .sub(rlin)
+            .and_then(|e| e.sub(&LinearExpr::from_const(a_iv.hi - 1)))
+        {
+            state.assume_linear_le_zero(&d_ub);
+        }
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier27(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+        return None;
+    }
+    let (x_iv, x_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    let (a_iv, a_lin) = eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+    // Soundness: all Tier-27 ops require proven align >= 1 && is_power_of_two(align).
+    if !x_iv.fits_i64() || !is_proven_pow2(a_iv, a_lin.as_ref(), state) {
+        return None;
+    }
+    match op {
+        BuiltinOp::AlignUpPow2 => {
+            if x_iv.lo < 0 {
+                return None;
+            }
+            // Soundness: require x_hi + (align_hi - 1) <= i64::MAX in i128.
+            let max_pad = a_iv.hi.checked_sub(1)?;
+            let max_sum = x_iv.hi.checked_add(max_pad)?;
+            if max_sum > Interval::I64_MAX {
+                return None;
+            }
+            if (a_iv.lo == 1 && a_iv.hi == 1) || (x_iv.lo == 0 && x_iv.hi == 0) {
+                return Some((x_iv, x_lin));
+            }
+            if eval_rel_is_aligned_pow2_core(x_iv, x_lin.as_ref(), a_iv, a_lin.as_ref(), state)
+                == Some(true)
+            {
+                return Some((x_iv, x_lin));
+            }
+            let res_iv = if a_iv.lo == a_iv.hi {
+                let a = a_iv.lo;
+                Interval {
+                    lo: align_up_i128(x_iv.lo, a),
+                    hi: align_up_i128(x_iv.hi, a),
+                }
+            } else {
+                Interval {
+                    lo: x_iv.lo,
+                    hi: max_sum,
+                }
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            assume_align_up_facts(rk, &rlin, x_lin.as_ref(), a_iv, a_lin.as_ref(), state);
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::AlignDownPow2 => {
+            if x_iv.lo < 0 {
+                return None;
+            }
+            if (a_iv.lo == 1 && a_iv.hi == 1) || (x_iv.lo == 0 && x_iv.hi == 0) {
+                return Some((x_iv, x_lin));
+            }
+            if eval_rel_is_aligned_pow2_core(x_iv, x_lin.as_ref(), a_iv, a_lin.as_ref(), state)
+                == Some(true)
+            {
+                return Some((x_iv, x_lin));
+            }
+            let res_iv = if a_iv.lo == a_iv.hi {
+                let a = a_iv.lo;
+                Interval {
+                    lo: align_down_i128(x_iv.lo, a),
+                    hi: align_down_i128(x_iv.hi, a),
+                }
+            } else {
+                let a_hi_pow2 = max_pow2_le_i128(a_iv.hi);
+                Interval {
+                    lo: align_down_i128(x_iv.lo, a_hi_pow2),
+                    hi: x_iv.hi,
+                }
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            assume_align_down_facts(rk, &rlin, x_lin.as_ref(), a_iv, a_lin.as_ref(), state);
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::IsAlignedPow2 => {
+            match eval_rel_is_aligned_pow2_core(x_iv, x_lin.as_ref(), a_iv, a_lin.as_ref(), state) {
+                Some(true) => Some((Interval::point(1), Some(LinearExpr::from_const(1)))),
+                Some(false) => Some((Interval::point(0), Some(LinearExpr::from_const(0)))),
+                None => {
+                    let res_iv = Interval { lo: 0, hi: 1 };
+                    let rk = state.fresh_key(res_iv);
+                    Some((res_iv, Some(LinearExpr::from_key(rk))))
+                }
+            }
         }
         _ => None,
     }

@@ -61,7 +61,8 @@ pub(super) fn render_leaf_widget(
         | UiNodeKind::SparkBar { .. }
         | UiNodeKind::MatrixGrid { .. }
         | UiNodeKind::RangeBar { .. }
-        | UiNodeKind::Candlestick { .. } => render_chart_widget(node, avail, theme, dl, scale),
+        | UiNodeKind::Candlestick { .. }
+        | UiNodeKind::MeterBar { .. } => render_chart_widget(node, avail, theme, dl, scale),
         UiNodeKind::TagGroup { .. }
         | UiNodeKind::CommandPalette { .. }
         | UiNodeKind::AlertFeed { .. }
@@ -70,7 +71,8 @@ pub(super) fn render_leaf_widget(
         | UiNodeKind::FilterBar { .. }
         | UiNodeKind::ActionBar { .. }
         | UiNodeKind::SegmentControl { .. }
-        | UiNodeKind::RadioGroup { .. } => {
+        | UiNodeKind::RadioGroup { .. }
+        | UiNodeKind::TabStrip { .. } => {
             render_interactive_widget(node, avail, theme, focused_key, dl, scale)
         }
         UiNodeKind::Column { .. }
@@ -4340,6 +4342,151 @@ fn render_chart_widget(
             }
             total_h
         }
+        UiNodeKind::MeterBar { title, meters } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible = meters.len().min(24);
+            let total_h = header_h + (visible.max(1) as f32) * row_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({} meters)", meters.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} meters", meters.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(100.0);
+            let label_w = (inner_w * 0.28).clamp(72.0, 180.0);
+            let value_w = (68.0 * scale).clamp(52.0, 110.0);
+            let gap = 8.0f32;
+            let track_w = (inner_w - label_w - value_w - 2.0 * gap).max(40.0);
+            for (idx, raw) in meters.iter().take(24).enumerate() {
+                let mut parts = raw.splitn(4, '|');
+                let label = parts.next().unwrap_or(raw).trim();
+                let val_raw = parts.next().map(str::trim).unwrap_or("0");
+                let max_raw = parts.next().map(str::trim).unwrap_or("100");
+                let tone_raw = parts.next().map(str::trim).unwrap_or("info");
+                let val = val_raw.parse::<f64>().unwrap_or(0.0).max(0.0);
+                let max_v = max_raw.parse::<f64>().unwrap_or(100.0).max(1.0);
+                let ratio = (val / max_v).clamp(0.0, 1.0) as f32;
+                let pct = (ratio * 100.0).round() as i64;
+                let tone = tone_raw.to_ascii_lowercase();
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let (label_x, track_x, value_x) = if theme.direction == TextDirection::Rtl {
+                    (
+                        inner_x + value_w + gap + track_w + gap,
+                        inner_x + value_w + gap,
+                        inner_x,
+                    )
+                } else {
+                    (
+                        inner_x,
+                        inner_x + label_w + gap,
+                        inner_x + label_w + gap + track_w + gap,
+                    )
+                };
+                let track_rect = Rect {
+                    x: track_x,
+                    y: row_y + 4.0,
+                    w: track_w,
+                    h: (row_h - 10.0).max(10.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: track_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: track_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                let fill_w = (ratio * track_w).clamp(0.0, track_w);
+                if fill_w > 0.5 {
+                    let fill_x = if theme.direction == TextDirection::Rtl {
+                        track_x + track_w - fill_w
+                    } else {
+                        track_x
+                    };
+                    let fill_color = if theme.high_contrast {
+                        theme.primary
+                    } else {
+                        match tone.as_str() {
+                            "ok" | "good" | "pass" => Color::rgb(22, 163, 74),
+                            "warn" | "warning" => Color::rgb(217, 119, 6),
+                            "crit" | "err" | "error" => Color::rgb(220, 38, 38),
+                            _ => theme.primary,
+                        }
+                    };
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: Rect {
+                            x: fill_x,
+                            y: track_rect.y + 1.0,
+                            w: fill_w,
+                            h: (track_rect.h - 2.0).max(6.0),
+                        },
+                        color: fill_color,
+                    });
+                }
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: value_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: format!("{val_raw}/{max_raw}"),
+                    color: theme.muted_text,
+                    scale: 0.78 * scale,
+                });
+                let item_bounds = Rect {
+                    x: label_x,
+                    y: row_y,
+                    w: label_w,
+                    h: row_h,
+                };
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_mtr_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!("{val_raw}/{max_raw} ({pct}%):{tone}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: item_bounds,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
         _ => 0.0,
     }
 }
@@ -5620,6 +5767,154 @@ fn render_interactive_widget(
                     focused: is_focused,
                     enabled: true,
                     bounds: row_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
+        UiNodeKind::TabStrip {
+            title,
+            tabs,
+            active_idx,
+            action_prefix,
+        } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            let total_h = header_h + bar_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let act_sel = if tabs.is_empty() {
+                0
+            } else {
+                (*active_idx).min(tabs.len() - 1)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::TabList,
+                name: title.clone(),
+                value: Some(format!("{} tabs active={act_sel}", tabs.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = tabs.len().clamp(1, 8);
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(40.0);
+            let gap = 4.0f32;
+            let tab_y = rect.y + header_h + 3.0;
+            let tab_h = (bar_h - 6.0).max(20.0);
+            let tab_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(28.0);
+            for (idx, raw) in tabs.iter().take(8).enumerate() {
+                let (label, badge) = match raw.split_once('|') {
+                    Some((l, b)) => (l.trim(), b.trim()),
+                    None => (raw.trim(), ""),
+                };
+                let item_key = format!("{}_tstrip_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_active = idx == act_sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let tab_rect = Rect {
+                    x: inner_x + (vis_idx as f32) * (tab_w + gap),
+                    y: tab_y,
+                    w: tab_w,
+                    h: tab_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: tab_rect,
+                    color: if is_active { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: tab_rect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else if is_active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                if is_active {
+                    dl.commands.push(DrawCmd::FillRect {
+                        rect: Rect {
+                            x: tab_rect.x,
+                            y: tab_rect.y + tab_rect.h - 3.0,
+                            w: tab_rect.w,
+                            h: 3.0,
+                        },
+                        color: if theme.high_contrast {
+                            theme.text
+                        } else {
+                            theme.focus_ring
+                        },
+                    });
+                }
+                let shown = if badge.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} [{badge}]")
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: tab_rect.x + 8.0,
+                    y: tab_rect.y + (tab_rect.h - 8.0 * scale) * 0.5,
+                    text: shown,
+                    color: if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if is_active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        theme.text
+                    },
+                    scale: 0.82 * scale,
+                });
+                let sem_name = if badge.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} ({badge})")
+                };
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: tab_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::Tab,
+                    name: sem_name,
+                    value: Some(if is_active { "selected" } else { "unselected" }.to_string()),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: tab_rect,
                     action_id: Some(act),
                 });
             }

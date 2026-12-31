@@ -1,0 +1,5 @@
+fn main() -> i64 {
+    let bad = matches(42, Some(_));
+    print(bad);
+    return 0;
+}

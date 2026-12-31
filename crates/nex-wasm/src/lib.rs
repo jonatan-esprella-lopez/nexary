@@ -2377,6 +2377,117 @@ impl<'a> FnEmitter<'a> {
                     self.emit_local_get(c_loc);
                     self.emit_checked_i64_add();
                 }
+                (BuiltinOp::AlignUpPow2, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let align_loc = self.alloc_local(WASM_I64);
+                    let mask_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(align_loc);
+                    // mask = align - 1
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(mask_loc);
+                    // Guard x < 0 || align <= 0 || (align & mask) != 0
+                    self.emit_local_get(x_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x57); // i64.le_s
+                    self.code.push(0x72); // i32.or
+                    self.emit_local_get(align_loc);
+                    self.emit_local_get(mask_loc);
+                    self.code.push(0x83); // i64.and
+                    self.emit_i64_const(0);
+                    self.code.push(0x52); // i64.ne
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // checked (x + mask) & (mask ^ -1)
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(mask_loc);
+                    self.emit_checked_i64_add();
+                    self.emit_local_get(mask_loc);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x85); // i64.xor
+                    self.code.push(0x83); // i64.and
+                }
+                (BuiltinOp::AlignDownPow2, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let align_loc = self.alloc_local(WASM_I64);
+                    let mask_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(align_loc);
+                    // mask = align - 1
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(mask_loc);
+                    // Guard x < 0 || align <= 0 || (align & mask) != 0
+                    self.emit_local_get(x_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x57); // i64.le_s
+                    self.code.push(0x72); // i32.or
+                    self.emit_local_get(align_loc);
+                    self.emit_local_get(mask_loc);
+                    self.code.push(0x83); // i64.and
+                    self.emit_i64_const(0);
+                    self.code.push(0x52); // i64.ne
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // x & (mask ^ -1)
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(mask_loc);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x85); // i64.xor
+                    self.code.push(0x83); // i64.and
+                }
+                (BuiltinOp::IsAlignedPow2, TypeId::I64) => {
+                    let x_loc = self.alloc_local(WASM_I64);
+                    let align_loc = self.alloc_local(WASM_I64);
+                    let mask_loc = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x_loc);
+                    self.emit_expr(&args[1])?;
+                    self.emit_local_set(align_loc);
+                    // mask = align - 1
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.emit_local_set(mask_loc);
+                    // Guard align <= 0 || (align & mask) != 0
+                    self.emit_local_get(align_loc);
+                    self.emit_i64_const(0);
+                    self.code.push(0x57); // i64.le_s
+                    self.emit_local_get(align_loc);
+                    self.emit_local_get(mask_loc);
+                    self.code.push(0x83); // i64.and
+                    self.emit_i64_const(0);
+                    self.code.push(0x52); // i64.ne
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04); // if
+                    self.code.push(WASM_EMPTY);
+                    self.code.push(0x00); // unreachable
+                    self.code.push(0x0B); // end
+                                          // (x & mask) == 0
+                    self.emit_local_get(x_loc);
+                    self.emit_local_get(mask_loc);
+                    self.code.push(0x83); // i64.and
+                    self.code.push(0x50); // i64.eqz
+                }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
                     let b_loc = self.alloc_local(WASM_I64);
@@ -5051,5 +5162,112 @@ fn cma(a: i64, b: i64, c: i64) -> i64 {
             .call(&mut store, (-(1i64 << 32), 1i64 << 31, -1))
             .is_err());
         assert!(fcma.call(&mut store, (i64::MAX, 2, -i64::MAX)).is_err());
+    }
+
+    #[test]
+    fn wasm_executes_align_up_down_and_is_aligned_pow2() {
+        let src = r#"
+fn aup(x: i64, align: i64) -> i64 {
+    return align_up_pow2(x, align);
+}
+
+fn adn(x: i64, align: i64) -> i64 {
+    return align_down_pow2(x, align);
+}
+
+fn ia(x: i64, align: i64) -> bool {
+    return is_aligned_pow2(x, align);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+        let engine = Engine::default();
+        let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+        let mut store = Store::new(&engine, ());
+        let linker = Linker::new(&engine);
+        let instance = linker
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
+
+        let faup = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "aup")
+            .expect("aup");
+        assert_eq!(faup.call(&mut store, (0, 1)).expect("aup1"), 0);
+        assert_eq!(faup.call(&mut store, (1, 1)).expect("aup2"), 1);
+        assert_eq!(faup.call(&mut store, (8, 1)).expect("aup3"), 8);
+        assert_eq!(faup.call(&mut store, (9, 1)).expect("aup4"), 9);
+        assert_eq!(faup.call(&mut store, (0, 8)).expect("aup5"), 0);
+        assert_eq!(faup.call(&mut store, (1, 8)).expect("aup6"), 8);
+        assert_eq!(faup.call(&mut store, (8, 8)).expect("aup7"), 8);
+        assert_eq!(faup.call(&mut store, (9, 8)).expect("aup8"), 16);
+        assert_eq!(faup.call(&mut store, (0, 4096)).expect("aup9"), 0);
+        assert_eq!(faup.call(&mut store, (1, 4096)).expect("aup10"), 4096);
+        assert_eq!(faup.call(&mut store, (8, 4096)).expect("aup11"), 4096);
+        assert_eq!(faup.call(&mut store, (9, 4096)).expect("aup12"), 4096);
+        assert_eq!(faup.call(&mut store, (4096, 4096)).expect("aup13"), 4096);
+        assert_eq!(faup.call(&mut store, (4097, 4096)).expect("aup14"), 8192);
+        assert_eq!(
+            faup.call(&mut store, (i64::MAX - 7, 8)).expect("aup15"),
+            i64::MAX - 7
+        );
+        assert!(faup.call(&mut store, (0, 6)).is_err());
+        assert!(faup.call(&mut store, (8, 0)).is_err());
+        assert!(faup.call(&mut store, (8, -8)).is_err());
+        assert!(faup.call(&mut store, (8, i64::MIN)).is_err());
+        assert!(faup.call(&mut store, (-1, 8)).is_err());
+        assert!(faup.call(&mut store, (i64::MAX, 8)).is_err());
+        assert!(faup.call(&mut store, (i64::MAX - 6, 8)).is_err());
+
+        let fadn = instance
+            .get_typed_func::<(i64, i64), i64>(&store, "adn")
+            .expect("adn");
+        assert_eq!(fadn.call(&mut store, (0, 1)).expect("adn1"), 0);
+        assert_eq!(fadn.call(&mut store, (1, 1)).expect("adn2"), 1);
+        assert_eq!(fadn.call(&mut store, (8, 1)).expect("adn3"), 8);
+        assert_eq!(fadn.call(&mut store, (9, 1)).expect("adn4"), 9);
+        assert_eq!(fadn.call(&mut store, (0, 8)).expect("adn5"), 0);
+        assert_eq!(fadn.call(&mut store, (1, 8)).expect("adn6"), 0);
+        assert_eq!(fadn.call(&mut store, (8, 8)).expect("adn7"), 8);
+        assert_eq!(fadn.call(&mut store, (9, 8)).expect("adn8"), 8);
+        assert_eq!(fadn.call(&mut store, (0, 4096)).expect("adn9"), 0);
+        assert_eq!(fadn.call(&mut store, (1, 4096)).expect("adn10"), 0);
+        assert_eq!(fadn.call(&mut store, (8, 4096)).expect("adn11"), 0);
+        assert_eq!(fadn.call(&mut store, (9, 4096)).expect("adn12"), 0);
+        assert_eq!(fadn.call(&mut store, (4096, 4096)).expect("adn13"), 4096);
+        assert_eq!(fadn.call(&mut store, (4097, 4096)).expect("adn14"), 4096);
+        assert_eq!(
+            fadn.call(&mut store, (i64::MAX, 8)).expect("adn15"),
+            i64::MAX - 7
+        );
+        assert!(fadn.call(&mut store, (0, 6)).is_err());
+        assert!(fadn.call(&mut store, (8, 0)).is_err());
+        assert!(fadn.call(&mut store, (8, -8)).is_err());
+        assert!(fadn.call(&mut store, (8, i64::MIN)).is_err());
+        assert!(fadn.call(&mut store, (-1, 8)).is_err());
+
+        let fia = instance
+            .get_typed_func::<(i64, i64), i32>(&store, "ia")
+            .expect("ia");
+        assert_eq!(fia.call(&mut store, (0, 1)).expect("ia1"), 1);
+        assert_eq!(fia.call(&mut store, (1, 1)).expect("ia2"), 1);
+        assert_eq!(fia.call(&mut store, (-1, 1)).expect("ia3"), 1);
+        assert_eq!(fia.call(&mut store, (0, 8)).expect("ia4"), 1);
+        assert_eq!(fia.call(&mut store, (1, 8)).expect("ia5"), 0);
+        assert_eq!(fia.call(&mut store, (8, 8)).expect("ia6"), 1);
+        assert_eq!(fia.call(&mut store, (9, 8)).expect("ia7"), 0);
+        assert_eq!(fia.call(&mut store, (-8, 8)).expect("ia8"), 1);
+        assert_eq!(fia.call(&mut store, (-9, 8)).expect("ia9"), 0);
+        assert_eq!(fia.call(&mut store, (0, 4096)).expect("ia10"), 1);
+        assert_eq!(fia.call(&mut store, (1, 4096)).expect("ia11"), 0);
+        assert_eq!(fia.call(&mut store, (8, 4096)).expect("ia12"), 0);
+        assert_eq!(fia.call(&mut store, (9, 4096)).expect("ia13"), 0);
+        assert_eq!(fia.call(&mut store, (4096, 4096)).expect("ia14"), 1);
+        assert_eq!(fia.call(&mut store, (-4096, 4096)).expect("ia15"), 1);
+        assert_eq!(fia.call(&mut store, (i64::MIN, 4096)).expect("ia16"), 1);
+        assert!(fia.call(&mut store, (0, 6)).is_err());
+        assert!(fia.call(&mut store, (8, 0)).is_err());
+        assert!(fia.call(&mut store, (8, -8)).is_err());
+        assert!(fia.call(&mut store, (8, i64::MIN)).is_err());
     }
 }

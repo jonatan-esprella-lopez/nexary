@@ -976,6 +976,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::MeterBar { title, meters } => {
+            out.push_str(&pad);
+            out.push_str("meter_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(meters, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::TabStrip {
+            title,
+            tabs,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("tab_strip(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(tabs, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,
@@ -1808,6 +1833,21 @@ fn format_expr(expr: &Expr, out: &mut String) {
                 format_expr(&arm.body, out);
             }
             out.push_str(" }");
+        }
+        ExprKind::Matches {
+            expr,
+            pattern,
+            guard,
+        } => {
+            out.push_str("matches(");
+            format_expr(expr, out);
+            out.push_str(", ");
+            format_pattern(pattern, out);
+            if let Some(g) = guard {
+                out.push_str(" if ");
+                format_expr(g, out);
+            }
+            out.push(')');
         }
     }
 }

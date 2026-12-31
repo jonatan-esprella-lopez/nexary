@@ -3127,6 +3127,13 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::radio_group(key, title, options, active_idx, action_prefix),
+        RenderedViewItem::MeterBar { title, meters } => UiNode::meter_bar(key, title, meters),
+        RenderedViewItem::TabStrip {
+            title,
+            tabs,
+            active_idx,
+            action_prefix,
+        } => UiNode::tab_strip(key, title, tabs, active_idx, action_prefix),
     }
 }
 

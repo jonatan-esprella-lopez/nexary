@@ -1376,3 +1376,120 @@ fn candlestick_and_radio_group_emit_semantics_rtl_and_arrow_nav() {
     };
     assert!(find_radio_dot_x(&dl_rtl) > find_radio_dot_x(&dl_ltr));
 }
+
+#[test]
+fn meter_bar_and_tab_strip_emit_semantics_rtl_and_arrow_nav() {
+    let tree = UiNode::column(
+        "root",
+        vec![
+            UiNode::meter_bar(
+                "mb",
+                "Arena Budget",
+                vec![
+                    "Heap|64|128|ok".to_string(),
+                    "Slab|92|100|warn".to_string(),
+                    "Overflow|100|100|crit".to_string(),
+                ],
+            ),
+            UiNode::tab_strip(
+                "ts",
+                "Inspector Tabs",
+                vec![
+                    "Arena|3".to_string(),
+                    "Blocks|12".to_string(),
+                    "Metrics|4".to_string(),
+                ],
+                0,
+                "pool_",
+            ),
+            UiNode::tabs(
+                "legacy",
+                vec!["One".to_string(), "Two".to_string()],
+                0,
+                "leg_",
+            ),
+        ],
+    );
+    let dl_ltr = build_scene(&tree, 680.0, 480.0, &Theme::default(), Some("ts_tstrip_0"));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Arena Budget"
+            && n.value.as_deref() == Some("3 meters")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "Heap"
+            && n.value.as_deref() == Some("64/128 (50%):ok")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "Overflow"
+            && n.value.as_deref() == Some("100/100 (100%):crit")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::TabList
+            && n.name == "Inspector Tabs"
+            && n.value.as_deref() == Some("3 tabs active=0")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::Tab
+            && n.key == "ts_tstrip_0"
+            && n.name == "Arena (3)"
+            && n.focused
+            && n.value.as_deref() == Some("selected")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::Tab
+            && n.key == "ts_tstrip_1"
+            && n.name == "Blocks (12)"
+            && n.value.as_deref() == Some("unselected")
+    }));
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("ts_tstrip_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "ts_tstrip_1".to_string(),
+            action_id: "pool_1".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("ts_tstrip_0"), false),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "ts_tstrip_2".to_string(),
+            action_id: "pool_2".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("legacy_tab_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "legacy_tab_1".to_string(),
+            action_id: "leg_1".to_string(),
+        }
+    );
+
+    let mut rtl = Theme::default();
+    rtl.direction = TextDirection::Rtl;
+    let dl_rtl = build_scene(&tree, 680.0, 480.0, &rtl, Some("ts_tstrip_0"));
+
+    let find_meter_x = |dl: &DisplayList, label: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ListItem && n.name == label)
+            .expect("meter bar item")
+            .bounds
+            .x
+    };
+    assert!(find_meter_x(&dl_rtl, "Heap") > find_meter_x(&dl_ltr, "Heap"));
+
+    let find_tab_x = |dl: &DisplayList, key: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::Tab && n.key == key)
+            .expect("tab strip item")
+            .bounds
+            .x
+    };
+    assert!(find_tab_x(&dl_rtl, "ts_tstrip_0") > find_tab_x(&dl_ltr, "ts_tstrip_0"));
+    assert!(find_tab_x(&dl_rtl, "ts_tstrip_2") < find_tab_x(&dl_ltr, "ts_tstrip_2"));
+}

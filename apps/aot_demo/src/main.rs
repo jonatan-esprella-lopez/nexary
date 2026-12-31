@@ -487,6 +487,22 @@ pub mod market_desk {
     include!(concat!(env!("OUT_DIR"), "/market_desk.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::manual_unwrap_or_default
+)]
+pub mod allocator_inspector {
+    include!(concat!(env!("OUT_DIR"), "/allocator_inspector.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2842,5 +2858,105 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_radio_dot_x(&session) > dot_ltr);
         assert!(find_candle_x(&session, "10:00") > candle_ltr);
+    }
+
+    #[test]
+    fn aot_allocator_inspector_meter_bar_tab_strip_rtl_matches_and_tier26() {
+        let mut session = HeadlessSession::new(
+            allocator_inspector::AllocatorInspectorApp::default(),
+            920,
+            820,
+        );
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Allocator Inspector"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::TabList
+                && n.name == "Pool Class"
+                && n.value.as_deref() == Some("3 tabs active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::Tab
+                && n.name == "Slab (64B)"
+                && n.value.as_deref() == Some("selected")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Budget Meters"
+                && n.value.as_deref() == Some("3 meters")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Aligned"
+                && n.value.as_deref() == Some("128/256 (50%):ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Align"
+                && n.value.as_deref() == Some("mode=slab up=128 sz=small")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Data"
+                && n.value.as_deref() == Some("d0=64 gt=2 fnv=ok")
+        }));
+        assert!(session
+            .accesskit_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Slab (64B)") && nex_ui::a11y::is_selected(n) }));
+
+        // Focus first tab_strip item via Tab, press ArrowRight -> switches to Arena & updates meter_bar!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::TabList
+                && n.name == "Pool Class"
+                && n.value.as_deref() == Some("3 tabs active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Aligned"
+                && n.value.as_deref() == Some("384/512 (75%):warn")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Align"
+                && n.value.as_deref() == Some("mode=arena up=384 sz=big")
+        }));
+        assert!(session
+            .accesskit_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| { n.label() == Some("Arena (128B)") && nex_ui::a11y::is_selected(n) }));
+
+        // Toggle RTL -> tab_strip Slab flips right AND meter_bar Aligned flips right!
+        let find_tab_x =
+            |s: &HeadlessSession<allocator_inspector::AllocatorInspectorApp>, label: &str| -> f32 {
+                s.semantics()
+                    .nodes
+                    .iter()
+                    .find(|n| n.role == nex_ui_ir::SemanticRole::Tab && n.name == label)
+                    .expect("tab_strip tab")
+                    .bounds
+                    .x
+            };
+        let find_meter_x =
+            |s: &HeadlessSession<allocator_inspector::AllocatorInspectorApp>, label: &str| -> f32 {
+                s.semantics()
+                    .nodes
+                    .iter()
+                    .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                    .expect("meter_bar item")
+                    .bounds
+                    .x
+            };
+        let tab_ltr = find_tab_x(&session, "Slab (64B)");
+        let meter_ltr = find_meter_x(&session, "Aligned");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_tab_x(&session, "Slab (64B)") > tab_ltr);
+        assert!(find_meter_x(&session, "Aligned") > meter_ltr);
     }
 }

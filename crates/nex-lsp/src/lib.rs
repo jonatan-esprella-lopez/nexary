@@ -1857,6 +1857,30 @@ impl LspServer {
                     }));
                 }
             }
+            if matches!(d.code.as_str(), "NX100" | "NX200")
+                && d.message
+                    .contains("matches(expr, patrón) requiere una coma seguida de un patrón")
+            {
+                if let Some((ins_line, ins_col)) = find_matches_missing_pattern_insert(src, d.span)
+                {
+                    actions.push(json!({
+                        "title": "Añadir ', _' a matches(...)",
+                        "kind": "quickfix",
+                        "isPreferred": true,
+                        "edit": {
+                            "changes": {
+                                uri: [{
+                                    "range": {
+                                        "start": { "line": ins_line, "character": ins_col },
+                                        "end": { "line": ins_line, "character": ins_col }
+                                    },
+                                    "newText": ", _"
+                                }]
+                            }
+                        }
+                    }));
+                }
+            }
         }
 
         if let Ok(ast) = parse(src) {
@@ -2642,6 +2666,17 @@ fn collect_unannotated_lets_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
             collect_unannotated_lets_expr(then_expr, out);
             collect_unannotated_lets_expr(else_expr, out);
         }
+        ExprKind::Matches {
+            expr: scrutinee,
+            pattern,
+            guard,
+        } => {
+            collect_unannotated_lets_expr(scrutinee, out);
+            collect_unannotated_pattern_binds(pattern, expr.span, out);
+            if let Some(g) = guard {
+                collect_unannotated_lets_expr(g, out);
+            }
+        }
         ExprKind::Unary { operand, .. }
         | ExprKind::Some(operand)
         | ExprKind::Ok(operand)
@@ -2923,6 +2958,64 @@ fn find_let_binding_end_col(line: &str, search_from: usize, name: &str) -> Optio
             } else if !saw_let {
                 if tok == "let" || tok == "for" {
                     saw_let = true;
+                } else if tok == "matches" && next_non_ws(i) == Some(b'(') {
+                    while i < bytes.len() && bytes[i] != b'(' {
+                        i += 1;
+                    }
+                    if i >= bytes.len() {
+                        return None;
+                    }
+                    i += 1;
+                    let mut p_depth = 1usize;
+                    let mut b_depth = 0usize;
+                    let mut c_depth = 0usize;
+                    let mut found_comma = false;
+                    while i < bytes.len() {
+                        let ch = bytes[i];
+                        if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                            break;
+                        }
+                        if ch == b'"' {
+                            i += 1;
+                            while i < bytes.len() {
+                                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                                    i += 2;
+                                    continue;
+                                }
+                                if bytes[i] == b'"' {
+                                    i += 1;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        match ch {
+                            b'(' => p_depth += 1,
+                            b')' => {
+                                p_depth -= 1;
+                                if p_depth == 0 {
+                                    break;
+                                }
+                            }
+                            b'[' => b_depth += 1,
+                            b']' => b_depth = b_depth.saturating_sub(1),
+                            b'{' => c_depth += 1,
+                            b'}' => c_depth = c_depth.saturating_sub(1),
+                            b',' if p_depth == 1 && b_depth == 0 && c_depth == 0 => {
+                                i += 1;
+                                found_comma = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    if !found_comma {
+                        return None;
+                    }
+                    saw_let = true;
+                    paren_depth = 1;
                 }
             } else if tok == "mut" {
                 continue;
@@ -3629,6 +3722,97 @@ fn find_if_let_else_insert(src: &str, span: Span) -> Option<(u32, u32)> {
     Some((ins_line, ins_col))
 }
 
+fn find_matches_missing_pattern_insert(src: &str, span: Span) -> Option<(u32, u32)> {
+    let bytes = src.as_bytes();
+    let err_byte = if span.start > 0 || (span.line <= 1 && span.col <= 1) {
+        span.start.min(bytes.len())
+    } else {
+        let target_line = span.line.saturating_sub(1);
+        let mut line_start = 0usize;
+        let mut cur_line = 0usize;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if cur_line == target_line {
+                line_start = idx;
+                break;
+            }
+            if b == b'\n' {
+                cur_line += 1;
+                if cur_line == target_line {
+                    line_start = idx + 1;
+                    break;
+                }
+            }
+        }
+        (line_start + span.col.saturating_sub(1)).min(bytes.len())
+    };
+
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let insert_byte = if bytes.get(err_byte) == Some(&b')') {
+        err_byte
+    } else {
+        let mut i = err_byte;
+        let mut depth = 1usize;
+        if bytes.get(i..).is_some_and(|s| s.starts_with(b"matches"))
+            && (i == 0 || !is_id(bytes[i - 1]))
+            && !bytes.get(i + 7).copied().is_some_and(is_id)
+        {
+            i += 7;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b'(') {
+                i += 1;
+            } else {
+                return None;
+            }
+        } else if bytes.get(i) == Some(&b'(') {
+            i += 1;
+        }
+        let mut in_str = false;
+        let mut escape = false;
+        let mut found_close = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    found_close = Some(i);
+                    break;
+                }
+            }
+            i += 1;
+        }
+        found_close?
+    };
+
+    let prefix = &src[..insert_byte];
+    let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let last_nl = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let ins_col = src[last_nl..insert_byte].encode_utf16().count() as u32;
+    Some((ins_line, ins_col))
+}
+
 fn find_enum_variant_end_col(
     src: &str,
     line_1based: usize,
@@ -3946,6 +4130,16 @@ fn collect_calls_in_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
                 collect_calls_in_expr(&arm.body, out);
             }
         }
+        ExprKind::Matches {
+            expr: scrutinee,
+            guard,
+            ..
+        } => {
+            collect_calls_in_expr(scrutinee, out);
+            if let Some(g) = guard {
+                collect_calls_in_expr(g, out);
+            }
+        }
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
@@ -4131,6 +4325,16 @@ fn collect_call_sites_in_expr(expr: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
                     collect_call_sites_in_expr(g, out);
                 }
                 collect_call_sites_in_expr(&arm.body, out);
+            }
+        }
+        ExprKind::Matches {
+            expr: scrutinee,
+            guard,
+            ..
+        } => {
+            collect_call_sites_in_expr(scrutinee, out);
+            if let Some(g) = guard {
+                collect_call_sites_in_expr(g, out);
             }
         }
         ExprKind::IntLit(_)
@@ -4534,6 +4738,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
             } => {
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(options, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::MeterBar { title, meters } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(meters, out);
+            }
+            ViewItemKind::TabStrip {
+                title,
+                tabs,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(tabs, out);
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }
@@ -4984,6 +5203,7 @@ fn encode_semantic_tokens(
                 let followed_by_paren = look < bytes.len() && bytes[look] == b'(';
 
                 if is_reserved_keyword(word)
+                    || (word == "matches" && followed_by_paren)
                     || matches!(
                         word,
                         "theme"

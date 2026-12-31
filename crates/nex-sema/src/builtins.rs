@@ -66,6 +66,9 @@ impl<'a> SemaCtx<'a> {
             | "f64_hypot"
             | "f64_log1p"
             | "f64_expm1"
+            | "f64_fma"
+            | "f64_div_euclid"
+            | "f64_midpoint"
             | "i64_to_f64"
             | "f64_to_i64"
             | "f64_to_i64_checked"
@@ -133,6 +136,9 @@ impl<'a> SemaCtx<'a> {
             | "str_truncate_words"
             | "str_is_ascii_alnum"
             | "str_collapse_spaces"
+            | "str_count_words"
+            | "str_reverse_words"
+            | "str_is_ascii_hex"
             | "sort"
             | "reverse"
             | "starts_with"
@@ -183,6 +189,8 @@ impl<'a> SemaCtx<'a> {
             | "list_unique_i64"
             | "list_count_gt_i64"
             | "list_zip_sum_i64"
+            | "list_all_unique_i64"
+            | "list_deltas_i64"
             | "list_index_of"
             | "list_range" => self.analyze_builtin_call_list_ext(callee, args, span),
             "map_get_or"
@@ -207,6 +215,7 @@ impl<'a> SemaCtx<'a> {
             | "map_filter_values_gt_i64"
             | "map_diff_keys_str"
             | "map_intersect_keys_str"
+            | "map_count_values_gt_i64"
             | "map_keys"
             | "map_values"
             | "map_remove" => self.analyze_builtin_call_map_ext(callee, args, span),
@@ -287,7 +296,7 @@ impl<'a> SemaCtx<'a> {
                 Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
             }
             "copysign_f64" | "pow_f64" | "atan2_f64" | "hypot_f64" | "f64_hypot" | "f64_min"
-            | "f64_max" | "f64_rem_euclid" => {
+            | "f64_max" | "f64_rem_euclid" | "f64_div_euclid" | "f64_midpoint" => {
                 if args.len() != 2 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -312,6 +321,8 @@ impl<'a> SemaCtx<'a> {
                     "f64_hypot" => BuiltinOp::F64Hypot,
                     "f64_min" => BuiltinOp::F64Min,
                     "f64_max" => BuiltinOp::F64Max,
+                    "f64_div_euclid" => BuiltinOp::F64DivEuclid,
+                    "f64_midpoint" => BuiltinOp::F64Midpoint,
                     _ => BuiltinOp::F64RemEuclid,
                 };
                 Ok((
@@ -373,7 +384,8 @@ impl<'a> SemaCtx<'a> {
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![ha] }, TypeId::F64))
             }
-            "f64_clamp" | "lerp_f64" | "f64_mul_add" | "f64_lerp_inv" | "f64_smoothstep" => {
+            "f64_clamp" | "lerp_f64" | "f64_mul_add" | "f64_fma" | "f64_lerp_inv"
+            | "f64_smoothstep" => {
                 if args.len() != 3 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -394,6 +406,7 @@ impl<'a> SemaCtx<'a> {
                 let op = match callee {
                     "f64_clamp" => BuiltinOp::F64Clamp,
                     "lerp_f64" => BuiltinOp::LerpF64,
+                    "f64_fma" => BuiltinOp::F64Fma,
                     "f64_lerp_inv" => BuiltinOp::F64LerpInv,
                     "f64_smoothstep" => BuiltinOp::F64Smoothstep,
                     _ => BuiltinOp::F64MulAdd,
@@ -1993,6 +2006,32 @@ impl<'a> SemaCtx<'a> {
                     TypeId::String,
                 ))
             }
+            "str_count_words" | "str_reverse_words" | "str_is_ascii_hex" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento String"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = match callee {
+                    "str_count_words" => (BuiltinOp::StrCountWords, TypeId::I64),
+                    "str_reverse_words" => (BuiltinOp::StrReverseWords, TypeId::String),
+                    _ => (BuiltinOp::StrIsAsciiHex, TypeId::Bool),
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![s] }, ret_ty))
+            }
             "str_is_empty" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
@@ -3210,6 +3249,32 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ListI64,
                 ))
             }
+            "list_all_unique_i64" | "list_deltas_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento List<i64>"),
+                    ));
+                }
+                let xs = self.analyze_expr(&args[0])?;
+                if xs.ty != TypeId::ListI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere List<i64> (recibido '{}')",
+                            xs.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = if callee == "list_all_unique_i64" {
+                    (BuiltinOp::ListAllUniqueI64, TypeId::Bool)
+                } else {
+                    (BuiltinOp::ListDeltasI64, TypeId::ListI64)
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![xs] }, ret_ty))
+            }
             "list_sort_desc" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
@@ -3943,6 +4008,31 @@ impl<'a> SemaCtx<'a> {
                         args: vec![a, b],
                     },
                     TypeId::ListString,
+                ))
+            }
+            "map_count_values_gt_i64" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_count_values_gt_i64 espera 2 argumentos (Map<String, i64>, threshold: i64)",
+                    ));
+                }
+                let m = self.analyze_expr(&args[0])?;
+                let threshold = self.analyze_expr(&args[1])?;
+                if m.ty != TypeId::MapStringI64 || threshold.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_count_values_gt_i64 requiere (Map<String, i64>, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapCountValuesGtI64,
+                        args: vec![m, threshold],
+                    },
+                    TypeId::I64,
                 ))
             }
             "map_filter_max_i64" => {
@@ -5628,7 +5718,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::Bool,
                 ))
             }
-            "bytes_fnv1a_64" => {
+            "bytes_fnv1a_64" | "bytes_fnv1a64" => {
                 if args.len() != 1 {
                     return Err(Diagnostic::error(
                         "NX300",
@@ -6036,6 +6126,36 @@ impl<'a> SemaCtx<'a> {
                 };
                 Ok((HirExprKind::Builtin { op, args: vec![a] }, TypeId::Bool))
             }
+            "align_up_pow2" | "align_down_pow2" | "is_aligned_pow2" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 2 argumentos (x: i64, align: i64)"),
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                let align = self.analyze_expr(&args[1])?;
+                if x.ty != TypeId::I64 || align.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} requiere (i64, i64)"),
+                    ));
+                }
+                let (op, ret_ty) = match callee {
+                    "align_up_pow2" => (BuiltinOp::AlignUpPow2, TypeId::I64),
+                    "align_down_pow2" => (BuiltinOp::AlignDownPow2, TypeId::I64),
+                    _ => (BuiltinOp::IsAlignedPow2, TypeId::Bool),
+                };
+                Ok((
+                    HirExprKind::Builtin {
+                        op,
+                        args: vec![x, align],
+                    },
+                    ret_ty,
+                ))
+            }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "sar" | "bit_get" | "bit_set"
             | "bit_clear" | "bit_toggle" | "rotate_left" | "rotate_right" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "wrapping_add"
@@ -6316,6 +6436,9 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "f64_hypot",
     "f64_log1p",
     "f64_expm1",
+    "f64_fma",
+    "f64_div_euclid",
+    "f64_midpoint",
     "i64_to_f64",
     "f64_to_i64",
     "f64_to_i64_checked",
@@ -6330,6 +6453,9 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "rem_euclid",
     "is_power_of_two",
     "is_pow2_or_zero",
+    "align_up_pow2",
+    "align_down_pow2",
+    "is_aligned_pow2",
     "ilog2",
     "ilog2_ceil",
     "ilog10",
@@ -6471,6 +6597,8 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "list_unique_i64",
     "list_count_gt_i64",
     "list_zip_sum_i64",
+    "list_all_unique_i64",
+    "list_deltas_i64",
     "map_filter_max_i64",
     "map_filter_keys_suffix",
     "map_pick_keys_str",
@@ -6480,6 +6608,7 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "map_filter_values_gt_i64",
     "map_diff_keys_str",
     "map_intersect_keys_str",
+    "map_count_values_gt_i64",
     "str_indent_lines",
     "str_dedent_lines",
     "str_strip_ansi",
@@ -6493,6 +6622,9 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "str_truncate_words",
     "str_is_ascii_alnum",
     "str_collapse_spaces",
+    "str_count_words",
+    "str_reverse_words",
+    "str_is_ascii_hex",
     "sort",
     "reverse",
     "starts_with",
@@ -6551,6 +6683,7 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "bytes_adler32",
     "bytes_is_utf8",
     "bytes_fnv1a_64",
+    "bytes_fnv1a64",
     "bytes_to_base64",
     "bytes_from_base64",
     "bytes_to_base64url",

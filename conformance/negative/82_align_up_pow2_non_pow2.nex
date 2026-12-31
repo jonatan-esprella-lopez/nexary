@@ -1,0 +1,2 @@
+let bad = align_up_pow2(10, 6);
+print(bad);

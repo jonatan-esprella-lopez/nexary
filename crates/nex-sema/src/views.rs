@@ -198,7 +198,9 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::RangeBar { .. }
                 | ViewItemKind::SegmentControl { .. }
                 | ViewItemKind::Candlestick { .. }
-                | ViewItemKind::RadioGroup { .. } => {
+                | ViewItemKind::RadioGroup { .. }
+                | ViewItemKind::MeterBar { .. }
+                | ViewItemKind::TabStrip { .. } => {
                     self.analyze_view_item_rich(&item.kind, item.span)?
                 }
             };
@@ -1843,6 +1845,113 @@ impl<'a> SemaCtx<'a> {
                 HirViewItem::RadioGroup {
                     title: htitle,
                     options: hoptions,
+                    active_idx: Box::new(hactive),
+                    action_prefix: Box::new(hpref),
+                }
+            }
+            ViewItemKind::MeterBar { title, meters } => {
+                let htitle = self.analyze_expr(title)?;
+                let hmeters = self.analyze_expr(meters)?;
+                for e in [&htitle, &hmeters] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "meter_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if htitle.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        title.span,
+                        format!(
+                            "meter_bar(...) requiere String en título (recibido '{}')",
+                            htitle.ty.display_name()
+                        ),
+                    ));
+                }
+                if hmeters.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        meters.span,
+                        format!(
+                            "meter_bar(...) requiere List<String> (recibido '{}')",
+                            hmeters.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::MeterBar {
+                    title: htitle,
+                    meters: hmeters,
+                }
+            }
+            ViewItemKind::TabStrip {
+                title,
+                tabs,
+                active_idx,
+                action_prefix,
+            } => {
+                let htitle = self.analyze_expr(title)?;
+                let htabs = self.analyze_expr(tabs)?;
+                let hactive = self.analyze_expr(active_idx)?;
+                let hpref = self.analyze_expr(action_prefix)?;
+                for e in [&htitle, &htabs, &hactive, &hpref] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "tab_strip(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if htitle.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        title.span,
+                        format!(
+                            "tab_strip(...) requiere String en título (recibido '{}')",
+                            htitle.ty.display_name()
+                        ),
+                    ));
+                }
+                if htabs.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        tabs.span,
+                        format!(
+                            "tab_strip(...) requiere List<String> (recibido '{}')",
+                            htabs.ty.display_name()
+                        ),
+                    ));
+                }
+                if hactive.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        format!(
+                            "tab_strip(...) requiere i64 en pestaña activa (recibido '{}')",
+                            hactive.ty.display_name()
+                        ),
+                    ));
+                }
+                if hpref.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        action_prefix.span,
+                        format!(
+                            "tab_strip(...) requiere String en prefijo de acción (recibido '{}')",
+                            hpref.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::TabStrip {
+                    title: htitle,
+                    tabs: htabs,
                     active_idx: Box::new(hactive),
                     action_prefix: Box::new(hpref),
                 }

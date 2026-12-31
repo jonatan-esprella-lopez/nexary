@@ -1,0 +1,121 @@
+struct Point {
+    px: i64,
+    py: i64,
+}
+
+enum Status {
+    Idle,
+    Running,
+    Done(i64),
+    Failed,
+}
+
+fn is_positive_some(opt: Option<i64>) -> bool {
+    return matches(opt, Some(v) if v > 0);
+}
+
+fn is_active_status(st: Status) -> bool {
+    return matches(st, Status::Idle | Status::Running);
+}
+
+fn is_high_done(st: Status) -> bool {
+    return matches(st, Status::Done(n) if n >= 100);
+}
+
+fn is_quadrant_one(pt: Point) -> bool {
+    return matches(pt, Point { px, py } if (px > 0) && (py > 0));
+}
+
+fn is_x_origin(pt: Point) -> bool {
+    return matches(pt, Point { px: 0, .. });
+}
+
+fn is_sum_ten(pair: (i64, i64)) -> bool {
+    return matches(pair, (a, b) if (a + b) == 10);
+}
+
+fn is_in_small_range(n: i64) -> bool {
+    return matches(n, 1..=10);
+}
+
+fn is_odd_digit(n: i64) -> bool {
+    return matches(n, 1 | 3 | 5 | 7 | 9);
+}
+
+fn align_up_page(val: i64, align: i64) -> i64 {
+    return align_up_pow2(val, align);
+}
+
+fn align_down_page(val: i64, align: i64) -> i64 {
+    return align_down_pow2(val, align);
+}
+
+fn main() -> i64 {
+    let opt: Option<i64> = Some(7);
+    let r1 = is_positive_some(opt);
+    let r2 = matches(parse_i64("42"), Ok(v) if v == 42);
+    let r3 = is_active_status(Status::Running);
+    let r4 = is_quadrant_one(Point { px: 3, py: 4 });
+    let r5 = is_sum_ten((4, 6));
+    let up = align_up_page(13, 8);
+    let down = align_down_page(13, 8);
+    let aligned = is_aligned_pow2(16, 8);
+    print(r1);
+    print(r2);
+    print(r3);
+    print(r4);
+    print(r5);
+    print(up);
+    print(down);
+    print(aligned);
+    return 0;
+}
+test "matches expr and align pow2 ops" {
+    assert(matches(Some(5), Some(_)));
+    assert(!matches(None, Some(_)));
+    assert(matches(None, None));
+    assert(is_positive_some(Some(10)));
+    assert(!is_positive_some(Some(-3)));
+    assert(!is_positive_some(None));
+    assert(matches(parse_i64("42"), Ok(v) if v == 42));
+    assert(!matches(parse_i64("41"), Ok(v) if v == 42));
+    assert(matches(parse_i64("bad"), Err(_)));
+    assert(!matches(parse_i64("12"), Err(_)));
+    assert(is_active_status(Status::Idle));
+    assert(is_active_status(Status::Running));
+    assert(!is_active_status(Status::Failed));
+    assert(!is_active_status(Status::Done(5)));
+    assert(is_high_done(Status::Done(100)));
+    assert(!is_high_done(Status::Done(99)));
+    assert(!is_high_done(Status::Idle));
+    assert(is_quadrant_one(Point { px: 3, py: 7 }));
+    assert(!is_quadrant_one(Point { px: -1, py: 7 }));
+    assert(is_x_origin(Point { px: 0, py: 99 }));
+    assert(!is_x_origin(Point { px: 2, py: 99 }));
+    assert(is_sum_ten((3, 7)));
+    assert(!is_sum_ten((3, 8)));
+    assert(is_in_small_range(1));
+    assert(is_in_small_range(10));
+    assert(!is_in_small_range(0));
+    assert(!is_in_small_range(11));
+    assert(is_odd_digit(5));
+    assert(!is_odd_digit(4));
+    assert(matches(42, v if v > 40));
+    assert(!matches(30, v if v > 40));
+    assert_eq(align_up_pow2(0, 8), 0);
+    assert_eq(align_up_pow2(1, 8), 8);
+    assert_eq(align_up_pow2(8, 8), 8);
+    assert_eq(align_up_pow2(13, 8), 16);
+    assert_eq(align_up_pow2(4097, 4096), 8192);
+    assert_eq(align_down_pow2(0, 8), 0);
+    assert_eq(align_down_pow2(7, 8), 0);
+    assert_eq(align_down_pow2(8, 8), 8);
+    assert_eq(align_down_pow2(15, 8), 8);
+    assert_eq(align_down_pow2(4097, 4096), 4096);
+    assert(is_aligned_pow2(0, 8));
+    assert(is_aligned_pow2(16, 8));
+    assert(is_aligned_pow2(-16, 8));
+    assert(!is_aligned_pow2(13, 8));
+    assert(is_aligned_pow2(7, 1));
+}
+

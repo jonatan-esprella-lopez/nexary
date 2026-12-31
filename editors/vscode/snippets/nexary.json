@@ -698,5 +698,26 @@
       "radio_group(\"${1:Perfil}\", [\"${2:Rapido}|${3:low}\", \"${4:Seguro}|${5:strict}\"], ${6:radio_idx}, \"${7:rad_}\");"
     ],
     "description": "Grupo interactivo de botones de radio accesible (Role::RadioGroup + Role::RadioButton, navegación con flechas, soporte RTL) en view"
+  },
+  "NEXARY Matches Pattern Predicate": {
+    "prefix": "matches",
+    "body": [
+      "matches(${1:expr}, ${2:Some(v)}${3: if v > 0})"
+    ],
+    "description": "Predicado booleano matches(expr, patrón [if guarda]) con enlaces locales y refinamiento"
+  },
+  "NEXARY Accessible Meter Bar": {
+    "prefix": "meterbar",
+    "body": [
+      "meter_bar(\"${1:Recursos}\", [\"${2:CPU}|${3:65}|${4|ok,warn,crit|}\", \"${5:RAM}|${6:82}|${7|warn,ok,crit|}\"]);"
+    ],
+    "description": "Barra múltiple de medidores accesible ('Etiqueta|pct|tono', 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Tab Strip": {
+    "prefix": "tabstrip",
+    "body": [
+      "tab_strip(\"${1:Secciones}\", [\"${2:Resumen}\", \"${3:Metricas}\", \"${4:Logs}\"], ${5:tab_idx}, \"${6:tab_}\");"
+    ],
+    "description": "Tira de pestañas titulada accesible (Role::TabList + Role::Tab, navegación ArrowLeft/ArrowRight, soporte RTL) en view"
   }
 }

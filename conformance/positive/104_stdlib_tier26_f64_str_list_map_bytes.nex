@@ -1,0 +1,64 @@
+fn main() -> i64 {
+    let fma_val = f64_fma(2.0, 3.0, 4.0);
+    let euc = f64_div_euclid(-7.0, 2.0);
+    let mid = f64_midpoint(10.0, 20.0);
+    let wcnt = str_count_words("  nexary  lang  2026 ");
+    let wrev = str_reverse_words("alpha beta gamma");
+    let ishex = str_is_ascii_hex("deadBEEF09");
+    let uniq = list_all_unique_i64([1, 2, 3, 4]);
+    let deltas = list_deltas_i64([10, 13, 9, 20]);
+    let scores = map { "a": 5, "b": 12, "c": 20, "d": 3 };
+    let gt = map_count_values_gt_i64(scores, 10);
+    let h = bytes_fnv1a64(bytes_from_hex("666f6f626172"));
+    print(fma_val);
+    print(euc);
+    print(mid);
+    print(wcnt);
+    print(wrev);
+    print(ishex);
+    print(uniq);
+    print(len(deltas));
+    print(gt);
+    print(h);
+    return 0;
+}
+test "stdlib tier 26 f64 str list map bytes" {
+    assert_eq(f64_fma(2.0, 3.0, 4.0), 10.0);
+    assert_eq(f64_fma(-1.5, 4.0, 10.0), 4.0);
+    assert_eq(f64_div_euclid(7.0, 2.0), 3.0);
+    assert_eq(f64_div_euclid(-7.0, 2.0), -4.0);
+    assert_eq(f64_div_euclid(7.0, -2.0), -3.0);
+    assert_eq(f64_midpoint(10.0, 20.0), 15.0);
+    assert_eq(f64_midpoint(-4.0, 4.0), 0.0);
+    assert_eq(str_count_words("  one   two\tthree\nfour "), 4);
+    assert_eq(str_count_words("   "), 0);
+    assert_eq(str_count_words(""), 0);
+    assert_eq(str_reverse_words("alpha  beta\tgamma"), "gamma beta alpha");
+    assert_eq(str_reverse_words("solo"), "solo");
+    assert_eq(str_reverse_words("   "), "");
+    assert(str_is_ascii_hex("0123456789abcdefABCDEF"));
+    assert(!str_is_ascii_hex(""));
+    assert(!str_is_ascii_hex("0x10"));
+    assert(!str_is_ascii_hex("xyz"));
+    assert(list_all_unique_i64([]));
+    assert(list_all_unique_i64([42]));
+    assert(list_all_unique_i64([1, 2, 3, 4]));
+    assert(!list_all_unique_i64([1, 2, 3, 2]));
+    let empty_d = list_deltas_i64([]);
+    assert_eq(len(empty_d), 0);
+    let single_d = list_deltas_i64([99]);
+    assert_eq(len(single_d), 0);
+    let ds = list_deltas_i64([10, 13, 9, 20]);
+    assert_eq(len(ds), 3);
+    assert_eq(ds[0], 3);
+    assert_eq(ds[1], -4);
+    assert_eq(ds[2], 11);
+    let counts = map { "a": 5, "b": 12, "c": 20, "d": 10 };
+    assert_eq(map_count_values_gt_i64(counts, 10), 2);
+    assert_eq(map_count_values_gt_i64(counts, 20), 0);
+    assert_eq(map_count_values_gt_i64(counts, 0), 4);
+    assert_eq(bytes_fnv1a64(bytes_new()), -3750763034362895579);
+    assert_eq(bytes_fnv1a64(bytes_from_hex("61")), -5808556873153909620);
+    assert_eq(bytes_fnv1a64(bytes_from_hex("666f6f626172")), -8821353812377114648);
+}
+
