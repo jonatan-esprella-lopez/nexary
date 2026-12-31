@@ -26,7 +26,7 @@ Los agentes de la Oleada 1 **no ejecutan `cargo`/`rustc` ni comandos mutantes de
 ```json
 {
   "sprint_number": 30,
-  "repo_root": "C:\\Users\\usser\\Desktop\\NEXARY\\nexary",
+  "repo_root": "/ruta/a/nexary",
   "max_tokens": 20000000,
   "max_agents": 8,
   "max_seconds": 1500,
