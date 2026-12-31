@@ -1,108 +1,126 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 568" width="960" height="568" role="img" font-family="Manrope, 'Segoe UI', system-ui, -apple-system, sans-serif">
-<title>Tiempo de ejecución de NEXARY, Rust, Java, Node.js y Python en seis programas</title>
-<rect width="960" height="568" rx="20" fill="#F5F5FC"/>
-<text x="24" y="44" font-size="22" font-weight="700" fill="#0B1026">Cerca de Rust en cálculo, por detrás en mapas de texto</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" font-family="Manrope, 'Segoe UI', system-ui, -apple-system, sans-serif">
+<title>Tiempo de ejecución de NEXARY, C, Rust, Java, Node.js y Python en seis programas</title>
+<rect width="960" height="620" rx="20" fill="#F5F5FC"/>
+<text x="24" y="44" font-size="22" font-weight="700" fill="#0B1026">Cerca de C y Rust en cálculo, por detrás en mapas de texto</text>
 <text x="24" y="70" font-size="14" fill="#4B5470">Milisegundos, arranque incluido. Más corto es mejor. Cada panel tiene su propia escala.</text>
-<rect x="24" y="96" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<rect x="24" y="96" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
 <text x="40" y="124" font-size="15" font-weight="700" fill="#0B1026">Arranque</text>
 <text x="40" y="155" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M102 142h8.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-8.9z" fill="#6C3BFF"/>
-<text x="120.9" y="155" font-size="13" font-weight="700" fill="#0B1026">9</text>
-<text x="40" y="183" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M102 170h7.5q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-7.5z" fill="#B4BCCD"/>
-<text x="119.5" y="183" font-size="13" font-weight="400" fill="#0B1026">8</text>
-<text x="40" y="211" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M102 198h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
-<text x="256.0" y="211" font-size="13" font-weight="400" fill="#0B1026">103</text>
-<text x="40" y="239" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M102 226h86.5q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-86.5z" fill="#B4BCCD"/>
-<text x="198.5" y="239" font-size="13" font-weight="400" fill="#0B1026">63</text>
-<text x="40" y="267" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M102 254h112.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-112.4z" fill="#B4BCCD"/>
-<text x="224.4" y="267" font-size="13" font-weight="400" fill="#0B1026">81</text>
-<rect x="336" y="96" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<path d="M102 142h11.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-11.6z" fill="#6C3BFF"/>
+<text x="123.6" y="155" font-size="13" font-weight="700" fill="#0B1026">15</text>
+<text x="40" y="183" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M102 170h11.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-11.6z" fill="#B4BCCD"/>
+<text x="123.6" y="183" font-size="13" font-weight="400" fill="#0B1026">15</text>
+<text x="40" y="211" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M102 198h10.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-10.6z" fill="#B4BCCD"/>
+<text x="122.6" y="211" font-size="13" font-weight="400" fill="#0B1026">14</text>
+<text x="40" y="239" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M102 226h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
+<text x="256.0" y="239" font-size="13" font-weight="400" fill="#0B1026">142</text>
+<text x="40" y="267" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M102 254h98.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-98.1z" fill="#B4BCCD"/>
+<text x="210.1" y="267" font-size="13" font-weight="400" fill="#0B1026">98</text>
+<text x="40" y="295" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M102 282h126.3q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-126.3z" fill="#B4BCCD"/>
+<text x="238.3" y="295" font-size="13" font-weight="400" fill="#0B1026">125</text>
+<rect x="336" y="96" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
 <text x="352" y="124" font-size="15" font-weight="700" fill="#0B1026">Recursión · fib(35)</text>
 <text x="352" y="155" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M414 142h2.3q2.3 0 2.3 2.3v11.4q0 2.3 -2.3 2.3h-2.3z" fill="#6C3BFF"/>
-<text x="424.6" y="155" font-size="13" font-weight="700" fill="#0B1026">50</text>
-<text x="352" y="183" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M414 170h1.7q1.7 0 1.7 1.7v12.7q0 1.7 -1.7 1.7h-1.7z" fill="#B4BCCD"/>
-<text x="423.3" y="183" font-size="13" font-weight="400" fill="#0B1026">36</text>
-<text x="352" y="211" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M414 198h8.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-8.4z" fill="#B4BCCD"/>
-<text x="432.4" y="211" font-size="13" font-weight="400" fill="#0B1026">134</text>
-<text x="352" y="239" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M414 226h11.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-11.1z" fill="#B4BCCD"/>
-<text x="435.1" y="239" font-size="13" font-weight="400" fill="#0B1026">163</text>
-<text x="352" y="267" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M414 254h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
-<text x="568.0" y="267" font-size="13" font-weight="400" fill="#0B1026">1598</text>
-<rect x="648" y="96" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<path d="M414 142h2.4q2.4 0 2.4 2.4v11.3q0 2.4 -2.4 2.4h-2.4z" fill="#6C3BFF"/>
+<text x="424.7" y="155" font-size="13" font-weight="700" fill="#0B1026">69</text>
+<text x="352" y="183" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M414 170h2.4q2.4 0 2.4 2.4v11.3q0 2.4 -2.4 2.4h-2.4z" fill="#B4BCCD"/>
+<text x="424.7" y="183" font-size="13" font-weight="400" fill="#0B1026">69</text>
+<text x="352" y="211" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M414 198h1.6q1.6 0 1.6 1.6v12.8q0 1.6 -1.6 1.6h-1.6z" fill="#B4BCCD"/>
+<text x="423.2" y="211" font-size="13" font-weight="400" fill="#0B1026">47</text>
+<text x="352" y="239" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M414 226h8.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-8.1z" fill="#B4BCCD"/>
+<text x="432.1" y="239" font-size="13" font-weight="400" fill="#0B1026">176</text>
+<text x="352" y="267" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M414 254h11.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-11.9z" fill="#B4BCCD"/>
+<text x="435.9" y="267" font-size="13" font-weight="400" fill="#0B1026">231</text>
+<text x="352" y="295" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M414 282h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
+<text x="568.0" y="295" font-size="13" font-weight="400" fill="#0B1026">2155</text>
+<rect x="648" y="96" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
 <text x="664" y="124" font-size="15" font-weight="700" fill="#0B1026">Criba de primos · 5 M</text>
 <text x="664" y="155" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M726 142h3.5q3.5 0 3.5 3.5v9.1q0 3.5 -3.5 3.5h-3.5z" fill="#6C3BFF"/>
-<text x="738.9" y="155" font-size="13" font-weight="700" fill="#0B1026">39</text>
-<text x="664" y="183" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M726 170h2.6q2.6 0 2.6 2.6v10.8q0 2.6 -2.6 2.6h-2.6z" fill="#B4BCCD"/>
-<text x="737.2" y="183" font-size="13" font-weight="400" fill="#0B1026">29</text>
-<text x="664" y="211" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M726 198h17.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-17.1z" fill="#B4BCCD"/>
-<text x="753.1" y="211" font-size="13" font-weight="400" fill="#0B1026">119</text>
-<text x="664" y="239" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M726 226h30.5q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-30.5z" fill="#B4BCCD"/>
-<text x="766.5" y="239" font-size="13" font-weight="400" fill="#0B1026">194</text>
-<text x="664" y="267" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M726 254h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
-<text x="880.0" y="267" font-size="13" font-weight="400" fill="#0B1026">833</text>
-<rect x="24" y="316" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
-<text x="40" y="344" font-size="15" font-weight="700" fill="#0B1026">Matrices · 200×200</text>
-<text x="40" y="375" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M102 362h1.5q1.5 0 1.5 1.5v13.0q0 1.5 -1.5 1.5h-1.5z" fill="#6C3BFF"/>
-<text x="111.0" y="375" font-size="13" font-weight="700" fill="#0B1026">16</text>
-<text x="40" y="403" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M102 390h1.5q1.5 0 1.5 1.5v13.0q0 1.5 -1.5 1.5h-1.5z" fill="#B4BCCD"/>
-<text x="111.0" y="403" font-size="13" font-weight="400" fill="#0B1026">20</text>
-<text x="40" y="431" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M102 418h10.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-10.6z" fill="#B4BCCD"/>
-<text x="122.6" y="431" font-size="13" font-weight="400" fill="#0B1026">116</text>
-<text x="40" y="459" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M102 446h8.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-8.6z" fill="#B4BCCD"/>
-<text x="120.6" y="459" font-size="13" font-weight="400" fill="#0B1026">100</text>
-<text x="40" y="487" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M102 474h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
-<text x="256.0" y="487" font-size="13" font-weight="400" fill="#0B1026">1172</text>
-<rect x="336" y="316" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
-<text x="352" y="344" font-size="15" font-weight="700" fill="#0B1026">Ordenar · 1 M</text>
-<text x="352" y="375" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M414 362h3.8q3.8 0 3.8 3.8v8.5q0 3.8 -3.8 3.8h-3.8z" fill="#6C3BFF"/>
-<text x="427.5" y="375" font-size="13" font-weight="700" fill="#0B1026">52</text>
-<text x="352" y="403" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M414 390h3.1q3.1 0 3.1 3.1v9.8q0 3.1 -3.1 3.1h-3.1z" fill="#B4BCCD"/>
-<text x="426.2" y="403" font-size="13" font-weight="400" fill="#0B1026">43</text>
-<text x="352" y="431" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M414 418h37.8q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-37.8z" fill="#B4BCCD"/>
-<text x="461.8" y="431" font-size="13" font-weight="400" fill="#0B1026">289</text>
-<text x="352" y="459" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M414 446h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
-<text x="568.0" y="459" font-size="13" font-weight="400" fill="#0B1026">1024</text>
-<text x="352" y="487" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M414 474h125.2q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-125.2z" fill="#B4BCCD"/>
-<text x="549.2" y="487" font-size="13" font-weight="400" fill="#0B1026">894</text>
-<rect x="648" y="316" width="288" height="196" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
-<text x="664" y="344" font-size="15" font-weight="700" fill="#0B1026">Contar palabras · 1 M</text>
-<text x="664" y="375" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
-<path d="M726 362h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#6C3BFF"/>
-<text x="880.0" y="375" font-size="13" font-weight="700" fill="#0B1026">586</text>
-<text x="664" y="403" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
-<path d="M726 390h48.3q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-48.3z" fill="#B4BCCD"/>
-<text x="784.3" y="403" font-size="13" font-weight="400" fill="#0B1026">207</text>
-<text x="664" y="431" font-size="13" font-weight="400" fill="#4B5470">Java</text>
-<path d="M726 418h48.8q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-48.8z" fill="#B4BCCD"/>
-<text x="784.8" y="431" font-size="13" font-weight="400" fill="#0B1026">209</text>
-<text x="664" y="459" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
-<path d="M726 446h37.2q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-37.2z" fill="#B4BCCD"/>
-<text x="773.2" y="459" font-size="13" font-weight="400" fill="#0B1026">163</text>
-<text x="664" y="487" font-size="13" font-weight="400" fill="#4B5470">Python</text>
-<path d="M726 474h131.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-131.6z" fill="#B4BCCD"/>
-<text x="867.6" y="487" font-size="13" font-weight="400" fill="#0B1026">537</text>
-<text x="24" y="546" font-size="12" fill="#4B5470">Mediana de 9 ejecuciones en un PC con Windows 11, 2026-12-31. Rust y NEXARY con opt-level 2.</text></svg>
+<path d="M726 142h2.7q2.7 0 2.7 2.7v10.6q0 2.7 -2.7 2.7h-2.7z" fill="#6C3BFF"/>
+<text x="737.4" y="155" font-size="13" font-weight="700" fill="#0B1026">45</text>
+<text x="664" y="183" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M726 170h2.1q2.1 0 2.1 2.1v11.9q0 2.1 -2.1 2.1h-2.1z" fill="#B4BCCD"/>
+<text x="736.1" y="183" font-size="13" font-weight="400" fill="#0B1026">34</text>
+<text x="664" y="211" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M726 198h2.2q2.2 0 2.2 2.2v11.5q0 2.2 -2.2 2.2h-2.2z" fill="#B4BCCD"/>
+<text x="736.5" y="211" font-size="13" font-weight="400" fill="#0B1026">37</text>
+<text x="664" y="239" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M726 226h15.8q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-15.8z" fill="#B4BCCD"/>
+<text x="751.8" y="239" font-size="13" font-weight="400" fill="#0B1026">164</text>
+<text x="664" y="267" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M726 254h28.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-28.1z" fill="#B4BCCD"/>
+<text x="764.1" y="267" font-size="13" font-weight="400" fill="#0B1026">266</text>
+<text x="664" y="295" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M726 282h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
+<text x="880.0" y="295" font-size="13" font-weight="400" fill="#0B1026">1226</text>
+<rect x="24" y="342" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<text x="40" y="370" font-size="15" font-weight="700" fill="#0B1026">Matrices · 200×200</text>
+<text x="40" y="401" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
+<path d="M102 388h1.5q1.5 0 1.5 1.5v13.0q0 1.5 -1.5 1.5h-1.5z" fill="#6C3BFF"/>
+<text x="111.0" y="401" font-size="13" font-weight="700" fill="#0B1026">20</text>
+<text x="40" y="429" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M102 416h1.5q1.5 0 1.5 1.5v13.0q0 1.5 -1.5 1.5h-1.5z" fill="#B4BCCD"/>
+<text x="111.0" y="429" font-size="13" font-weight="400" fill="#0B1026">17</text>
+<text x="40" y="457" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M102 444h1.5q1.5 0 1.5 1.5v13.0q0 1.5 -1.5 1.5h-1.5z" fill="#B4BCCD"/>
+<text x="111.0" y="457" font-size="13" font-weight="400" fill="#0B1026">25</text>
+<text x="40" y="485" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M102 472h10.1q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-10.1z" fill="#B4BCCD"/>
+<text x="122.1" y="485" font-size="13" font-weight="400" fill="#0B1026">154</text>
+<text x="40" y="513" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M102 500h7.6q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-7.6z" fill="#B4BCCD"/>
+<text x="119.6" y="513" font-size="13" font-weight="400" fill="#0B1026">127</text>
+<text x="40" y="541" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M102 528h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
+<text x="256.0" y="541" font-size="13" font-weight="400" fill="#0B1026">1616</text>
+<rect x="336" y="342" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<text x="352" y="370" font-size="15" font-weight="700" fill="#0B1026">Ordenar · 1 M</text>
+<text x="352" y="401" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
+<path d="M414 388h3.3q3.3 0 3.3 3.3v9.3q0 3.3 -3.3 3.3h-3.3z" fill="#6C3BFF"/>
+<text x="426.7" y="401" font-size="13" font-weight="700" fill="#0B1026">71</text>
+<text x="352" y="429" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M414 416h15.2q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-15.2z" fill="#B4BCCD"/>
+<text x="439.2" y="429" font-size="13" font-weight="400" fill="#0B1026">205</text>
+<text x="352" y="457" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M414 444h2.8q2.8 0 2.8 2.8v10.5q0 2.8 -2.8 2.8h-2.8z" fill="#B4BCCD"/>
+<text x="425.5" y="457" font-size="13" font-weight="400" fill="#0B1026">59</text>
+<text x="352" y="485" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M414 472h30.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-30.0z" fill="#B4BCCD"/>
+<text x="454.0" y="485" font-size="13" font-weight="400" fill="#0B1026">362</text>
+<text x="352" y="513" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M414 500h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#B4BCCD"/>
+<text x="568.0" y="513" font-size="13" font-weight="400" fill="#0B1026">1577</text>
+<text x="352" y="541" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M414 528h117.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-117.4z" fill="#B4BCCD"/>
+<text x="541.4" y="541" font-size="13" font-weight="400" fill="#0B1026">1294</text>
+<rect x="648" y="342" width="288" height="222" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+<text x="664" y="370" font-size="15" font-weight="700" fill="#0B1026">Contar palabras · 1 M</text>
+<text x="664" y="401" font-size="13" font-weight="700" fill="#0B1026">NEXARY</text>
+<path d="M726 388h144.0q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-144.0z" fill="#6C3BFF"/>
+<text x="880.0" y="401" font-size="13" font-weight="700" fill="#0B1026">793</text>
+<text x="664" y="429" font-size="13" font-weight="400" fill="#4B5470">C</text>
+<path d="M726 416h21.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-21.4z" fill="#B4BCCD"/>
+<text x="757.4" y="429" font-size="13" font-weight="400" fill="#0B1026">136</text>
+<text x="664" y="457" font-size="13" font-weight="400" fill="#4B5470">Rust</text>
+<path d="M726 444h50.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-50.9z" fill="#B4BCCD"/>
+<text x="786.9" y="457" font-size="13" font-weight="400" fill="#0B1026">294</text>
+<text x="664" y="485" font-size="13" font-weight="400" fill="#4B5470">Java</text>
+<path d="M726 472h46.4q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-46.4z" fill="#B4BCCD"/>
+<text x="782.4" y="485" font-size="13" font-weight="400" fill="#0B1026">270</text>
+<text x="664" y="513" font-size="13" font-weight="400" fill="#4B5470">Node.js</text>
+<path d="M726 500h36.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-36.9z" fill="#B4BCCD"/>
+<text x="772.9" y="513" font-size="13" font-weight="400" fill="#0B1026">219</text>
+<text x="664" y="541" font-size="13" font-weight="400" fill="#4B5470">Python</text>
+<path d="M726 528h139.9q4.0 0 4.0 4.0v8.0q0 4.0 -4.0 4.0h-139.9z" fill="#B4BCCD"/>
+<text x="875.9" y="541" font-size="13" font-weight="400" fill="#0B1026">771</text>
+<text x="24" y="598" font-size="12" fill="#4B5470">Mediana de 9 ejecuciones en un PC con Windows 11, 2026-12-31. C, Rust y NEXARY con optimización de nivel 2.</text></svg>

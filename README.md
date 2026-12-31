@@ -17,10 +17,11 @@
 <p align="center">
   <a href="#inicio-rápido">Inicio rápido</a> ·
   <a href="#el-lenguaje-en-un-minuto">El lenguaje</a> ·
+  <a href="#pruebas-integradas">Pruebas</a> ·
   <a href="#aplicaciones-con-interfaz">Interfaz</a> ·
   <a href="#rendimiento">Rendimiento</a> ·
-  <a href="COMPARATIVA.md">Comparativa</a> ·
-  <a href="#estado-y-límites">Límites</a>
+  <a href="#hacia-dónde-vamos">Hacia dónde vamos</a> ·
+  <a href="COMPARATIVA.md">Comparativa</a>
 </p>
 
 > [!WARNING]
@@ -28,13 +29,44 @@
 
 ## Por qué NEXARY
 
-| Característica | Qué te da |
-|---|---|
-| **Contratos demostrados** | Escribes qué exige y qué garantiza una función. El compilador busca una demostración y, si la regla falla, te enseña un contraejemplo. |
-| **Permisos explícitos** | Un programa no puede leer archivos ni usar la red si no se lo autorizas. |
-| **Memoria segura sin GC** | Sistema de propiedad sin anotaciones de *lifetimes*. El código Rust que genera no contiene `unsafe`. |
-| **Interfaz incluida** | Ventanas, tablas, gráficos y formularios en el mismo lenguaje, sin navegador ni WebView. |
-| **Herramientas completas** | Formateador, tests, documentación, consola interactiva, servidor LSP y extensión para VS Code. |
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-seguridad.png" alt="" width="110"><br>
+      <b>Contratos demostrados</b><br>
+      Escribes qué exige y qué garantiza una función. El compilador intenta demostrarlo y, si falla, te enseña un contraejemplo.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-pregunta.png" alt="" width="110"><br>
+      <b>Permisos explícitos</b><br>
+      Un programa no puede leer archivos ni usar la red si no se lo autorizas.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-gafas.png" alt="" width="110"><br>
+      <b>Memoria segura sin GC</b><br>
+      Sistema de propiedad sin anotaciones de <i>lifetimes</i>. El Rust que genera no contiene <code>unsafe</code>.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-celebrando.png" alt="" width="110"><br>
+      <b>Pruebas integradas</b><br>
+      Pruebas con datos generados y simulación de archivos, red y reloj, sin bibliotecas externas.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-programando.png" alt="" width="110"><br>
+      <b>Compilación rápida</b><br>
+      Un modo opcional crea el ejecutable sin pasar por <code>rustc</code>.
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="assets/brand/mascota-feliz.png" alt="" width="110"><br>
+      <b>Interfaz incluida</b><br>
+      Ventanas, tablas, gráficos y formularios en el mismo lenguaje, sin navegador.
+    </td>
+  </tr>
+</table>
+
+También trae formateador, documentación, consola interactiva, servidor LSP y [extensión para VS Code](editors/vscode).
 
 <p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
 
@@ -117,7 +149,100 @@ let factor = 3;
 print(aplicar([1, 2, 3], |x| x * factor));
 ```
 
-Un ejemplo más completo es [`apps/grep.nex`](apps/grep.nex), un buscador de texto en unas 40 líneas.
+### Genéricos y *traits*
+
+```rust
+trait Area {
+    fn area(self) -> i64;
+}
+
+struct Rectangulo {
+    ancho: i64,
+    alto: i64,
+}
+
+impl Area for Rectangulo {
+    fn area(self) -> i64 {
+        return self.ancho * self.alto;
+    }
+}
+
+fn doble<T: Area>(figura: T) -> i64 {
+    return figura.area() * 2;
+}
+
+print(doble(Rectangulo { ancho: 3, alto: 4 }));
+```
+
+### JSON sin escribir código repetido
+
+```rust
+@derive(Json, Debug, Eq, Default)
+struct Servidor {
+    host: String,
+    puerto: u16,
+    seguro: bool,
+}
+
+let s = Servidor { host: "localhost", puerto: to_u16(8080), seguro: true };
+print(s.to_json());
+print(Servidor::default().to_debug());
+```
+
+```text
+{"host":"localhost","puerto":8080,"seguro":true}
+Servidor { host: "", puerto: 0, seguro: false }
+```
+
+Hay también `async`/`await`, enumeraciones con datos, `match`, `Option`, `Result` con `?` y vectores SIMD. Un ejemplo más completo es [`apps/grep.nex`](apps/grep.nex), un buscador de texto en unas 40 líneas.
+
+<p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
+
+## Pruebas integradas
+
+<img src="assets/brand/mascota-celebrando.png" alt="" width="170" align="right">
+
+### Encuentra el fallo con datos generados
+
+Esta función olvida la última página cuando queda a medias:
+
+```rust
+fn paginas(filas: i64) -> i64 {
+    return filas / 25;
+}
+
+property "caben todas las filas" (filas: i64 in 0..=1000) {
+    assert(paginas(filas) * 25 >= filas);
+}
+```
+
+`nexary test` prueba hasta 64 casos, encuentra el error y lo reduce al ejemplo más pequeño: `filas=1`.
+
+<br clear="right">
+
+### Simula archivos, red y reloj
+
+```rust
+capability fs;
+
+fn hilos() -> i64 {
+    match read_file("config.txt") {
+        Ok(t) => { return unwrap_or(parse_i64(t), 4); }
+        Err(_) => { return 4; }
+    }
+}
+
+test "lee la configuracion" with mock_fs("config.txt" => "16") {
+    assert_eq(hilos(), 16);
+}
+```
+
+```sh
+nexary test config.nex --allow-fs
+nexary test config.nex --allow-fs --changed   # solo lo afectado por tus cambios
+```
+
+La prueba usa el archivo simulado: no toca el disco.
 
 <p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
 
@@ -159,10 +284,23 @@ Hay más de 30 ejemplos en [`apps/`](apps).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/rendimiento-oscuro.svg">
-  <img src="assets/rendimiento-claro.svg" alt="Tiempos en milisegundos de NEXARY, Rust, Java, Node.js y Python en seis programas. NEXARY queda cerca de Rust en cinco y es el más lento contando palabras." width="100%">
+  <img src="assets/rendimiento-claro.svg" alt="Tiempos en milisegundos de NEXARY, C, Rust, Java, Node.js y Python en seis programas. NEXARY queda cerca de C y Rust en cinco y es el más lento contando palabras." width="100%">
 </picture>
 
-Se parece a Rust porque genera Rust y lo compila con `rustc`. Los mapas de texto son su punto débil. Las tablas completas, el consumo de memoria y la comparación con Blood, Go, Java, TypeScript y Python están en **[COMPARATIVA.md](COMPARATIVA.md)**.
+Se acerca a C y Rust porque genera Rust y lo compila con `rustc`, y además comprueba el desbordamiento de enteros. **Los mapas de texto son su punto débil** y la próxima mejora prevista.
+
+### Elige cómo compilar
+
+| Modo | Para qué sirve | Ten en cuenta |
+|---|---|---|
+| `nexary run` | El ejecutable más rápido y todo el lenguaje | Necesita `rustc` |
+| `nexary build --native-fast -o app` | Probar cambios: tarda la mitad o menos en compilar | El programa corre más despacio y no admite todo el lenguaje |
+| `--proven-fast` | Quita las comprobaciones que ya están demostradas | Las demás se mantienen |
+| `nexary build --emit-wasm app.wasm` | WebAssembly sin dependencias | Admite un subconjunto |
+
+El modo rápido necesita su biblioteca: `cargo build --release -p nex-ffi`, y la variable `NEXARY_RT_DIR` con la ruta de `target/release`.
+
+Las tablas completas, el consumo de memoria y la comparación con C, .NET, Blood, Go, Java, TypeScript y Python están en **[COMPARATIVA.md](COMPARATIVA.md)**.
 
 ## Cómo funciona
 
@@ -182,7 +320,7 @@ flowchart LR
     class B,C,D,R,K,W,E base
 ```
 
-La vía principal es Rust. Cranelift y WebAssembly admiten un subconjunto del lenguaje. La suite de verificación ejecuta los mismos programas por varias vías y exige el mismo resultado.
+La vía principal es Rust. Cranelift y WebAssembly no necesitan `rustc`, pero admiten un subconjunto del lenguaje. La suite de verificación ejecuta los mismos programas por varias vías y exige el mismo resultado.
 
 <details>
 <summary><b>Mapa del repositorio</b></summary>
@@ -208,9 +346,10 @@ El detalle de cada crate y de cada etapa está en [docs/HISTORIAL.md](docs/HISTO
 | Comando | Qué hace |
 |---|---|
 | `nexary new <carpeta>` | Crea un proyecto |
-| `nexary check [--incremental] [--strict-contracts]` | Revisa sin ejecutar |
+| `nexary check [--incremental] [--strict-contracts] [--json]` | Revisa sin ejecutar; con `--json` incluye la corrección sugerida |
 | `nexary run [archivo] [-- argumentos]` | Compila y ejecuta |
-| `nexary test` | Ejecuta los tests |
+| `nexary test [--changed]` | Ejecuta los tests, o solo los afectados por tus cambios |
+| `nexary build --native-fast` | Compila sin `rustc` |
 | `nexary fmt <archivo>` | Da formato y conserva los comentarios |
 | `nexary preview <archivo> [--watch]` | Abre la interfaz y recarga al guardar |
 | `nexary verify --contracts <archivo>` | Comprueba los contratos |
@@ -219,22 +358,46 @@ El detalle de cada crate y de cada etapa está en [docs/HISTORIAL.md](docs/HISTO
 
 </details>
 
-## Estado y límites
+<p align="center"><img src="assets/brand/separador.png" alt="" width="60%"></p>
 
-<img src="assets/brand/mascota-pregunta.png" alt="" width="170" align="right">
+## Hacia dónde vamos
 
-Hoy pasan 298 tests, 119 programas de conformidad válidos y 105 que deben ser rechazados (incluyendo runtime nativo de heap `List<i64>`/`Bytes`/`String` en Cranelift y Wasm 1.0 sin imports, y elisión de chequeos guiada por prueba formal `--proven-fast`). El CI pasa en Windows, Linux y macOS.
+<img src="assets/brand/mascota-gafas.png" alt="" width="170" align="right">
 
-Lo que todavía falta:
+La meta: **tan rápido como C o Rust, con un compilador que demuestra que tus reglas se cumplen.** No buscamos ganar a todos en todo.
 
-- Listas dentro de listas, y claves de `Map` que no sean texto.
-- Guardar una función en una variable de estado o devolverla.
-- Mapas de texto más rápidos.
-- Paquetes de terceros: aún no existe una comunidad.
-- Android e iOS: hay puentes de integración, sin probar en dispositivos físicos.
-- Una auditoría de seguridad independiente.
+| Frente a | Qué ofrece ya NEXARY | Qué le falta |
+|---|---|---|
+| **C** | Memoria segura, contratos y permisos, con velocidad de cálculo parecida | Bibliotecas, madurez y control de bajo nivel |
+| **.NET** | Contratos demostrados, permisos y ejecutables pequeños sin recolector | Bibliotecas, herramientas y años de uso real |
+| **Rust** | Contratos integrados y sin anotaciones de *lifetimes* | Expresividad, paquetes y comunidad |
 
 <br clear="right">
+
+**Hecho**
+
+- [x] Contratos demostrados, con contraejemplos
+- [x] Listas de enteros, texto y bytes sin `rustc`, en Cranelift y WebAssembly
+- [x] Eliminación de comprobaciones ya demostradas
+- [x] Pruebas con datos generados y simulaciones
+- [x] `@derive` para JSON, depuración, igualdad y valores por defecto
+- [x] Vectores SIMD
+- [x] Compilación nativa rápida
+
+**Siguiente**
+
+- [ ] Mapas de texto rápidos
+- [ ] Listas dentro de listas y mapas con cualquier clave
+- [ ] Guardar y devolver funciones
+- [ ] Todo el lenguaje en el modo de compilación rápida
+- [ ] Una aplicación real de uso diario hecha en NEXARY
+- [ ] Paquetes de terceros
+
+## Estado actual
+
+- Pasan 316 tests, 123 programas de conformidad válidos y 105 que deben ser rechazados. La insignia de arriba muestra el último resultado en Windows, Linux y macOS.
+- Android e iOS tienen puentes de integración, sin probar en dispositivos físicos.
+- No hay todavía una auditoría de seguridad independiente.
 
 ## Contribuir
 
