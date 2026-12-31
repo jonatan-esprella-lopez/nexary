@@ -1,0 +1,7 @@
+let mut counts: Map<String, i64> = map {  };
+for i in 0..1000000 {
+    let key = "w" + to_string((i * 7919) % 5000);
+    counts[key] = map_get_or(counts, key, 0) + 1;
+}
+print(len(counts));
+print(map_get_or(counts, "w42", 0));

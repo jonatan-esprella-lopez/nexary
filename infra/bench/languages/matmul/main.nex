@@ -1,0 +1,26 @@
+fn matrix(n: i64, seed: i64) -> List<i64> {
+    let mut out: List<i64> = [];
+    for i in 0..n * n {
+        out = append(out, (i * seed) % 100);
+    }
+    return out;
+}
+
+fn trace(ref a: List<i64>, ref b: List<i64>, n: i64) -> i64 {
+    let mut c = matrix(n, 0);
+    for i in 0..n {
+        for k in 0..n {
+            let x = a[(i * n) + k];
+            for j in 0..n {
+                c[(i * n) + j] = c[(i * n) + j] + (x * b[(k * n) + j]);
+            }
+        }
+    }
+    let mut total = 0;
+    for v in c {
+        total = total + v;
+    }
+    return total;
+}
+
+print(trace(matrix(200, 7), matrix(200, 13), 200));
