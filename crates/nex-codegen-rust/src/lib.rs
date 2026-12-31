@@ -2951,6 +2951,9 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::MapStringBool
         | TypeId::MapStringString
         | TypeId::Bytes
+        | TypeId::Vec4f32
+        | TypeId::Vec4i64
+        | TypeId::Vec8u8
         | TypeId::ChannelI64
         | TypeId::ChannelString
         | TypeId::CancelToken

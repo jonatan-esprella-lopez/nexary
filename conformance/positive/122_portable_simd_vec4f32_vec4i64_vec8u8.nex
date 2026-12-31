@@ -1,0 +1,37 @@
+fn simd_pipeline(k: i64) -> i64 {
+    let a = vec4f32_new(to_f32(k), to_f32(k + 1), to_f32(k + 2), to_f32(k + 3));
+    let b = vec4f32_splat(to_f32(2));
+    let c = vec4f32_add(vec4f32_mul(a, b), vec4f32_splat(to_f32(1)));
+    let clamped = vec4f32_min(c, vec4f32_splat(to_f32(100)));
+    let fdot = vec4f32_dot(clamped, vec4f32_splat(to_f32(1)));
+    assert_eq(fdot, vec4f32_sum(clamped));
+    let v1 = vec4i64_new(k, k + 2, k + 4, k + 6);
+    let v2 = vec4i64_splat(3);
+    let v3 = vec4i64_add(vec4i64_mul(v1, v2), vec4i64_splat(1));
+    let idot = vec4i64_dot(v3, vec4i64_new(1, 1, 1, 1));
+    assert_eq(idot, vec4i64_sum(v3));
+    let u1 = vec8u8_splat(to_u8(200));
+    let u2 = vec8u8_splat(to_u8(100));
+    let sat = vec8u8_add_sat(u1, u2);
+    let zero_sub = vec8u8_sub_sat(u2, u1);
+    let x = vec8u8_xor(vec8u8_from_i64(0x01020304), vec8u8_from_i64(0x01020304));
+    assert_eq(vec8u8_sum(zero_sub), 0);
+    assert_eq(vec8u8_sum(x), 0);
+    return ((f64_to_i64(to_f64(fdot)) + idot) + vec8u8_sum(sat)) + vec4i64_lane(v3, 2);
+}
+
+test "portable simd vec4f32 vec4i64 vec8u8 invariants" {
+    let u = vec8u8_add_sat(vec8u8_splat(to_u8(250)), vec8u8_splat(to_u8(30)));
+    assert_eq(to_i64(vec8u8_lane(u, 7)), 255);
+    assert_eq(vec8u8_sum(u), 2040);
+    let v = vec4i64_add(vec4i64_new(1, 2, 3, 4), vec4i64_new(10, 20, 30, 40));
+    assert_eq(vec4i64_sum(v), 110);
+}
+
+property "vec4i64 sum equals dot with ones" (a: i64 in -1000..=1000, b: i64 in -1000..=1000) {
+    let v = vec4i64_new(a, b, a + b, a - b);
+    assert_eq(vec4i64_sum(v), vec4i64_dot(v, vec4i64_splat(1)));
+}
+
+print(simd_pipeline(5));
+print(simd_pipeline(10));

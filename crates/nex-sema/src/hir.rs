@@ -52,6 +52,9 @@ pub enum TypeId {
     MapStringBool,
     MapStringString,
     Bytes,
+    Vec4f32,
+    Vec4i64,
+    Vec8u8,
     ChannelI64,
     ChannelString,
     CancelToken,
@@ -85,6 +88,9 @@ impl TypeId {
                 | TypeId::U8
                 | TypeId::F64
                 | TypeId::F32
+                | TypeId::Vec4f32
+                | TypeId::Vec4i64
+                | TypeId::Vec8u8
                 | TypeId::Bool
                 | TypeId::OptionI64
                 | TypeId::OptionF64
@@ -220,6 +226,9 @@ impl TypeId {
             TypeId::MapStringBool => "std::collections::BTreeMap<String, bool>".to_string(),
             TypeId::MapStringString => "std::collections::BTreeMap<String, String>".to_string(),
             TypeId::Bytes => "Vec<u8>".to_string(),
+            TypeId::Vec4f32 => "[f32; 4]".to_string(),
+            TypeId::Vec4i64 => "[i64; 4]".to_string(),
+            TypeId::Vec8u8 => "[u8; 8]".to_string(),
             TypeId::ChannelI64 => "NexChannel<i64>".to_string(),
             TypeId::ChannelString => "NexChannel<String>".to_string(),
             TypeId::CancelToken => "NexCancelToken".to_string(),
@@ -278,6 +287,9 @@ impl TypeId {
             TypeId::MapStringBool => "Map<String, bool>",
             TypeId::MapStringString => "Map<String, String>",
             TypeId::Bytes => "Bytes",
+            TypeId::Vec4f32 => "Vec4f32",
+            TypeId::Vec4i64 => "Vec4i64",
+            TypeId::Vec8u8 => "Vec8u8",
             TypeId::ChannelI64 => "Channel<i64>",
             TypeId::ChannelString => "Channel<String>",
             TypeId::CancelToken => "CancelToken",
@@ -1350,6 +1362,33 @@ pub enum BuiltinOp {
     JsonGetF64,
     JsonGetBool,
     JsonGetRaw,
+    /// Portable explicit SIMD (Etapa 5): `Vec4f32`, `Vec4i64`, `Vec8u8`.
+    Vec4f32Splat,
+    Vec4f32New,
+    Vec4f32Add,
+    Vec4f32Sub,
+    Vec4f32Mul,
+    Vec4f32Div,
+    Vec4f32Min,
+    Vec4f32Max,
+    Vec4f32Dot,
+    Vec4f32Sum,
+    Vec4f32Lane,
+    Vec4i64Splat,
+    Vec4i64New,
+    Vec4i64Add,
+    Vec4i64Sub,
+    Vec4i64Mul,
+    Vec4i64Dot,
+    Vec4i64Sum,
+    Vec4i64Lane,
+    Vec8u8Splat,
+    Vec8u8FromI64,
+    Vec8u8AddSat,
+    Vec8u8SubSat,
+    Vec8u8Xor,
+    Vec8u8Sum,
+    Vec8u8Lane,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

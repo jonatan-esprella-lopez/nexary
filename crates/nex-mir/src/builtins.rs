@@ -17,6 +17,32 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::JsonGetF64
             | BuiltinOp::JsonGetBool
             | BuiltinOp::JsonGetRaw => self.eval_json_builtin(op, args, span, env),
+            BuiltinOp::Vec4f32Splat
+            | BuiltinOp::Vec4f32New
+            | BuiltinOp::Vec4f32Add
+            | BuiltinOp::Vec4f32Sub
+            | BuiltinOp::Vec4f32Mul
+            | BuiltinOp::Vec4f32Div
+            | BuiltinOp::Vec4f32Min
+            | BuiltinOp::Vec4f32Max
+            | BuiltinOp::Vec4f32Dot
+            | BuiltinOp::Vec4f32Sum
+            | BuiltinOp::Vec4f32Lane
+            | BuiltinOp::Vec4i64Splat
+            | BuiltinOp::Vec4i64New
+            | BuiltinOp::Vec4i64Add
+            | BuiltinOp::Vec4i64Sub
+            | BuiltinOp::Vec4i64Mul
+            | BuiltinOp::Vec4i64Dot
+            | BuiltinOp::Vec4i64Sum
+            | BuiltinOp::Vec4i64Lane
+            | BuiltinOp::Vec8u8Splat
+            | BuiltinOp::Vec8u8FromI64
+            | BuiltinOp::Vec8u8AddSat
+            | BuiltinOp::Vec8u8SubSat
+            | BuiltinOp::Vec8u8Xor
+            | BuiltinOp::Vec8u8Sum
+            | BuiltinOp::Vec8u8Lane => self.eval_simd_builtin(op, args, span, env),
             BuiltinOp::ReadFile | BuiltinOp::WriteFile | BuiltinOp::ReadStdin | BuiltinOp::Args => {
                 self.eval_host_io(op, args, span, env)
             }
@@ -366,6 +392,283 @@ impl<'a> Runtime<'a> {
             BuiltinOp::JsonGetBool => Value::ResultBool(nex_json_get_bool(&raw, &key)),
             _ => Value::ResultString(nex_json_get_raw(&raw, &key)),
         })
+    }
+
+    #[inline(never)]
+    fn eval_simd_builtin(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval_expr(a, env)?);
+        }
+        let f32_lanes = |v: &Value| -> Result<[f32; 4], Diagnostic> {
+            let Value::Vec4f32(b) = v else {
+                return Err(Diagnostic::error("NX300", span, "se esperaba Vec4f32"));
+            };
+            Ok([
+                f32::from_bits(b[0]),
+                f32::from_bits(b[1]),
+                f32::from_bits(b[2]),
+                f32::from_bits(b[3]),
+            ])
+        };
+        let to_v4f32 = |fs: [f32; 4]| {
+            Value::Vec4f32([
+                fs[0].to_bits(),
+                fs[1].to_bits(),
+                fs[2].to_bits(),
+                fs[3].to_bits(),
+            ])
+        };
+        let i64_lanes = |v: &Value| -> Result<[i64; 4], Diagnostic> {
+            let Value::Vec4i64(a) = v else {
+                return Err(Diagnostic::error("NX300", span, "se esperaba Vec4i64"));
+            };
+            Ok(*a)
+        };
+        let u8_lanes = |v: &Value| -> Result<[u8; 8], Diagnostic> {
+            let Value::Vec8u8(a) = v else {
+                return Err(Diagnostic::error("NX300", span, "se esperaba Vec8u8"));
+            };
+            Ok(*a)
+        };
+        match op {
+            BuiltinOp::Vec4f32Splat => {
+                let Value::F32(b) = vals[0] else {
+                    return Err(Diagnostic::error("NX300", span, "vec4f32_splat espera f32"));
+                };
+                Ok(Value::Vec4f32([b, b, b, b]))
+            }
+            BuiltinOp::Vec4f32New => {
+                let (Value::F32(b0), Value::F32(b1), Value::F32(b2), Value::F32(b3)) =
+                    (&vals[0], &vals[1], &vals[2], &vals[3])
+                else {
+                    return Err(Diagnostic::error("NX300", span, "vec4f32_new espera 4 f32"));
+                };
+                Ok(Value::Vec4f32([*b0, *b1, *b2, *b3]))
+            }
+            BuiltinOp::Vec4f32Add => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0] + b[0],
+                    a[1] + b[1],
+                    a[2] + b[2],
+                    a[3] + b[3],
+                ]))
+            }
+            BuiltinOp::Vec4f32Sub => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0] - b[0],
+                    a[1] - b[1],
+                    a[2] - b[2],
+                    a[3] - b[3],
+                ]))
+            }
+            BuiltinOp::Vec4f32Mul => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0] * b[0],
+                    a[1] * b[1],
+                    a[2] * b[2],
+                    a[3] * b[3],
+                ]))
+            }
+            BuiltinOp::Vec4f32Div => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0] / b[0],
+                    a[1] / b[1],
+                    a[2] / b[2],
+                    a[3] / b[3],
+                ]))
+            }
+            BuiltinOp::Vec4f32Min => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].min(b[2]),
+                    a[3].min(b[3]),
+                ]))
+            }
+            BuiltinOp::Vec4f32Max => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                Ok(to_v4f32([
+                    a[0].max(b[0]),
+                    a[1].max(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]))
+            }
+            BuiltinOp::Vec4f32Dot => {
+                let (a, b) = (f32_lanes(&vals[0])?, f32_lanes(&vals[1])?);
+                let s = ((a[0] * b[0]) + (a[1] * b[1])) + ((a[2] * b[2]) + (a[3] * b[3]));
+                Ok(Value::F32(s.to_bits()))
+            }
+            BuiltinOp::Vec4f32Sum => {
+                let a = f32_lanes(&vals[0])?;
+                let s = (a[0] + a[1]) + (a[2] + a[3]);
+                Ok(Value::F32(s.to_bits()))
+            }
+            BuiltinOp::Vec4f32Lane => {
+                let Value::Vec4f32(b) = vals[0] else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "vec4f32_lane espera Vec4f32",
+                    ));
+                };
+                let Value::I64(idx) = vals[1] else {
+                    return Err(Diagnostic::error("NX300", span, "vec4f32_lane espera i64"));
+                };
+                if !(0..4).contains(&idx) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("vec4f32_lane índice fuera de rango: {idx} (esperado 0..4)"),
+                    ));
+                }
+                Ok(Value::F32(b[idx as usize]))
+            }
+            BuiltinOp::Vec4i64Splat => {
+                let Value::I64(v) = vals[0] else {
+                    return Err(Diagnostic::error("NX300", span, "vec4i64_splat espera i64"));
+                };
+                Ok(Value::Vec4i64([v, v, v, v]))
+            }
+            BuiltinOp::Vec4i64New => {
+                let (Value::I64(a), Value::I64(b), Value::I64(c), Value::I64(d)) =
+                    (&vals[0], &vals[1], &vals[2], &vals[3])
+                else {
+                    return Err(Diagnostic::error("NX300", span, "vec4i64_new espera 4 i64"));
+                };
+                Ok(Value::Vec4i64([*a, *b, *c, *d]))
+            }
+            BuiltinOp::Vec4i64Add => {
+                let (a, b) = (i64_lanes(&vals[0])?, i64_lanes(&vals[1])?);
+                Ok(Value::Vec4i64([
+                    a[0].wrapping_add(b[0]),
+                    a[1].wrapping_add(b[1]),
+                    a[2].wrapping_add(b[2]),
+                    a[3].wrapping_add(b[3]),
+                ]))
+            }
+            BuiltinOp::Vec4i64Sub => {
+                let (a, b) = (i64_lanes(&vals[0])?, i64_lanes(&vals[1])?);
+                Ok(Value::Vec4i64([
+                    a[0].wrapping_sub(b[0]),
+                    a[1].wrapping_sub(b[1]),
+                    a[2].wrapping_sub(b[2]),
+                    a[3].wrapping_sub(b[3]),
+                ]))
+            }
+            BuiltinOp::Vec4i64Mul => {
+                let (a, b) = (i64_lanes(&vals[0])?, i64_lanes(&vals[1])?);
+                Ok(Value::Vec4i64([
+                    a[0].wrapping_mul(b[0]),
+                    a[1].wrapping_mul(b[1]),
+                    a[2].wrapping_mul(b[2]),
+                    a[3].wrapping_mul(b[3]),
+                ]))
+            }
+            BuiltinOp::Vec4i64Dot => {
+                let (a, b) = (i64_lanes(&vals[0])?, i64_lanes(&vals[1])?);
+                let s = a[0]
+                    .wrapping_mul(b[0])
+                    .wrapping_add(a[1].wrapping_mul(b[1]))
+                    .wrapping_add(a[2].wrapping_mul(b[2]))
+                    .wrapping_add(a[3].wrapping_mul(b[3]));
+                Ok(Value::I64(s))
+            }
+            BuiltinOp::Vec4i64Sum => {
+                let a = i64_lanes(&vals[0])?;
+                let s = a[0]
+                    .wrapping_add(a[1])
+                    .wrapping_add(a[2])
+                    .wrapping_add(a[3]);
+                Ok(Value::I64(s))
+            }
+            BuiltinOp::Vec4i64Lane => {
+                let a = i64_lanes(&vals[0])?;
+                let Value::I64(idx) = vals[1] else {
+                    return Err(Diagnostic::error("NX300", span, "vec4i64_lane espera i64"));
+                };
+                if !(0..4).contains(&idx) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("vec4i64_lane índice fuera de rango: {idx} (esperado 0..4)"),
+                    ));
+                }
+                Ok(Value::I64(a[idx as usize]))
+            }
+            BuiltinOp::Vec8u8Splat => {
+                let Value::U8(b) = vals[0] else {
+                    return Err(Diagnostic::error("NX300", span, "vec8u8_splat espera u8"));
+                };
+                Ok(Value::Vec8u8([b; 8]))
+            }
+            BuiltinOp::Vec8u8FromI64 => {
+                let Value::I64(packed) = vals[0] else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "vec8u8_from_i64 espera i64",
+                    ));
+                };
+                Ok(Value::Vec8u8(packed.to_le_bytes()))
+            }
+            BuiltinOp::Vec8u8AddSat => {
+                let (a, b) = (u8_lanes(&vals[0])?, u8_lanes(&vals[1])?);
+                let mut out = [0u8; 8];
+                for i in 0..8 {
+                    out[i] = a[i].saturating_add(b[i]);
+                }
+                Ok(Value::Vec8u8(out))
+            }
+            BuiltinOp::Vec8u8SubSat => {
+                let (a, b) = (u8_lanes(&vals[0])?, u8_lanes(&vals[1])?);
+                let mut out = [0u8; 8];
+                for i in 0..8 {
+                    out[i] = a[i].saturating_sub(b[i]);
+                }
+                Ok(Value::Vec8u8(out))
+            }
+            BuiltinOp::Vec8u8Xor => {
+                let (a, b) = (u8_lanes(&vals[0])?, u8_lanes(&vals[1])?);
+                let mut out = [0u8; 8];
+                for i in 0..8 {
+                    out[i] = a[i] ^ b[i];
+                }
+                Ok(Value::Vec8u8(out))
+            }
+            BuiltinOp::Vec8u8Sum => {
+                let a = u8_lanes(&vals[0])?;
+                let sum: i64 = a.iter().map(|&b| i64::from(b)).sum();
+                Ok(Value::I64(sum))
+            }
+            BuiltinOp::Vec8u8Lane => {
+                let a = u8_lanes(&vals[0])?;
+                let Value::I64(idx) = vals[1] else {
+                    return Err(Diagnostic::error("NX300", span, "vec8u8_lane espera i64"));
+                };
+                if !(0..8).contains(&idx) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("vec8u8_lane índice fuera de rango: {idx} (esperado 0..8)"),
+                    ));
+                }
+                Ok(Value::U8(a[idx as usize]))
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[inline(never)]

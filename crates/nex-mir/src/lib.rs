@@ -196,6 +196,9 @@ pub enum Value {
     MapStringBool(BTreeMap<String, bool>),
     MapStringString(BTreeMap<String, String>),
     Bytes(Vec<u8>),
+    Vec4f32([u32; 4]),
+    Vec4i64([i64; 4]),
+    Vec8u8([u8; 8]),
     ChannelI64(usize),
     ChannelString(usize),
     CancelToken(usize),
@@ -274,6 +277,17 @@ impl Value {
             Value::MapStringBool(m) => format!("{m:?}"),
             Value::MapStringString(m) => format!("{m:?}"),
             Value::Bytes(bs) => format!("{bs:?}"),
+            Value::Vec4f32(lanes) => {
+                let fs = [
+                    f32::from_bits(lanes[0]),
+                    f32::from_bits(lanes[1]),
+                    f32::from_bits(lanes[2]),
+                    f32::from_bits(lanes[3]),
+                ];
+                format!("{fs:?}")
+            }
+            Value::Vec4i64(lanes) => format!("{lanes:?}"),
+            Value::Vec8u8(lanes) => format!("{lanes:?}"),
             Value::ChannelI64(_) => "Channel<i64>".to_string(),
             Value::ChannelString(_) => "Channel<String>".to_string(),
             Value::CancelToken(_) => "CancelToken".to_string(),

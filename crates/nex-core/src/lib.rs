@@ -9,6 +9,7 @@
 pub mod abi;
 pub mod http;
 pub mod net;
+pub mod reactor;
 pub mod storage;
 
 use serde::{Deserialize, Serialize};

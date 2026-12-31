@@ -14,6 +14,7 @@ use nex_sema::{
 };
 
 use crate::runtime::{emit_heap_eq, is_heap_handle_type};
+use crate::simd::{emit_vec4f32_eq, emit_vec4i64_eq, emit_vec8u8_eq, VEC4I64_LAYOUT};
 use crate::{clif_type, masked_int_imm, ClifVal, CraneliftError, Lowerer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +79,8 @@ pub(crate) fn align_shift(align: u32) -> u8 {
         0 | 1 => 0,
         2 => 1,
         4 => 2,
-        _ => 3,
+        8 => 3,
+        _ => 4,
     }
 }
 
@@ -87,6 +89,7 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
         ty,
         TypeId::Struct(_)
             | TypeId::Enum(_)
+            | TypeId::Vec4i64
             | TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
@@ -121,6 +124,10 @@ fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
         | TypeId::ListI64
         | TypeId::Bytes
         | TypeId::String => Some(TypeLayout { size: 8, align: 8 }),
+        TypeId::Vec4f32 | TypeId::Vec8u8 => Some(TypeLayout {
+            size: 16,
+            align: 16,
+        }),
         _ => None,
     }
 }
@@ -173,6 +180,7 @@ impl<'a> LayoutBuilder<'a> {
                 TypeId::String,
                 TypeLayout { size: 8, align: 8 },
             )),
+            TypeId::Vec4i64 => Some(VEC4I64_LAYOUT),
             TypeId::Struct(sid) => self.build_struct(sid).map(|s| s.layout),
             TypeId::Enum(eid) => self.build_enum(eid).map(|e| e.layout),
             TypeId::OptionStruct(sid) => {
@@ -344,6 +352,9 @@ impl LayoutTable {
                 | TypeId::ListI64
                 | TypeId::Bytes
                 | TypeId::String
+                | TypeId::Vec4f32
+                | TypeId::Vec4i64
+                | TypeId::Vec8u8
                 | TypeId::OptionI64
                 | TypeId::OptionF64
                 | TypeId::OptionBool
@@ -421,6 +432,7 @@ impl LayoutTable {
             return Ok(sl);
         }
         match ty {
+            TypeId::Vec4i64 => Ok(VEC4I64_LAYOUT),
             TypeId::Struct(sid) => Ok(self.struct_layout(sid)?.layout),
             TypeId::Enum(eid) => Ok(self.enum_layout(eid)?.layout),
             TypeId::OptionI64
@@ -592,6 +604,10 @@ fn emit_value_eq_at_offset(
         .load(cty, MemFlags::new(), rhs_ptr, imm);
     if is_heap_handle_type(ty) {
         emit_heap_eq(lowerer, lv, rv, ty)
+    } else if ty == TypeId::Vec4f32 {
+        Ok(emit_vec4f32_eq(lowerer, lv, rv))
+    } else if ty == TypeId::Vec8u8 {
+        Ok(emit_vec8u8_eq(lowerer, lv, rv))
     } else if ty.is_float() {
         Ok(lowerer.builder.ins().fcmp(FloatCC::Equal, lv, rv))
     } else {
@@ -608,6 +624,7 @@ pub(crate) fn emit_agg_eq(
 ) -> Result<Value, CraneliftError> {
     match ty {
         TypeId::Unit => Ok(lowerer.builder.ins().iconst(types::I8, 1)),
+        TypeId::Vec4i64 => Ok(emit_vec4i64_eq(lowerer, lhs_ptr, rhs_ptr)),
         TypeId::Struct(sid) => {
             let fields: Vec<(u32, TypeId)> = lowerer
                 .layouts

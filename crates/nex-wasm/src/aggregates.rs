@@ -5,6 +5,7 @@
 //! full non-`Result` pattern matching with strict short-circuit guards.
 
 use crate::heap::is_heap_handle_type;
+use crate::simd::{emit_vec4f32_eq, emit_vec4i64_eq, emit_vec8u8_eq};
 use crate::{write_sleb128_i32, write_sleb128_i64, write_uleb128, FnEmitter, WasmError, WASM_I32};
 use nex_sema::{
     EnumId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind, StructId,
@@ -85,6 +86,9 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
             | TypeId::OptionEnum(_)
             | TypeId::Struct(_)
             | TypeId::Enum(_)
+            | TypeId::Vec4f32
+            | TypeId::Vec4i64
+            | TypeId::Vec8u8
     )
 }
 
@@ -157,6 +161,9 @@ impl LayoutTable {
             | TypeId::ListI64
             | TypeId::Bytes
             | TypeId::String
+            | TypeId::Vec4f32
+            | TypeId::Vec4i64
+            | TypeId::Vec8u8
             | TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
@@ -248,6 +255,18 @@ impl LayoutTable {
             return Ok(sl);
         }
         match ty {
+            TypeId::Vec4f32 => Ok(TypeLayout {
+                size: 16,
+                align: 16,
+            }),
+            TypeId::Vec4i64 => Ok(TypeLayout {
+                size: 32,
+                align: 16,
+            }),
+            TypeId::Vec8u8 => Ok(TypeLayout {
+                size: 16,
+                align: 16,
+            }),
             TypeId::Struct(sid) => {
                 let s = self.struct_layout(sid)?;
                 Ok(TypeLayout {
@@ -291,6 +310,18 @@ impl LayoutTable {
             return Some(sl);
         }
         match ty {
+            TypeId::Vec4f32 => Some(TypeLayout {
+                size: 16,
+                align: 16,
+            }),
+            TypeId::Vec4i64 => Some(TypeLayout {
+                size: 32,
+                align: 16,
+            }),
+            TypeId::Vec8u8 => Some(TypeLayout {
+                size: 16,
+                align: 16,
+            }),
             TypeId::Struct(sid) => {
                 let s = self.compute_struct(sid, visited_s, visited_e)?;
                 Some(TypeLayout {
@@ -912,6 +943,18 @@ pub(crate) fn emit_agg_eq(
         return emit_scalar_eq_vals(emitter, lhs_loc, rhs_loc, ty);
     }
     match ty {
+        TypeId::Vec4f32 => {
+            emit_vec4f32_eq(emitter, lhs_loc, rhs_loc);
+            Ok(())
+        }
+        TypeId::Vec4i64 => {
+            emit_vec4i64_eq(emitter, lhs_loc, rhs_loc);
+            Ok(())
+        }
+        TypeId::Vec8u8 => {
+            emit_vec8u8_eq(emitter, lhs_loc, rhs_loc);
+            Ok(())
+        }
         TypeId::Struct(sid) => {
             let fields: Vec<(u32, TypeId)> = emitter
                 .layouts

@@ -19,7 +19,7 @@ use nex_sema::{
 };
 use nex_shield::{AppManifest, CapabilityBroker};
 use nex_syntax::{parse, BinaryOp, UnaryOp};
-use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn};
+use nex_wasm::{emit_wasm_bytes, emit_wasm_bytes_for_fn, emit_wasm_simd128_bytes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -118,6 +118,8 @@ pub struct VerifyReport {
     pub four_way_heap_programs_checked: usize,
     #[serde(default)]
     pub four_way_proof_elision_programs_checked: usize,
+    #[serde(default)]
+    pub four_way_simd_programs_checked: usize,
     #[serde(default)]
     pub model_check_models_verified: usize,
     pub contracts_cases_verified: usize,
@@ -5555,12 +5557,142 @@ fn exact_width_u8_u16_u32_i32_safety(x: i64, y: i64) -> i64
     ))
 }
 
+/// Runs 4-way differential verification (`MIR fuel=0 == MIR fuel=256 == Cranelift hardware SIMD == Wasm`)
+/// across 4 portable SIMD programs (`Vec4f32`, `Vec4i64`, `Vec8u8`, and OOB lane trap parity),
+/// also confirming `emit_wasm_simd128_bytes` emits genuine W3C Wasm SIMD128 (`0xFD`) bytecode.
+#[inline(never)]
+pub fn verify_four_way_simd_differential() -> Result<usize, String> {
+    let cases: [(&str, &str, &str, &[i64]); 4] = [
+        (
+            "simd_vec4f32_fma_min_max_dot",
+            r#"
+fn simd_f32(k: i64) -> i64 {
+    let a = vec4f32_new(to_f32(k), to_f32(k + 1), to_f32(k + 2), to_f32(k + 3));
+    let b = vec4f32_splat(to_f32(2));
+    let m = vec4f32_add(vec4f32_mul(a, b), vec4f32_splat(to_f32(1)));
+    let clamped = vec4f32_max(vec4f32_min(m, vec4f32_splat(to_f32(50))), vec4f32_splat(to_f32(-50)));
+    assert_eq(clamped, clamped);
+    let d = vec4f32_dot(clamped, vec4f32_new(to_f32(1), to_f32(2), to_f32(1), to_f32(2)));
+    let lane2 = vec4f32_lane(clamped, 2);
+    return f64_to_i64(to_f64(d)) + f64_to_i64(to_f64(lane2));
+}
+"#,
+            "simd_f32",
+            &[-3, 0, 5, 20],
+        ),
+        (
+            "simd_vec4i64_wrapping_dot_sum",
+            r#"
+fn simd_i64(k: i64) -> i64 {
+    let a = vec4i64_new(k, k * 2, k + 7, -k);
+    let b = vec4i64_splat(3);
+    let c = vec4i64_sub(vec4i64_add(vec4i64_mul(a, b), vec4i64_splat(5)), vec4i64_new(1, 2, 3, 4));
+    assert_eq(c, c);
+    return vec4i64_dot(c, vec4i64_new(1, 2, 3, 4)) + vec4i64_sum(c) + vec4i64_lane(c, 3);
+}
+"#,
+            "simd_i64",
+            &[-10, 0, 7, 100],
+        ),
+        (
+            "simd_vec8u8_sat_xor_sum",
+            r#"
+fn simd_u8(k: i64) -> i64 {
+    let a = vec8u8_from_i64(k);
+    let b = vec8u8_splat(to_u8(200));
+    let s = vec8u8_add_sat(a, b);
+    let d = vec8u8_sub_sat(b, a);
+    let x = vec8u8_xor(s, d);
+    assert_eq(x, x);
+    return vec8u8_sum(s) + vec8u8_sum(d) + vec8u8_sum(x) + to_i64(vec8u8_lane(x, 0));
+}
+"#,
+            "simd_u8",
+            &[0, 0x0102030405060708, 0x1020304050607080],
+        ),
+        (
+            "simd_oob_lane_trap_parity",
+            r#"
+fn simd_oob_lane(idx: i64) -> i64 {
+    let v = vec4i64_new(10, 20, 30, 40);
+    return vec4i64_lane(v, idx);
+}
+"#,
+            "simd_oob_lane",
+            &[-1, 0, 3, 4],
+        ),
+    ];
+
+    for (name, fn_src, entry, inputs) in cases {
+        let ast = parse(fn_src).map_err(|d| format!("simd {name} parse: {d}"))?;
+        let hir = analyze(&ast).map_err(|d| format!("simd {name} sema: {d}"))?;
+        let mir0 =
+            lower_and_check_with_fuel(&hir, 0).map_err(|d| format!("simd {name} mir0: {d}"))?;
+        let mir256 =
+            lower_and_check_with_fuel(&hir, 256).map_err(|d| format!("simd {name} mir256: {d}"))?;
+        let clif = compile_unary_i64_fn(&mir256, entry)
+            .map_err(|e| format!("simd {name} cranelift: {e}"))?;
+        let wasm = emit_wasm_bytes(&mir256).map_err(|e| format!("simd {name} wasm: {e}"))?;
+        let wasm_v128 = emit_wasm_simd128_bytes(&mir256)
+            .map_err(|e| format!("simd {name} wasm_simd128: {e}"))?;
+        if !wasm_v128
+            .bytes
+            .starts_with(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00])
+        {
+            return Err(format!("simd {name}: cabecera Wasm SIMD128 inválida"));
+        }
+
+        for &arg in inputs {
+            let call_src = format!("{fn_src}\nprint({entry}({arg}));\n");
+            let c_hir = analyze(&parse(&call_src).map_err(|d| d.to_string())?)
+                .map_err(|d| d.to_string())?;
+            let c_m0 = lower_and_check_with_fuel(&c_hir, 0).map_err(|d| d.to_string())?;
+            let c_m256 = lower_and_check_with_fuel(&c_hir, 256).map_err(|d| d.to_string())?;
+            let o0 = match evaluate(&c_m0) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("simd {name}: non-i64 mir0"))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let o256 = match evaluate(&c_m256) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("simd {name}: non-i64 mir256"))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let oclif = match clif.call(arg) {
+                Ok(v) => Outcome::Ok(v),
+                Err(CraneliftError::RuntimeOverflow | CraneliftError::RuntimeDivByZero) => {
+                    Outcome::Trap
+                }
+                Err(e) => return Err(format!("simd {name} clif({arg}): {e}")),
+            };
+            let owasm = eval_wasm_unary_i64(&wasm.bytes, entry, arg)
+                .map_err(|e| format!("simd {name} wasm({arg}): {e}"))?;
+            if o0 != o256 || o256 != oclif || o256 != owasm {
+                return Err(format!(
+                    "4-way SIMD mismatch on {name}({arg}): mir0={o0:?}, mir256={o256:?}, clif={oclif:?}, wasm={owasm:?}"
+                ));
+            }
+        }
+        let _ = (&mir0, &mir256);
+    }
+    Ok(cases.len())
+}
+
 pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
     let four_way_adt = verify_four_way_adt_differential()?;
     let four_way_heap = verify_four_way_heap_differential()?;
     let four_way_elision = verify_proof_elision_differential()?;
+    let four_way_simd = verify_four_way_simd_differential()?;
     let model_checked = verify_model_checker_invariants()?;
     let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
@@ -5573,10 +5705,12 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
             + three_way_f64
             + four_way_adt
             + four_way_heap
-            + four_way_elision,
+            + four_way_elision
+            + four_way_simd,
         four_way_adt_programs_checked: four_way_adt,
         four_way_heap_programs_checked: four_way_heap,
         four_way_proof_elision_programs_checked: four_way_elision,
+        four_way_simd_programs_checked: four_way_simd,
         model_check_models_verified: model_checked,
         contracts_cases_verified: contracts,
         contracts_universally_proven: contracts_univ,

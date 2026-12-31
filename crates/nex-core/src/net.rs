@@ -39,7 +39,8 @@ pub fn block_on<F: Future>(fut: F) -> F::Output {
     loop {
         match pinned.as_mut().poll(&mut cx) {
             Poll::Ready(out) => return out,
-            Poll::Pending => std::thread::park_timeout(Duration::from_millis(1)),
+            // Wakers (TimerWheel, AsyncChannel, YieldNow) unpark immediately; 25ms cap guards foreign futures.
+            Poll::Pending => std::thread::park_timeout(Duration::from_millis(25)),
         }
     }
 }
@@ -243,7 +244,7 @@ impl AsyncTcpListener {
                 Err(ref e)
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
                 {
-                    yield_now().await;
+                    crate::reactor::sleep(Duration::from_micros(250)).await;
                 }
                 Err(e) => return Err(CoreError::Network(e.to_string())),
             }
@@ -348,7 +349,7 @@ impl AsyncTcpStream {
                 Err(ref e)
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
                 {
-                    yield_now().await;
+                    crate::reactor::sleep(Duration::from_micros(250)).await;
                 }
                 Err(e) => return Err(CoreError::Network(e.to_string())),
             }
@@ -388,7 +389,7 @@ impl AsyncTcpStream {
                 Err(ref e)
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
                 {
-                    yield_now().await;
+                    crate::reactor::sleep(Duration::from_micros(250)).await;
                 }
                 Err(e) => return Err(CoreError::Network(e.to_string())),
             }
@@ -682,7 +683,7 @@ pub async fn serve_one_http_request(
             }
             Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
             Err(ref e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                yield_now().await;
+                crate::reactor::sleep(Duration::from_micros(250)).await;
             }
             Err(e) => return Err(CoreError::Network(e.to_string())),
         }
@@ -706,7 +707,7 @@ pub async fn serve_one_http_request(
             Ok(0) => break,
             Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
             Err(ref e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                yield_now().await;
+                crate::reactor::sleep(Duration::from_micros(250)).await;
             }
             Err(e) => return Err(CoreError::Network(e.to_string())),
         }

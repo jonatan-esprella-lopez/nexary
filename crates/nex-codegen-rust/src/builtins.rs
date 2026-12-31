@@ -34,6 +34,121 @@ pub(super) fn emit_builtin(
             emit_ref(&args[0], ctx),
             emit_ref(&args[1], ctx)
         ),
+        BuiltinOp::Vec4f32Splat => format!("[{}; 4]", emit_expr(&args[0], false, ctx)),
+        BuiltinOp::Vec4f32New => format!(
+            "[{}, {}, {}, {}]",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx),
+            emit_expr(&args[2], false, ctx),
+            emit_expr(&args[3], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Add => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0] + __b[0], __a[1] + __b[1], __a[2] + __b[2], __a[3] + __b[3]] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Sub => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0] - __b[0], __a[1] - __b[1], __a[2] - __b[2], __a[3] - __b[3]] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Mul => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0] * __b[0], __a[1] * __b[1], __a[2] * __b[2], __a[3] * __b[3]] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Div => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0] / __b[0], __a[1] / __b[1], __a[2] / __b[2], __a[3] / __b[3]] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Min => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0].min(__b[0]), __a[1].min(__b[1]), __a[2].min(__b[2]), __a[3].min(__b[3])] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Max => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0].max(__b[0]), __a[1].max(__b[1]), __a[2].max(__b[2]), __a[3].max(__b[3])] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Dot => format!(
+            "{{ let __a = {}; let __b = {}; ((__a[0] * __b[0]) + (__a[1] * __b[1])) + ((__a[2] * __b[2]) + (__a[3] * __b[3])) }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Sum => format!(
+            "{{ let __a = {}; (__a[0] + __a[1]) + (__a[2] + __a[3]) }}",
+            emit_expr(&args[0], false, ctx)
+        ),
+        BuiltinOp::Vec4f32Lane => format!(
+            "{{ let __a = {}; let __i = {}; assert!((0..4).contains(&__i), \"vec4f32_lane out of bounds\"); __a[__i as usize] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Splat => format!("[{}; 4]", emit_expr(&args[0], false, ctx)),
+        BuiltinOp::Vec4i64New => format!(
+            "[{}, {}, {}, {}]",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx),
+            emit_expr(&args[2], false, ctx),
+            emit_expr(&args[3], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Add => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0].wrapping_add(__b[0]), __a[1].wrapping_add(__b[1]), __a[2].wrapping_add(__b[2]), __a[3].wrapping_add(__b[3])] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Sub => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0].wrapping_sub(__b[0]), __a[1].wrapping_sub(__b[1]), __a[2].wrapping_sub(__b[2]), __a[3].wrapping_sub(__b[3])] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Mul => format!(
+            "{{ let __a = {}; let __b = {}; [__a[0].wrapping_mul(__b[0]), __a[1].wrapping_mul(__b[1]), __a[2].wrapping_mul(__b[2]), __a[3].wrapping_mul(__b[3])] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Dot => format!(
+            "{{ let __a = {}; let __b = {}; __a[0].wrapping_mul(__b[0]).wrapping_add(__a[1].wrapping_mul(__b[1])).wrapping_add(__a[2].wrapping_mul(__b[2])).wrapping_add(__a[3].wrapping_mul(__b[3])) }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Sum => format!(
+            "{{ let __a = {}; __a[0].wrapping_add(__a[1]).wrapping_add(__a[2]).wrapping_add(__a[3]) }}",
+            emit_expr(&args[0], false, ctx)
+        ),
+        BuiltinOp::Vec4i64Lane => format!(
+            "{{ let __a = {}; let __i = {}; assert!((0..4).contains(&__i), \"vec4i64_lane out of bounds\"); __a[__i as usize] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec8u8Splat => format!("[{}; 8]", emit_expr(&args[0], false, ctx)),
+        BuiltinOp::Vec8u8FromI64 => format!("({}).to_le_bytes()", emit_expr(&args[0], false, ctx)),
+        BuiltinOp::Vec8u8AddSat => format!(
+            "{{ let __a = {}; let __b = {}; let mut __o = [0u8; 8]; for __k in 0..8 {{ __o[__k] = __a[__k].saturating_add(__b[__k]); }} __o }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec8u8SubSat => format!(
+            "{{ let __a = {}; let __b = {}; let mut __o = [0u8; 8]; for __k in 0..8 {{ __o[__k] = __a[__k].saturating_sub(__b[__k]); }} __o }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec8u8Xor => format!(
+            "{{ let __a = {}; let __b = {}; let mut __o = [0u8; 8]; for __k in 0..8 {{ __o[__k] = __a[__k] ^ __b[__k]; }} __o }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
+        BuiltinOp::Vec8u8Sum => format!(
+            "{{ let __a = {}; __a.iter().map(|&__x| i64::from(__x)).sum::<i64>() }}",
+            emit_expr(&args[0], false, ctx)
+        ),
+        BuiltinOp::Vec8u8Lane => format!(
+            "{{ let __a = {}; let __i = {}; assert!((0..8).contains(&__i), \"vec8u8_lane out of bounds\"); __a[__i as usize] }}",
+            emit_expr(&args[0], false, ctx),
+            emit_expr(&args[1], false, ctx)
+        ),
         BuiltinOp::ReadFile => format!("nex_read_file({})", emit_ref(&args[0], ctx)),
         BuiltinOp::WriteFile => format!(
             "nex_write_file({}, {})",

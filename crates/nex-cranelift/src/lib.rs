@@ -10,6 +10,7 @@
 
 mod aggregates;
 mod runtime;
+mod simd;
 
 use aggregates::{
     align_shift, alloc_agg_slot, alloc_agg_slot_handle, collect_fn_callees, emit_agg_eq,
@@ -308,6 +309,8 @@ pub(crate) fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
         }
         TypeId::F32 => Ok(types::F32),
         TypeId::F64 => Ok(types::F64),
+        TypeId::Vec4f32 => Ok(types::F32X4),
+        TypeId::Vec8u8 => Ok(types::I8X16),
         other => Err(CraneliftError::UnsupportedFeature(format!(
             "tipo '{:?}' no soportado en backend Cranelift",
             other
@@ -1370,6 +1373,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     let ls = lv.expect_scalar()?;
                     let rs = rv.expect_scalar()?;
                     match left.ty {
+                        TypeId::Vec4f32 => simd::emit_vec4f32_eq(self, ls, rs),
+                        TypeId::Vec8u8 => simd::emit_vec8u8_eq(self, ls, rs),
                         TypeId::F32 | TypeId::F64 => {
                             self.builder.ins().fcmp(FloatCC::Equal, ls, rs)
                         }
@@ -1682,6 +1687,28 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         BinaryOp::Eq => emit_heap_eq(self, l, r, left.ty)?,
                         BinaryOp::Ne => {
                             let eq = emit_heap_eq(self, l, r, left.ty)?;
+                            let one = self.builder.ins().iconst(types::I8, 1);
+                            self.builder.ins().bxor(eq, one)
+                        }
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "operador binario {other:?} no válido para '{}'",
+                                left.ty.display_name()
+                            )));
+                        }
+                    };
+                    return Ok(ClifVal::Scalar(res));
+                }
+
+                if simd::is_simd_scalar_type(left.ty) {
+                    let eq = if left.ty == TypeId::Vec4f32 {
+                        simd::emit_vec4f32_eq(self, l, r)
+                    } else {
+                        simd::emit_vec8u8_eq(self, l, r)
+                    };
+                    let res = match op {
+                        BinaryOp::Eq => eq,
+                        BinaryOp::Ne => {
                             let one = self.builder.ins().iconst(types::I8, 1);
                             self.builder.ins().bxor(eq, one)
                         }
@@ -2132,6 +2159,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 }
             }
             HirExprKind::Builtin { op, args } => match op {
+                _ if simd::is_simd_builtin(*op) => simd::lower_simd_builtin(self, *op, args),
                 BuiltinOp::IsSome | BuiltinOp::IsNone => {
                     let arg0 = args.first().ok_or_else(|| {
                         CraneliftError::Backend("is_some/is_none sin argumento".to_string())

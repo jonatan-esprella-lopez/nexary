@@ -11,6 +11,7 @@
 
 mod aggregates;
 mod heap;
+mod simd;
 
 use aggregates::{is_aggregate_type, LayoutTable};
 use heap::{expr_references_symbol, is_heap_handle_type, HeapHelpers, RodataPool};
@@ -28,6 +29,7 @@ const WASM_I32: u8 = 0x7F;
 const WASM_I64: u8 = 0x7E;
 const WASM_F32: u8 = 0x7D;
 const WASM_F64: u8 = 0x7C;
+const WASM_V128: u8 = 0x7B;
 const WASM_EMPTY: u8 = 0x40;
 
 #[derive(Debug, Clone)]
@@ -400,7 +402,14 @@ fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
 /// Compiles all functions in `mir` directly into a standalone W3C WebAssembly 1.0 binary module.
 pub fn emit_wasm_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
     let funcs: Vec<&HirFn> = mir.hir.functions.iter().collect();
-    emit_wasm_bytes_subset(&funcs, &mir.hir, &mir.proofs)
+    emit_wasm_bytes_subset_inner(&funcs, &mir.hir, &mir.proofs, false)
+}
+
+/// Compiles all functions in `mir` directly into a W3C WebAssembly SIMD128 (`0xFD`) binary module
+/// targeting browsers (V8/SpiderMonkey/JSC) and Wasmtime with hardware vector instructions.
+pub fn emit_wasm_simd128_bytes(mir: &MirProgram) -> Result<EmittedWasm, WasmError> {
+    let funcs: Vec<&HirFn> = mir.hir.functions.iter().collect();
+    emit_wasm_bytes_subset_inner(&funcs, &mir.hir, &mir.proofs, true)
 }
 
 /// Compiles `target_fn` and only the helper functions transitively reachable from it into a
@@ -605,6 +614,15 @@ fn emit_wasm_bytes_subset(
     hir: &HirProgram,
     proofs: &ProofAnnotations,
 ) -> Result<EmittedWasm, WasmError> {
+    emit_wasm_bytes_subset_inner(funcs, hir, proofs, false)
+}
+
+fn emit_wasm_bytes_subset_inner(
+    funcs: &[&HirFn],
+    hir: &HirProgram,
+    proofs: &ProofAnnotations,
+    simd128: bool,
+) -> Result<EmittedWasm, WasmError> {
     let t0 = Instant::now();
     if funcs.is_empty() {
         return Err(WasmError::NoExportableFunctions);
@@ -718,6 +736,7 @@ fn emit_wasm_bytes_subset(
             proofs,
             heap_helpers,
             rodata.as_ref(),
+            simd128,
         )?;
         total_elided_checks += elided;
         write_uleb128(&mut code_sec, body.len() as u64);
@@ -789,6 +808,7 @@ pub(crate) struct FnEmitter<'a> {
     elided_checks: usize,
     pub(crate) heap: Option<HeapHelpers>,
     rodata: Option<&'a RodataPool>,
+    pub(crate) simd128: bool,
     pub(crate) locals: HashMap<SymbolId, u32>,
     inout_scalar_ptrs: HashMap<SymbolId, (u32, TypeId)>,
     extra_locals: Vec<u8>,
@@ -2360,6 +2380,9 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             HirExprKind::Builtin { op, args } => {
+                if simd::is_simd_builtin(*op) {
+                    return simd::emit_simd_builtin(self, *op, args);
+                }
                 if let Some(hh) = self.heap {
                     match op {
                         BuiltinOp::Append if args.len() == 2 && args[0].ty == TypeId::ListI64 => {
@@ -5277,6 +5300,7 @@ fn compile_fn_body(
     proofs: &ProofAnnotations,
     heap: Option<HeapHelpers>,
     rodata: Option<&RodataPool>,
+    simd128: bool,
 ) -> Result<(Vec<u8>, usize), WasmError> {
     let fn_uses_memory = aggregates::fn_needs_memory(func);
     let returns_agg = is_aggregate_type(func.return_type);
@@ -5297,6 +5321,7 @@ fn compile_fn_body(
         elided_checks: 0,
         heap,
         rodata,
+        simd128,
         locals: HashMap::new(),
         inout_scalar_ptrs: HashMap::new(),
         extra_locals,

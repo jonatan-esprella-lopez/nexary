@@ -2316,3 +2316,57 @@ print(heap_adt_driver(0));
         .exported_symbols
         .contains(&"nex_heap_adt_driver".to_string()));
 }
+
+#[test]
+fn cranelift_compiles_hardware_simd_vec4f32_vec4i64_vec8u8_and_traps_oob() {
+    let src = r#"
+fn simd_kernel(k: i64) -> i64 {
+    let a = vec4f32_new(to_f32(k), to_f32(k + 1), to_f32(k + 2), to_f32(k + 3));
+    let b = vec4f32_splat(to_f32(2));
+    let c = vec4f32_add(vec4f32_mul(a, b), vec4f32_splat(to_f32(1)));
+    let d = vec4f32_min(c, vec4f32_splat(to_f32(100)));
+    let dot_f = vec4f32_dot(d, vec4f32_splat(to_f32(1)));
+    assert_eq(dot_f, vec4f32_sum(d));
+    assert_eq(d, d);
+
+    let vi1 = vec4i64_new(k, k + 2, k + 4, k + 6);
+    let vi2 = vec4i64_splat(3);
+    let vi3 = vec4i64_add(vec4i64_mul(vi1, vi2), vec4i64_splat(1));
+    assert_eq(vi3, vi3);
+    let idot = vec4i64_dot(vi3, vec4i64_new(1, 1, 1, 1));
+    assert_eq(idot, vec4i64_sum(vi3));
+
+    let u1 = vec8u8_splat(to_u8(200));
+    let u2 = vec8u8_splat(to_u8(100));
+    let sat = vec8u8_add_sat(u1, u2);
+    assert_eq(to_i64(vec8u8_lane(sat, 0)), 255);
+    let sub = vec8u8_sub_sat(u2, u1);
+    assert_eq(vec8u8_sum(sub), 0);
+    let x = vec8u8_xor(vec8u8_from_i64(0x01020304), vec8u8_from_i64(0x01020304));
+    assert_eq(vec8u8_sum(x), 0);
+
+    return f64_to_i64(to_f64(dot_f)) + idot + vec8u8_sum(sat) + vec4i64_lane(vi3, 2);
+}
+
+fn simd_oob(idx: i64) -> i64 {
+    let v = vec4i64_splat(7);
+    return vec4i64_lane(v, idx);
+}
+
+print(simd_kernel(5));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = evaluate(&mir).expect("mir eval");
+    let expected: i64 = mir_out[0].parse().expect("i64");
+    let f = compile_unary_i64_fn(&mir, "simd_kernel").expect("compile simd_kernel");
+    assert_eq!(f.call(5), Ok(expected));
+
+    let foob = compile_unary_i64_fn(&mir, "simd_oob").expect("compile simd_oob");
+    assert_eq!(foob.call(4), Err(CraneliftError::RuntimeOverflow));
+    assert_eq!(foob.call(-1), Err(CraneliftError::RuntimeOverflow));
+
+    let obj = emit_object_bytes(&mir, "simd_mod").expect("emit_object_bytes");
+    assert!(obj
+        .exported_symbols
+        .contains(&"nex_simd_kernel".to_string()));
+}

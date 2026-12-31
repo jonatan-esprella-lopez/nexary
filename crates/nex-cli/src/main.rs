@@ -4035,6 +4035,149 @@ fn proven_sum_sq(n: i64) -> i64
     };
 
     #[derive(Serialize)]
+    struct SimdAndReactorBenchReport {
+        simd_us: f64,
+        scalar_us: f64,
+        simd_speedup_vs_scalar: f64,
+        simd_results_match: bool,
+        reactor_10k_tasks: usize,
+        reactor_10k_ms: f64,
+        reactor_worker_threads: usize,
+        reactor_work_steals: usize,
+    }
+    let e14_simd_and_reactor = {
+        let e14_src = r#"
+fn simd_bench(iters: i64) -> i64 {
+    let mut v0 = vec4f32_new(to_f32(1), to_f32(2), to_f32(3), to_f32(4));
+    let mut v1 = vec4f32_new(to_f32(5), to_f32(6), to_f32(7), to_f32(8));
+    let mut v2 = vec4f32_new(to_f32(9), to_f32(10), to_f32(11), to_f32(12));
+    let mut v3 = vec4f32_new(to_f32(13), to_f32(14), to_f32(15), to_f32(16));
+    let one = vec4f32_splat(to_f32(1));
+    let k = vec4f32_splat(to_f32(1));
+    let mut i = 0;
+    while i < iters {
+        v0 = vec4f32_add(vec4f32_mul(v0, one), k);
+        v1 = vec4f32_add(vec4f32_mul(v1, one), k);
+        v2 = vec4f32_add(vec4f32_mul(v2, one), k);
+        v3 = vec4f32_add(vec4f32_mul(v3, one), k);
+        i = i + 1;
+    }
+    let sum01 = vec4f32_add(v0, v1);
+    let sum23 = vec4f32_add(v2, v3);
+    return f64_to_i64(to_f64(vec4f32_sum(vec4f32_add(sum01, sum23))));
+}
+
+fn scalar_bench(iters: i64) -> i64 {
+    let mut s0: f32 = to_f32(1);
+    let mut s1: f32 = to_f32(2);
+    let mut s2: f32 = to_f32(3);
+    let mut s3: f32 = to_f32(4);
+    let mut s4: f32 = to_f32(5);
+    let mut s5: f32 = to_f32(6);
+    let mut s6: f32 = to_f32(7);
+    let mut s7: f32 = to_f32(8);
+    let mut s8: f32 = to_f32(9);
+    let mut s9: f32 = to_f32(10);
+    let mut s10: f32 = to_f32(11);
+    let mut s11: f32 = to_f32(12);
+    let mut s12: f32 = to_f32(13);
+    let mut s13: f32 = to_f32(14);
+    let mut s14: f32 = to_f32(15);
+    let mut s15: f32 = to_f32(16);
+    let one: f32 = to_f32(1);
+    let k: f32 = to_f32(1);
+    let mut i = 0;
+    while i < iters {
+        s0 = s0 * one + k;
+        s1 = s1 * one + k;
+        s2 = s2 * one + k;
+        s3 = s3 * one + k;
+        s4 = s4 * one + k;
+        s5 = s5 * one + k;
+        s6 = s6 * one + k;
+        s7 = s7 * one + k;
+        s8 = s8 * one + k;
+        s9 = s9 * one + k;
+        s10 = s10 * one + k;
+        s11 = s11 * one + k;
+        s12 = s12 * one + k;
+        s13 = s13 * one + k;
+        s14 = s14 * one + k;
+        s15 = s15 * one + k;
+        i = i + 1;
+    }
+    let a = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7));
+    let b = ((s8 + s9) + (s10 + s11)) + ((s12 + s13) + (s14 + s15));
+    return f64_to_i64(to_f64(a + b));
+}
+"#;
+        let (simd_us, scalar_us, simd_ok) = parse(e14_src)
+            .ok()
+            .and_then(|a| analyze(&a).ok())
+            .and_then(|h| lower_and_check(&h).ok())
+            .and_then(|mir14| {
+                let f_simd = compile_unary_i64_fn(&mir14, "simd_bench").ok()?;
+                let f_scal = compile_unary_i64_fn(&mir14, "scalar_bench").ok()?;
+                let n = 100_000i64;
+                let _ = f_simd.call(1_000);
+                let _ = f_scal.call(1_000);
+                let t0 = Instant::now();
+                let mut v_simd = 0i64;
+                for _ in 0..5 {
+                    v_simd = f_simd.call(n).unwrap_or(-1);
+                }
+                let s_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+                let t1 = Instant::now();
+                let mut v_scal = 0i64;
+                for _ in 0..5 {
+                    v_scal = f_scal.call(n).unwrap_or(-2);
+                }
+                let sc_us = t1.elapsed().as_secs_f64() * 1_000_000.0;
+                Some((s_us, sc_us, v_simd == v_scal && v_simd == 1_600_136))
+            })
+            .unwrap_or((0.0, 0.0, false));
+
+        let rt = nex_core::reactor::WorkStealingRuntime::with_workers(4);
+        let chan = nex_core::reactor::AsyncChannel::<usize>::bounded(256);
+        let rt_t0 = Instant::now();
+        let mut handles = Vec::with_capacity(10_000);
+        for i in 0..5_000usize {
+            let tx = std::sync::Arc::clone(&chan);
+            handles.push(rt.spawn(async move {
+                let _ = tx.send(i).await;
+                1usize
+            }));
+        }
+        for _ in 0..5_000usize {
+            let rx = std::sync::Arc::clone(&chan);
+            handles.push(rt.spawn(async move {
+                let _ = rx.recv().await;
+                1usize
+            }));
+        }
+        let mut done = 0usize;
+        for h in handles {
+            done += h.join_blocking();
+        }
+        let rt_ms = rt_t0.elapsed().as_secs_f64() * 1000.0;
+        let m = rt.metrics();
+        SimdAndReactorBenchReport {
+            simd_us,
+            scalar_us,
+            simd_speedup_vs_scalar: if simd_us > 0.0 {
+                scalar_us / simd_us
+            } else {
+                1.0
+            },
+            simd_results_match: simd_ok,
+            reactor_10k_tasks: done,
+            reactor_10k_ms: rt_ms,
+            reactor_worker_threads: m.worker_threads,
+            reactor_work_steals: m.work_steals,
+        }
+    };
+
+    #[derive(Serialize)]
     struct ExperimentsBundle {
         e04_perceus_arenas: E04Report,
         e04_perceus_collections: PerceusCollectionBenchReport,
@@ -4042,6 +4185,7 @@ fn proven_sum_sq(n: i64) -> i64
         e10_incremental_cache: Vec<E10ScalingReport>,
         e11_cranelift_native: E11BackendReport,
         e13_proof_elision: ProofElisionBenchReport,
+        e14_simd_and_reactor: SimdAndReactorBenchReport,
     }
 
     let bundle = ExperimentsBundle {
@@ -4051,6 +4195,7 @@ fn proven_sum_sq(n: i64) -> i64
         e10_incremental_cache: vec![e10_100, e10_1000],
         e11_cranelift_native: e11,
         e13_proof_elision,
+        e14_simd_and_reactor,
     };
     let summary = format!(
         "Experimentos E04/E07/E10/E11 completados — E04 colecciones FBIP (reuses={}, cow={}, list={:.2}x, bytes={:.2}x, str={:.2}x, ok={}, cow_ok={}; usa --json para métricas crudas)",

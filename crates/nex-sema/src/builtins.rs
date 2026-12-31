@@ -264,6 +264,12 @@ impl<'a> SemaCtx<'a> {
             "json_get_str" | "json_get_i64" | "json_get_f64" | "json_get_bool" | "json_get_raw" => {
                 self.analyze_builtin_call_json(callee, args, span)
             }
+            "vec4f32_splat" | "vec4f32_new" | "vec4f32_add" | "vec4f32_sub" | "vec4f32_mul"
+            | "vec4f32_div" | "vec4f32_min" | "vec4f32_max" | "vec4f32_dot" | "vec4f32_sum"
+            | "vec4f32_lane" | "vec4i64_splat" | "vec4i64_new" | "vec4i64_add" | "vec4i64_sub"
+            | "vec4i64_mul" | "vec4i64_dot" | "vec4i64_sum" | "vec4i64_lane" | "vec8u8_splat"
+            | "vec8u8_from_i64" | "vec8u8_add_sat" | "vec8u8_sub_sat" | "vec8u8_xor"
+            | "vec8u8_sum" | "vec8u8_lane" => self.analyze_builtin_call_simd(callee, args, span),
             _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
         }
     }
@@ -379,6 +385,148 @@ impl<'a> SemaCtx<'a> {
             },
             ret_ty,
         ))
+    }
+
+    #[inline(never)]
+    fn analyze_builtin_call_simd(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(HirExprKind, TypeId), Diagnostic> {
+        let (op, expected_args, ret_ty): (BuiltinOp, &[TypeId], TypeId) = match callee {
+            "vec4f32_splat" => (BuiltinOp::Vec4f32Splat, &[TypeId::F32], TypeId::Vec4f32),
+            "vec4f32_new" => (
+                BuiltinOp::Vec4f32New,
+                &[TypeId::F32, TypeId::F32, TypeId::F32, TypeId::F32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_add" => (
+                BuiltinOp::Vec4f32Add,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_sub" => (
+                BuiltinOp::Vec4f32Sub,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_mul" => (
+                BuiltinOp::Vec4f32Mul,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_div" => (
+                BuiltinOp::Vec4f32Div,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_min" => (
+                BuiltinOp::Vec4f32Min,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_max" => (
+                BuiltinOp::Vec4f32Max,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::Vec4f32,
+            ),
+            "vec4f32_dot" => (
+                BuiltinOp::Vec4f32Dot,
+                &[TypeId::Vec4f32, TypeId::Vec4f32],
+                TypeId::F32,
+            ),
+            "vec4f32_sum" => (BuiltinOp::Vec4f32Sum, &[TypeId::Vec4f32], TypeId::F32),
+            "vec4f32_lane" => (
+                BuiltinOp::Vec4f32Lane,
+                &[TypeId::Vec4f32, TypeId::I64],
+                TypeId::F32,
+            ),
+            "vec4i64_splat" => (BuiltinOp::Vec4i64Splat, &[TypeId::I64], TypeId::Vec4i64),
+            "vec4i64_new" => (
+                BuiltinOp::Vec4i64New,
+                &[TypeId::I64, TypeId::I64, TypeId::I64, TypeId::I64],
+                TypeId::Vec4i64,
+            ),
+            "vec4i64_add" => (
+                BuiltinOp::Vec4i64Add,
+                &[TypeId::Vec4i64, TypeId::Vec4i64],
+                TypeId::Vec4i64,
+            ),
+            "vec4i64_sub" => (
+                BuiltinOp::Vec4i64Sub,
+                &[TypeId::Vec4i64, TypeId::Vec4i64],
+                TypeId::Vec4i64,
+            ),
+            "vec4i64_mul" => (
+                BuiltinOp::Vec4i64Mul,
+                &[TypeId::Vec4i64, TypeId::Vec4i64],
+                TypeId::Vec4i64,
+            ),
+            "vec4i64_dot" => (
+                BuiltinOp::Vec4i64Dot,
+                &[TypeId::Vec4i64, TypeId::Vec4i64],
+                TypeId::I64,
+            ),
+            "vec4i64_sum" => (BuiltinOp::Vec4i64Sum, &[TypeId::Vec4i64], TypeId::I64),
+            "vec4i64_lane" => (
+                BuiltinOp::Vec4i64Lane,
+                &[TypeId::Vec4i64, TypeId::I64],
+                TypeId::I64,
+            ),
+            "vec8u8_splat" => (BuiltinOp::Vec8u8Splat, &[TypeId::U8], TypeId::Vec8u8),
+            "vec8u8_from_i64" => (BuiltinOp::Vec8u8FromI64, &[TypeId::I64], TypeId::Vec8u8),
+            "vec8u8_add_sat" => (
+                BuiltinOp::Vec8u8AddSat,
+                &[TypeId::Vec8u8, TypeId::Vec8u8],
+                TypeId::Vec8u8,
+            ),
+            "vec8u8_sub_sat" => (
+                BuiltinOp::Vec8u8SubSat,
+                &[TypeId::Vec8u8, TypeId::Vec8u8],
+                TypeId::Vec8u8,
+            ),
+            "vec8u8_xor" => (
+                BuiltinOp::Vec8u8Xor,
+                &[TypeId::Vec8u8, TypeId::Vec8u8],
+                TypeId::Vec8u8,
+            ),
+            "vec8u8_sum" => (BuiltinOp::Vec8u8Sum, &[TypeId::Vec8u8], TypeId::I64),
+            _ => (
+                BuiltinOp::Vec8u8Lane,
+                &[TypeId::Vec8u8, TypeId::I64],
+                TypeId::U8,
+            ),
+        };
+        if args.len() != expected_args.len() {
+            return Err(Diagnostic::error(
+                "NX300",
+                span,
+                format!(
+                    "{callee} espera {} argumento(s), se recibieron {}",
+                    expected_args.len(),
+                    args.len()
+                ),
+            ));
+        }
+        let mut hir_args = Vec::with_capacity(args.len());
+        for (a, &exp) in args.iter().zip(expected_args.iter()) {
+            let mut ha = self.analyze_expr_with_hint(a, Some(exp))?;
+            coerce_contextual_expr(&mut ha, exp);
+            if ha.ty != exp {
+                return Err(Diagnostic::error(
+                    "NX300",
+                    a.span,
+                    format!(
+                        "{callee} esperaba '{}', se encontró '{}'",
+                        exp.display_name(),
+                        ha.ty.display_name()
+                    ),
+                ));
+            }
+            hir_args.push(ha);
+        }
+        Ok((HirExprKind::Builtin { op, args: hir_args }, ret_ty))
     }
 
     #[inline(never)]
@@ -7490,4 +7638,30 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "json_get_bool",
     "json_get_raw",
     "to_json",
+    "vec4f32_splat",
+    "vec4f32_new",
+    "vec4f32_add",
+    "vec4f32_sub",
+    "vec4f32_mul",
+    "vec4f32_div",
+    "vec4f32_min",
+    "vec4f32_max",
+    "vec4f32_dot",
+    "vec4f32_sum",
+    "vec4f32_lane",
+    "vec4i64_splat",
+    "vec4i64_new",
+    "vec4i64_add",
+    "vec4i64_sub",
+    "vec4i64_mul",
+    "vec4i64_dot",
+    "vec4i64_sum",
+    "vec4i64_lane",
+    "vec8u8_splat",
+    "vec8u8_from_i64",
+    "vec8u8_add_sat",
+    "vec8u8_sub_sat",
+    "vec8u8_xor",
+    "vec8u8_sum",
+    "vec8u8_lane",
 ];

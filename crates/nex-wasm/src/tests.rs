@@ -2722,3 +2722,72 @@ print(heap_adt_driver(0));
         mir_out[1].parse::<i64>().expect("i64")
     );
 }
+
+#[test]
+fn wasm_emits_simd128_vec4f32_vec4i64_vec8u8_matching_mir_and_traps_oob() {
+    let src = r#"
+fn simd_kernel(k: i64) -> i64 {
+    let a = vec4f32_new(to_f32(k), to_f32(k + 1), to_f32(k + 2), to_f32(k + 3));
+    let b = vec4f32_splat(to_f32(2));
+    let c = vec4f32_add(vec4f32_mul(a, b), vec4f32_splat(to_f32(1)));
+    let d = vec4f32_min(c, vec4f32_splat(to_f32(100)));
+    let dot_f = vec4f32_dot(d, vec4f32_splat(to_f32(1)));
+    assert_eq(dot_f, vec4f32_sum(d));
+    assert_eq(d, d);
+
+    let vi1 = vec4i64_new(k, k + 2, k + 4, k + 6);
+    let vi2 = vec4i64_splat(3);
+    let vi3 = vec4i64_add(vec4i64_mul(vi1, vi2), vec4i64_splat(1));
+    assert_eq(vi3, vi3);
+    let idot = vec4i64_dot(vi3, vec4i64_new(1, 1, 1, 1));
+    assert_eq(idot, vec4i64_sum(vi3));
+
+    let u1 = vec8u8_splat(to_u8(200));
+    let u2 = vec8u8_splat(to_u8(100));
+    let sat = vec8u8_add_sat(u1, u2);
+    assert_eq(to_i64(vec8u8_lane(sat, 0)), 255);
+    let sub = vec8u8_sub_sat(u2, u1);
+    assert_eq(vec8u8_sum(sub), 0);
+    let x = vec8u8_xor(vec8u8_from_i64(0x01020304), vec8u8_from_i64(0x01020304));
+    assert_eq(vec8u8_sum(x), 0);
+
+    return f64_to_i64(to_f64(dot_f)) + idot + vec8u8_sum(sat) + vec4i64_lane(vi3, 2);
+}
+
+fn simd_oob(idx: i64) -> i64 {
+    let v = vec4i64_splat(7);
+    return vec4i64_lane(v, idx);
+}
+
+print(simd_kernel(5));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = nex_mir::evaluate(&mir).expect("mir eval");
+    let expected: i64 = mir_out[0].parse().expect("i64");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm mvp simd");
+    let emitted_v128 = emit_wasm_simd128_bytes(&mir).expect("emit wasm simd128");
+    // Verify genuine W3C Wasm SIMD128 `0xFD` opcodes are emitted in SIMD128 mode!
+    assert!(emitted_v128.bytes.contains(&0xFD));
+    assert!(emitted_v128
+        .bytes
+        .starts_with(&[0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]));
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm mvp simd");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate simd128 without host imports");
+
+    let f = instance
+        .get_typed_func::<i64, i64>(&store, "simd_kernel")
+        .expect("simd_kernel");
+    assert_eq!(f.call(&mut store, 5).expect("call(5)"), expected);
+
+    let foob = instance
+        .get_typed_func::<i64, i64>(&store, "simd_oob")
+        .expect("simd_oob");
+    assert!(foob.call(&mut store, 4).is_err());
+    assert!(foob.call(&mut store, -1).is_err());
+}
