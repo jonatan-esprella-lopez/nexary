@@ -5,6 +5,7 @@
 //! resolución de proyectos y workspaces `nexary.toml`.
 //! Nunca reutiliza artefactos de otro target ni deja artefactos obsoletos (*stale*).
 
+mod functions;
 pub mod project;
 
 pub use project::{
@@ -13,11 +14,13 @@ pub use project::{
     NexaryProject, NexaryWorkspace, ResolvedTarget, WorkspaceCheckReport,
 };
 
+use functions::{check_program, CheckedFns};
 use nex_codegen_rust::emit_rust;
 use nex_mir::lower_and_check;
-use nex_sema::{analyze, analyze_with_policy, CompilePolicy};
+use nex_sema::{analyze, CompilePolicy};
 use nex_shield::sha256_hex;
-use nex_syntax::{load_program_with_package_imports, parse, resolve_import_path, Diagnostic};
+use nex_syntax::outline::{outline, Outline};
+use nex_syntax::{parse, resolve_import_path, Diagnostic, Span};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -237,28 +240,48 @@ impl QueryEngine {
     }
 }
 
+/// What an earlier check of an entry file and its imports found.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CachedCheckMeta {
-    pub input_digest: String,
-    pub functions: usize,
-    pub symbols: usize,
-    pub effects: Vec<String>,
+struct CachedCheck {
+    environment: String,
+    functions: usize,
+    effects: Vec<String>,
+    checked: CheckedFns,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IncrementalCheckReport {
     pub entry_module: String,
+    /// Functions and methods declared in the program.
     pub functions: usize,
-    pub symbols: usize,
+    /// How many of them did not need checking again.
+    pub functions_reused: usize,
     pub effects: Vec<String>,
     pub cache_hit: bool,
     pub dag_digest: String,
+    /// Modules whose text, or that of a module they import, did or did not change.
     pub stats: BuildStats,
 }
 
+pub(crate) struct Module {
+    source: String,
+    digest: String,
+    deps: Vec<String>,
+    outline: Option<Outline>,
+}
+
+/// Everything besides the sources that the outcome of a check depends on.
+fn check_environment(policy: &CompilePolicy, policy_fingerprint: &str) -> String {
+    let compiler = std::env::current_exe()
+        .and_then(fs::metadata)
+        .map(|m| format!("{}/{:?}", m.len(), m.modified().ok()))
+        .unwrap_or_default();
+    sha256_hex(format!("nexary-0.1.0|{compiler}|{policy_fingerprint}|{policy:?}").as_bytes())
+}
+
 /// Discovers the full transitive `.nex` import DAG rooted at `entry`, validates against a
-/// persistent content-addressed DAG cache on disk (`cache_path`), and recompiles only when
-/// any module in the transitive closure (or target / policy) changed.
+/// persistent content-addressed DAG cache on disk (`cache_path`), and, when
+/// something changed, checks again only the functions affected.
 pub fn check_file_dag_incremental(
     entry: &Path,
     policy: &CompilePolicy,
@@ -284,12 +307,13 @@ pub fn check_file_dag_incremental_with_packages(
     cache_path: &Path,
     pkg_roots: &BTreeMap<String, PathBuf>,
 ) -> Result<IncrementalCheckReport, (Vec<Diagnostic>, String)> {
-    let mut modules: BTreeMap<String, (PathBuf, String, Vec<String>)> = BTreeMap::new();
+    let mut modules: BTreeMap<String, Module> = BTreeMap::new();
     let mut stack = BTreeSet::new();
     let root_id = discover_import_dag(entry, pkg_roots, &mut modules, &mut stack)?;
 
+    let environment = check_environment(policy, policy_fingerprint);
     let target = policy.target.as_deref().unwrap_or("default");
-    let mut disk_cache: BTreeMap<String, CachedCheckMeta> = fs::read_to_string(cache_path)
+    let mut disk_cache: BTreeMap<String, CachedCheck> = fs::read_to_string(cache_path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
@@ -301,18 +325,11 @@ pub fn check_file_dag_incremental_with_packages(
     topo_sort_discovered(&root_id, &modules, &mut temp, &mut perm, &mut order)
         .map_err(|msg| (Vec::new(), msg))?;
 
-    let cache_key_for = |id: &str| format!("{target}|{policy_fingerprint}|{id}");
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
-    let mut cache_hits = 0usize;
-    let mut recompiled = 0usize;
-
     for id in &order {
-        let (_, src, deps) = &modules[id];
-        let mut key_mat = format!(
-            "nexary-0.1.0|{target}|{policy_fingerprint}|{id}|{}",
-            sha256_hex(src.as_bytes())
-        );
-        let mut sorted_deps = deps.clone();
+        let module = &modules[id];
+        let mut key_mat = format!("{environment}|{id}|{}", module.digest);
+        let mut sorted_deps = module.deps.clone();
         sorted_deps.sort();
         for dep in &sorted_deps {
             if let Some(dh) = digests.get(dep) {
@@ -322,86 +339,87 @@ pub fn check_file_dag_incremental_with_packages(
                 key_mat.push_str(dh);
             }
         }
-        let digest = sha256_hex(key_mat.as_bytes());
-        let is_hit = disk_cache
-            .get(&cache_key_for(id))
-            .is_some_and(|entry_meta| entry_meta.input_digest == digest);
-        if is_hit {
-            cache_hits += 1;
-        } else {
-            recompiled += 1;
-        }
-        digests.insert(id.clone(), digest);
+        digests.insert(id.clone(), sha256_hex(key_mat.as_bytes()));
     }
 
     let root_digest = digests.get(&root_id).cloned().unwrap_or_default();
-    let root_cache_key = cache_key_for(&root_id);
-    let root_hit = disk_cache
-        .get(&root_cache_key)
-        .is_some_and(|m| m.input_digest == root_digest);
-
-    if root_hit {
-        let meta = &disk_cache[&root_cache_key];
-        return Ok(IncrementalCheckReport {
-            entry_module: root_id,
-            functions: meta.functions,
-            symbols: meta.symbols,
-            effects: meta.effects.clone(),
-            cache_hit: true,
-            dag_digest: root_digest,
-            stats: BuildStats {
-                total_modules: order.len(),
-                cache_hits,
-                recompiled,
-            },
-        });
+    let cache_key = format!("{target}|{policy_fingerprint}|{root_id}");
+    let previous = disk_cache.remove(&cache_key);
+    // Dependencies come first in `order`.
+    let mut unchanged: BTreeSet<&str> = BTreeSet::new();
+    if let Some(p) = previous.as_ref().filter(|p| p.environment == environment) {
+        for id in &order {
+            let module = &modules[id];
+            if p.checked.sources.get(id) == Some(&module.digest)
+                && module.deps.iter().all(|d| unchanged.contains(d.as_str()))
+            {
+                unchanged.insert(id);
+            }
+        }
     }
+    let cache_hits = unchanged.len();
+    let stats = BuildStats {
+        total_modules: order.len(),
+        cache_hits,
+        recompiled: order.len() - cache_hits,
+    };
+    let previous_fns = match previous {
+        Some(p) if stats.recompiled == 0 => {
+            return Ok(IncrementalCheckReport {
+                entry_module: root_id,
+                functions: p.functions,
+                functions_reused: p.functions,
+                effects: p.effects,
+                cache_hit: true,
+                dag_digest: root_digest,
+                stats,
+            });
+        }
+        Some(p) => p.checked,
+        None => CheckedFns::default(),
+    };
 
-    // Cache miss on root or one of its transitive dependencies -> compile full program
-    let ast = load_program_with_package_imports(entry, pkg_roots)
-        .map_err(|d| (vec![d.clone()], d.to_string()))?;
-    let hir = analyze_with_policy(&ast, policy).map_err(|d| (vec![d.clone()], d.to_string()))?;
-    let mir = lower_and_check(&hir).map_err(|d| (vec![d.clone()], d.to_string()))?;
-
-    let effects: Vec<String> = mir
-        .hir
-        .inferred_effects
+    let check = check_program(
+        entry,
+        pkg_roots,
+        policy,
+        &environment,
+        &modules,
+        &order,
+        &previous_fns,
+    )
+    .map_err(|d| (vec![d.clone()], d.to_string()))?;
+    let effects: Vec<String> = check
+        .effects
         .effects
         .iter()
         .map(|e| e.as_str().to_string())
         .collect();
 
-    if disk_cache.len() > 1024 {
+    if disk_cache.len() > 64 {
         disk_cache.clear();
     }
-    for id in &order {
-        let d = digests.get(id).cloned().unwrap_or_default();
-        disk_cache.insert(
-            cache_key_for(id),
-            CachedCheckMeta {
-                input_digest: d,
-                functions: mir.functions.len(),
-                symbols: mir.hir.symbols.len(),
-                effects: effects.clone(),
-            },
-        );
-    }
+    disk_cache.insert(
+        cache_key,
+        CachedCheck {
+            environment,
+            functions: check.functions,
+            effects: effects.clone(),
+            checked: check.checked,
+        },
+    );
     if let Ok(serialized) = serde_json::to_string(&disk_cache) {
         let _ = fs::write(cache_path, serialized);
     }
 
     Ok(IncrementalCheckReport {
         entry_module: root_id,
-        functions: mir.functions.len(),
-        symbols: mir.hir.symbols.len(),
+        functions: check.functions,
+        functions_reused: check.reused,
         effects,
         cache_hit: false,
         dag_digest: root_digest,
-        stats: BuildStats {
-            total_modules: order.len(),
-            cache_hits,
-            recompiled,
-        },
+        stats,
     })
 }
 
@@ -415,7 +433,7 @@ fn canonical_module_id(path: &Path) -> String {
 fn discover_import_dag(
     path: &Path,
     pkg_roots: &BTreeMap<String, PathBuf>,
-    modules: &mut BTreeMap<String, (PathBuf, String, Vec<String>)>,
+    modules: &mut BTreeMap<String, Module>,
     stack: &mut BTreeSet<String>,
 ) -> Result<String, (Vec<Diagnostic>, String)> {
     let id = canonical_module_id(path);
@@ -432,23 +450,36 @@ fn discover_import_dag(
         )
     })?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let outline = outline(&src);
+    let imports: Vec<(String, Span)> = match &outline {
+        Some(o) => o.imports.clone(),
+        None => parse(&src).map_or_else(
+            |_| Vec::new(),
+            |ast| ast.imports.into_iter().map(|i| (i.path, i.span)).collect(),
+        ),
+    };
     let mut deps = Vec::new();
-    if let Ok(ast) = parse(&src) {
-        for imp in &ast.imports {
-            let dep_path = resolve_import_path(&imp.path, base_dir, imp.span, pkg_roots)
-                .map_err(|d| (vec![d.clone()], d.to_string()))?;
-            let dep_id = discover_import_dag(&dep_path, pkg_roots, modules, stack)?;
-            deps.push(dep_id);
-        }
+    for (import, span) in imports {
+        let dep_path = resolve_import_path(&import, base_dir, span, pkg_roots)
+            .map_err(|d| (vec![d.clone()], d.to_string()))?;
+        deps.push(discover_import_dag(&dep_path, pkg_roots, modules, stack)?);
     }
     stack.remove(&id);
-    modules.insert(id.clone(), (path.to_path_buf(), src, deps));
+    modules.insert(
+        id.clone(),
+        Module {
+            digest: sha256_hex(src.as_bytes()),
+            source: src,
+            deps,
+            outline,
+        },
+    );
     Ok(id)
 }
 
 fn topo_sort_discovered(
     id: &str,
-    modules: &BTreeMap<String, (PathBuf, String, Vec<String>)>,
+    modules: &BTreeMap<String, Module>,
     temp: &mut BTreeSet<String>,
     perm: &mut BTreeSet<String>,
     order: &mut Vec<String>,
@@ -459,8 +490,8 @@ fn topo_sort_discovered(
     if !temp.insert(id.to_string()) {
         return Err(format!("ciclo de dependencias detectado en '{id}'"));
     }
-    if let Some((_, _, deps)) = modules.get(id) {
-        let mut sorted = deps.clone();
+    if let Some(module) = modules.get(id) {
+        let mut sorted = module.deps.clone();
         sorted.sort();
         for dep in sorted {
             topo_sort_discovered(&dep, modules, temp, perm, order)?;
@@ -624,5 +655,130 @@ mod tests {
         assert_ne!(r2.dag_digest, r3.dag_digest);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    type Verdict = Result<(usize, Vec<String>), String>;
+
+    fn check(entry: &Path, cache: &Path) -> (Verdict, usize) {
+        match check_file_dag_incremental(entry, &CompilePolicy::default(), "p", cache) {
+            Ok(r) => (Ok((r.functions, r.effects)), r.functions_reused),
+            Err((_, message)) => (Err(message), 0),
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nexary_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn rechecks_only_the_functions_an_edit_affects() {
+        let dir = temp_dir("fn_reuse");
+        let (lib, main, cache) = (
+            dir.join("lib.nex"),
+            dir.join("main.nex"),
+            dir.join("c.json"),
+        );
+        let base = "fn a(x: i64) -> i64 { return x; }\nfn b(x: i64) -> i64 { return a(x); }\nfn c() -> i64 { return 3; }\n";
+        fs::write(&main, "import \"lib.nex\";\nprint(b(1));\n").expect("write");
+        let after = |edited: &str| {
+            fs::write(&lib, base).expect("write");
+            let _ = fs::remove_file(&cache);
+            assert_eq!(check(&main, &cache), (Ok((3, vec!["io".to_string()])), 0));
+            fs::write(&lib, edited).expect("write");
+            check(&main, &cache)
+        };
+
+        assert_eq!(after(&base.replace("return 3", "return 4")).1, 2);
+        assert_eq!(after(&base.replace("return x;", "return x + 1;")).1, 2);
+        // `b` depends on the signature of `a`.
+        let (verdict, _) = after(&base.replace("a(x: i64)", "a(x: String)"));
+        assert!(verdict.expect_err("type error").contains("NX300"));
+        assert_eq!(after(&format!("{base}struct S {{ n: i64 }}\n")).1, 0);
+        assert_eq!(
+            after(&format!("{base}fn d() -> i64 {{ return c(); }}\n")).1,
+            3
+        );
+
+        // An effect added deep down breaks a contract in a function that did not change.
+        let pure = "fn p(x: i64) -> bool { return x > 0; }\nfn q(x: i64) -> bool { return p(x); }\nfn r(x: i64) -> i64 requires(q(x)) { return x; }\n";
+        fs::write(&lib, pure).expect("write");
+        fs::write(&main, "import \"lib.nex\";\nprint(r(1));\n").expect("write");
+        assert!(check(&main, &cache).0.is_ok());
+        fs::write(
+            &lib,
+            pure.replace("{ return x > 0", "{ print(x); return x > 0"),
+        )
+        .expect("write");
+        assert!(check(&main, &cache)
+            .0
+            .expect_err("impure")
+            .contains("NX500"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Applies pseudo-random edits to real programs and compares the incremental verdict with
+    /// that of a check from scratch.
+    #[test]
+    fn incremental_check_agrees_with_full_check() {
+        let edits: u64 = std::env::var("NEXARY_REUSE_EDITS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(6);
+        let dir = temp_dir("reuse_fuzz");
+        let (file, cache, fresh) = (dir.join("p.nex"), dir.join("c.json"), dir.join("f.json"));
+        let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/positive");
+        let mut paths: Vec<PathBuf> = fs::read_dir(suite)
+            .expect("conformance")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "nex"))
+            .collect();
+        paths.sort();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let (mut accepted, mut rejected, mut reused) = (0, 0, 0);
+        for path in paths {
+            let source = fs::read_to_string(&path).expect("read");
+            fs::write(&file, &source).expect("write");
+            let _ = fs::remove_file(&cache);
+            if check(&file, &cache).0.is_err() {
+                continue; // Needs a manifest or other files.
+            }
+            let base_cache = fs::read(&cache).expect("cache");
+            let words: Vec<&str> = nex_syntax::outline::words(&source).collect();
+            let offset = |w: &str| w.as_ptr() as usize - source.as_ptr() as usize;
+            for _ in 0..edits {
+                let old = words[random(words.len())];
+                let other = words[random(words.len())];
+                let at = offset(old);
+                let new = match random(6) {
+                    0 => String::new(),
+                    1 => format!("{old} {other}"),
+                    2 => "print(1); ".to_string() + old,
+                    3 => (random(9) + 1).to_string(),
+                    _ => other.to_string(),
+                };
+                let edited = format!("{}{new}{}", &source[..at], &source[at + old.len()..]);
+                fs::write(&file, &edited).expect("write");
+                fs::write(&cache, &base_cache).expect("write");
+                let _ = fs::remove_file(&fresh);
+                let (incremental, kept) = check(&file, &cache);
+                let (full, _) = check(&file, &fresh);
+                assert_eq!(incremental, full, "{}: {old} -> {new}", path.display());
+                accepted += usize::from(full.is_ok());
+                rejected += usize::from(full.is_err());
+                reused += kept;
+            }
+        }
+        println!("accepted={accepted} rejected={rejected} reused={reused}");
+        assert!(accepted > 50 && rejected > 50 && reused > 50);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -59,6 +59,16 @@ pub fn analyze_with_policy(
     program: &Program,
     policy: &CompilePolicy,
 ) -> Result<HirProgram, Diagnostic> {
+    analyze_reusing(program, policy, &HashMap::new())
+}
+
+/// Like [`analyze_with_policy`], but trusts the functions in `verified`, which passed an earlier
+/// check and have the given effects. Their bodies and contracts are left empty in the result.
+pub fn analyze_reusing(
+    program: &Program,
+    policy: &CompilePolicy,
+    verified: &HashMap<String, EffectSet>,
+) -> Result<HirProgram, Diagnostic> {
     // 1. Validate target (NX600)
     if let Some(target) = &policy.target {
         if !KNOWN_TARGETS.contains(&target.as_str()) {
@@ -563,7 +573,10 @@ pub fn analyze_with_policy(
 
     // 4. Analyze concrete function bodies & impl methods into their reserved FnId slots
     for f in concrete_fns {
-        let hir_fn = ctx.analyze_fn(f)?;
+        let hir_fn = match verified.get(&f.name) {
+            Some(effects) => ctx.verified_fn(f, effects)?,
+            None => ctx.analyze_fn(f)?,
+        };
         let slot = hir_fn.id.0 as usize;
         ctx.hir_functions[slot] = Some(hir_fn);
     }
@@ -626,6 +639,10 @@ pub fn analyze_with_policy(
         test_blocks.chain([main_stmts.as_slice()]),
         &ctx.fn_effects,
     )?;
+    let fn_effects = hir_functions
+        .iter()
+        .map(|f| ctx.fn_effects.remove(&f.id).unwrap_or_default())
+        .collect();
 
     Ok(HirProgram {
         declared_capabilities,
@@ -639,6 +656,7 @@ pub fn analyze_with_policy(
         tests: hir_tests,
         main_stmts,
         uninstantiated_contract_fns,
+        fn_effects,
     })
 }
 
@@ -2589,6 +2607,41 @@ impl<'a> SemaCtx<'a> {
             .cloned()
             .ok_or_else(|| Diagnostic::error("NX300", f.span, "función no registrada"))?;
         self.analyze_fn_with_sig(f, sig, f.name.clone())
+    }
+
+    /// Stands in for a function that needs no analysis.
+    fn verified_fn(&mut self, f: &FnDecl, effects: &EffectSet) -> Result<HirFn, Diagnostic> {
+        let sig = self
+            .fn_sigs
+            .get(&f.name)
+            .cloned()
+            .ok_or_else(|| self.undefined_fn_error(f.span, &f.name))?;
+        self.inferred_effects.union_with(effects);
+        self.fn_effects.insert(sig.id, effects.clone());
+        self.push_scope();
+        let mut params = Vec::with_capacity(f.params.len());
+        for (p, &ty) in f.params.iter().zip(&sig.params) {
+            params.push((
+                self.define_symbol(p.name.clone(), ty, p.is_inout, p.span)?,
+                ty,
+            ));
+        }
+        self.pop_scope();
+        Ok(HirFn {
+            id: sig.id,
+            name: f.name.clone(),
+            is_async: sig.is_async,
+            params,
+            param_inouts: sig.param_inouts,
+            param_refs: sig.param_refs,
+            return_type: sig.return_type,
+            effects: sig.effects,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            result_symbol: None,
+            body: Vec::new(),
+            span: f.span,
+        })
     }
 
     fn analyze_fn_with_sig(

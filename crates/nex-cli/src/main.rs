@@ -874,7 +874,11 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
     struct CheckOut {
         file: String,
         functions: usize,
-        symbols: usize,
+        /// Only known when the whole program is analyzed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        symbols: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        functions_reused: Option<usize>,
         effects: Vec<String>,
         cache_hit: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -923,17 +927,19 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                     CheckOut {
                         file: file.clone(),
                         functions: rep.functions,
-                        symbols: rep.symbols,
+                        symbols: None,
+                        functions_reused: Some(rep.functions_reused),
                         effects: rep.effects.clone(),
                         cache_hit: rep.cache_hit,
                         dag_digest: Some(rep.dag_digest),
                         dag_stats: Some(rep.stats),
                     },
                     &format!(
-                        "{tag}: {file} (modules={}, hits={}, recompiled={}, effects: [{}])",
+                        "{tag}: {file} (modules={}, unchanged={}, functions={}, reused={}, effects: [{}])",
                         rep.stats.total_modules,
                         rep.stats.cache_hits,
-                        rep.stats.recompiled,
+                        rep.functions,
+                        rep.functions_reused,
                         rep.effects.join(", ")
                     ),
                 );
@@ -967,7 +973,8 @@ fn cmd_check(args: &[String], json_mode: bool) -> u8 {
                 CheckOut {
                     file: file.clone(),
                     functions: mir.functions.len(),
-                    symbols: mir.hir.symbols.len(),
+                    symbols: Some(mir.hir.symbols.len()),
+                    functions_reused: None,
                     effects: effects.clone(),
                     cache_hit: false,
                     dag_digest: None,

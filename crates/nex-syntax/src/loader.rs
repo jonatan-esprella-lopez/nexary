@@ -99,6 +99,24 @@ pub fn load_program_with_package_imports(
     entry: &Path,
     pkg_roots: &BTreeMap<String, PathBuf>,
 ) -> Result<Program, Diagnostic> {
+    load_program_with(entry, pkg_roots, &|path| {
+        let src = fs::read_to_string(path).map_err(|e| {
+            Diagnostic::error(
+                "NX100",
+                Span::zero(),
+                format!("no se pudo leer módulo '{}': {e}", path.display()),
+            )
+        })?;
+        parse(&src)
+    })
+}
+
+/// Like [`load_program_with_package_imports`], obtaining each module from `load_module`.
+pub fn load_program_with(
+    entry: &Path,
+    pkg_roots: &BTreeMap<String, PathBuf>,
+    load_module: &dyn Fn(&Path) -> Result<Program, Diagnostic>,
+) -> Result<Program, Diagnostic> {
     let mut visiting = HashSet::new();
     let mut visited = HashSet::new();
     let mut merged = Program {
@@ -120,6 +138,7 @@ pub fn load_program_with_package_imports(
         entry,
         true,
         pkg_roots,
+        load_module,
         &mut visiting,
         &mut visited,
         &mut merged,
@@ -131,6 +150,7 @@ fn load_recursive(
     path: &Path,
     is_entry: bool,
     pkg_roots: &BTreeMap<String, PathBuf>,
+    load_module: &dyn Fn(&Path) -> Result<Program, Diagnostic>,
     visiting: &mut HashSet<PathBuf>,
     visited: &mut HashSet<PathBuf>,
     merged: &mut Program,
@@ -147,19 +167,20 @@ fn load_recursive(
         ));
     }
 
-    let src = fs::read_to_string(path).map_err(|e| {
-        Diagnostic::error(
-            "NX100",
-            Span::zero(),
-            format!("no se pudo leer módulo '{}': {e}", path.display()),
-        )
-    })?;
-    let prog = parse(&src)?;
+    let prog = load_module(path)?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
     for imp in &prog.imports {
         let child_path = resolve_import_path(&imp.path, base_dir, imp.span, pkg_roots)?;
-        load_recursive(&child_path, false, pkg_roots, visiting, visited, merged)?;
+        load_recursive(
+            &child_path,
+            false,
+            pkg_roots,
+            load_module,
+            visiting,
+            visited,
+            merged,
+        )?;
     }
 
     merged.capabilities.extend(prog.capabilities);

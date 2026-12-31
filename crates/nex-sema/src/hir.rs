@@ -768,6 +768,18 @@ pub struct HirProgram {
     /// no entry in `functions` and nothing can be verified about them.
     #[serde(default)]
     pub uninstantiated_contract_fns: Vec<String>,
+    /// For each of `functions`, its effects and those of the functions it calls.
+    #[serde(default)]
+    pub fn_effects: Vec<EffectSet>,
+}
+
+impl HirProgram {
+    pub fn function_effects(&self) -> impl Iterator<Item = (&str, &EffectSet)> {
+        self.functions
+            .iter()
+            .map(|f| f.name.as_str())
+            .zip(&self.fn_effects)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
