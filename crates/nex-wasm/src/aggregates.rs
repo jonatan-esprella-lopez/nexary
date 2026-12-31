@@ -4,6 +4,7 @@
 //! linear-memory shadow stack loads/stores, structural equality, and
 //! full non-`Result` pattern matching with strict short-circuit guards.
 
+use crate::heap::is_heap_handle_type;
 use crate::{write_sleb128_i32, write_sleb128_i64, write_uleb128, FnEmitter, WasmError, WASM_I32};
 use nex_sema::{
     EnumId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt, HirStmtKind, StructId,
@@ -79,6 +80,7 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
         TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_)
             | TypeId::Struct(_)
@@ -90,7 +92,12 @@ fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
     match ty {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => Some(TypeLayout { size: 1, align: 1 }),
         TypeId::I16 | TypeId::U16 => Some(TypeLayout { size: 2, align: 2 }),
-        TypeId::I32 | TypeId::U32 | TypeId::F32 => Some(TypeLayout { size: 4, align: 4 }),
+        TypeId::I32
+        | TypeId::U32
+        | TypeId::F32
+        | TypeId::ListI64
+        | TypeId::Bytes
+        | TypeId::String => Some(TypeLayout { size: 4, align: 4 }),
         TypeId::I64 | TypeId::U64 | TypeId::F64 => Some(TypeLayout { size: 8, align: 8 }),
         TypeId::Unit => Some(TypeLayout { size: 0, align: 1 }),
         _ => None,
@@ -147,9 +154,13 @@ impl LayoutTable {
             | TypeId::F64
             | TypeId::Bool
             | TypeId::Unit
+            | TypeId::ListI64
+            | TypeId::Bytes
+            | TypeId::String
             | TypeId::OptionI64
             | TypeId::OptionF64
-            | TypeId::OptionBool => true,
+            | TypeId::OptionBool
+            | TypeId::OptionString => true,
             TypeId::Struct(sid) | TypeId::OptionStruct(sid) => {
                 if !visited_s.insert(sid) {
                     return false;
@@ -208,6 +219,7 @@ impl LayoutTable {
             TypeId::OptionI64 => TypeId::I64,
             TypeId::OptionF64 => TypeId::F64,
             TypeId::OptionBool => TypeId::Bool,
+            TypeId::OptionString => TypeId::String,
             TypeId::OptionStruct(sid) => TypeId::Struct(sid),
             TypeId::OptionEnum(eid) => TypeId::Enum(eid),
             other => {
@@ -253,6 +265,7 @@ impl LayoutTable {
             TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_) => {
                 let o = self.option_layout(ty)?;
@@ -295,12 +308,14 @@ impl LayoutTable {
             TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_) => {
                 let pty = match ty {
                     TypeId::OptionI64 => TypeId::I64,
                     TypeId::OptionF64 => TypeId::F64,
                     TypeId::OptionBool => TypeId::Bool,
+                    TypeId::OptionString => TypeId::String,
                     TypeId::OptionStruct(sid) => TypeId::Struct(sid),
                     TypeId::OptionEnum(eid) => TypeId::Enum(eid),
                     _ => return None,
@@ -668,7 +683,7 @@ pub(crate) fn emit_load_scalar(
         TypeId::U8 | TypeId::Bool => 0x2D, // i32.load8_u
         TypeId::I16 => 0x2E,               // i32.load16_s
         TypeId::U16 => 0x2F,               // i32.load16_u
-        TypeId::I32 | TypeId::U32 => 0x28, // i32.load
+        TypeId::I32 | TypeId::U32 | TypeId::ListI64 | TypeId::Bytes | TypeId::String => 0x28, // i32.load
         TypeId::I64 | TypeId::U64 => 0x29, // i64.load
         TypeId::F32 => 0x2A,               // f32.load
         TypeId::F64 => 0x2B,               // f64.load
@@ -698,10 +713,10 @@ pub(crate) fn emit_store_scalar(
     let op = match ty {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => 0x3A, // i32.store8
         TypeId::I16 | TypeId::U16 => 0x3B,              // i32.store16
-        TypeId::I32 | TypeId::U32 => 0x36,              // i32.store
-        TypeId::I64 | TypeId::U64 => 0x37,              // i64.store
-        TypeId::F32 => 0x38,                            // f32.store
-        TypeId::F64 => 0x39,                            // f64.store
+        TypeId::I32 | TypeId::U32 | TypeId::ListI64 | TypeId::Bytes | TypeId::String => 0x36, // i32.store
+        TypeId::I64 | TypeId::U64 => 0x37, // i64.store
+        TypeId::F32 => 0x38,               // f32.store
+        TypeId::F64 => 0x39,               // f64.store
         other => {
             return Err(WasmError::Unsupported(format!(
                 "escritura escalar de tipo '{}' no soportada en nex-wasm",
@@ -751,6 +766,23 @@ fn emit_scalar_eq_vals(
     if ty == TypeId::Unit {
         emitter.code.push(0x41); // i32.const 1
         emitter.code.push(0x01);
+        return Ok(());
+    }
+    if is_heap_handle_type(ty) {
+        let Some(hh) = emitter.heap else {
+            return Err(WasmError::Unsupported(
+                "runtime heap no inicializado para igualdad estructural".to_string(),
+            ));
+        };
+        let fidx = if ty == TypeId::ListI64 {
+            hh.idx.list_eq
+        } else {
+            hh.idx.bytes_eq
+        };
+        emitter.emit_local_get(lhs_loc);
+        emitter.emit_local_get(rhs_loc);
+        emitter.code.push(0x10); // call
+        write_uleb128(&mut emitter.code, u64::from(fidx));
         return Ok(());
     }
     let op = match ty {
@@ -894,6 +926,7 @@ pub(crate) fn emit_agg_eq(
         TypeId::OptionI64
         | TypeId::OptionF64
         | TypeId::OptionBool
+        | TypeId::OptionString
         | TypeId::OptionStruct(_)
         | TypeId::OptionEnum(_) => {
             let opt = emitter.layouts.option_layout(ty)?;

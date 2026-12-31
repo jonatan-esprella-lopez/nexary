@@ -34,6 +34,13 @@
 | NX-031 | P3 | Cloud | Completado (local) | `crates/nex-hub` (`BuildCoordinator`: cuotas por tenant, aislamiento caché PR/Release, idempotencia, DLQ, 1k jobs) |
 | NX-032 | P3 | Product | Completado (local) | `crates/nex-hub` (`PackageRegistry` inmutable persistente SemVer + yank sin borrar historial conectado a `nexary pkg publish|resolve|yank|list`) + `crates/nex-query` (caché DAG persistente E10 con aislamiento por target/policy + proyectos, `[dependencies]` SemVer, imports inter-paquete `@pkg/...` con invalidación transitiva y workspaces multi-paquete `nexary.toml` en `apps/workspace_demo`) |
 
+## Hito Etapa 1 (Plan Rattle/Blood/Rust) — Runtime nativo de heap en Cranelift & Wasm 1.0
+- **Cerrado**: `List<i64>`, `Bytes`, `String`, `Option<String>` y `struct`/tuplas/`Option`/`enum` con campos heap directamente en **ambos backends sin `rustc`**:
+  - `crates/nex-cranelift/src/runtime.rs` + `aggregates.rs` + `lib.rs`: arena thread-local con `ArenaScopeGuard` RAII, 31 helpers `extern "C"`, `.rodata` vía `DataDescription`, fast-path Perceus FBIP in-place, igualdad estructural profunda y emisión `.obj`/`.o` (**37/37** tests; TCB se mantiene en **2/24** crates).
+  - `crates/nex-wasm/src/heap.rs` + `aggregates.rs` + `lib.rs`: bump-heap W3C Wasm 1.0 MVP autónomo (`$hp` Global 1, `memory.grow 0`, Data Section `0x0B` `.rodata`, guarda de pila `65536`, 26 helpers internos no exportados, **0 host imports**, `#![forbid(unsafe_code)]`, **36/36** tests).
+  - `crates/nex-verify/src/lib.rs`: `verify_four_way_heap_differential()` (**6** programas 4-vías `MIR0 == MIR256 == Cranelift == Wasm` -> **266** Wasm totales, **39/39** `nex-verify`) + `conformance/positive/118_native_heap_list_bytes_string.nex` (reproducible bit-a-bit en 3 targets) + fix `.as_slice()` en `crates/nex-codegen-rust/src/builtins.rs`.
+- **Métricas empíricas verificadas**: **296/296** tests únicos, **118/118** pos (`rustc_verified: true`), **105/105** neg, **31/31** contratos universales (`1,174` casos), `5/5` reruns pila 1 MB Windows, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
+
 ## Hito Sprint 41 — Brecha Estructural #5 (bloque local cerrado)
 - **Brecha Estructural #5 — bloque local cerrado (Sprint 41)**: shaping internacional, teselación vectorial GPU, CI 3-SO/SLSA, verificador `SlsaBundle`, evidencias honestas `compliance.rs` y binarios `--release` frescos:
   - `crates/nex-ui-ir/src/shaping.rs`: Arabic contextual joining (`U+0621..=U+064A`) + ligaduras Lam-Alef, BiDi UAX #9 L2 visual reordering preservando LTR/números embebidos, marcas combinantes/virama Devanagari de avance cero, line wrapping UAX #14 seguro por grafemas (CJK/Latin/RTL/emoji) — **27/27** `nex-ui-ir`.

@@ -223,7 +223,7 @@ El detalle de cada crate y de cada etapa está en [docs/HISTORIAL.md](docs/HISTO
 
 <img src="assets/brand/mascota-pregunta.png" alt="" width="170" align="right">
 
-Hoy pasan 289 tests, 117 programas de conformidad válidos y 105 que deben ser rechazados. El CI pasa en Windows, Linux y macOS.
+Hoy pasan 296 tests, 118 programas de conformidad válidos y 105 que deben ser rechazados (incluyendo runtime nativo de heap `List<i64>`/`Bytes`/`String` en Cranelift y Wasm 1.0 sin imports). El CI pasa en Windows, Linux y macOS.
 
 Lo que todavía falta:
 

@@ -7,7 +7,8 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_programs_checked, 200);
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.four_way_adt_programs_checked, 10);
-    assert_eq!(rep.wasm_programs_checked, 260);
+    assert_eq!(rep.four_way_heap_programs_checked, 6);
+    assert_eq!(rep.wasm_programs_checked, 266);
     assert!(rep.contracts_cases_verified >= 100);
     assert_eq!(rep.contracts_universally_proven, 31);
     assert_eq!(rep.capability_matrix_checked, 160);
@@ -2985,4 +2986,10 @@ fn loop_invariants_without_function_contracts_are_checked() {
 
     let mir = lower_and_check(&analyze(&parse(&loop_fn("<")).expect("p")).expect("s")).expect("m");
     assert!(verify_contracts_bounded(&mir).is_err());
+}
+
+#[test]
+fn four_way_heap_differential_cranelift_wasm_mir_matches() {
+    let checked = verify_four_way_heap_differential().expect("4-way heap differential must pass");
+    assert_eq!(checked, 6);
 }

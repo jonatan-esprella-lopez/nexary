@@ -1,0 +1,97 @@
+// Conformance #118: Native Heap Runtime (List<i64>, Bytes, String + Struct/Option/Enum with heap fields)
+// Executed identically across MIR, Rust AOT, Cranelift native x86_64/AArch64, and standalone W3C Wasm 1.0.
+
+struct HeapPacket {
+    tag: String,
+    items: List<i64>,
+    payload: Bytes,
+}
+
+enum HeapMsg {
+    Empty,
+    Note(String),
+    Bundle(HeapPacket),
+}
+
+fn eval_list_heap(n: i64) -> i64 {
+    let mut xs: List<i64> = [30, 10, 20];
+    xs[1] = n;
+    let mut i: i64 = 0;
+    while i < n {
+        xs = append(xs, i * 3);
+        i = i + 1;
+    }
+    let merged = list_concat(xs, [5, 15]);
+    let rev = reverse(merged);
+    let sorted = sort(rev);
+    let mut sum_loop: i64 = 0;
+    for v in sorted {
+        sum_loop = sum_loop + v;
+    }
+    assert_eq([1, 2, 3], [1, 2, 3]);
+    assert([1, 2, 3] != [1, 2, 4]);
+    return sum_loop + list_sum_i64([10, 20]) + len([7, 8, 9]);
+}
+
+fn make_bundle(k: i64) -> HeapPacket {
+    let mut tag = "nex";
+    tag = tag + "-s42";
+    let mut items: List<i64> = [k, k + 1];
+    items = append(items, k + 2);
+    let mut raw = bytes_new();
+    raw = bytes_push(raw, 0x01);
+    raw = bytes_push_u8(raw, to_u8(0x02));
+    let tail = bytes_from_str("OK");
+    let payload = bytes_concat(raw, tail);
+    return HeapPacket {
+        tag: tag,
+        items: items,
+        payload: payload,
+    };
+}
+
+fn eval_bytes_str_heap(k: i64) -> i64 {
+    let p1 = make_bundle(k);
+    let p2 = make_bundle(k);
+    assert_eq(p1, p2);
+    let p3 = make_bundle(k + 1);
+    assert(p1 != p3);
+
+    let mut greeting = "hello";
+    greeting = greeting + " nexary";
+    assert(starts_with(greeting, "hel"));
+    assert(ends_with(greeting, "ary"));
+    assert(contains(greeting, "o n"));
+
+    let rev = bytes_reverse(bytes_from_str("AB"));
+    assert_eq(rev, bytes_from_str("BA"));
+
+    let u16v = to_i64(bytes_read_u16_be(p1.payload, 0));
+    let u32v = to_i64(bytes_read_u32_be(p1.payload, 0));
+    let b3 = to_i64(bytes_get_u8(p1.payload, 3));
+
+    let opt_tag: Option<String> = if k > 0 { Some("ok") } else { None };
+    let chosen = unwrap_or(opt_tag, "none");
+
+    let msg = if k > 0 {
+        HeapMsg::Bundle(make_bundle(k))
+    } else {
+        HeapMsg::Note("zero")
+    };
+    let mscore = match msg {
+        HeapMsg::Empty => 0,
+        HeapMsg::Note(t) => len(t),
+        HeapMsg::Bundle(b) => len(b.tag) + list_sum_i64(b.items) + len(b.payload),
+    };
+    return u16v + (u32v % 1000) + b3 + len(greeting) + len(chosen) + mscore;
+}
+
+print(eval_list_heap(4));
+print(eval_bytes_str_heap(10));
+print(eval_bytes_str_heap(0));
+
+test "native heap list, bytes, string and heap-bearing ADTs" {
+    assert_eq(eval_list_heap(4), 125);
+    assert_eq(eval_bytes_str_heap(10), 978);
+    assert_eq(eval_bytes_str_heap(0), 940);
+}

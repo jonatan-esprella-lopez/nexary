@@ -10,8 +10,10 @@
 //!   recursión y llamadas entre funciones exportadas.
 
 mod aggregates;
+mod heap;
 
 use aggregates::{is_aggregate_type, LayoutTable};
+use heap::{expr_references_symbol, is_heap_handle_type, HeapHelpers, RodataPool};
 use nex_mir::MirProgram;
 use nex_sema::{
     BuiltinOp, EnumId, FnId, HirExpr, HirExprKind, HirFn, HirPattern, HirProgram, HirStmt,
@@ -379,7 +381,10 @@ fn wasm_val_type(ty: TypeId) -> Result<Option<u8>, WasmError> {
         | TypeId::U16
         | TypeId::I32
         | TypeId::U32
-        | TypeId::Bool => Ok(Some(WASM_I32)),
+        | TypeId::Bool
+        | TypeId::ListI64
+        | TypeId::Bytes
+        | TypeId::String => Ok(Some(WASM_I32)),
         TypeId::I64 | TypeId::U64 => Ok(Some(WASM_I64)),
         TypeId::F32 => Ok(Some(WASM_F32)),
         TypeId::F64 => Ok(Some(WASM_F64)),
@@ -601,7 +606,24 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
     }
 
     let layouts = LayoutTable::from_hir(hir);
-    let needs_memory = funcs.iter().any(|f| aggregates::fn_needs_memory(f));
+    let needs_heap = heap::funcs_use_heap(funcs);
+    let needs_memory = needs_heap || funcs.iter().any(|f| aggregates::fn_needs_memory(f));
+    let rodata = if needs_heap {
+        Some(RodataPool::from_funcs(funcs)?)
+    } else {
+        None
+    };
+    let heap_helpers = if needs_heap {
+        Some(HeapHelpers::allocate(funcs.len() as u32))
+    } else {
+        None
+    };
+    let total_fn_count = funcs.len()
+        + if needs_heap {
+            HeapHelpers::COUNT as usize
+        } else {
+            0
+        };
 
     let mut fn_indices: HashMap<FnId, u32> = HashMap::new();
     let mut exported_functions = Vec::with_capacity(funcs.len());
@@ -611,10 +633,10 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
     let mut export_sec = Vec::new();
     let mut code_sec = Vec::new();
 
-    write_uleb128(&mut type_sec, funcs.len() as u64);
-    write_uleb128(&mut func_sec, funcs.len() as u64);
+    write_uleb128(&mut type_sec, total_fn_count as u64);
+    write_uleb128(&mut func_sec, total_fn_count as u64);
     write_uleb128(&mut export_sec, funcs.len() as u64);
-    write_uleb128(&mut code_sec, funcs.len() as u64);
+    write_uleb128(&mut code_sec, total_fn_count as u64);
 
     for (idx, func) in funcs.iter().enumerate() {
         let fidx = idx as u32;
@@ -678,10 +700,17 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
         write_uleb128(&mut export_sec, u64::from(fidx));
     }
 
+    if let Some(hh) = heap_helpers {
+        hh.emit_types_and_funcs(&mut type_sec, &mut func_sec);
+    }
+
     for func in funcs {
-        let body = compile_fn_body(func, &fn_indices, &layouts)?;
+        let body = compile_fn_body(func, &fn_indices, &layouts, heap_helpers, rodata.as_ref())?;
         write_uleb128(&mut code_sec, body.len() as u64);
         code_sec.extend_from_slice(&body);
+    }
+    if let Some(hh) = heap_helpers {
+        hh.emit_code_bodies(&mut code_sec);
     }
 
     let mut wasm = Vec::new();
@@ -690,27 +719,44 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
     write_section(&mut wasm, 0x01, &type_sec);
     write_section(&mut wasm, 0x03, &func_sec);
     if needs_memory {
-        // Memory section (0x05): 1 linear memory, flags=0x01 (min+max), min=4 pages (256 KiB), max=16 pages (1 MiB).
-        let mem_sec = [
-            0x01,
-            0x01,
-            aggregates::WASM_SHADOW_STACK_MIN_PAGES,
-            aggregates::WASM_SHADOW_STACK_MAX_PAGES,
-        ];
+        // Memory section (0x05): 1 linear memory, flags=0x01 (min+max).
+        let (min_pages, max_pages) = if needs_heap {
+            (heap::WASM_HEAP_MIN_PAGES, heap::WASM_HEAP_MAX_PAGES)
+        } else {
+            (
+                aggregates::WASM_SHADOW_STACK_MIN_PAGES,
+                aggregates::WASM_SHADOW_STACK_MAX_PAGES,
+            )
+        };
+        let mem_sec = [0x01, 0x01, min_pages, max_pages];
         write_section(&mut wasm, 0x05, &mem_sec);
 
-        // Global section (0x06): mutable i32 shadow stack pointer initialized to 262144.
+        // Global section (0x06):
+        // - Global 0: mutable i32 shadow stack pointer ($sp = 262144)
+        // - Global 1 (only when needs_heap): mutable i32 bump heap pointer ($hp = 262144)
         let mut global_sec = Vec::new();
-        write_uleb128(&mut global_sec, 1);
+        write_uleb128(&mut global_sec, if needs_heap { 2 } else { 1 });
         global_sec.push(WASM_I32);
         global_sec.push(0x01); // mut
         global_sec.push(0x41); // i32.const
         write_sleb128_i32(&mut global_sec, aggregates::WASM_SHADOW_STACK_TOP);
         global_sec.push(0x0B); // end
+        if needs_heap {
+            global_sec.push(WASM_I32);
+            global_sec.push(0x01); // mut
+            global_sec.push(0x41); // i32.const
+            write_sleb128_i32(&mut global_sec, heap::WASM_HEAP_BASE);
+            global_sec.push(0x0B); // end
+        }
         write_section(&mut wasm, 0x06, &global_sec);
     }
     write_section(&mut wasm, 0x07, &export_sec);
     write_section(&mut wasm, 0x0A, &code_sec);
+    if let Some(ref pool) = rodata {
+        if let Some(data_payload) = pool.emit_data_section_payload() {
+            write_section(&mut wasm, 0x0B, &data_payload);
+        }
+    }
 
     Ok(EmittedWasm {
         bytes: wasm,
@@ -722,6 +768,8 @@ fn emit_wasm_bytes_subset(funcs: &[&HirFn], hir: &HirProgram) -> Result<EmittedW
 pub(crate) struct FnEmitter<'a> {
     fn_indices: &'a HashMap<FnId, u32>,
     pub(crate) layouts: &'a LayoutTable,
+    pub(crate) heap: Option<HeapHelpers>,
+    rodata: Option<&'a RodataPool>,
     pub(crate) locals: HashMap<SymbolId, u32>,
     inout_scalar_ptrs: HashMap<SymbolId, (u32, TypeId)>,
     extra_locals: Vec<u8>,
@@ -815,6 +863,13 @@ impl<'a> FnEmitter<'a> {
                 HirStmtKind::While { body, .. } | HirStmtKind::Scope(body) => {
                     self.collect_locals(body)?;
                 }
+                HirStmtKind::For {
+                    var, iter, body, ..
+                } if iter.ty == TypeId::ListI64 => {
+                    let idx = self.alloc_local(WASM_I64);
+                    self.locals.insert(*var, idx);
+                    self.collect_locals(body)?;
+                }
                 HirStmtKind::ForRange { var, body, .. } => {
                     let idx = self.alloc_local(WASM_I64);
                     self.locals.insert(*var, idx);
@@ -868,6 +923,67 @@ impl<'a> FnEmitter<'a> {
                     }
                 }
                 HirStmtKind::Assign { symbol, expr } => {
+                    // Perceus FBIP in-place fast path for owned heap variable updates
+                    if let (Some(hh), Some(&var_loc)) = (self.heap, self.locals.get(symbol)) {
+                        if !self.inout_scalar_ptrs.contains_key(symbol) {
+                            match &expr.kind {
+                                HirExprKind::Builtin {
+                                    op: BuiltinOp::Append,
+                                    args,
+                                } if args.len() == 2
+                                    && args[0].ty == TypeId::ListI64
+                                    && matches!(args[0].kind, HirExprKind::Var(s) if s == *symbol)
+                                    && !expr_references_symbol(&args[1], *symbol) =>
+                                {
+                                    self.emit_local_get(var_loc);
+                                    self.emit_expr(&args[1])?;
+                                    self.code.push(0x10);
+                                    write_uleb128(
+                                        &mut self.code,
+                                        u64::from(hh.idx.list_push_inplace),
+                                    );
+                                    self.emit_local_set(var_loc);
+                                    continue;
+                                }
+                                HirExprKind::Builtin {
+                                    op: BuiltinOp::BytesPushU8,
+                                    args,
+                                } if args.len() == 2
+                                    && matches!(args[0].kind, HirExprKind::Var(s) if s == *symbol)
+                                    && !expr_references_symbol(&args[1], *symbol) =>
+                                {
+                                    self.emit_local_get(var_loc);
+                                    self.emit_expr(&args[1])?;
+                                    self.code.push(0x10);
+                                    write_uleb128(
+                                        &mut self.code,
+                                        u64::from(hh.idx.bytes_push_u8_inplace),
+                                    );
+                                    self.emit_local_set(var_loc);
+                                    continue;
+                                }
+                                HirExprKind::Binary {
+                                    op: BinaryOp::Add,
+                                    left,
+                                    right,
+                                } if left.ty == TypeId::String
+                                    && matches!(left.kind, HirExprKind::Var(s) if s == *symbol)
+                                    && !expr_references_symbol(right, *symbol) =>
+                                {
+                                    self.emit_local_get(var_loc);
+                                    self.emit_expr(right)?;
+                                    self.code.push(0x10);
+                                    write_uleb128(
+                                        &mut self.code,
+                                        u64::from(hh.idx.bytes_append_inplace),
+                                    );
+                                    self.emit_local_set(var_loc);
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(symbol) {
                         let Some(wt) = wasm_val_type(ty)? else {
                             return Err(WasmError::Unsupported(
@@ -1135,6 +1251,104 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x0B); // end outer match block
                     self.control_depth -= 1;
                 }
+                HirStmtKind::IndexAssign {
+                    symbol,
+                    target_ty,
+                    index,
+                    expr,
+                } if *target_ty == TypeId::ListI64 => {
+                    let Some(hh) = self.heap else {
+                        return Err(WasmError::Unsupported(
+                            "runtime heap no inicializado para IndexAssign".to_string(),
+                        ));
+                    };
+                    if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(symbol) {
+                        aggregates::emit_load_scalar(self, ptr_loc, 0, ty)?;
+                    } else if let Some(&h_loc) = self.locals.get(symbol) {
+                        self.emit_local_get(h_loc);
+                    } else {
+                        return Err(WasmError::Unsupported(
+                            "variable de lista no encontrada en IndexAssign".to_string(),
+                        ));
+                    }
+                    self.emit_expr(index)?;
+                    self.emit_expr(expr)?;
+                    self.code.push(0x10);
+                    write_uleb128(&mut self.code, u64::from(hh.idx.list_set));
+                }
+                HirStmtKind::For {
+                    var, iter, body, ..
+                } if iter.ty == TypeId::ListI64 => {
+                    let Some(hh) = self.heap else {
+                        return Err(WasmError::Unsupported(
+                            "runtime heap no inicializado para for".to_string(),
+                        ));
+                    };
+                    let Some(&var_loc) = self.locals.get(var) else {
+                        return Err(WasmError::Unsupported(
+                            "variable de bucle for no asignada".to_string(),
+                        ));
+                    };
+                    let h_loc = self.alloc_local(WASM_I32);
+                    let len_loc = self.alloc_local(WASM_I32);
+                    let idx_loc = self.alloc_local(WASM_I32);
+                    self.emit_expr(iter)?;
+                    self.emit_local_set(h_loc);
+                    self.emit_local_get(h_loc);
+                    self.code.push(0x28); // i32.load 0
+                    aggregates::write_memarg(&mut self.code, 0);
+                    self.emit_local_set(len_loc);
+                    self.emit_i32_const(0);
+                    self.emit_local_set(idx_loc);
+
+                    self.code.push(0x02); // outer block (break target)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let break_depth = self.control_depth;
+
+                    self.code.push(0x03); // loop header
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+
+                    self.emit_local_get(idx_loc);
+                    self.emit_local_get(len_loc);
+                    self.code.push(0x4E); // i32.ge_s
+                    self.code.push(0x0D); // br_if 1
+                    write_uleb128(&mut self.code, 1);
+
+                    // var = list_get(h, idx as i64)
+                    self.emit_local_get(h_loc);
+                    self.emit_local_get(idx_loc);
+                    self.code.push(0xAD); // i64.extend_i32_u
+                    self.code.push(0x10); // call list_get
+                    write_uleb128(&mut self.code, u64::from(hh.idx.list_get));
+                    self.emit_local_set(var_loc);
+
+                    self.code.push(0x02); // inner block (continue target)
+                    self.code.push(WASM_EMPTY);
+                    self.control_depth += 1;
+                    let cont_depth = self.control_depth;
+
+                    self.loop_stack.push((break_depth, cont_depth));
+                    self.emit_stmts(body)?;
+                    self.loop_stack.pop();
+
+                    self.code.push(0x0B); // end inner block
+                    self.control_depth -= 1;
+
+                    self.emit_local_get(idx_loc);
+                    self.emit_i32_const(1);
+                    self.code.push(0x6A); // i32.add
+                    self.emit_local_set(idx_loc);
+
+                    self.code.push(0x0C); // br 0
+                    write_uleb128(&mut self.code, 0);
+
+                    self.code.push(0x0B); // end loop
+                    self.control_depth -= 1;
+                    self.code.push(0x0B); // end outer block
+                    self.control_depth -= 1;
+                }
                 HirStmtKind::ForRange {
                     var,
                     start,
@@ -1302,6 +1516,26 @@ impl<'a> FnEmitter<'a> {
                         self.code.push(WASM_EMPTY);
                         self.code.push(0x00); // unreachable
                         self.code.push(0x0B); // end
+                    } else if is_heap_handle_type(left.ty) {
+                        let Some(hh) = self.heap else {
+                            return Err(WasmError::Unsupported(
+                                "runtime heap no inicializado para assert_eq".to_string(),
+                            ));
+                        };
+                        let eq_fn = if left.ty == TypeId::ListI64 {
+                            hh.idx.list_eq
+                        } else {
+                            hh.idx.bytes_eq
+                        };
+                        self.emit_expr(left)?;
+                        self.emit_expr(right)?;
+                        self.code.push(0x10);
+                        write_uleb128(&mut self.code, u64::from(eq_fn));
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if
+                        self.code.push(WASM_EMPTY);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
                     } else {
                         self.emit_expr(left)?;
                         self.emit_expr(right)?;
@@ -1397,6 +1631,53 @@ impl<'a> FnEmitter<'a> {
             HirExprKind::BoolLit(b) => {
                 self.code.push(0x41); // i32.const
                 write_sleb128_i32(&mut self.code, if *b { 1 } else { 0 });
+            }
+            HirExprKind::StringLit(s) => {
+                let (Some(hh), Some(pool)) = (self.heap, self.rodata) else {
+                    return Err(WasmError::Unsupported(
+                        "runtime heap/rodata no inicializado para StringLit".to_string(),
+                    ));
+                };
+                let Some(&(addr, len)) = pool.entries.get(s) else {
+                    return Err(WasmError::Unsupported(
+                        "literal String no encontrado en tabla .rodata".to_string(),
+                    ));
+                };
+                self.emit_i32_const(addr as i32);
+                self.emit_i32_const(len as i32);
+                self.code.push(0x10); // call bytes_from_raw
+                write_uleb128(&mut self.code, u64::from(hh.idx.bytes_from_raw));
+            }
+            HirExprKind::ListLit(elems) if expr.ty == TypeId::ListI64 => {
+                let Some(hh) = self.heap else {
+                    return Err(WasmError::Unsupported(
+                        "runtime heap no inicializado para ListLit".to_string(),
+                    ));
+                };
+                self.code.push(0x10); // call header_new
+                write_uleb128(&mut self.code, u64::from(hh.idx.header_new));
+                for el in elems {
+                    self.emit_expr(el)?;
+                    self.code.push(0x10); // call list_push_inplace
+                    write_uleb128(&mut self.code, u64::from(hh.idx.list_push_inplace));
+                }
+            }
+            HirExprKind::Index { target, index } if target.ty == TypeId::ListI64 => {
+                let Some(hh) = self.heap else {
+                    return Err(WasmError::Unsupported(
+                        "runtime heap no inicializado para Index".to_string(),
+                    ));
+                };
+                self.emit_expr(target)?;
+                self.emit_expr(index)?;
+                self.code.push(0x10); // call list_get
+                write_uleb128(&mut self.code, u64::from(hh.idx.list_get));
+            }
+            HirExprKind::Len(inner) if is_heap_handle_type(inner.ty) => {
+                self.emit_expr(inner)?;
+                self.code.push(0x28); // i32.load 0
+                aggregates::write_memarg(&mut self.code, 0);
+                self.code.push(0xAD); // i64.extend_i32_u
             }
             HirExprKind::Var(sid) => {
                 if let Some(&(ptr_loc, ty)) = self.inout_scalar_ptrs.get(sid) {
@@ -1628,6 +1909,36 @@ impl<'a> FnEmitter<'a> {
                     self.emit_expr(right)?;
                     self.code.push(0x0B); // end
                     self.control_depth -= 1;
+                }
+                BinaryOp::Add if left.ty == TypeId::String => {
+                    let Some(hh) = self.heap else {
+                        return Err(WasmError::Unsupported(
+                            "runtime heap no inicializado para String +".to_string(),
+                        ));
+                    };
+                    self.emit_expr(left)?;
+                    self.emit_expr(right)?;
+                    self.code.push(0x10);
+                    write_uleb128(&mut self.code, u64::from(hh.idx.bytes_concat));
+                }
+                BinaryOp::Eq | BinaryOp::Ne if is_heap_handle_type(left.ty) => {
+                    let Some(hh) = self.heap else {
+                        return Err(WasmError::Unsupported(
+                            "runtime heap no inicializado para igualdad".to_string(),
+                        ));
+                    };
+                    let eq_fn = if left.ty == TypeId::ListI64 {
+                        hh.idx.list_eq
+                    } else {
+                        hh.idx.bytes_eq
+                    };
+                    self.emit_expr(left)?;
+                    self.emit_expr(right)?;
+                    self.code.push(0x10);
+                    write_uleb128(&mut self.code, u64::from(eq_fn));
+                    if *op == BinaryOp::Ne {
+                        self.code.push(0x45); // i32.eqz
+                    }
                 }
                 BinaryOp::Eq | BinaryOp::Ne if is_aggregate_type(left.ty) => {
                     let lhs_loc = self.alloc_local(WASM_I32);
@@ -1896,6 +2207,135 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             HirExprKind::Builtin { op, args } => {
+                if let Some(hh) = self.heap {
+                    match op {
+                        BuiltinOp::Append if args.len() == 2 && args[0].ty == TypeId::ListI64 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.list_append_clone));
+                            return Ok(());
+                        }
+                        BuiltinOp::ListConcat
+                            if args.len() == 2 && args[0].ty == TypeId::ListI64 =>
+                        {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.list_concat));
+                            return Ok(());
+                        }
+                        BuiltinOp::Reverse if args.len() == 1 && args[0].ty == TypeId::ListI64 => {
+                            self.emit_expr(&args[0])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.list_reverse));
+                            return Ok(());
+                        }
+                        BuiltinOp::Sort if args.len() == 1 && args[0].ty == TypeId::ListI64 => {
+                            self.emit_expr(&args[0])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.list_sort));
+                            return Ok(());
+                        }
+                        BuiltinOp::ListSumI64 if args.len() == 1 => {
+                            self.emit_expr(&args[0])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.list_sum));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesNew => {
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.header_new));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesFromStr if args.len() == 1 => {
+                            let s_loc = self.alloc_local(WASM_I32);
+                            self.emit_expr(&args[0])?;
+                            self.emit_local_set(s_loc);
+                            self.emit_local_get(s_loc);
+                            self.code.push(0x28); // i32.load 8 (data_ptr)
+                            aggregates::write_memarg(&mut self.code, 8);
+                            self.emit_local_get(s_loc);
+                            self.code.push(0x28); // i32.load 0 (len)
+                            aggregates::write_memarg(&mut self.code, 0);
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_from_raw));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesPush if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_push));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesPushU8 if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_push_u8));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesGetU8 if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_get_u8));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesReadU16Be if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_read_u16_be));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesReadU32Be if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_read_u32_be));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesConcat if args.len() == 2 => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_concat));
+                            return Ok(());
+                        }
+                        BuiltinOp::BytesReverse if args.len() == 1 => {
+                            self.emit_expr(&args[0])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.bytes_reverse));
+                            return Ok(());
+                        }
+                        BuiltinOp::Contains if args.len() == 2 && args[0].ty == TypeId::String => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.idx.str_contains));
+                            return Ok(());
+                        }
+                        BuiltinOp::StartsWith
+                            if args.len() == 2 && args[0].ty == TypeId::String =>
+                        {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.str_starts_with));
+                            return Ok(());
+                        }
+                        BuiltinOp::EndsWith if args.len() == 2 && args[0].ty == TypeId::String => {
+                            self.emit_expr(&args[0])?;
+                            self.emit_expr(&args[1])?;
+                            self.code.push(0x10);
+                            write_uleb128(&mut self.code, u64::from(hh.str_ends_with));
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 if matches!(
                     op,
                     BuiltinOp::ToU8
@@ -4681,6 +5121,8 @@ fn compile_fn_body(
     func: &HirFn,
     fn_indices: &HashMap<FnId, u32>,
     layouts: &LayoutTable,
+    heap: Option<HeapHelpers>,
+    rodata: Option<&RodataPool>,
 ) -> Result<Vec<u8>, WasmError> {
     let fn_uses_memory = aggregates::fn_needs_memory(func);
     let returns_agg = is_aggregate_type(func.return_type);
@@ -4695,6 +5137,8 @@ fn compile_fn_body(
     let mut emitter = FnEmitter {
         fn_indices,
         layouts,
+        heap,
+        rodata,
         locals: HashMap::new(),
         inout_scalar_ptrs: HashMap::new(),
         extra_locals,
@@ -4797,11 +5241,16 @@ fn compile_fn_body(
         body.push(0x21); // local.set saved_sp
         write_uleb128(&mut body, u64::from(saved_sp));
         if frame_size > 0 {
-            // Shadow stack overflow guard: if saved_sp <_u frame_size { unreachable }
+            let stack_guard = if heap.is_some() {
+                frame_size.saturating_add(heap::WASM_STACK_FLOOR)
+            } else {
+                frame_size
+            };
+            // Shadow stack overflow guard: if saved_sp <_u stack_guard { unreachable }
             body.push(0x20); // local.get saved_sp
             write_uleb128(&mut body, u64::from(saved_sp));
-            body.push(0x41); // i32.const frame_size
-            write_sleb128_i32(&mut body, frame_size as i32);
+            body.push(0x41); // i32.const stack_guard
+            write_sleb128_i32(&mut body, stack_guard as i32);
             body.push(0x49); // i32.lt_u
             body.push(0x04); // if
             body.push(WASM_EMPTY);

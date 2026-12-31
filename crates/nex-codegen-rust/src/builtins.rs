@@ -2325,7 +2325,7 @@ fn emit_builtin_tier28(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let data = emit_expr(&args[0], true, ctx);
             let idx = emit_expr(&args[1], false, ctx);
             format!(
-                "{{ let __d = {data}; let __i = {idx}; if __i < 0 || (__i as usize) >= __d.len() {{ panic!(\"NX300: bytes_get_u8 index out of bounds\"); }} __d[__i as usize] }}"
+                "{{ let __d = ({data}).as_slice(); let __i = {idx}; if __i < 0 || (__i as usize) >= __d.len() {{ panic!(\"NX300: bytes_get_u8 index out of bounds\"); }} __d[__i as usize] }}"
             )
         }
         BuiltinOp::BytesPushU8 => {
@@ -2337,14 +2337,14 @@ fn emit_builtin_tier28(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let data = emit_expr(&args[0], true, ctx);
             let off = emit_expr(&args[1], false, ctx);
             format!(
-                "{{ let __d = {data}; let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u16_be negative offset\") }}; let __e = match __s.checked_add(2) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u16_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u16::from_be_bytes([__sl[0], __sl[1]]), None => panic!(\"NX300: bytes_read_u16_be out of bounds\") }} }}"
+                "{{ let __d = ({data}).as_slice(); let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u16_be negative offset\") }}; let __e = match __s.checked_add(2) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u16_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u16::from_be_bytes([__sl[0], __sl[1]]), None => panic!(\"NX300: bytes_read_u16_be out of bounds\") }} }}"
             )
         }
         BuiltinOp::BytesReadU32Be => {
             let data = emit_expr(&args[0], true, ctx);
             let off = emit_expr(&args[1], false, ctx);
             format!(
-                "{{ let __d = {data}; let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u32_be negative offset\") }}; let __e = match __s.checked_add(4) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u32_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u32::from_be_bytes([__sl[0], __sl[1], __sl[2], __sl[3]]), None => panic!(\"NX300: bytes_read_u32_be out of bounds\") }} }}"
+                "{{ let __d = ({data}).as_slice(); let __off = {off}; let __s = match usize::try_from(__off) {{ Ok(__v) => __v, Err(_) => panic!(\"NX300: bytes_read_u32_be negative offset\") }}; let __e = match __s.checked_add(4) {{ Some(__v) => __v, None => panic!(\"NX300: bytes_read_u32_be overflow\") }}; match __d.get(__s..__e) {{ Some(__sl) => u32::from_be_bytes([__sl[0], __sl[1], __sl[2], __sl[3]]), None => panic!(\"NX300: bytes_read_u32_be out of bounds\") }} }}"
             )
         }
         _ => unreachable!(),

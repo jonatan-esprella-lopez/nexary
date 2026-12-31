@@ -107,6 +107,8 @@ pub struct VerifyReport {
     pub wasm_programs_checked: usize,
     #[serde(default)]
     pub four_way_adt_programs_checked: usize,
+    #[serde(default)]
+    pub four_way_heap_programs_checked: usize,
     pub contracts_cases_verified: usize,
     pub contracts_universally_proven: usize,
     pub capability_matrix_checked: usize,
@@ -854,6 +856,315 @@ fn adt_kernel(x: i64) -> i64 {
         if case.expect_trap_arg.is_some() && !saw_expected_trap {
             return Err(format!(
                 "adt case {idx} ({}): expected trap arg was not tested",
+                case.name
+            ));
+        }
+    }
+
+    Ok(CASES.len())
+}
+
+/// Runs 4-way differential verification over 6 native heap programs (`List<i64>`, `Bytes`, `String`,
+/// plus structs/`Option`/payload `enum` containing heap fields, OOB/overflow/invalid-byte traps,
+/// and AOT `.obj`/`.o` emission):
+/// `MIR(fuel=0)` == `MIR(fuel=256)` == `Cranelift native x86_64` == `W3C Wasm 1.0`.
+#[inline(never)]
+pub fn verify_four_way_heap_differential() -> Result<usize, String> {
+    struct HeapCase {
+        name: &'static str,
+        src: &'static str,
+        args: &'static [i64],
+        emit_obj: bool,
+        expect_trap_arg: Option<i64>,
+    }
+
+    const CASES: [HeapCase; 6] = [
+        HeapCase {
+            name: "list_i64_ops_for_index_assign_oob_trap",
+            src: r#"
+fn heap_kernel(x: i64) -> i64 {
+    let mut xs: List<i64> = [30, 10, 20];
+    xs[1] = x + 5;
+    let mut i: i64 = 0;
+    while i < 3 {
+        xs = append(xs, i * 4);
+        i = i + 1;
+    }
+    let merged = list_concat(xs, [50, 40]);
+    let rev = reverse(merged);
+    let sorted = sort(rev);
+    let mut acc: i64 = 0;
+    for v in sorted {
+        acc = acc + v;
+    }
+    let probe: List<i64> = [100, 200, 300];
+    let picked = probe[x];
+    return acc + picked + len(probe);
+}
+"#,
+            args: &[0, 1, 2, -1],
+            emit_obj: true,
+            expect_trap_arg: Some(-1),
+        },
+        HeapCase {
+            name: "list_i64_equality_and_checked_sum_overflow_trap",
+            src: r#"
+fn heap_kernel(x: i64) -> i64 {
+    if x == -99 {
+        return list_sum_i64([9223372036854775807, 1]);
+    }
+    let a: List<i64> = [1, 2, x];
+    let b: List<i64> = [1, 2, x];
+    let c: List<i64> = [1, 2, x + 1];
+    assert_eq(a, b);
+    let mut bonus: i64 = 0;
+    if a == b {
+        bonus = bonus + 10;
+    }
+    if a != c {
+        bonus = bonus + 20;
+    }
+    let d = append(a, x * 2);
+    return list_sum_i64(d) + bonus;
+}
+"#,
+            args: &[5, 10, -99],
+            emit_obj: false,
+            expect_trap_arg: Some(-99),
+        },
+        HeapCase {
+            name: "bytes_framing_big_endian_and_invalid_byte_trap",
+            src: r#"
+fn heap_kernel(x: i64) -> i64 {
+    let mut b = bytes_new();
+    b = bytes_push(b, x);
+    b = bytes_push_u8(b, to_u8(0x02));
+    b = bytes_push_u8(b, to_u8(0x03));
+    b = bytes_push_u8(b, to_u8(0x04));
+    let tail = bytes_from_str("OK");
+    let frame = bytes_concat(b, tail);
+    let rev = bytes_reverse(bytes_from_str("XY"));
+    assert_eq(rev, bytes_from_str("YX"));
+    let u16v = to_i64(bytes_read_u16_be(frame, 0));
+    let u32v = to_i64(bytes_read_u32_be(frame, 0));
+    let last = to_i64(bytes_get_u8(frame, 5));
+    return u16v + (u32v % 1000) + last + len(frame);
+}
+"#,
+            args: &[0, 42, 255, 256],
+            emit_obj: false,
+            expect_trap_arg: Some(256),
+        },
+        HeapCase {
+            name: "string_concat_fbip_predicates_and_bytes",
+            src: r#"
+fn heap_kernel(x: i64) -> i64 {
+    let mut s = "nex";
+    let mut i: i64 = 0;
+    while i < x {
+        s = s + "a";
+        i = i + 1;
+    }
+    s = s + "-ok";
+    let mut score: i64 = len(s);
+    if starts_with(s, "nex") {
+        score = score + 10;
+    }
+    if ends_with(s, "-ok") {
+        score = score + 20;
+    }
+    if contains(s, "x") {
+        score = score + 30;
+    }
+    if !contains(s, "zzz") {
+        score = score + 40;
+    }
+    let raw = bytes_from_str(s);
+    return score + len(raw);
+}
+"#,
+            args: &[0, 3, 7],
+            emit_obj: true,
+            expect_trap_arg: None,
+        },
+        HeapCase {
+            name: "struct_with_heap_fields_structural_eq",
+            src: r#"
+struct Record {
+    label: String,
+    vals: List<i64>,
+    raw: Bytes,
+}
+
+fn make_record(k: i64) -> Record {
+    let tag = "rec-" + "v1";
+    let mut xs: List<i64> = [k, k + 1];
+    xs = append(xs, k + 2);
+    let raw = bytes_from_str("AB");
+    return Record { label: tag, vals: xs, raw: raw };
+}
+
+fn heap_kernel(x: i64) -> i64 {
+    let r1 = make_record(x);
+    let r2 = make_record(x);
+    let r3 = make_record(x + 1);
+    assert_eq(r1, r2);
+    let mut bonus: i64 = 0;
+    if r1 != r3 {
+        bonus = bonus + 50;
+    }
+    return len(r1.label) + list_sum_i64(r1.vals) + len(r1.raw) + bonus;
+}
+"#,
+            args: &[1, 5, 12],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+        HeapCase {
+            name: "option_and_payload_enum_with_heap_fields",
+            src: r#"
+struct Packet {
+    tag: String,
+    nums: List<i64>,
+}
+
+enum Msg {
+    Empty,
+    Text(String),
+    Pack(Packet),
+}
+
+fn make_opt_str(x: i64) -> Option<String> {
+    if x > 0 {
+        return Some("yes");
+    }
+    return None;
+}
+
+fn make_opt_pkt(x: i64) -> Option<Packet> {
+    if x >= 0 {
+        return Some(Packet { tag: "pk", nums: [x, x + 10] });
+    }
+    return None;
+}
+
+fn heap_kernel(x: i64) -> i64 {
+    let s = unwrap_or(make_opt_str(x), "no");
+    let pk = unwrap_or(make_opt_pkt(x), Packet { tag: "def", nums: [1, 2] });
+    let msg = if x < 0 {
+        Msg::Empty
+    } else if x == 0 {
+        Msg::Text("zero")
+    } else {
+        Msg::Pack(Packet { tag: "live", nums: [x, x * 2] })
+    };
+    let mscore = match msg {
+        Msg::Empty => 0,
+        Msg::Text(t) => len(t) * 10,
+        Msg::Pack(p) => len(p.tag) + list_sum_i64(p.nums),
+    };
+    return len(s) + len(pk.tag) + list_sum_i64(pk.nums) + mscore;
+}
+"#,
+            args: &[-1, 0, 4],
+            emit_obj: false,
+            expect_trap_arg: None,
+        },
+    ];
+
+    for (idx, case) in CASES.iter().enumerate() {
+        let first_arg = case
+            .args
+            .first()
+            .copied()
+            .ok_or_else(|| format!("heap case {idx} ({}) has no args", case.name))?;
+        let base_src = format!("{}\nprint(heap_kernel({first_arg}));\n", case.src);
+        let base_ast =
+            parse(&base_src).map_err(|d| format!("heap case {idx} ({}) parse: {d}", case.name))?;
+        let base_hir =
+            analyze(&base_ast).map_err(|d| format!("heap case {idx} ({}) sema: {d}", case.name))?;
+        let base_mir = lower_and_check_with_fuel(&base_hir, 256)
+            .map_err(|d| format!("heap case {idx} ({}) mir256: {d}", case.name))?;
+
+        let clif = compile_unary_i64_fn(&base_mir, "heap_kernel")
+            .map_err(|e| format!("heap case {idx} ({}) cranelift compile: {e}", case.name))?;
+        if case.emit_obj {
+            let obj = emit_object_bytes(&base_mir, "nex_heap_check")
+                .map_err(|e| format!("heap case {idx} ({}) cranelift obj emit: {e}", case.name))?;
+            if obj.bytes.is_empty() {
+                return Err(format!(
+                    "heap case {idx} ({}) emitted empty native object",
+                    case.name
+                ));
+            }
+        }
+        let wasm_emitted = emit_wasm_bytes_for_fn(&base_mir, "heap_kernel")
+            .map_err(|e| format!("heap case {idx} ({}) wasm emit: {e}", case.name))?;
+
+        let mut saw_expected_trap = false;
+        for &arg in case.args {
+            let src = format!("{}\nprint(heap_kernel({arg}));\n", case.src);
+            let ast =
+                parse(&src).map_err(|d| format!("heap case {idx} ({}) parse: {d}", case.name))?;
+            let hir =
+                analyze(&ast).map_err(|d| format!("heap case {idx} ({}) sema: {d}", case.name))?;
+            let mir_unopt = lower_and_check_with_fuel(&hir, 0)
+                .map_err(|d| format!("heap case {idx} ({}) mir0: {d}", case.name))?;
+            let mir_opt = lower_and_check_with_fuel(&hir, 256)
+                .map_err(|d| format!("heap case {idx} ({}) mir256: {d}", case.name))?;
+
+            let out_unopt = match evaluate(&mir_unopt) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("heap case {idx} ({}): non-i64 unopt", case.name))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let out_opt = match evaluate(&mir_opt) {
+                Ok(lines) => Outcome::Ok(
+                    lines
+                        .first()
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| format!("heap case {idx} ({}): non-i64 opt", case.name))?,
+                ),
+                Err(_) => Outcome::Trap,
+            };
+            let out_clif = match clif.call(arg) {
+                Ok(v) => Outcome::Ok(v),
+                Err(CraneliftError::RuntimeOverflow | CraneliftError::RuntimeDivByZero) => {
+                    Outcome::Trap
+                }
+                Err(other) => {
+                    return Err(format!(
+                        "heap case {idx} ({}) unexpected cranelift err: {other}",
+                        case.name
+                    ));
+                }
+            };
+            let out_wasm = eval_wasm_unary_i64(&wasm_emitted.bytes, "heap_kernel", arg)
+                .map_err(|e| format!("heap case {idx} ({}) wasm setup: {e}", case.name))?;
+
+            if out_unopt != out_opt || out_opt != out_clif || out_opt != out_wasm {
+                return Err(format!(
+                    "4-way heap mismatch on case {idx} ({}, arg={arg}): unopt={out_unopt:?}, opt={out_opt:?}, clif={out_clif:?}, wasm={out_wasm:?}",
+                    case.name
+                ));
+            }
+            if case.expect_trap_arg == Some(arg) {
+                if out_opt != Outcome::Trap {
+                    return Err(format!(
+                        "heap case {idx} ({}, arg={arg}): expected 4-way Trap, got {out_opt:?}",
+                        case.name
+                    ));
+                }
+                saw_expected_trap = true;
+            }
+        }
+        if case.expect_trap_arg.is_some() && !saw_expected_trap {
+            return Err(format!(
+                "heap case {idx} ({}): expected trap arg was not tested",
                 case.name
             ));
         }
@@ -5237,6 +5548,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let three_way = verify_three_way_differential(200)?;
     let three_way_f64 = verify_three_way_f64_differential(50)?;
     let four_way_adt = verify_four_way_adt_differential()?;
+    let four_way_heap = verify_four_way_heap_differential()?;
     let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
@@ -5244,8 +5556,9 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     Ok(VerifyReport {
         three_way_programs_checked: three_way,
         three_way_f64_programs_checked: three_way_f64,
-        wasm_programs_checked: three_way + three_way_f64 + four_way_adt,
+        wasm_programs_checked: three_way + three_way_f64 + four_way_adt + four_way_heap,
         four_way_adt_programs_checked: four_way_adt,
+        four_way_heap_programs_checked: four_way_heap,
         contracts_cases_verified: contracts,
         contracts_universally_proven: contracts_univ,
         capability_matrix_checked: cap_matrix,

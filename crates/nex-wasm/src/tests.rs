@@ -2498,3 +2498,227 @@ assert_eq(check_recursion(5), 15);
         .expect("check_recursion");
     assert_eq!(fr.call(&mut store, 5).expect("recursion"), 15);
 }
+
+#[test]
+fn wasm_compiles_list_i64_ops_for_loop_index_assign_and_oob_traps() {
+    let src = r#"
+fn list_driver(n: i64, idx: i64) -> i64 {
+    let mut xs: List<i64> = [30, 10, 20];
+    xs[1] = n;
+    let mut i: i64 = 0;
+    while i < n {
+        xs = append(xs, i * 2);
+        i = i + 1;
+    }
+    let ys: List<i64> = [100, 200];
+    let merged = list_concat(xs, ys);
+    let rev = reverse(merged);
+    let sorted = sort(rev);
+    let mut loop_sum: i64 = 0;
+    for v in sorted {
+        if v == 200 {
+            continue;
+        }
+        loop_sum = loop_sum + v;
+    }
+    let s1 = list_sum_i64([1, 2, 3, 4]);
+    let probe = [10, 20, 30];
+    assert_eq(probe, [10, 20, 30]);
+    assert(probe != [10, 20, 31]);
+    let picked = probe[idx];
+    return loop_sum + s1 + picked + len([7, 8, 9]);
+}
+
+fn list_sum_overflow() -> i64 {
+    let xs = [9223372036854775807, 1];
+    return list_sum_i64(xs);
+}
+
+print(list_driver(4, 0));
+print(list_driver(5, 2));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = nex_mir::evaluate(&mir).expect("mir eval");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    assert_eq!(
+        emitted.exported_functions,
+        vec!["list_driver", "list_sum_overflow"]
+    );
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate without host imports");
+
+    let f = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "list_driver")
+        .expect("list_driver");
+    assert_eq!(
+        f.call(&mut store, (4, 0)).expect("call"),
+        mir_out[0].parse::<i64>().expect("i64")
+    );
+    assert_eq!(
+        f.call(&mut store, (5, 2)).expect("call"),
+        mir_out[1].parse::<i64>().expect("i64")
+    );
+    assert!(
+        f.call(&mut store, (3, -1)).is_err(),
+        "negative OOB must trap"
+    );
+    assert!(f.call(&mut store, (3, 3)).is_err(), "upper OOB must trap");
+
+    let fov = instance
+        .get_typed_func::<(), i64>(&store, "list_sum_overflow")
+        .expect("list_sum_overflow");
+    assert!(
+        fov.call(&mut store, ()).is_err(),
+        "list_sum_i64 overflow must trap"
+    );
+}
+
+#[test]
+fn wasm_compiles_bytes_protocol_framing_and_traps() {
+    let src = r#"
+fn bytes_driver(hi: i64, lo: i64) -> i64 {
+    let mut b = bytes_new();
+    b = bytes_push(b, hi);
+    b = bytes_push(b, lo);
+    b = bytes_push_u8(b, to_u8(0x12));
+    b = bytes_push_u8(b, to_u8(0x34));
+    let tail = bytes_from_str("OK");
+    let frame = bytes_concat(b, tail);
+    let rev = bytes_reverse(bytes_from_str("AB"));
+    assert_eq(rev, bytes_from_str("BA"));
+    assert(rev != bytes_from_str("AB"));
+    let u16v = to_i64(bytes_read_u16_be(frame, 0));
+    let u32v = to_i64(bytes_read_u32_be(frame, 0));
+    let b4 = to_i64(bytes_get_u8(frame, 4));
+    let b5 = to_i64(bytes_get_u8(frame, 5));
+    return u16v + (u32v % 1000) + b4 + b5 + len(frame);
+}
+
+fn bytes_oob_read(off: i64) -> i64 {
+    let b = bytes_from_str("ABC");
+    return to_i64(bytes_read_u32_be(b, off));
+}
+
+print(bytes_driver(1, 2));
+print(bytes_driver(255, 0));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = nex_mir::evaluate(&mir).expect("mir eval");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate without host imports");
+
+    let f = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "bytes_driver")
+        .expect("bytes_driver");
+    assert_eq!(
+        f.call(&mut store, (1, 2)).expect("call"),
+        mir_out[0].parse::<i64>().expect("i64")
+    );
+    assert_eq!(
+        f.call(&mut store, (255, 0)).expect("call"),
+        mir_out[1].parse::<i64>().expect("i64")
+    );
+    assert!(f.call(&mut store, (256, 0)).is_err(), ">255 byte must trap");
+    assert!(f.call(&mut store, (-1, 0)).is_err(), "<0 byte must trap");
+
+    let foob = instance
+        .get_typed_func::<i64, i64>(&store, "bytes_oob_read")
+        .expect("bytes_oob_read");
+    assert!(foob.call(&mut store, 0).is_err(), "OOB u32 read must trap");
+}
+
+#[test]
+fn wasm_compiles_strings_concat_predicates_and_structs_with_heap() {
+    let src = r#"
+struct Packet {
+    tag: String,
+    data: List<i64>,
+    raw: Bytes,
+}
+
+enum Msg {
+    Empty,
+    Text(String),
+    Pack(Packet),
+}
+
+fn make_packet(k: i64) -> Packet {
+    let mut name = "nex";
+    name = name + "-v";
+    let mut xs: List<i64> = [k, k + 1];
+    xs = append(xs, k + 2);
+    let raw = bytes_from_str("XY");
+    return Packet { tag: name, data: xs, raw: raw };
+}
+
+fn heap_adt_driver(k: i64) -> i64 {
+    let p1 = make_packet(k);
+    let p2 = make_packet(k);
+    assert_eq(p1, p2);
+
+    let p3 = make_packet(k + 1);
+    assert(p1 != p3);
+
+    let mut s = "hello";
+    s = s + " world";
+    assert(contains(s, "lo wo"));
+    assert(starts_with(s, "hel"));
+    assert(ends_with(s, "rld"));
+    assert(!contains(s, "xyz"));
+
+    let opt_s: Option<String> = if k > 0 { Some("ok") } else { None };
+    let chosen = unwrap_or(opt_s, "fallback");
+
+    let m = if k > 0 {
+        Msg::Pack(make_packet(k))
+    } else {
+        Msg::Text("zero")
+    };
+    let score = match m {
+        Msg::Empty => 0,
+        Msg::Text(t) => len(t),
+        Msg::Pack(pk) => len(pk.tag) + list_sum_i64(pk.data) + len(pk.raw),
+    };
+    return score + len(s) + len(chosen);
+}
+
+print(heap_adt_driver(10));
+print(heap_adt_driver(0));
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let mir_out = nex_mir::evaluate(&mir).expect("mir eval");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate without host imports");
+
+    let f = instance
+        .get_typed_func::<i64, i64>(&store, "heap_adt_driver")
+        .expect("heap_adt_driver");
+    assert_eq!(
+        f.call(&mut store, 10).expect("call(10)"),
+        mir_out[0].parse::<i64>().expect("i64")
+    );
+    assert_eq!(
+        f.call(&mut store, 0).expect("call(0)"),
+        mir_out[1].parse::<i64>().expect("i64")
+    );
+}

@@ -13,6 +13,7 @@ use nex_sema::{
     StructId, TypeId,
 };
 
+use crate::runtime::{emit_heap_eq, is_heap_handle_type};
 use crate::{clif_type, masked_int_imm, ClifVal, CraneliftError, Lowerer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub(crate) fn is_aggregate_type(ty: TypeId) -> bool {
             | TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_)
     )
@@ -100,6 +102,7 @@ pub(crate) fn is_option_type(ty: TypeId) -> bool {
         TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_)
     )
@@ -112,7 +115,12 @@ fn scalar_layout(ty: TypeId) -> Option<TypeLayout> {
         }
         TypeId::I16 | TypeId::U16 => Some(TypeLayout { size: 2, align: 2 }),
         TypeId::I32 | TypeId::U32 | TypeId::F32 => Some(TypeLayout { size: 4, align: 4 }),
-        TypeId::I64 | TypeId::U64 | TypeId::F64 => Some(TypeLayout { size: 8, align: 8 }),
+        TypeId::I64
+        | TypeId::U64
+        | TypeId::F64
+        | TypeId::ListI64
+        | TypeId::Bytes
+        | TypeId::String => Some(TypeLayout { size: 8, align: 8 }),
         _ => None,
     }
 }
@@ -122,6 +130,7 @@ fn option_payload_type(ty: TypeId) -> Option<TypeId> {
         TypeId::OptionI64 => Some(TypeId::I64),
         TypeId::OptionF64 => Some(TypeId::F64),
         TypeId::OptionBool => Some(TypeId::Bool),
+        TypeId::OptionString => Some(TypeId::String),
         TypeId::OptionStruct(sid) => Some(TypeId::Struct(sid)),
         TypeId::OptionEnum(eid) => Some(TypeId::Enum(eid)),
         _ => None,
@@ -159,6 +168,10 @@ impl<'a> LayoutBuilder<'a> {
             TypeId::OptionBool => Some(option_layout_from_payload(
                 TypeId::Bool,
                 TypeLayout { size: 1, align: 1 },
+            )),
+            TypeId::OptionString => Some(option_layout_from_payload(
+                TypeId::String,
+                TypeLayout { size: 8, align: 8 },
             )),
             TypeId::Struct(sid) => self.build_struct(sid).map(|s| s.layout),
             TypeId::Enum(eid) => self.build_enum(eid).map(|e| e.layout),
@@ -328,9 +341,13 @@ impl LayoutTable {
                 | TypeId::F64
                 | TypeId::Bool
                 | TypeId::Unit
+                | TypeId::ListI64
+                | TypeId::Bytes
+                | TypeId::String
                 | TypeId::OptionI64
                 | TypeId::OptionF64
                 | TypeId::OptionBool
+                | TypeId::OptionString
         ) {
             return true;
         }
@@ -409,6 +426,7 @@ impl LayoutTable {
             TypeId::OptionI64
             | TypeId::OptionF64
             | TypeId::OptionBool
+            | TypeId::OptionString
             | TypeId::OptionStruct(_)
             | TypeId::OptionEnum(_) => Ok(self.option_layout(ty)?.layout),
             other => Err(CraneliftError::UnsupportedFeature(format!(
@@ -572,7 +590,9 @@ fn emit_value_eq_at_offset(
         .builder
         .ins()
         .load(cty, MemFlags::new(), rhs_ptr, imm);
-    if ty.is_float() {
+    if is_heap_handle_type(ty) {
+        emit_heap_eq(lowerer, lv, rv, ty)
+    } else if ty.is_float() {
         Ok(lowerer.builder.ins().fcmp(FloatCC::Equal, lv, rv))
     } else {
         Ok(lowerer.builder.ins().icmp(IntCC::Equal, lv, rv))
@@ -622,6 +642,7 @@ pub(crate) fn emit_agg_eq(
         TypeId::OptionI64
         | TypeId::OptionF64
         | TypeId::OptionBool
+        | TypeId::OptionString
         | TypeId::OptionStruct(_)
         | TypeId::OptionEnum(_) => {
             let ol = lowerer.layouts.option_layout(ty)?;

@@ -94,6 +94,13 @@ Misma carga exacta (`sum_squares(1_000_000) = 333333833333500000` con aritmétic
 - **Métricas Sprint 41 (estimadas, binarios `--release`: `nexary.exe 17,172,480 B / nexary-lsp.exe 2,136,576 B`)**: `279/279` tests únicos (`27/27` `nex-ui-ir`), `115/115` pos, `88/88` neg, `31/31` contratos universales, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `certified: false`.
 - **Requisitos externos aún abiertos (`partial`, `certified: false`)**: ejecución Sigstore/HSM externa, auditoría independiente, hardware móvil físico TalkBack/VoiceOver, tablas OpenType GSUB/GPOS completas (Parley/HarfRust) y Vello compute.
 
+## Etapa 1 (Plan Rattle/Blood/Rust) — Runtime nativo de heap en Cranelift & Wasm 1.0
+- **Alcance**: `List<i64>`, `Bytes`, `String`, `Option<String>` y ADTs (`struct`/tuplas/`Option`/`enum`) con campos heap compilados directamente sin `rustc` en ambos backends:
+  - `crates/nex-cranelift/src/runtime.rs` + `aggregates.rs` + `lib.rs`: arena thread-local con `ArenaScopeGuard` RAII, 31 helpers `extern "C"`, `.rodata` vía `DataDescription`, fast-path Perceus FBIP in-place, igualdad estructural profunda y emisión AOT COFF/ELF/Mach-O (**37/37** tests; TCB **2/24** crates).
+  - `crates/nex-wasm/src/heap.rs` + `aggregates.rs` + `lib.rs`: bump-heap W3C Wasm 1.0 MVP autónomo (`$hp` Global 1, `memory.grow 0`, Data Section `0x0B` `.rodata`, guarda de piso de pila `65536`, 26 helpers internos no exportados, **0 host imports**, `#![forbid(unsafe_code)]`, **36/36** tests).
+  - `crates/nex-verify/src/lib.rs`: `verify_four_way_heap_differential()` (**6** programas 4-vías `MIR0 == MIR256 == Cranelift == Wasm` -> **266** Wasm totales, **39/39** `nex-verify`) + `conformance/positive/118_native_heap_list_bytes_string.nex` (reproducible bit-a-bit en Rust AOT, Wasm y `.obj`) + fix `.as_slice()` en `crates/nex-codegen-rust/src/builtins.rs`.
+- **Métricas verificadas**: **296/296** tests únicos, **118/118** pos (`rustc_verified: true`), **105/105** neg, **31/31** contratos universales (`1,174` casos), `5/5` reruns de pila 1 MB Windows, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
+
 ## Release Gate Checklist (`estandares/02_controles.md`)
 - [x] `cargo fmt --all -- --check` y `cargo clippy --workspace --locked -- -D warnings` (0 warnings).
 - [x] Pruebas unitarias, conformidad (`NX100`–`NX600`), diferencial (`MIR == rustc` y `MIR == Cranelift`), fuzz adversarial y FFI C ABI v1.

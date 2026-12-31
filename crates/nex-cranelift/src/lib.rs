@@ -9,6 +9,7 @@
 //!   retornan error estructurado sin UB ni wraparound silencioso).
 
 mod aggregates;
+mod runtime;
 
 use aggregates::{
     align_shift, alloc_agg_slot, alloc_agg_slot_handle, collect_fn_callees, emit_agg_eq,
@@ -17,7 +18,7 @@ use aggregates::{
 };
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, FuncRef, InstBuilder, MemFlags, StackSlot, StackSlotData,
+    types, AbiParam, Block, FuncRef, GlobalValue, InstBuilder, MemFlags, StackSlot, StackSlotData,
     StackSlotKind, Type, Value,
 };
 use cranelift_codegen::settings::{self, Configurable};
@@ -31,6 +32,11 @@ use nex_sema::{
     SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, UnaryOp};
+use runtime::{
+    emit_checked_out_call, emit_checked_status_call, emit_heap_eq, emit_string_lit,
+    expr_references_symbol, is_heap_handle_type, lower_heap_builtin, RuntimeFuncIds,
+    RuntimeFuncRefs,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -82,6 +88,7 @@ impl fmt::Debug for CompiledNullaryI64 {
 impl CompiledNullaryI64 {
     /// Invokes the compiled native machine-code function `fn() -> Result<i64, CraneliftError>`.
     pub fn call(&self) -> Result<i64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(*mut i64) -> i64` (out_result_ptr -> status_code).
         let func: unsafe extern "C" fn(*mut i64) -> i64 =
@@ -109,6 +116,7 @@ impl fmt::Debug for CompiledUnaryI64 {
 impl CompiledUnaryI64 {
     /// Invokes the compiled native machine-code function `fn(i64) -> Result<i64, CraneliftError>`.
     pub fn call(&self, arg: i64) -> Result<i64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(i64, *mut i64) -> i64` (arg0, out_result_ptr -> status_code).
         let func: unsafe extern "C" fn(i64, *mut i64) -> i64 =
@@ -136,6 +144,7 @@ impl fmt::Debug for CompiledBinaryI64 {
 impl CompiledBinaryI64 {
     /// Invokes the compiled native machine-code function `fn(i64, i64) -> Result<i64, CraneliftError>`.
     pub fn call(&self, a: i64, b: i64) -> Result<i64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(i64, i64, *mut i64) -> i64`.
         let func: unsafe extern "C" fn(i64, i64, *mut i64) -> i64 =
@@ -163,6 +172,7 @@ impl fmt::Debug for CompiledTernaryI64 {
 impl CompiledTernaryI64 {
     /// Invokes the compiled native machine-code function `fn(i64, i64, i64) -> Result<i64, CraneliftError>`.
     pub fn call(&self, a: i64, b: i64, c: i64) -> Result<i64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(i64, i64, i64, *mut i64) -> i64`.
         let func: unsafe extern "C" fn(i64, i64, i64, *mut i64) -> i64 =
@@ -190,6 +200,7 @@ impl fmt::Debug for CompiledQuaternaryI64 {
 impl CompiledQuaternaryI64 {
     /// Invokes the compiled native machine-code function `fn(i64, i64, i64, i64) -> Result<i64, CraneliftError>`.
     pub fn call(&self, a: i64, b: i64, c: i64, d: i64) -> Result<i64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(i64, i64, i64, i64, *mut i64) -> i64`.
         let func: unsafe extern "C" fn(i64, i64, i64, i64, *mut i64) -> i64 =
@@ -217,6 +228,7 @@ impl fmt::Debug for CompiledUnaryF64 {
 impl CompiledUnaryF64 {
     /// Invokes the compiled native machine-code function `fn(f64) -> Result<f64, CraneliftError>`.
     pub fn call(&self, arg: f64) -> Result<f64, CraneliftError> {
+        let _arena = runtime::enter_arena_scope();
         // SAFETY: `self.code_ptr` was finalized by `JITModule` owned by `self` with ABI signature
         // `extern "C" fn(f64, *mut f64) -> i64` (IEEE-754 binary64 arg0, out_result_ptr -> status_code).
         let func: unsafe extern "C" fn(f64, *mut f64) -> i64 =
@@ -286,7 +298,9 @@ pub(crate) fn clif_type(ty: TypeId) -> Result<Type, CraneliftError> {
         TypeId::I8 | TypeId::U8 | TypeId::Bool => Ok(types::I8),
         TypeId::I16 | TypeId::U16 => Ok(types::I16),
         TypeId::I32 | TypeId::U32 => Ok(types::I32),
-        TypeId::I64 | TypeId::U64 => Ok(types::I64),
+        TypeId::I64 | TypeId::U64 | TypeId::ListI64 | TypeId::Bytes | TypeId::String => {
+            Ok(types::I64)
+        }
         TypeId::F32 => Ok(types::F32),
         TypeId::F64 => Ok(types::F64),
         other => Err(CraneliftError::UnsupportedFeature(format!(
@@ -371,7 +385,9 @@ fn declare_and_define_numeric_module<M: Module>(
             let Some(func) = by_id.get(&fid) else {
                 return false;
             };
-            if !layouts.is_native_fn(func) {
+            if !layouts.is_native_fn(func)
+                || (export_all && runtime::fn_body_has_unsupported_stmt(&func.body))
+            {
                 return false;
             }
             for callee in collect_fn_callees(func) {
@@ -420,6 +436,19 @@ fn declare_and_define_numeric_module<M: Module>(
         native_fns.push(f);
     }
 
+    let use_heap = runtime::funcs_use_heap(&native_fns);
+    let rt_ids = if use_heap {
+        Some(RuntimeFuncIds::declare_in(module, ptr_type)?)
+    } else {
+        None
+    };
+    let str_data = if use_heap {
+        let str_lits = runtime::collect_string_literals(&native_fns);
+        runtime::declare_string_data(module, &str_lits)?
+    } else {
+        HashMap::new()
+    };
+
     // 2. Define every selected native function in the module.
     let mut ctx = Box::new(module.make_context());
     for f in native_fns {
@@ -431,6 +460,13 @@ fn declare_and_define_numeric_module<M: Module>(
         for (&callee_hir_id, &(callee_fid, callee_ret)) in &declared {
             let fref = module.declare_func_in_func(callee_fid, &mut ctx.func);
             callees.insert(callee_hir_id, (fref, callee_ret));
+        }
+        let rt_refs = rt_ids.map(|ids| ids.import_into_func(module, &mut ctx.func));
+        let mut string_globals: HashMap<String, (GlobalValue, usize)> =
+            HashMap::with_capacity(str_data.len());
+        for (lit, &(did, len)) in &str_data {
+            let gv = module.declare_data_in_func(did, &mut ctx.func);
+            string_globals.insert(lit.clone(), (gv, len));
         }
 
         let mut fb_ctx = Box::new(FunctionBuilderContext::new());
@@ -463,6 +499,8 @@ fn declare_and_define_numeric_module<M: Module>(
                 out_ptr,
                 ptr_type,
                 callees,
+                rt: rt_refs,
+                string_globals,
                 overflow_bb,
                 div_zero_bb,
                 loop_stack: Vec::new(),
@@ -611,7 +649,8 @@ fn compile_target_fn(
     }
 
     let isa = build_host_isa()?;
-    let jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    let mut jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    runtime::register_runtime_symbols(&mut jit_builder);
     let mut module = JITModule::new(jit_builder);
 
     let (declared, _) =
@@ -731,6 +770,8 @@ pub(crate) struct Lowerer<'a, 'b> {
     pub(crate) out_ptr: Value,
     pub(crate) ptr_type: Type,
     pub(crate) callees: HashMap<FnId, (FuncRef, TypeId)>,
+    pub(crate) rt: Option<RuntimeFuncRefs>,
+    pub(crate) string_globals: HashMap<String, (GlobalValue, usize)>,
     pub(crate) overflow_bb: Block,
     pub(crate) div_zero_bb: Block,
     pub(crate) loop_stack: Vec<(Block, Block)>,
@@ -818,6 +859,54 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 }
             }
             HirStmtKind::Assign { symbol, expr } => {
+                // Perceus FBIP in-place fast path for owned variable updates (`xs = append(xs, v)`, etc.)
+                if let (Some(rt), Some(&var)) = (self.rt, self.vars.get(symbol)) {
+                    let fbip_res = match &expr.kind {
+                        HirExprKind::Builtin {
+                            op: BuiltinOp::Append,
+                            args,
+                        } if args.len() == 2
+                            && args[0].ty == TypeId::ListI64
+                            && matches!(args[0].kind, HirExprKind::Var(s) if s == *symbol)
+                            && !expr_references_symbol(&args[1], *symbol) =>
+                        {
+                            let h = self.builder.use_var(var);
+                            let v = self.lower_expr(&args[1])?;
+                            let inst = self.builder.ins().call(rt.list_push_inplace, &[h, v]);
+                            Some(self.builder.inst_results(inst)[0])
+                        }
+                        HirExprKind::Builtin {
+                            op: BuiltinOp::BytesPushU8,
+                            args,
+                        } if args.len() == 2
+                            && matches!(args[0].kind, HirExprKind::Var(s) if s == *symbol)
+                            && !expr_references_symbol(&args[1], *symbol) =>
+                        {
+                            let h = self.builder.use_var(var);
+                            let b = self.lower_expr(&args[1])?;
+                            let inst = self.builder.ins().call(rt.bytes_push_u8_inplace, &[h, b]);
+                            Some(self.builder.inst_results(inst)[0])
+                        }
+                        HirExprKind::Binary {
+                            op: BinaryOp::Add,
+                            left,
+                            right,
+                        } if left.ty == TypeId::String
+                            && matches!(left.kind, HirExprKind::Var(s) if s == *symbol)
+                            && !expr_references_symbol(right, *symbol) =>
+                        {
+                            let h = self.builder.use_var(var);
+                            let r = self.lower_expr(right)?;
+                            let inst = self.builder.ins().call(rt.str_append_inplace, &[h, r]);
+                            Some(self.builder.inst_results(inst)[0])
+                        }
+                        _ => None,
+                    };
+                    if let Some(new_h) = fbip_res {
+                        self.builder.def_var(var, new_h);
+                        return Ok(());
+                    }
+                }
                 let val = self.lower_expr_val(expr)?;
                 if let Some(&(ptr, ty)) = self.inout_agg_ptrs.get(symbol) {
                     let layout = self.layouts.layout_of(ty)?;
@@ -838,6 +927,88 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     })?;
                     self.builder.def_var(var, val.expect_scalar()?);
                 }
+            }
+            HirStmtKind::IndexAssign {
+                symbol,
+                target_ty,
+                index,
+                expr,
+            } if *target_ty == TypeId::ListI64 => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend(
+                        "runtime heap no inicializado para IndexAssign".to_string(),
+                    )
+                })?;
+                let h = if let Some(&(ptr, cty)) = self.inout_ptrs.get(symbol) {
+                    self.builder.ins().load(cty, MemFlags::new(), ptr, 0)
+                } else {
+                    let var = *self.vars.get(symbol).ok_or_else(|| {
+                        CraneliftError::Backend(
+                            "variable de lista no declarada en IndexAssign".to_string(),
+                        )
+                    })?;
+                    self.builder.use_var(var)
+                };
+                let idx = self.lower_expr(index)?;
+                let val = self.lower_expr(expr)?;
+                emit_checked_status_call(self, rt.list_set, &[h, idx, val]);
+            }
+            HirStmtKind::For {
+                var, iter, body, ..
+            } if iter.ty == TypeId::ListI64 => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para for".to_string())
+                })?;
+                let h = self.lower_expr(iter)?;
+                let len_inst = self.builder.ins().call(rt.list_len, &[h]);
+                let len_v = self.builder.inst_results(len_inst)[0];
+                let idx_var = self.declare_tmp_i64();
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                self.builder.def_var(idx_var, zero);
+                let elem_var = if let Some(&existing) = self.vars.get(var) {
+                    existing
+                } else {
+                    self.declare_var(*var, TypeId::I64)?
+                };
+                self.builder.def_var(elem_var, zero);
+
+                let header_bb = self.builder.create_block();
+                let body_bb = self.builder.create_block();
+                let step_bb = self.builder.create_block();
+                let exit_bb = self.builder.create_block();
+
+                self.builder.ins().jump(header_bb, &[]);
+                self.builder.switch_to_block(header_bb);
+                let cur_idx = self.builder.use_var(idx_var);
+                let cond = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThan, cur_idx, len_v);
+                self.builder.ins().brif(cond, body_bb, &[], exit_bb, &[]);
+
+                self.builder.switch_to_block(body_bb);
+                self.builder.seal_block(body_bb);
+                let elem_val = emit_checked_out_call(self, rt.list_get, &[h, cur_idx], types::I64);
+                self.builder.def_var(elem_var, elem_val);
+                self.terminated = false;
+                self.loop_stack.push((step_bb, exit_bb));
+                self.lower_stmts(body)?;
+                self.loop_stack.pop();
+                if !self.terminated {
+                    self.builder.ins().jump(step_bb, &[]);
+                }
+
+                self.builder.switch_to_block(step_bb);
+                self.builder.seal_block(step_bb);
+                let cur2 = self.builder.use_var(idx_var);
+                let next = self.builder.ins().iadd_imm(cur2, 1);
+                self.builder.def_var(idx_var, next);
+                self.builder.ins().jump(header_bb, &[]);
+
+                self.builder.seal_block(header_bb);
+                self.builder.switch_to_block(exit_bb);
+                self.builder.seal_block(exit_bb);
+                self.terminated = false;
             }
             HirStmtKind::FieldAssign {
                 symbol,
@@ -1138,6 +1309,8 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     emit_agg_eq(self, lv.expect_agg_ptr()?, rv.expect_agg_ptr()?, left.ty)?
                 } else if left.ty == TypeId::Unit {
                     self.builder.ins().iconst(types::I8, 1)
+                } else if is_heap_handle_type(left.ty) {
+                    emit_heap_eq(self, lv.expect_scalar()?, rv.expect_scalar()?, left.ty)?
                 } else {
                     let ls = lv.expect_scalar()?;
                     let rs = rv.expect_scalar()?;
@@ -1172,7 +1345,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         Ok(())
     }
 
-    fn lower_expr(&mut self, expr: &HirExpr) -> Result<Value, CraneliftError> {
+    pub(crate) fn lower_expr(&mut self, expr: &HirExpr) -> Result<Value, CraneliftError> {
         self.lower_expr_val(expr)?.expect_scalar()
     }
 
@@ -1202,6 +1375,47 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             HirExprKind::BoolLit(b) => Ok(ClifVal::Scalar(
                 self.builder.ins().iconst(types::I8, i64::from(*b)),
             )),
+            HirExprKind::StringLit(s) => Ok(ClifVal::Scalar(emit_string_lit(self, s)?)),
+            HirExprKind::ListLit(elems) if expr.ty == TypeId::ListI64 => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para ListLit".to_string())
+                })?;
+                let inst = self.builder.ins().call(rt.list_new, &[]);
+                let mut h = self.builder.inst_results(inst)[0];
+                for el in elems {
+                    let v = self.lower_expr(el)?;
+                    let push_inst = self.builder.ins().call(rt.list_push_inplace, &[h, v]);
+                    h = self.builder.inst_results(push_inst)[0];
+                }
+                Ok(ClifVal::Scalar(h))
+            }
+            HirExprKind::Index { target, index } if target.ty == TypeId::ListI64 => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para Index".to_string())
+                })?;
+                let h = self.lower_expr(target)?;
+                let idx = self.lower_expr(index)?;
+                Ok(ClifVal::Scalar(emit_checked_out_call(
+                    self,
+                    rt.list_get,
+                    &[h, idx],
+                    types::I64,
+                )))
+            }
+            HirExprKind::Len(inner) if is_heap_handle_type(inner.ty) => {
+                let rt = self.rt.ok_or_else(|| {
+                    CraneliftError::Backend("runtime heap no inicializado para Len".to_string())
+                })?;
+                let h = self.lower_expr(inner)?;
+                let fref = match inner.ty {
+                    TypeId::ListI64 => rt.list_len,
+                    TypeId::Bytes => rt.bytes_len,
+                    TypeId::String => rt.str_len,
+                    _ => unreachable!(),
+                };
+                let inst = self.builder.ins().call(fref, &[h]);
+                Ok(ClifVal::Scalar(self.builder.inst_results(inst)[0]))
+            }
             HirExprKind::Var(sid) => {
                 if let Some(&(ptr, _)) = self.inout_agg_ptrs.get(sid) {
                     Ok(ClifVal::AggPtr(ptr))
@@ -1382,6 +1596,33 @@ impl<'a, 'b> Lowerer<'a, 'b> {
 
                 let l = self.lower_expr(left)?;
                 let r = self.lower_expr(right)?;
+
+                if is_heap_handle_type(left.ty) {
+                    let res = match op {
+                        BinaryOp::Add if left.ty == TypeId::String => {
+                            let rt = self.rt.ok_or_else(|| {
+                                CraneliftError::Backend(
+                                    "runtime heap no inicializado para String +".to_string(),
+                                )
+                            })?;
+                            let inst = self.builder.ins().call(rt.str_concat, &[l, r]);
+                            self.builder.inst_results(inst)[0]
+                        }
+                        BinaryOp::Eq => emit_heap_eq(self, l, r, left.ty)?,
+                        BinaryOp::Ne => {
+                            let eq = emit_heap_eq(self, l, r, left.ty)?;
+                            let one = self.builder.ins().iconst(types::I8, 1);
+                            self.builder.ins().bxor(eq, one)
+                        }
+                        other => {
+                            return Err(CraneliftError::UnsupportedFeature(format!(
+                                "operador binario {other:?} no válido para '{}'",
+                                left.ty.display_name()
+                            )));
+                        }
+                    };
+                    return Ok(ClifVal::Scalar(res));
+                }
 
                 if left.ty.is_float() {
                     let res = match op {
@@ -1854,7 +2095,13 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                         Ok(ClifVal::Unit)
                     }
                 }
-                _ => self.lower_builtin(*op, args).map(ClifVal::Scalar),
+                _ => {
+                    if let Some(val) = lower_heap_builtin(self, *op, args)? {
+                        Ok(ClifVal::Scalar(val))
+                    } else {
+                        self.lower_builtin(*op, args).map(ClifVal::Scalar)
+                    }
+                }
             },
             HirExprKind::IfExpr {
                 cond,
@@ -3469,7 +3716,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
-    fn branch_if_overflow(&mut self, ov_flag: Value) {
+    pub(crate) fn branch_if_overflow(&mut self, ov_flag: Value) {
         let cont_bb = self.builder.create_block();
         self.builder
             .ins()
