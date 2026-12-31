@@ -799,6 +799,8 @@ struct RelState {
     sym_bit_extract: HashMap<(SymKey, u32, u32), SymKey>,
     sym_gcd: HashMap<(SymKey, SymKey), SymKey>,
     sym_lcm: HashMap<(SymKey, SymKey), SymKey>,
+    sym_midpoint_ceil: HashMap<(SymKey, SymKey), SymKey>,
+    sym_parity: HashMap<SymKey, SymKey>,
     var_iv: HashMap<SymbolId, Interval>,
     var_lin: HashMap<SymbolId, LinearExpr>,
     feasible: bool,
@@ -819,6 +821,8 @@ impl RelState {
             sym_bit_extract: HashMap::new(),
             sym_gcd: HashMap::new(),
             sym_lcm: HashMap::new(),
+            sym_midpoint_ceil: HashMap::new(),
+            sym_parity: HashMap::new(),
             var_iv: HashMap::new(),
             var_lin: HashMap::new(),
             feasible: true,
@@ -1144,6 +1148,18 @@ impl RelState {
                 sym_lcm.insert(k, va);
             }
         }
+        let mut sym_midpoint_ceil = HashMap::new();
+        for (&k, &va) in &self.sym_midpoint_ceil {
+            if other.sym_midpoint_ceil.get(&k) == Some(&va) {
+                sym_midpoint_ceil.insert(k, va);
+            }
+        }
+        let mut sym_parity = HashMap::new();
+        for (&k, &va) in &self.sym_parity {
+            if other.sym_parity.get(&k) == Some(&va) {
+                sym_parity.insert(k, va);
+            }
+        }
         Self {
             next_key: self.next_key.max(other.next_key),
             sym_intervals,
@@ -1157,6 +1173,8 @@ impl RelState {
             sym_bit_extract,
             sym_gcd,
             sym_lcm,
+            sym_midpoint_ceil,
+            sym_parity,
             var_iv,
             var_lin,
             feasible: true,
@@ -4058,18 +4076,43 @@ fn lcm_multiple_and_ilog10_laws(x: i64, a: i64, b: i64) -> i64
     assert_eq(ilog10(1000), 3);
     return l;
 }
+
+fn ilog2_ceil_midpoint_ceil_and_parity_laws(x: i64, a: i64, b: i64) -> i64
+    requires(x >= 1 && x <= 1024 && a >= 0 && a <= b && b <= 1000)
+    ensures(result >= 0 && result <= 10 + 1000 + 1)
+{
+    let lc = ilog2_ceil(x);
+    assert(lc >= 0 && lc <= 10);
+    assert_eq(ilog2_ceil(1), 0);
+    assert_eq(ilog2_ceil(2), 1);
+    assert_eq(ilog2_ceil(3), 2);
+    assert_eq(ilog2_ceil(4), 2);
+    assert_eq(ilog2_ceil(5), 3);
+    let m = midpoint_ceil(a, b);
+    assert(m >= a && m <= b);
+    assert_eq(m, midpoint_ceil(b, a));
+    assert_eq(midpoint_ceil(a, a), a);
+    assert_eq(midpoint_ceil(1, 2), 2);
+    let p = bit_parity(x);
+    assert(p >= 0 && p <= 1);
+    assert_eq(bit_parity(p), p);
+    assert_eq(bit_parity(0), 0);
+    assert_eq(bit_parity(7), 1);
+    assert_eq(bit_parity(6), 0);
+    return lc + m + p;
+}
 "#;
     let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 26
+    if rep.functions_checked != 27
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 26
-        || rep.termination_proven_functions != 26
+        || rep.universally_proven_functions != 27
+        || rep.termination_proven_functions != 27
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 26 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 27 funciones de referencia"
                 .to_string(),
         );
     }

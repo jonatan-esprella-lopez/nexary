@@ -1,0 +1,111 @@
+fn parse_band_gain(idx: i64) -> Option<i64> {
+    if idx == 0 {
+        return Some(24);
+    } else {
+        if idx == 1 {
+            return Some(68);
+        } else {
+            if idx == 2 {
+                return Some(92);
+            }
+        }
+    }
+    return None;
+}
+
+fn safe_gain(idx: i64) -> i64 {
+    let Some(gain_val) = parse_band_gain(idx) else {
+        return 0;
+    };
+    return gain_val;
+}
+
+fn build_segments() -> List<String> {
+    return ["Gain", "Phase", "Noise"];
+}
+
+fn build_ranges(mode: i64) -> List<String> {
+    let base_gain = safe_gain(mode);
+    let lg_ceil = ilog2_ceil(9);
+    let mid_c = midpoint_ceil(10, 15);
+    if mode == 1 {
+        return ["PhaseA:15:55", "PhaseB:40:80", "Guard:70:95"];
+    } else {
+        if mode == 2 {
+            return ["Floor:5:30", "Burst:35:85", "Peak:60:92"];
+        } else {
+            return [("Low:" + to_string(lg_ceil)) + ":40", ("Mid:" + to_string(mid_c)) + ":70", ("Gain:" + to_string(base_gain)) + ":88"];
+        }
+    }
+}
+
+fn build_diag_rows(mode: i64) -> List<String> {
+    let gain_ok = safe_gain(mode);
+    let gain_miss = safe_gain(99);
+    let lg_ceil = ilog2_ceil(9);
+    let mid_c = midpoint_ceil(10, 15);
+    let par = bit_parity(11);
+    let sm = f64_smoothstep(0.0, 1.0, 0.5);
+    let inv = f64_lerp_inv(0.0, 10.0, 2.5);
+    let trunc = str_truncate_words("alpha beta gamma delta", 2);
+    let uniq = list_unique_i64([3, 1, 3, 2, 1]);
+    let chans = map { "ch0": 10, "ch1": 60, "ch2": 90 };
+    let hot = map_filter_values_gt_i64(chans, 50);
+    let mode_lbl = if mode == 1 { "phase" } else if mode == 2 { "noise" } else { "gain" };
+    let sm_tag = if sm == 0.5 { "0.5" } else { "bad" };
+    let inv_tag = if inv == 0.25 { "0.25" } else { "bad" };
+    return [((("Mode|name=" + mode_lbl) + " gain=") + to_string(gain_ok)) + (" miss=" + to_string(gain_miss)), ((("Math|ilog2c=" + to_string(lg_ceil)) + " midc=") + to_string(mid_c)) + (" parity=" + to_string(par)), (("Float|smooth=" + sm_tag) + " inv=") + inv_tag, ((("Data|trunc=" + trunc) + " uniq=") + to_string(len(uniq))) + (" hot=" + to_string(len(hot)))];
+}
+app SignalLab {
+    theme rtl(is_rtl);
+    state seg_idx: i64 = 0;
+    state is_rtl: bool = false;
+    on "seg_0" {
+        seg_idx = 0;
+    }
+    on "seg_1" {
+        seg_idx = 1;
+    }
+    on "seg_2" {
+        seg_idx = 2;
+    }
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+    view {
+        heading("NEXARY Signal Lab");
+        segment_control("Modo de Senal", build_segments(), seg_idx, "seg_");
+        range_bar("Ventanas de Banda", build_ranges(seg_idx));
+        key_value_list("Telemetria Tier-24", build_diag_rows(seg_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "signal lab let else math helpers and tier24 stdlib" {
+    assert_eq(safe_gain(0), 24);
+    assert_eq(safe_gain(1), 68);
+    assert_eq(safe_gain(2), 92);
+    assert_eq(safe_gain(99), 0);
+    assert_eq(ilog2_ceil(9), 4);
+    assert_eq(midpoint_ceil(10, 15), 13);
+    assert_eq(bit_parity(11), 1);
+    assert_eq(f64_smoothstep(0.0, 1.0, 0.5), 0.5);
+    assert_eq(f64_lerp_inv(0.0, 10.0, 2.5), 0.25);
+    assert_eq(str_truncate_words("alpha beta gamma delta", 2), "alpha beta");
+    let uniq = list_unique_i64([3, 1, 3, 2, 1]);
+    assert_eq(len(uniq), 3);
+    assert_eq(uniq[0], 3);
+    assert_eq(uniq[1], 1);
+    assert_eq(uniq[2], 2);
+    let hot = map_filter_values_gt_i64(map { "ch0": 10, "ch1": 60, "ch2": 90 }, 50);
+    assert_eq(len(hot), 2);
+    assert_eq(map_get_or(hot, "ch1", 0), 60);
+    assert_eq(map_get_or(hot, "ch2", 0), 90);
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "Mode|name=gain gain=24 miss=0");
+    assert_eq(rows[1], "Math|ilog2c=4 midc=13 parity=1");
+    assert_eq(rows[2], "Float|smooth=0.5 inv=0.25");
+    assert_eq(rows[3], "Data|trunc=alpha beta uniq=3 hot=2");
+}
+

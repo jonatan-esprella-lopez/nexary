@@ -1,0 +1,10 @@
+let res = str_hamming("ab", "abc");
+match res {
+    Ok(dist) => {
+        print(dist);
+    }
+    Err(msg) => {
+        print(msg);
+        assert(false);
+    }
+}

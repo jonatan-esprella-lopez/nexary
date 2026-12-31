@@ -1,0 +1,58 @@
+fn safe_ilog2_ceil_bounds(x: i64) -> i64 requires((x >= 1) && (x <= 1024)) ensures((result >= 0) && (result <= 10)) {
+    let lc = ilog2_ceil(x);
+    assert((lc >= 0) && (lc <= 10));
+    assert_eq(ilog2_ceil(1), 0);
+    assert_eq(ilog2_ceil(2), 1);
+    assert_eq(ilog2_ceil(3), 2);
+    assert_eq(ilog2_ceil(5), 3);
+    return lc;
+}
+
+fn safe_midpoint_ceil(lo: i64, hi: i64) -> i64 requires(lo <= hi) ensures((result >= lo) && (result <= hi)) {
+    let mid = midpoint_ceil(lo, hi);
+    assert((mid >= lo) && (mid <= hi));
+    assert_eq(mid, midpoint_ceil(hi, lo));
+    assert_eq(midpoint_ceil(lo, lo), lo);
+    assert_eq(midpoint_ceil(1, 2), 2);
+    return mid;
+}
+
+fn parity_idempotent(val: i64) -> i64 ensures((result >= 0) && (result <= 1)) {
+    let p = bit_parity(val);
+    assert((p >= 0) && (p <= 1));
+    assert_eq(p, bit_parity(val));
+    assert_eq(bit_parity(p), p);
+    assert_eq(bit_parity(0), 0);
+    assert_eq(bit_parity(7), 1);
+    assert_eq(bit_parity(6), 0);
+    return p;
+}
+
+fn main() -> i64 {
+    let r1 = safe_ilog2_ceil_bounds(5);
+    let r2 = safe_midpoint_ceil(1, 2);
+    let r3 = parity_idempotent(7);
+    print(r1);
+    print(r2);
+    print(r3);
+    return 0;
+}
+test "ilog2_ceil midpoint_ceil and bit_parity contracts" {
+    assert_eq(safe_ilog2_ceil_bounds(1), 0);
+    assert_eq(safe_ilog2_ceil_bounds(2), 1);
+    assert_eq(safe_ilog2_ceil_bounds(3), 2);
+    assert_eq(safe_ilog2_ceil_bounds(4), 2);
+    assert_eq(safe_ilog2_ceil_bounds(5), 3);
+    assert_eq(safe_ilog2_ceil_bounds(1024), 10);
+    assert_eq(safe_midpoint_ceil(1, 2), 2);
+    assert_eq(safe_midpoint_ceil(0, 4), 2);
+    assert_eq(safe_midpoint_ceil(-3, -2), -2);
+    assert_eq(safe_midpoint_ceil(-1, 0), 0);
+    assert_eq(midpoint_ceil(10, 10), 10);
+    assert_eq(parity_idempotent(0), 0);
+    assert_eq(parity_idempotent(1), 1);
+    assert_eq(parity_idempotent(6), 0);
+    assert_eq(parity_idempotent(7), 1);
+    assert_eq(parity_idempotent(-1), 0);
+}
+

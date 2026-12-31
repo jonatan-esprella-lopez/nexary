@@ -654,5 +654,28 @@
       "action_bar(\"${1:Acciones}\", [\"${2:Ejecutar}|Ctrl+1\", \"${3:Verificar}|Ctrl+2\"], ${4:action_idx}, \"${5:act_}\");"
     ],
     "description": "Barra horizontal interactiva de acciones accesible (ArrowLeft/ArrowRight, soporte RTL) en view"
+  },
+  "NEXARY Let-Else Diverging Pattern": {
+    "prefix": "letelse",
+    "body": [
+      "let ${1:Some(val)} = ${2:opt_expr} else {",
+      "    return ${3:0};",
+      "};"
+    ],
+    "description": "Desestructuración irrefutable o divergente let <pattern> = expr else { return ...; };"
+  },
+  "NEXARY Accessible Range Bar": {
+    "prefix": "rangebar",
+    "body": [
+      "range_bar(\"${1:Latencias}\", [\"${2:P50}|${3:10}|${4:40}|${5|ok,warn,crit|}\", \"${6:P99}|${7:40}|${8:85}|${9|warn,ok,crit|}\"]);"
+    ],
+    "description": "Barra visual accesible de rangos proporcionales ('Etiqueta|inicio|fin|tono', 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Segment Control": {
+    "prefix": "segmentcontrol",
+    "body": [
+      "segment_control(\"${1:Modo}\", [\"${2:CPU}|${3:x64}\", \"${4:Wasm}|${5:mvp}\"], ${6:seg_idx}, \"${7:seg_}\");"
+    ],
+    "description": "Control segmentado interactivo accesible ('Etiqueta|valor', ArrowLeft/ArrowRight, soporte RTL) en view"
   }
 }

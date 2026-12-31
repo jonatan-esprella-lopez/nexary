@@ -456,6 +456,21 @@ pub mod math_studio {
     include!(concat!(env!("OUT_DIR"), "/math_studio.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic
+)]
+pub mod signal_lab {
+    include!(concat!(env!("OUT_DIR"), "/signal_lab.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2646,5 +2661,79 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_action_pill_x(&session, "Algebra") > pill_ltr);
         assert!(find_cell_x(&session, "Recip") > cell_ltr);
+    }
+
+    #[test]
+    fn aot_signal_lab_range_bar_segment_control_rtl_let_else_and_tier24() {
+        let mut session = HeadlessSession::new(signal_lab::SignalLabApp::default(), 920, 780);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Signal Lab"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Modo de Senal"
+                && n.value.as_deref() == Some("3 segments active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Ventanas de Banda"
+                && n.value.as_deref() == Some("3 ranges")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Low"
+                && n.value.as_deref() == Some("4..40")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Data"
+                && n.value.as_deref() == Some("trunc=alpha beta uniq=3 hot=2")
+        }));
+
+        // Focus first segment_control button via Tab, press ArrowRight -> switches to Phase & updates range_bar!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Modo de Senal"
+                && n.value.as_deref() == Some("3 segments active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "PhaseA"
+                && n.value.as_deref() == Some("15..55")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Mode"
+                && n.value.as_deref() == Some("name=phase gain=68 miss=0")
+        }));
+
+        // Toggle RTL -> segment_control Gain button flips right AND range_bar PhaseA flips right!
+        let find_seg_x = |s: &HeadlessSession<signal_lab::SignalLabApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ToggleButton && n.name == label)
+                .expect("segment_control button")
+                .bounds
+                .x
+        };
+        let find_range_x = |s: &HeadlessSession<signal_lab::SignalLabApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                .expect("range_bar item")
+                .bounds
+                .x
+        };
+        let seg_ltr = find_seg_x(&session, "Gain");
+        let range_ltr = find_range_x(&session, "PhaseA");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_seg_x(&session, "Gain") > seg_ltr);
+        assert!(find_range_x(&session, "PhaseA") > range_ltr);
     }
 }

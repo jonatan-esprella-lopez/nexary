@@ -8,7 +8,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.wasm_programs_checked, 250);
     assert!(rep.contracts_cases_verified >= 100);
-    assert_eq!(rep.contracts_universally_proven, 26);
+    assert_eq!(rep.contracts_universally_proven, 27);
     assert_eq!(rep.capability_matrix_checked, 160);
     assert!(rep.path_traversal_cases_blocked >= 12);
     assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2163,5 +2163,118 @@ fn bad_lcm_pair(a: i64, b: i64) -> i64
     assert!(
         !ov3 && !univ3,
         "unconstrained lcm_i64(a, b) overflows and MUST NOT prove"
+    );
+}
+
+#[test]
+fn ilog2_ceil_midpoint_ceil_and_parity_prover() {
+    let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
+    assert_eq!(ref_rep.1, 27);
+
+    let src = r#"
+fn ilog2_ceil_bounds_and_exact(x: i64) -> i64
+    requires(x >= 1 && x <= 1024)
+    ensures(result >= 0 && result <= 10)
+{
+    assert_eq(ilog2_ceil(1), 0);
+    assert_eq(ilog2_ceil(2), 1);
+    assert_eq(ilog2_ceil(3), 2);
+    assert_eq(ilog2_ceil(4), 2);
+    assert_eq(ilog2_ceil(5), 3);
+    assert_eq(ilog2_ceil(1024), 10);
+    let y = ilog2_ceil(x);
+    assert(y >= 0 && y <= 10);
+    return y;
+}
+
+fn ilog2_ceil_full_positive(x: i64) -> i64
+    requires(x >= 1)
+    ensures(result >= 0 && result <= 63)
+{
+    return ilog2_ceil(x);
+}
+
+fn midpoint_ceil_commutative_and_bounds(a: i64, b: i64) -> i64
+    requires(a <= b)
+    ensures(result >= a && result <= b)
+{
+    let m = midpoint_ceil(a, b);
+    assert_eq(m, midpoint_ceil(b, a));
+    assert_eq(midpoint_ceil(a, a), a);
+    assert_eq(midpoint_ceil(1, 2), 2);
+    assert_eq(midpoint_ceil(-3, -2), -2);
+    return m;
+}
+
+fn bit_parity_total_and_idempotent(x: i64) -> i64
+    ensures(result >= 0 && result <= 1)
+{
+    assert_eq(bit_parity(0), 0);
+    assert_eq(bit_parity(1), 1);
+    assert_eq(bit_parity(6), 0);
+    assert_eq(bit_parity(7), 1);
+    assert_eq(bit_parity(-1), 0);
+    let p = bit_parity(x);
+    assert_eq(p, bit_parity(x));
+    assert_eq(bit_parity(p), p);
+    return p;
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    let rep = verify_contracts_bounded(&mir).expect("all 4 Tier-25 contracts must verify");
+    assert_eq!(rep.functions_checked, 4);
+    assert_eq!(rep.universally_proven_functions, 4);
+    assert_eq!(rep.termination_proven_functions, 4);
+    for f in &rep.functions {
+        assert_eq!(
+            f.proof_level, "universally_proven",
+            "{} must be universally proven (notes: {:?})",
+            f.name, f.proof_notes
+        );
+        assert!(f.overflow_free_proven);
+        assert!(f.termination_proven);
+    }
+
+    // Soundness: ilog2_ceil(0) traps -> x >= 0 MUST NOT prove!
+    let bad_zero = r#"
+fn bad_ilog2_ceil_zero() -> i64
+    ensures(result >= 0)
+{
+    return ilog2_ceil(0);
+}
+"#;
+    let b1 = lower_and_check(&analyze(&parse(bad_zero).expect("p")).expect("s")).expect("m");
+    let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+    assert!(!ov1 && !univ1, "ilog2_ceil(0) traps and MUST NOT prove");
+
+    // Soundness: unchecked x (without requires x >= 1) MUST NOT prove!
+    let bad_unchecked = r#"
+fn bad_ilog2_ceil_unchecked(x: i64) -> i64
+    ensures(result >= 0)
+{
+    return ilog2_ceil(x);
+}
+"#;
+    let b2 = lower_and_check(&analyze(&parse(bad_unchecked).expect("p")).expect("s")).expect("m");
+    let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+    assert!(
+        !ov2 && !univ2,
+        "ilog2_ceil(x) without x >= 1 traps and MUST NOT prove"
+    );
+
+    // Soundness: x >= 0 includes 0 and MUST NOT prove!
+    let bad_nonneg = r#"
+fn bad_ilog2_ceil_nonneg(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 0)
+{
+    return ilog2_ceil(x);
+}
+"#;
+    let b3 = lower_and_check(&analyze(&parse(bad_nonneg).expect("p")).expect("s")).expect("m");
+    let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+    assert!(
+        !ov3 && !univ3,
+        "ilog2_ceil(x) with x >= 0 allows 0 and MUST NOT prove"
     );
 }

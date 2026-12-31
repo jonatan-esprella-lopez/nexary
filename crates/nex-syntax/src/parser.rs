@@ -1372,6 +1372,27 @@ impl Parser {
                     action_prefix: Box::new(action_prefix),
                 }
             }
+            "range_bar" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let ranges = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::RangeBar { title, ranges }
+            }
+            "segment_control" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let segments = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_idx = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::SegmentControl {
+                    title,
+                    segments,
+                    active_idx: Box::new(active_idx),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             "button" => {
                 let label = self.parse_expr(0, depth + 1)?;
                 self.expect(TokenKind::Comma, "','")?;
@@ -1774,7 +1795,59 @@ impl Parser {
         match self.peek().kind.clone() {
             TokenKind::Let => {
                 let start = self.bump().span;
+                let is_direct_pat = matches!(
+                    self.peek().kind,
+                    TokenKind::SomeKw
+                        | TokenKind::NoneKw
+                        | TokenKind::OkKw
+                        | TokenKind::ErrKw
+                        | TokenKind::True
+                        | TokenKind::False
+                        | TokenKind::Int(_)
+                        | TokenKind::Minus
+                ) || (matches!(self.peek().kind, TokenKind::Ident(_))
+                    && matches!(
+                        self.peek_next().map(|t| &t.kind),
+                        Some(TokenKind::ColonColon | TokenKind::Pipe)
+                    ));
+                if is_direct_pat {
+                    let (pattern, _) = self.parse_pattern()?;
+                    self.expect(TokenKind::Assign, "'='")?;
+                    let expr = self.parse_expr(0, depth + 1)?;
+                    self.expect(TokenKind::Else, "'else'")?;
+                    let else_block = self.parse_block(depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    return Ok(Stmt {
+                        kind: StmtKind::LetElse {
+                            pattern,
+                            expr,
+                            else_block,
+                        },
+                        span: start.merge(semi.span),
+                    });
+                }
                 if self.peek().kind == TokenKind::LParen {
+                    let save = self.idx;
+                    if let Ok((pattern, _)) = self.parse_pattern() {
+                        if self.peek().kind == TokenKind::Assign {
+                            self.bump();
+                            let expr = self.parse_expr(0, depth + 1)?;
+                            if self.peek().kind == TokenKind::Else {
+                                self.bump();
+                                let else_block = self.parse_block(depth + 1)?;
+                                let semi = self.expect(TokenKind::Semi, "';'")?;
+                                return Ok(Stmt {
+                                    kind: StmtKind::LetElse {
+                                        pattern,
+                                        expr,
+                                        else_block,
+                                    },
+                                    span: start.merge(semi.span),
+                                });
+                            }
+                        }
+                    }
+                    self.idx = save;
                     self.bump();
                     let mut bindings = Vec::new();
                     loop {
@@ -1816,6 +1889,31 @@ impl Parser {
                         kind: StmtKind::LetTuple { bindings, ty, expr },
                         span: start.merge(semi.span),
                     });
+                }
+                let save_struct = self.idx;
+                if matches!(self.peek().kind, TokenKind::Ident(_))
+                    && self.peek_next().map(|t| &t.kind) == Some(&TokenKind::LBrace)
+                {
+                    if let Ok((pattern, _)) = self.parse_pattern() {
+                        if self.peek().kind == TokenKind::Assign {
+                            self.bump();
+                            let expr = self.parse_expr(0, depth + 1)?;
+                            if self.peek().kind == TokenKind::Else {
+                                self.bump();
+                                let else_block = self.parse_block(depth + 1)?;
+                                let semi = self.expect(TokenKind::Semi, "';'")?;
+                                return Ok(Stmt {
+                                    kind: StmtKind::LetElse {
+                                        pattern,
+                                        expr,
+                                        else_block,
+                                    },
+                                    span: start.merge(semi.span),
+                                });
+                            }
+                        }
+                    }
+                    self.idx = save_struct;
                 }
                 let mutable = if self.peek().kind == TokenKind::Mut {
                     self.bump();
@@ -1899,6 +1997,24 @@ impl Parser {
                 };
                 self.expect(TokenKind::Assign, "'='")?;
                 let expr = self.parse_expr(0, depth + 1)?;
+                if !mutable && ty.is_none() && self.peek().kind == TokenKind::Else {
+                    self.bump();
+                    let else_block = self.parse_block(depth + 1)?;
+                    let semi = self.expect(TokenKind::Semi, "';'")?;
+                    let pattern = if name == "_" {
+                        Pattern::Wildcard
+                    } else {
+                        Pattern::Bind(name)
+                    };
+                    return Ok(Stmt {
+                        kind: StmtKind::LetElse {
+                            pattern,
+                            expr,
+                            else_block,
+                        },
+                        span: start.merge(semi.span),
+                    });
+                }
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 Ok(Stmt {
                     kind: StmtKind::Let {

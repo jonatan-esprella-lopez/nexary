@@ -79,6 +79,7 @@ pub enum Value {
     ResultF64(Result<u64, String>),
     ResultBool(Result<bool, String>),
     ResultString(Result<String, String>),
+    ResultBytes(Result<Vec<u8>, String>),
     ResultStruct(Result<Box<Value>, String>),
     ResultEnum(Result<Box<Value>, String>),
     ListI64(Vec<i64>),
@@ -135,6 +136,8 @@ impl Value {
             Value::ResultBool(Err(e)) => format!("Err({e:?})"),
             Value::ResultString(Ok(s)) => format!("Ok({s:?})"),
             Value::ResultString(Err(e)) => format!("Err({e:?})"),
+            Value::ResultBytes(Ok(bs)) => format!("Ok({bs:?})"),
+            Value::ResultBytes(Err(e)) => format!("Err({e:?})"),
             Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)) => {
                 format!("Ok({})", v.format_output())
             }
@@ -268,6 +271,7 @@ impl<'a> MoveState<'a> {
             HirPattern::Some(inner) | HirPattern::Ok(inner) => {
                 let bind_ty = match scrutinee_ty {
                     TypeId::OptionString | TypeId::ResultString => TypeId::String,
+                    TypeId::ResultBytes => TypeId::Bytes,
                     TypeId::OptionF64 | TypeId::ResultF64 => TypeId::F64,
                     TypeId::OptionBool | TypeId::ResultBool => TypeId::Bool,
                     TypeId::OptionStruct(s) | TypeId::ResultStruct(s) => TypeId::Struct(s),
@@ -761,6 +765,7 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::BytesFromBase64
                     | BuiltinOp::BytesToBase64Url
                     | BuiltinOp::BytesFromBase64Url
+                    | BuiltinOp::BytesXorRepeat
                     | BuiltinOp::StrSplitOnce
                     | BuiltinOp::StrRsplitOnce
                     | BuiltinOp::StrLinesCount
@@ -784,6 +789,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::StrCamelToSnake
                     | BuiltinOp::StrSnakeToCamel
                     | BuiltinOp::StrIsNumeric
+                    | BuiltinOp::StrHamming
+                    | BuiltinOp::StrTruncateWords
                     | BuiltinOp::ListChunk
                     | BuiltinOp::ListWindowSum
                     | BuiltinOp::ListEnumerate
@@ -808,6 +815,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::ListGcdI64
                     | BuiltinOp::ListLcmI64
                     | BuiltinOp::ListIsSortedI64
+                    | BuiltinOp::ListIsStrictlySortedI64
+                    | BuiltinOp::ListUniqueI64
                     | BuiltinOp::MapFilterValues
                     | BuiltinOp::MapInvertStr
                     | BuiltinOp::MapEntries
@@ -824,6 +833,8 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapOmitKeysStr
                     | BuiltinOp::MapMergeSumI64
                     | BuiltinOp::MapRenameKeyStr
+                    | BuiltinOp::MapFilterValuesGtI64
+                    | BuiltinOp::MapDiffKeysStr
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -2313,6 +2324,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::RangeBar { title, ranges } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(rngs) = rt.eval_expr(ranges, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ranges.span,
+                        "range_bar(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::RangeBar {
+                    title: t,
+                    ranges: rngs,
+                });
+            }
+            HirViewItem::SegmentControl {
+                title,
+                segments,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(segs) = rt.eval_expr(segments, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        segments.span,
+                        "segment_control(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "segment_control(...) requiere i64 en segmento activo",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::SegmentControl {
+                    title: t,
+                    segments: segs,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2574,6 +2628,16 @@ pub enum RenderedViewItem {
     ActionBar {
         title: String,
         actions: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
+    RangeBar {
+        title: String,
+        ranges: Vec<String>,
+    },
+    SegmentControl {
+        title: String,
+        segments: Vec<String>,
         active_idx: usize,
         action_prefix: String,
     },
@@ -3410,6 +3474,7 @@ impl<'a> Runtime<'a> {
                 Value::F64(b) => Ok(Value::ResultF64(Ok(b))),
                 Value::Bool(b) => Ok(Value::ResultBool(Ok(b))),
                 Value::String(s) => Ok(Value::ResultString(Ok(s))),
+                Value::Bytes(bs) => Ok(Value::ResultBytes(Ok(bs))),
                 v @ Value::Struct { .. } => Ok(Value::ResultStruct(Ok(Box::new(v)))),
                 v @ Value::Enum { .. } => Ok(Value::ResultEnum(Ok(Box::new(v)))),
                 _ => Err(Diagnostic::error(
@@ -3426,6 +3491,7 @@ impl<'a> Runtime<'a> {
                     TypeId::ResultF64 => Ok(Value::ResultF64(Err(s))),
                     TypeId::ResultBool => Ok(Value::ResultBool(Err(s))),
                     TypeId::ResultString => Ok(Value::ResultString(Err(s))),
+                    TypeId::ResultBytes => Ok(Value::ResultBytes(Err(s))),
                     TypeId::ResultStruct(_) => Ok(Value::ResultStruct(Err(s))),
                     TypeId::ResultEnum(_) => Ok(Value::ResultEnum(Err(s))),
                     _ => Ok(Value::ResultI64(Err(s))),
@@ -3436,6 +3502,7 @@ impl<'a> Runtime<'a> {
                 Value::OptionF64(Some(b)) | Value::ResultF64(Ok(b)) => Ok(Value::F64(b)),
                 Value::OptionBool(Some(b)) | Value::ResultBool(Ok(b)) => Ok(Value::Bool(b)),
                 Value::OptionString(Some(s)) | Value::ResultString(Ok(s)) => Ok(Value::String(s)),
+                Value::ResultBytes(Ok(bs)) => Ok(Value::Bytes(bs)),
                 Value::OptionStruct(Some(v))
                 | Value::OptionEnum(Some(v))
                 | Value::ResultStruct(Ok(v))
@@ -3478,6 +3545,10 @@ impl<'a> Runtime<'a> {
                 }
                 Value::ResultString(Err(e)) => {
                     self.pending_return = Some(Value::ResultString(Err(e)));
+                    Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
+                }
+                Value::ResultBytes(Err(e)) => {
+                    self.pending_return = Some(Value::ResultBytes(Err(e)));
                     Err(Diagnostic::error("NX300", expr.span, "try short-circuit"))
                 }
                 Value::ResultStruct(Err(e)) => {
@@ -4591,11 +4662,13 @@ fn coerce_try_return_value(val: Value, ret_ty: TypeId) -> Value {
         | Value::ResultF64(Err(e))
         | Value::ResultBool(Err(e))
         | Value::ResultString(Err(e))
+        | Value::ResultBytes(Err(e))
         | Value::ResultStruct(Err(e))
         | Value::ResultEnum(Err(e)) => match ret_ty {
             TypeId::ResultF64 => Value::ResultF64(Err(e)),
             TypeId::ResultBool => Value::ResultBool(Err(e)),
             TypeId::ResultString => Value::ResultString(Err(e)),
+            TypeId::ResultBytes => Value::ResultBytes(Err(e)),
             TypeId::ResultStruct(_) => Value::ResultStruct(Err(e)),
             TypeId::ResultEnum(_) => Value::ResultEnum(Err(e)),
             _ => Value::ResultI64(Err(e)),
@@ -4683,6 +4756,12 @@ fn bind_match_pattern(
             bind_match_pattern(&Value::String(s.clone()), inner, env)
         }
         (Value::ResultString(Err(e)), HirPattern::Err(inner)) => {
+            bind_match_pattern(&Value::String(e.clone()), inner, env)
+        }
+        (Value::ResultBytes(Ok(bs)), HirPattern::Ok(inner)) => {
+            bind_match_pattern(&Value::Bytes(bs.clone()), inner, env)
+        }
+        (Value::ResultBytes(Err(e)), HirPattern::Err(inner)) => {
             bind_match_pattern(&Value::String(e.clone()), inner, env)
         }
         (Value::ResultStruct(Ok(v)) | Value::ResultEnum(Ok(v)), HirPattern::Ok(inner)) => {

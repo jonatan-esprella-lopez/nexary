@@ -981,6 +981,42 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible horizontal interval range bar chart (`Role::List` + `Role::ListItem`,
+    /// RTL-aware, single-pass DrawCmds). Each range uses `"label:lo:hi"` (`0..=100`).
+    pub fn range_bar(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        ranges: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::RangeBar {
+                title: title.into(),
+                ranges,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive segmented control (`Role::List` + focusable `Role::ToggleButton`,
+    /// `ArrowLeft`/`ArrowRight` navigation via `resolve_arrow_key` using `_seg_` keys, RTL-aware).
+    pub fn segment_control(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        segments: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::SegmentControl {
+                title: title.into(),
+                segments,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1285,6 +1321,18 @@ pub enum UiNodeKind {
         active_idx: usize,
         action_prefix: String,
     },
+    /// Accessible horizontal interval range bar chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    RangeBar {
+        title: String,
+        ranges: Vec<String>,
+    },
+    /// Accessible interactive segmented control (`Role::List` + focusable `Role::ToggleButton`, RTL-aware).
+    SegmentControl {
+        title: String,
+        segments: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1475,12 +1523,15 @@ pub fn resolve_arrow_key(
         SemanticRole::ToggleButton
             if cur_key.contains("_tag_")
                 || cur_key.contains("_flt_")
-                || cur_key.contains("_act_") =>
+                || cur_key.contains("_act_")
+                || cur_key.contains("_seg_") =>
         {
             let marker = if cur_key.contains("_act_") {
                 "_act_"
             } else if cur_key.contains("_flt_") {
                 "_flt_"
+            } else if cur_key.contains("_seg_") {
+                "_seg_"
             } else {
                 "_tag_"
             };

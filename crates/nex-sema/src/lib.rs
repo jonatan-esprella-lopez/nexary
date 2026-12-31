@@ -56,6 +56,7 @@ pub enum TypeId {
     ResultF64,
     ResultBool,
     ResultString,
+    ResultBytes,
     ResultStruct(StructId),
     ResultEnum(EnumId),
     ListI64,
@@ -108,6 +109,7 @@ impl TypeId {
             TypeId::ResultF64 => "Result<f64, String>".to_string(),
             TypeId::ResultBool => "Result<bool, String>".to_string(),
             TypeId::ResultString => "Result<String, String>".to_string(),
+            TypeId::ResultBytes => "Result<Vec<u8>, String>".to_string(),
             TypeId::ResultStruct(sid) => format!("Result<NexStruct{}, String>", sid.0),
             TypeId::ResultEnum(eid) => format!("Result<NexEnum{}, String>", eid.0),
             TypeId::ListI64 => "Vec<i64>".to_string(),
@@ -146,6 +148,7 @@ impl TypeId {
             TypeId::ResultF64 => "Result<f64, String>",
             TypeId::ResultBool => "Result<bool, String>",
             TypeId::ResultString => "Result<String, String>",
+            TypeId::ResultBytes => "Result<Bytes, String>",
             TypeId::ResultStruct(_) => "Result<struct, String>",
             TypeId::ResultEnum(_) => "Result<enum, String>",
             TypeId::ListI64 => "List<i64>",
@@ -507,6 +510,16 @@ pub enum HirViewItem {
     ActionBar {
         title: HirExpr,
         actions: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
+    RangeBar {
+        title: HirExpr,
+        ranges: HirExpr,
+    },
+    SegmentControl {
+        title: HirExpr,
+        segments: HirExpr,
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
@@ -1035,6 +1048,19 @@ pub enum BuiltinOp {
     MapRenameKeyStr,
     BytesToBase64Url,
     BytesFromBase64Url,
+    Ilog2Ceil,
+    MidpointCeil,
+    BitParity,
+    F64LerpInv,
+    F64Smoothstep,
+    F64IsNormal,
+    StrHamming,
+    StrTruncateWords,
+    ListIsStrictlySortedI64,
+    ListUniqueI64,
+    MapFilterValuesGtI64,
+    MapDiffKeysStr,
+    BytesXorRepeat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1687,9 +1713,7 @@ pub fn analyze_with_policy(
 
     // 5. Analyze top-level statements
     let mut main_stmts = Vec::with_capacity(program.statements.len());
-    for stmt in &program.statements {
-        ctx.analyze_stmt_into(stmt, None, &mut main_stmts)?;
-    }
+    ctx.analyze_stmts_into(&program.statements, None, &mut main_stmts)?;
 
     // 6. Verify all inferred effects against policy (NX500)
     for eff in &ctx.inferred_effects.effects {
@@ -1754,6 +1778,7 @@ fn coerce_contextual_expr(expr: &mut HirExpr, expected: TypeId) {
             TypeId::ResultF64
             | TypeId::ResultBool
             | TypeId::ResultString
+            | TypeId::ResultBytes
             | TypeId::ResultStruct(_)
             | TypeId::ResultEnum(_),
         ) => {
@@ -1769,6 +1794,32 @@ fn coerce_contextual_expr(expr: &mut HirExpr, expected: TypeId) {
             expr.ty = TypeId::ChannelString;
         }
         _ => {}
+    }
+}
+
+fn block_always_diverges(block: &Block) -> bool {
+    block.statements.iter().any(stmt_always_diverges)
+}
+
+fn stmt_always_diverges(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
+        StmtKind::If {
+            then_block,
+            else_block: Some(eb),
+            ..
+        }
+        | StmtKind::IfLet {
+            then_block,
+            else_block: Some(eb),
+            ..
+        } => block_always_diverges(then_block) && block_always_diverges(eb),
+        StmtKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| block_always_diverges(&a.body))
+        }
+        StmtKind::Scope(b) => block_always_diverges(b),
+        StmtKind::LetElse { .. } => false,
+        _ => false,
     }
 }
 
@@ -2239,6 +2290,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::F64 => Ok(TypeId::ResultF64),
                     TypeId::Bool => Ok(TypeId::ResultBool),
                     TypeId::String => Ok(TypeId::ResultString),
+                    TypeId::Bytes => Ok(TypeId::ResultBytes),
                     TypeId::Struct(sid) => Ok(TypeId::ResultStruct(sid)),
                     TypeId::Enum(eid) => Ok(TypeId::ResultEnum(eid)),
                     _ => Err(Diagnostic::error(
@@ -2804,6 +2856,10 @@ impl<'a> SemaCtx<'a> {
                 }
                 ("Result", [ok_t, err_t], TypeId::ResultString) => {
                     self.unify_type_ref(ok_t, TypeId::String, param_names, inferred, span)?;
+                    self.unify_type_ref(err_t, TypeId::String, param_names, inferred, span)?;
+                }
+                ("Result", [ok_t, err_t], TypeId::ResultBytes) => {
+                    self.unify_type_ref(ok_t, TypeId::Bytes, param_names, inferred, span)?;
                     self.unify_type_ref(err_t, TypeId::String, param_names, inferred, span)?;
                 }
                 ("Result", [ok_t, err_t], TypeId::ResultStruct(sid)) => {
@@ -3527,12 +3583,12 @@ impl<'a> SemaCtx<'a> {
                 });
             }
         }
-        for stmt in &f.body.statements {
-            if let Err(d) = self.analyze_stmt_into(stmt, Some(sig.return_type), &mut body) {
-                self.current_return_type = saved_ret;
-                self.pop_scope();
-                return Err(d);
-            }
+        if let Err(d) =
+            self.analyze_stmts_into(&f.body.statements, Some(sig.return_type), &mut body)
+        {
+            self.current_return_type = saved_ret;
+            self.pop_scope();
+            return Err(d);
         }
         self.current_return_type = saved_ret;
         self.pop_scope();
@@ -3859,6 +3915,7 @@ impl<'a> SemaCtx<'a> {
             TypeId::ResultF64 => "Res_f64".to_string(),
             TypeId::ResultBool => "Res_bool".to_string(),
             TypeId::ResultString => "Res_Str".to_string(),
+            TypeId::ResultBytes => "Res_Bytes".to_string(),
             TypeId::ResultStruct(s) => format!("Res_S{}", s.0),
             TypeId::ResultEnum(e) => format!("Res_E{}", e.0),
             TypeId::ListI64 => "Lst_i64".to_string(),
@@ -3910,11 +3967,75 @@ impl<'a> SemaCtx<'a> {
     ) -> Result<Vec<HirStmt>, Diagnostic> {
         self.push_scope();
         let mut out = Vec::with_capacity(block.statements.len());
-        for stmt in &block.statements {
-            self.analyze_stmt_into(stmt, expected_ret, &mut out)?;
-        }
+        self.analyze_stmts_into(&block.statements, expected_ret, &mut out)?;
         self.pop_scope();
         Ok(out)
+    }
+
+    fn analyze_stmts_into(
+        &mut self,
+        stmts: &[Stmt],
+        expected_ret: Option<TypeId>,
+        out: &mut Vec<HirStmt>,
+    ) -> Result<(), Diagnostic> {
+        for (idx, stmt) in stmts.iter().enumerate() {
+            if let StmtKind::LetElse {
+                pattern,
+                expr,
+                else_block,
+            } = &stmt.kind
+            {
+                if !block_always_diverges(else_block) {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        else_block.span,
+                        "el bloque 'else' de 'let ... else' debe divergir (return, break o continue)",
+                    ));
+                }
+                if let Pattern::Bind(name) = pattern {
+                    let synth = Stmt {
+                        kind: StmtKind::Let {
+                            mutable: false,
+                            name: name.clone(),
+                            ty: None,
+                            expr: expr.clone(),
+                        },
+                        span: stmt.span,
+                    };
+                    self.analyze_stmt_into(&synth, expected_ret, out)?;
+                    continue;
+                }
+                let rest = &stmts[idx + 1..];
+                let mut arms = vec![MatchArm {
+                    pattern: pattern.clone(),
+                    guard: None,
+                    body: Block {
+                        statements: rest.to_vec(),
+                        span: stmt.span,
+                    },
+                    span: stmt.span,
+                }];
+                if !matches!(pattern, Pattern::Wildcard) {
+                    arms.push(MatchArm {
+                        pattern: Pattern::Wildcard,
+                        guard: None,
+                        body: else_block.clone(),
+                        span: else_block.span,
+                    });
+                }
+                let synth = Stmt {
+                    kind: StmtKind::Match {
+                        scrutinee: expr.clone(),
+                        arms,
+                    },
+                    span: stmt.span,
+                };
+                out.push(self.analyze_stmt(&synth, expected_ret)?);
+                break;
+            }
+            self.analyze_stmt_into(stmt, expected_ret, out)?;
+        }
+        Ok(())
     }
 
     fn analyze_stmt_into(
@@ -4251,7 +4372,7 @@ impl<'a> SemaCtx<'a> {
                     expr: hir_expr,
                 }
             }
-            StmtKind::LetTuple { .. } | StmtKind::LetStruct { .. } => {
+            StmtKind::LetTuple { .. } | StmtKind::LetStruct { .. } | StmtKind::LetElse { .. } => {
                 return Err(Diagnostic::error(
                     "NX300",
                     stmt.span,
@@ -4663,13 +4784,9 @@ impl<'a> SemaCtx<'a> {
                 let var_sid = self.define_symbol(var.clone(), var_ty, false, stmt.span)?;
                 self.loop_depth += 1;
                 let mut body_stmts = Vec::with_capacity(body.statements.len());
-                let mut err = None;
-                for s in &body.statements {
-                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
-                        err = Some(d);
-                        break;
-                    }
-                }
+                let err = self
+                    .analyze_stmts_into(&body.statements, expected_ret, &mut body_stmts)
+                    .err();
                 self.loop_depth -= 1;
                 self.pop_scope();
                 if let Some(d) = err {
@@ -4764,13 +4881,9 @@ impl<'a> SemaCtx<'a> {
                     });
                 }
                 self.loop_depth += 1;
-                let mut err = None;
-                for s in &body.statements {
-                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
-                        err = Some(d);
-                        break;
-                    }
-                }
+                let err = self
+                    .analyze_stmts_into(&body.statements, expected_ret, &mut body_stmts)
+                    .err();
                 self.loop_depth -= 1;
                 self.pop_scope();
                 if let Some(d) = err {
@@ -4932,13 +5045,9 @@ impl<'a> SemaCtx<'a> {
                     });
                 }
                 self.loop_depth += 1;
-                let mut err = None;
-                for s in &body.statements {
-                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
-                        err = Some(d);
-                        break;
-                    }
-                }
+                let err = self
+                    .analyze_stmts_into(&body.statements, expected_ret, &mut body_stmts)
+                    .err();
                 self.loop_depth -= 1;
                 self.pop_scope();
                 if let Some(d) = err {
@@ -4985,13 +5094,9 @@ impl<'a> SemaCtx<'a> {
                 let var_sid = self.define_symbol(var.clone(), TypeId::I64, false, stmt.span)?;
                 self.loop_depth += 1;
                 let mut body_stmts = Vec::with_capacity(body.statements.len());
-                let mut err = None;
-                for s in &body.statements {
-                    if let Err(d) = self.analyze_stmt_into(s, expected_ret, &mut body_stmts) {
-                        err = Some(d);
-                        break;
-                    }
-                }
+                let err = self
+                    .analyze_stmts_into(&body.statements, expected_ret, &mut body_stmts)
+                    .err();
                 self.loop_depth -= 1;
                 self.pop_scope();
                 if let Some(d) = err {
@@ -5039,6 +5144,7 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultF64
                         | TypeId::ResultBool
                         | TypeId::ResultString
+                        | TypeId::ResultBytes
                         | TypeId::ResultStruct(_)
                         | TypeId::ResultEnum(_)
                         | TypeId::Bool
@@ -5142,6 +5248,7 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultF64
                             | TypeId::ResultBool
                             | TypeId::ResultString
+                            | TypeId::ResultBytes
                             | TypeId::ResultStruct(_)
                             | TypeId::ResultEnum(_),
                             Pattern::Ok(inner),
@@ -5150,6 +5257,7 @@ impl<'a> SemaCtx<'a> {
                                 TypeId::ResultF64 => TypeId::F64,
                                 TypeId::ResultBool => TypeId::Bool,
                                 TypeId::ResultString => TypeId::String,
+                                TypeId::ResultBytes => TypeId::Bytes,
                                 TypeId::ResultStruct(sid) => TypeId::Struct(sid),
                                 TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                                 _ => TypeId::I64,
@@ -5185,6 +5293,7 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultF64
                             | TypeId::ResultBool
                             | TypeId::ResultString
+                            | TypeId::ResultBytes
                             | TypeId::ResultStruct(_)
                             | TypeId::ResultEnum(_),
                             Pattern::Err(inner),
@@ -5487,9 +5596,7 @@ impl<'a> SemaCtx<'a> {
                         None
                     };
                     let mut body = Vec::with_capacity(arm.body.statements.len());
-                    for s in &arm.body.statements {
-                        self.analyze_stmt_into(s, expected_ret, &mut body)?;
-                    }
+                    self.analyze_stmts_into(&arm.body.statements, expected_ret, &mut body)?;
                     self.pop_scope();
                     hir_arms.push(HirMatchArm {
                         pattern: hpat,
@@ -5512,6 +5619,7 @@ impl<'a> SemaCtx<'a> {
                         | TypeId::ResultF64
                         | TypeId::ResultBool
                         | TypeId::ResultString
+                        | TypeId::ResultBytes
                         | TypeId::ResultStruct(_)
                         | TypeId::ResultEnum(_) => seen_ok && seen_err,
                         TypeId::Bool => seen_true && seen_false,
@@ -6037,6 +6145,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::F64 => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultF64),
                     TypeId::Bool => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultBool),
                     TypeId::String => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultString),
+                    TypeId::Bytes => (HirExprKind::Ok(Box::new(hi)), TypeId::ResultBytes),
                     TypeId::Struct(sid) => {
                         (HirExprKind::Ok(Box::new(hi)), TypeId::ResultStruct(sid))
                     }
@@ -6063,6 +6172,7 @@ impl<'a> SemaCtx<'a> {
                     Some(TypeId::ResultF64) => TypeId::ResultF64,
                     Some(TypeId::ResultBool) => TypeId::ResultBool,
                     Some(TypeId::ResultString) => TypeId::ResultString,
+                    Some(TypeId::ResultBytes) => TypeId::ResultBytes,
                     Some(TypeId::ResultStruct(sid)) => TypeId::ResultStruct(sid),
                     Some(TypeId::ResultEnum(eid)) => TypeId::ResultEnum(eid),
                     _ => TypeId::ResultI64,
@@ -6800,6 +6910,7 @@ impl<'a> SemaCtx<'a> {
                             | TypeId::ResultF64
                             | TypeId::ResultBool
                             | TypeId::ResultString
+                            | TypeId::ResultBytes
                             | TypeId::ResultStruct(_)
                             | TypeId::ResultEnum(_)
                     )
@@ -6815,6 +6926,7 @@ impl<'a> SemaCtx<'a> {
                     TypeId::ResultF64 if ret_is_result => Some(TypeId::F64),
                     TypeId::ResultBool if ret_is_result => Some(TypeId::Bool),
                     TypeId::ResultString if ret_is_result => Some(TypeId::String),
+                    TypeId::ResultBytes if ret_is_result => Some(TypeId::Bytes),
                     TypeId::ResultStruct(s) if ret_is_result => Some(TypeId::Struct(s)),
                     TypeId::ResultEnum(e) if ret_is_result => Some(TypeId::Enum(e)),
                     _ => None,
@@ -7275,12 +7387,14 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
+                | TypeId::ResultBytes
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_),
                 Pattern::Ok(inner),
             ) => {
                 let inner_ty = match expected_ty {
                     TypeId::ResultString => TypeId::String,
+                    TypeId::ResultBytes => TypeId::Bytes,
                     TypeId::ResultF64 => TypeId::F64,
                     TypeId::ResultBool => TypeId::Bool,
                     TypeId::ResultStruct(s) => TypeId::Struct(s),
@@ -7295,6 +7409,7 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
+                | TypeId::ResultBytes
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_),
                 Pattern::Err(inner),
@@ -7571,6 +7686,7 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
+                | TypeId::ResultBytes
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_)
                 | TypeId::Bool
@@ -7673,6 +7789,7 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultF64
                     | TypeId::ResultBool
                     | TypeId::ResultString
+                    | TypeId::ResultBytes
                     | TypeId::ResultStruct(_)
                     | TypeId::ResultEnum(_),
                     Pattern::Ok(inner),
@@ -7681,6 +7798,7 @@ impl<'a> SemaCtx<'a> {
                         TypeId::ResultF64 => TypeId::F64,
                         TypeId::ResultBool => TypeId::Bool,
                         TypeId::ResultString => TypeId::String,
+                        TypeId::ResultBytes => TypeId::Bytes,
                         TypeId::ResultStruct(sid) => TypeId::Struct(sid),
                         TypeId::ResultEnum(eid) => TypeId::Enum(eid),
                         _ => TypeId::I64,
@@ -7712,6 +7830,7 @@ impl<'a> SemaCtx<'a> {
                     | TypeId::ResultF64
                     | TypeId::ResultBool
                     | TypeId::ResultString
+                    | TypeId::ResultBytes
                     | TypeId::ResultStruct(_)
                     | TypeId::ResultEnum(_),
                     Pattern::Err(inner),
@@ -8051,6 +8170,7 @@ impl<'a> SemaCtx<'a> {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
+                | TypeId::ResultBytes
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_) => seen_ok && seen_err,
                 TypeId::Bool => seen_true && seen_false,

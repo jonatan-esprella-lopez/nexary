@@ -1163,3 +1163,98 @@ fn matrix_grid_and_action_bar_emit_semantics_rtl_and_arrow_nav() {
     assert!(find_pill_x(&dl_rtl, "Algebra") > find_pill_x(&dl_ltr, "Algebra"));
     assert!(find_pill_x(&dl_rtl, "Codec") < find_pill_x(&dl_ltr, "Codec"));
 }
+
+#[test]
+fn range_bar_and_segment_control_emit_semantics_rtl_and_arrow_nav() {
+    let tree = UiNode::column(
+        "root",
+        vec![
+            UiNode::range_bar(
+                "rb",
+                "Signal Windows",
+                vec![
+                    "BandA:10:40".to_string(),
+                    "BandB:50:90".to_string(),
+                    "BandC:70:25".to_string(),
+                ],
+            ),
+            UiNode::segment_control(
+                "sc",
+                "View Mode",
+                vec!["Gain".to_string(), "Phase".to_string(), "Noise".to_string()],
+                0,
+                "seg_",
+            ),
+        ],
+    );
+    let dl_ltr = build_scene(&tree, 680.0, 420.0, &Theme::default(), Some("sc_seg_0"));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Signal Windows"
+            && n.value.as_deref() == Some("3 ranges")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "BandA"
+            && n.value.as_deref() == Some("10..40")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "BandC"
+            && n.value.as_deref() == Some("25..70")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "View Mode"
+            && n.value.as_deref() == Some("3 segments active=0")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ToggleButton
+            && n.key == "sc_seg_0"
+            && n.name == "Gain"
+            && n.focused
+            && n.value.as_deref() == Some("active")
+    }));
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("sc_seg_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "sc_seg_1".to_string(),
+            action_id: "seg_1".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("sc_seg_0"), false),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "sc_seg_2".to_string(),
+            action_id: "seg_2".to_string(),
+        }
+    );
+
+    let mut rtl = Theme::default();
+    rtl.direction = TextDirection::Rtl;
+    let dl_rtl = build_scene(&tree, 680.0, 420.0, &rtl, Some("sc_seg_0"));
+
+    let find_range_x = |dl: &DisplayList, label: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ListItem && n.name == label)
+            .expect("range bar item")
+            .bounds
+            .x
+    };
+    assert!(find_range_x(&dl_rtl, "BandA") > find_range_x(&dl_ltr, "BandA"));
+    assert!(find_range_x(&dl_rtl, "BandB") < find_range_x(&dl_ltr, "BandB"));
+
+    let find_seg_x = |dl: &DisplayList, label: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ToggleButton && n.name == label)
+            .expect("segment button")
+            .bounds
+            .x
+    };
+    assert!(find_seg_x(&dl_rtl, "Gain") > find_seg_x(&dl_ltr, "Gain"));
+    assert!(find_seg_x(&dl_rtl, "Noise") < find_seg_x(&dl_ltr, "Noise"));
+}

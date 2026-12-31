@@ -398,6 +398,16 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    RangeBar {
+        title: Expr,
+        ranges: Expr,
+    },
+    SegmentControl {
+        title: Expr,
+        segments: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +478,11 @@ pub enum StmtKind {
         bindings: Vec<(bool, String)>,
         ty: Option<TypeRef>,
         expr: Expr,
+    },
+    LetElse {
+        pattern: Pattern,
+        expr: Expr,
+        else_block: Block,
     },
     LetStruct {
         struct_name: String,

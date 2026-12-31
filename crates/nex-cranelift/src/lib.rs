@@ -2274,6 +2274,35 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 self.builder.seal_block(exit_bb);
                 Ok(self.builder.use_var(k_var))
             }
+            BuiltinOp::Ilog2Ceil => {
+                let x = self.lower_expr(&args[0])?;
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                let non_pos = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::SignedLessThanOrEqual, x, zero);
+                self.branch_if_overflow(non_pos);
+                let one = self.builder.ins().iconst(types::I64, 1);
+                let is_one = self.builder.ins().icmp(IntCC::Equal, x, one);
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                let clz = self.builder.ins().clz(xm1);
+                let c64 = self.builder.ins().iconst(types::I64, 64);
+                let res = self.builder.ins().isub(c64, clz);
+                Ok(self.builder.ins().select(is_one, zero, res))
+            }
+            BuiltinOp::MidpointCeil => {
+                let a = self.lower_expr(&args[0])?;
+                let b = self.lower_expr(&args[1])?;
+                let either = self.builder.ins().bor(a, b);
+                let diff = self.builder.ins().bxor(a, b);
+                let half = self.builder.ins().sshr_imm(diff, 1);
+                Ok(self.builder.ins().isub(either, half))
+            }
+            BuiltinOp::BitParity => {
+                let x = self.lower_expr(&args[0])?;
+                let cnt = self.builder.ins().popcnt(x);
+                Ok(self.builder.ins().band_imm(cnt, 1))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
             ))),
@@ -3632,5 +3661,61 @@ fn d(x: i64) -> i64 {
         assert_eq!(fd.call(0), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fd.call(-5), Err(CraneliftError::RuntimeOverflow));
         assert_eq!(fd.call(i64::MIN), Err(CraneliftError::RuntimeOverflow));
+    }
+
+    #[test]
+    fn cranelift_executes_ilog2_ceil_midpoint_ceil_and_bit_parity() {
+        let src = r#"
+fn c(x: i64) -> i64 {
+    return ilog2_ceil(x);
+}
+
+fn mc(a: i64, b: i64) -> i64 {
+    return midpoint_ceil(a, b);
+}
+
+fn bp(x: i64) -> i64 {
+    return bit_parity(x);
+}
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+
+        let fc = compile_unary_i64_fn(&mir, "c").expect("c");
+        assert_eq!(fc.call(1), Ok(0));
+        assert_eq!(fc.call(2), Ok(1));
+        assert_eq!(fc.call(3), Ok(2));
+        assert_eq!(fc.call(4), Ok(2));
+        assert_eq!(fc.call(5), Ok(3));
+        assert_eq!(fc.call(16), Ok(4));
+        assert_eq!(fc.call(17), Ok(5));
+        assert_eq!(fc.call(1i64 << 62), Ok(62));
+        assert_eq!(fc.call((1i64 << 62) + 1), Ok(63));
+        assert_eq!(fc.call(i64::MAX), Ok(63));
+        assert_eq!(fc.call(0), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fc.call(-1), Err(CraneliftError::RuntimeOverflow));
+        assert_eq!(fc.call(i64::MIN), Err(CraneliftError::RuntimeOverflow));
+
+        let fmc = compile_binary_i64_fn(&mir, "mc").expect("mc");
+        assert_eq!(fmc.call(0, 0), Ok(0));
+        assert_eq!(fmc.call(1, 2), Ok(2));
+        assert_eq!(fmc.call(2, 2), Ok(2));
+        assert_eq!(fmc.call(-1, 0), Ok(0));
+        assert_eq!(fmc.call(-3, -2), Ok(-2));
+        assert_eq!(fmc.call(-5, 2), Ok(-1));
+        assert_eq!(fmc.call(i64::MAX, i64::MAX), Ok(i64::MAX));
+        assert_eq!(fmc.call(i64::MAX, i64::MAX - 1), Ok(i64::MAX));
+        assert_eq!(fmc.call(i64::MIN, i64::MIN), Ok(i64::MIN));
+        assert_eq!(fmc.call(i64::MIN, i64::MIN + 1), Ok(i64::MIN + 1));
+        assert_eq!(fmc.call(i64::MIN, i64::MAX), Ok(0));
+
+        let fbp = compile_unary_i64_fn(&mir, "bp").expect("bp");
+        assert_eq!(fbp.call(0), Ok(0));
+        assert_eq!(fbp.call(1), Ok(1));
+        assert_eq!(fbp.call(3), Ok(0));
+        assert_eq!(fbp.call(7), Ok(1));
+        assert_eq!(fbp.call(-1), Ok(0));
+        assert_eq!(fbp.call(i64::MIN), Ok(1));
+        assert_eq!(fbp.call(i64::MAX), Ok(1));
     }
 }

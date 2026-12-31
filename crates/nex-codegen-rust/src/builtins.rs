@@ -143,6 +143,19 @@ pub(super) fn emit_builtin(
         | BuiltinOp::NextMultipleOf
         | BuiltinOp::DivCeil
         | BuiltinOp::DivFloor => emit_builtin_bits_and_bytes(op, args, ctx),
+        BuiltinOp::Ilog2Ceil
+        | BuiltinOp::MidpointCeil
+        | BuiltinOp::BitParity
+        | BuiltinOp::F64LerpInv
+        | BuiltinOp::F64Smoothstep
+        | BuiltinOp::F64IsNormal
+        | BuiltinOp::StrHamming
+        | BuiltinOp::StrTruncateWords
+        | BuiltinOp::ListIsStrictlySortedI64
+        | BuiltinOp::ListUniqueI64
+        | BuiltinOp::MapFilterValuesGtI64
+        | BuiltinOp::MapDiffKeysStr
+        | BuiltinOp::BytesXorRepeat => emit_builtin_tier24(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -709,6 +722,7 @@ fn emit_builtin_part2(op: BuiltinOp, args: &[HirExpr], ret_ty: TypeId, ctx: &Emi
                     | TypeId::ResultF64
                     | TypeId::ResultBool
                     | TypeId::ResultString
+                    | TypeId::ResultBytes
                     | TypeId::ResultStruct(_)
                     | TypeId::ResultEnum(_)
             ) {
@@ -1795,6 +1809,95 @@ fn emit_builtin_bits_and_bytes(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -
             let b = emit_expr(&args[1], false, ctx);
             format!(
                 "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); assert!(__b != 0 && !(__a == i64::MIN && __b == -1), \"div_floor trap\"); let __q = __a / __b; let __r = __a % __b; if __r != 0 && (__r ^ __b) < 0 {{ __q.checked_sub(1).expect(\"div_floor overflow\") }} else {{ __q }} }}"
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_tier24(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
+        BuiltinOp::Ilog2Ceil => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!(
+                "{{ let __x: i64 = ({x}); assert!(__x > 0, \"ilog2_ceil non-positive\"); if __x == 1 {{ 0i64 }} else {{ 64i64 - ((__x - 1) as u64).leading_zeros() as i64 }} }}"
+            )
+        }
+        BuiltinOp::MidpointCeil => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __a: i64 = ({a}); let __b: i64 = ({b}); (__a | __b).wrapping_sub((__a ^ __b) >> 1) }}"
+            )
+        }
+        BuiltinOp::BitParity => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("((({x}).count_ones() & 1) as i64)")
+        }
+        BuiltinOp::F64LerpInv => {
+            let a = emit_expr(&args[0], false, ctx);
+            let b = emit_expr(&args[1], false, ctx);
+            let v = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __a: f64 = ({a}); let __b: f64 = ({b}); let __v: f64 = ({v}); if __a == __b {{ 0.0f64 }} else {{ (__v - __a) / (__b - __a) }} }}"
+            )
+        }
+        BuiltinOp::F64Smoothstep => {
+            let e0 = emit_expr(&args[0], false, ctx);
+            let e1 = emit_expr(&args[1], false, ctx);
+            let x = emit_expr(&args[2], false, ctx);
+            format!(
+                "{{ let __e0: f64 = ({e0}); let __e1: f64 = ({e1}); let __x: f64 = ({x}); if __e0 == __e1 {{ if __x >= __e1 {{ 1.0f64 }} else {{ 0.0f64 }} }} else {{ let __t = ((__x - __e0) / (__e1 - __e0)).clamp(0.0, 1.0); __t * __t * (3.0 - 2.0 * __t) }} }}"
+            )
+        }
+        BuiltinOp::F64IsNormal => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_normal())")
+        }
+        BuiltinOp::StrHamming => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __a = {a}; let __b = {b}; if __a.chars().count() != __b.chars().count() {{ Err::<i64, String>(String::from(\"str_hamming: longitudes distintas\")) }} else {{ Ok(__a.chars().zip(__b.chars()).filter(|(__x, __y)| __x != __y).count() as i64) }} }}"
+            )
+        }
+        BuiltinOp::StrTruncateWords => {
+            let s = emit_expr(&args[0], true, ctx);
+            let max_w = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __s = {s}; let __n: i64 = ({max_w}); if __n <= 0 {{ String::new() }} else {{ __s.split_whitespace().take(__n as usize).collect::<Vec<&str>>().join(\" \") }} }}"
+            )
+        }
+        BuiltinOp::ListIsStrictlySortedI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!("{{ let __xs = {xs}; __xs.windows(2).all(|__w| __w[0] < __w[1]) }}")
+        }
+        BuiltinOp::ListUniqueI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __xs = {xs}; let mut __seen = std::collections::HashSet::<i64>::new(); let mut __out = Vec::<i64>::new(); for &__v in __xs.iter() {{ if __seen.insert(__v) {{ __out.push(__v); }} }} __out }}"
+            )
+        }
+        BuiltinOp::MapFilterValuesGtI64 => {
+            let m = emit_expr(&args[0], true, ctx);
+            let thresh = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __m = {m}; let __t: i64 = ({thresh}); __m.iter().filter(|(_, __v)| **__v > __t).map(|(__k, __v)| (__k.clone(), *__v)).collect::<std::collections::BTreeMap<String, i64>>() }}"
+            )
+        }
+        BuiltinOp::MapDiffKeysStr => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __a = {a}; let __b = {b}; __a.keys().filter(|__k| !__b.contains_key(__k.as_str())).cloned().collect::<Vec<String>>() }}"
+            )
+        }
+        BuiltinOp::BytesXorRepeat => {
+            let data = emit_expr(&args[0], true, ctx);
+            let key = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __d = {data}; let __k = {key}; if __k.is_empty() {{ Err::<Vec<u8>, String>(String::from(\"bytes_xor_repeat: clave vacia\")) }} else {{ Ok(__d.iter().enumerate().map(|(__i, &__b)| __b ^ __k[__i % __k.len()]).collect::<Vec<u8>>()) }} }}"
             )
         }
         _ => unreachable!(),

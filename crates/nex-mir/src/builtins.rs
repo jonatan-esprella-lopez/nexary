@@ -231,6 +231,19 @@ impl<'a> Runtime<'a> {
             | BuiltinOp::GcdI64
             | BuiltinOp::LcmI64
             | BuiltinOp::IsMultipleOf => self.eval_builtin_bits(op, args, ret_ty, span, env),
+            BuiltinOp::Ilog2Ceil
+            | BuiltinOp::MidpointCeil
+            | BuiltinOp::BitParity
+            | BuiltinOp::F64LerpInv
+            | BuiltinOp::F64Smoothstep
+            | BuiltinOp::F64IsNormal
+            | BuiltinOp::StrHamming
+            | BuiltinOp::StrTruncateWords
+            | BuiltinOp::ListIsStrictlySortedI64
+            | BuiltinOp::ListUniqueI64
+            | BuiltinOp::MapFilterValuesGtI64
+            | BuiltinOp::MapDiffKeysStr
+            | BuiltinOp::BytesXorRepeat => self.eval_builtin_tier24(op, args, span, env),
             _ => self.eval_builtin_part1(op, args, ret_ty, span, env),
         }
     }
@@ -1549,6 +1562,7 @@ impl<'a> Runtime<'a> {
                     Value::ResultF64(r) => r.is_ok(),
                     Value::ResultBool(r) => r.is_ok(),
                     Value::ResultString(r) => r.is_ok(),
+                    Value::ResultBytes(r) => r.is_ok(),
                     Value::ResultStruct(r) | Value::ResultEnum(r) => r.is_ok(),
                     _ => {
                         return Err(Diagnostic::error(
@@ -1574,6 +1588,7 @@ impl<'a> Runtime<'a> {
                     Value::OptionString(Some(v)) | Value::ResultString(Ok(v)) => {
                         Ok(Value::String(v))
                     }
+                    Value::ResultBytes(Ok(bs)) => Ok(Value::Bytes(bs)),
                     Value::OptionStruct(Some(v))
                     | Value::OptionEnum(Some(v))
                     | Value::ResultStruct(Ok(v))
@@ -1588,6 +1603,7 @@ impl<'a> Runtime<'a> {
                     | Value::ResultF64(Err(_))
                     | Value::ResultBool(Err(_))
                     | Value::ResultString(Err(_))
+                    | Value::ResultBytes(Err(_))
                     | Value::ResultStruct(Err(_))
                     | Value::ResultEnum(Err(_)) => Ok(default_val),
                     _ => Err(Diagnostic::error(
@@ -5317,6 +5333,258 @@ impl<'a> Runtime<'a> {
                     q
                 };
                 Ok(Value::I64(res))
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_builtin_tier24(
+        &mut self,
+        op: BuiltinOp,
+        args: &[HirExpr],
+        span: Span,
+        env: &mut HashMap<SymbolId, Value>,
+    ) -> Result<Value, Diagnostic> {
+        match op {
+            BuiltinOp::Ilog2Ceil => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "ilog2_ceil espera i64"));
+                };
+                if x <= 0 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("ilog2_ceil requiere entero positivo > 0 (recibido {x})"),
+                    ));
+                }
+                if x == 1 {
+                    Ok(Value::I64(0))
+                } else {
+                    Ok(Value::I64(64 - ((x - 1).leading_zeros() as i64)))
+                }
+            }
+            BuiltinOp::MidpointCeil => {
+                let Value::I64(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "midpoint_ceil espera i64"));
+                };
+                let Value::I64(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "midpoint_ceil espera i64"));
+                };
+                Ok(Value::I64((a | b).wrapping_sub((a ^ b) >> 1)))
+            }
+            BuiltinOp::BitParity => {
+                let Value::I64(x) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "bit_parity espera i64"));
+                };
+                Ok(Value::I64((x.count_ones() & 1) as i64))
+            }
+            BuiltinOp::F64LerpInv => {
+                let Value::F64(ab) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_lerp_inv espera f64"));
+                };
+                let Value::F64(bb) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_lerp_inv espera f64"));
+                };
+                let Value::F64(vb) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_lerp_inv espera f64"));
+                };
+                let a = f64::from_bits(ab);
+                let b = f64::from_bits(bb);
+                let v = f64::from_bits(vb);
+                let res = if a == b { 0.0 } else { (v - a) / (b - a) };
+                Ok(Value::F64(res.to_bits()))
+            }
+            BuiltinOp::F64Smoothstep => {
+                let Value::F64(e0b) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_smoothstep espera f64",
+                    ));
+                };
+                let Value::F64(e1b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_smoothstep espera f64",
+                    ));
+                };
+                let Value::F64(xb) = self.eval_expr(&args[2], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_smoothstep espera f64",
+                    ));
+                };
+                let e0 = f64::from_bits(e0b);
+                let e1 = f64::from_bits(e1b);
+                let x = f64::from_bits(xb);
+                let res = if e0 == e1 {
+                    if x >= e1 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                Ok(Value::F64(res.to_bits()))
+            }
+            BuiltinOp::F64IsNormal => {
+                let Value::F64(xb) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error("NX300", span, "f64_is_normal espera f64"));
+                };
+                Ok(Value::Bool(f64::from_bits(xb).is_normal()))
+            }
+            BuiltinOp::StrHamming => {
+                let Value::String(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_hamming espera String",
+                    ));
+                };
+                let Value::String(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_hamming espera String",
+                    ));
+                };
+                if a.chars().count() != b.chars().count() {
+                    Ok(Value::ResultI64(Err(
+                        "str_hamming: longitudes distintas".to_string()
+                    )))
+                } else {
+                    let dist = a.chars().zip(b.chars()).filter(|(ca, cb)| ca != cb).count() as i64;
+                    Ok(Value::ResultI64(Ok(dist)))
+                }
+            }
+            BuiltinOp::StrTruncateWords => {
+                let Value::String(s) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_truncate_words espera String",
+                    ));
+                };
+                let Value::I64(max_words) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "str_truncate_words espera i64",
+                    ));
+                };
+                if max_words <= 0 {
+                    Ok(Value::String(String::new()))
+                } else {
+                    let out = s
+                        .split_whitespace()
+                        .take(max_words as usize)
+                        .collect::<Vec<&str>>()
+                        .join(" ");
+                    Ok(Value::String(out))
+                }
+            }
+            BuiltinOp::ListIsStrictlySortedI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_is_strictly_sorted_i64 espera List<i64>",
+                    ));
+                };
+                Ok(Value::Bool(xs.windows(2).all(|w| w[0] < w[1])))
+            }
+            BuiltinOp::ListUniqueI64 => {
+                let Value::ListI64(xs) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_unique_i64 espera List<i64>",
+                    ));
+                };
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for v in xs {
+                    if seen.insert(v) {
+                        out.push(v);
+                    }
+                }
+                Ok(Value::ListI64(out))
+            }
+            BuiltinOp::MapFilterValuesGtI64 => {
+                let Value::MapStringI64(m) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_values_gt_i64 espera Map<String, i64>",
+                    ));
+                };
+                let Value::I64(threshold) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_filter_values_gt_i64 espera i64",
+                    ));
+                };
+                let out = m
+                    .into_iter()
+                    .filter(|(_, v)| *v > threshold)
+                    .collect::<BTreeMap<String, i64>>();
+                Ok(Value::MapStringI64(out))
+            }
+            BuiltinOp::MapDiffKeysStr => {
+                let Value::MapStringString(a) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_diff_keys_str espera Map<String, String>",
+                    ));
+                };
+                let Value::MapStringString(b) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_diff_keys_str espera Map<String, String>",
+                    ));
+                };
+                let out = a
+                    .keys()
+                    .filter(|k| !b.contains_key(*k))
+                    .cloned()
+                    .collect::<Vec<String>>();
+                Ok(Value::ListString(out))
+            }
+            BuiltinOp::BytesXorRepeat => {
+                let Value::Bytes(data) = self.eval_expr(&args[0], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_xor_repeat espera Bytes",
+                    ));
+                };
+                let Value::Bytes(key) = self.eval_expr(&args[1], env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_xor_repeat espera Bytes",
+                    ));
+                };
+                if key.is_empty() {
+                    Ok(Value::ResultBytes(Err(
+                        "bytes_xor_repeat: clave vacia".to_string()
+                    )))
+                } else {
+                    let out = data
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &byte)| byte ^ key[i % key.len()])
+                        .collect::<Vec<u8>>();
+                    Ok(Value::ResultBytes(Ok(out)))
+                }
             }
             _ => unreachable!(),
         }

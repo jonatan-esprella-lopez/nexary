@@ -1,0 +1,8 @@
+fn bad_let_else(opt: Option<i64>) -> i64 {
+    let Some(val) = opt else {
+        let ignored = 1;
+    };
+    return val;
+}
+
+print(bad_let_else(None));

@@ -926,6 +926,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::RangeBar { title, ranges } => {
+            out.push_str(&pad);
+            out.push_str("range_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(ranges, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::SegmentControl {
+            title,
+            segments,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("segment_control(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(segments, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,
@@ -1093,6 +1118,23 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
             out.push_str(" = ");
             format_expr(expr, out);
             out.push_str(";\n");
+        }
+        StmtKind::LetElse {
+            pattern,
+            expr,
+            else_block,
+        } => {
+            out.push_str(&pad);
+            out.push_str("let ");
+            format_pattern(pattern, out);
+            out.push_str(" = ");
+            format_expr(expr, out);
+            out.push_str(" else {\n");
+            for s in &else_block.statements {
+                format_stmt(s, indent + 1, out);
+            }
+            out.push_str(&pad);
+            out.push_str("};\n");
         }
         StmtKind::LetStruct {
             struct_name,

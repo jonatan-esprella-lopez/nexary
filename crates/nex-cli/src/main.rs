@@ -3111,6 +3111,13 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::action_bar(key, title, actions, active_idx, action_prefix),
+        RenderedViewItem::RangeBar { title, ranges } => UiNode::range_bar(key, title, ranges),
+        RenderedViewItem::SegmentControl {
+            title,
+            segments,
+            active_idx,
+            action_prefix,
+        } => UiNode::segment_control(key, title, segments, active_idx, action_prefix),
     }
 }
 

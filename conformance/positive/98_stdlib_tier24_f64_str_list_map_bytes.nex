@@ -1,0 +1,101 @@
+fn main() -> i64 {
+    let inv = f64_lerp_inv(0.0, 10.0, 2.5);
+    let ss = f64_smoothstep(0.0, 1.0, 0.5);
+    let norm = f64_is_normal(3.25);
+    let h = unwrap_or(str_hamming("abcd", "axcy"), -1);
+    let tw = str_truncate_words("alpha beta gamma delta", 2);
+    let strict = list_is_strictly_sorted_i64([1, 3, 5]);
+    let u = list_unique_i64([2, 1, 2, 3, 1]);
+    let filtered = map_filter_values_gt_i64(map { "a": 3, "b": 9 }, 5);
+    let dkeys = map_diff_keys_str(map { "c": "1", "a": "2", "b": "3" }, map { "b": "9" });
+    let x_res = bytes_xor_repeat(bytes_from_hex("ff00aa"), bytes_from_hex("0f"));
+    let x_hex = match x_res { Ok(bs) => bytes_to_hex(bs), Err(_) => "ERR" };
+    print(inv);
+    print(ss);
+    print(norm);
+    print(h);
+    print(tw);
+    print(strict);
+    print(len(u));
+    print(len(filtered));
+    print(dkeys[0]);
+    print(x_hex);
+    return 0;
+}
+test "stdlib tier 24 f64 str list map bytes" {
+    assert_eq(f64_lerp_inv(10.0, 20.0, 15.0), 0.5);
+    assert_eq(f64_lerp_inv(10.0, 20.0, 10.0), 0.0);
+    assert_eq(f64_lerp_inv(5.0, 5.0, 9.0), 0.0);
+    assert_eq(f64_smoothstep(0.0, 1.0, -0.5), 0.0);
+    assert_eq(f64_smoothstep(0.0, 1.0, 0.5), 0.5);
+    assert_eq(f64_smoothstep(0.0, 1.0, 1.5), 1.0);
+    assert_eq(f64_smoothstep(2.0, 2.0, 1.0), 0.0);
+    assert_eq(f64_smoothstep(2.0, 2.0, 2.0), 1.0);
+    assert(f64_is_normal(1.5));
+    assert(f64_is_normal(-42.0));
+    assert(!f64_is_normal(0.0));
+    assert(!f64_is_normal(-0.0));
+    assert(!f64_is_normal(1.0 / 0.0));
+    assert(!f64_is_normal(0.0 / 0.0));
+    let h_ok = str_hamming("karolin", "kathrin");
+    assert(is_ok(h_ok));
+    assert_eq(unwrap_or(h_ok, -1), 3);
+    let h_uni = str_hamming("café", "cafe");
+    assert_eq(unwrap_or(h_uni, -1), 1);
+    let h_err = str_hamming("ab", "abc");
+    assert(is_err(h_err));
+    assert_eq(unwrap_or(h_err, -9), -9);
+    assert_eq(str_truncate_words("one   two\tthree four", 2), "one two");
+    assert_eq(str_truncate_words("hello world", 5), "hello world");
+    assert_eq(str_truncate_words("hello world", 0), "");
+    assert_eq(str_truncate_words("hello world", -3), "");
+    assert(list_is_strictly_sorted_i64([]));
+    assert(list_is_strictly_sorted_i64([7]));
+    assert(list_is_strictly_sorted_i64([1, 2, 5, 9]));
+    assert(!list_is_strictly_sorted_i64([1, 2, 2, 5]));
+    assert(!list_is_strictly_sorted_i64([4, 3, 2]));
+    let uniq = list_unique_i64([3, 1, 3, 2, 1, 4, 2]);
+    assert_eq(len(uniq), 4);
+    assert_eq(uniq[0], 3);
+    assert_eq(uniq[1], 1);
+    assert_eq(uniq[2], 2);
+    assert_eq(uniq[3], 4);
+    assert_eq(len(list_unique_i64([])), 0);
+    let scores = map { "alpha": 10, "beta": 20, "gamma": 30, "delta": 5 };
+    let high = map_filter_values_gt_i64(scores, 10);
+    assert_eq(len(high), 2);
+    assert(!map_contains_key(high, "alpha"));
+    assert(!map_contains_key(high, "delta"));
+    assert_eq(map_get_or(high, "beta", -1), 20);
+    assert_eq(map_get_or(high, "gamma", -1), 30);
+    let left_tbl = map { "z": "1", "a": "2", "m": "3" };
+    let right_tbl = map { "m": "x", "q": "y" };
+    let diff_keys = map_diff_keys_str(left_tbl, right_tbl);
+    assert_eq(len(diff_keys), 2);
+    assert_eq(diff_keys[0], "a");
+    assert_eq(diff_keys[1], "z");
+    let payload = bytes_from_str("hello");
+    let cipher_key = bytes_from_hex("0f10");
+    let enc_res = bytes_xor_repeat(payload, cipher_key);
+    assert(is_ok(enc_res));
+    match enc_res {
+        Ok(enc) => {
+            let dec_res = bytes_xor_repeat(enc, cipher_key);
+            assert(is_ok(dec_res));
+            match dec_res {
+                Ok(dec) => {
+                    assert_eq(unwrap_or(bytes_to_str(dec), ""), "hello");
+                }
+                Err(_) => {
+                    assert(false);
+                }
+            }
+        }
+        Err(_) => {
+            assert(false);
+        }
+    }
+    let bad_xor = bytes_xor_repeat(payload, bytes_new());
+    assert(is_err(bad_xor));
+}
+

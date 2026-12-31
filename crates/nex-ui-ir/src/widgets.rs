@@ -59,14 +59,16 @@ pub(super) fn render_leaf_widget(
         | UiNodeKind::KanbanBoard { .. }
         | UiNodeKind::GanttChart { .. }
         | UiNodeKind::SparkBar { .. }
-        | UiNodeKind::MatrixGrid { .. } => render_chart_widget(node, avail, theme, dl, scale),
+        | UiNodeKind::MatrixGrid { .. }
+        | UiNodeKind::RangeBar { .. } => render_chart_widget(node, avail, theme, dl, scale),
         UiNodeKind::TagGroup { .. }
         | UiNodeKind::CommandPalette { .. }
         | UiNodeKind::AlertFeed { .. }
         | UiNodeKind::Checklist { .. }
         | UiNodeKind::StepLog { .. }
         | UiNodeKind::FilterBar { .. }
-        | UiNodeKind::ActionBar { .. } => {
+        | UiNodeKind::ActionBar { .. }
+        | UiNodeKind::SegmentControl { .. } => {
             render_interactive_widget(node, avail, theme, focused_key, dl, scale)
         }
         UiNodeKind::Column { .. }
@@ -4023,6 +4025,144 @@ fn render_chart_widget(
             }
             total_h
         }
+        UiNodeKind::RangeBar { title, ranges } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let row_h = (26.0 * scale).max(24.0);
+            let visible = ranges.len().min(24);
+            let total_h = header_h + (visible.max(1) as f32) * row_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({} ranges)", ranges.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} ranges", ranges.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(100.0);
+            let label_w = (inner_w * 0.28).clamp(72.0, 180.0);
+            let value_w = (58.0 * scale).clamp(48.0, 96.0);
+            let gap = 8.0f32;
+            let track_w = (inner_w - label_w - value_w - 2.0 * gap).max(40.0);
+            for (idx, raw) in ranges.iter().take(24).enumerate() {
+                let mut parts = raw.splitn(3, ':');
+                let label = parts.next().unwrap_or(raw).trim();
+                let lo_raw = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                let hi_raw = parts
+                    .next()
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .unwrap_or(100);
+                let lo = lo_raw.min(hi_raw).clamp(0, 100);
+                let hi = lo_raw.max(hi_raw).clamp(0, 100);
+                let span_pct = (hi - lo) as f32;
+                let row_y = rect.y + header_h + (idx as f32) * row_h + 2.0;
+                let (label_x, track_x, value_x) = if theme.direction == TextDirection::Rtl {
+                    (
+                        inner_x + value_w + gap + track_w + gap,
+                        inner_x + value_w + gap,
+                        inner_x,
+                    )
+                } else {
+                    (
+                        inner_x,
+                        inner_x + label_w + gap,
+                        inner_x + label_w + gap + track_w + gap,
+                    )
+                };
+                let track_rect = Rect {
+                    x: track_x,
+                    y: row_y + 4.0,
+                    w: track_w,
+                    h: (row_h - 10.0).max(10.0),
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: track_rect,
+                    color: theme.bg,
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: track_rect,
+                    color: theme.border,
+                    thickness: 1.0,
+                });
+                let bar_w = ((span_pct / 100.0) * track_w).clamp(6.0, track_w);
+                let bar_x = if theme.direction == TextDirection::Rtl {
+                    let right_edge = track_x + track_w - (lo as f32 / 100.0) * track_w;
+                    (right_edge - bar_w).max(track_x)
+                } else {
+                    let left_edge = track_x + (lo as f32 / 100.0) * track_w;
+                    left_edge.min(track_x + track_w - bar_w)
+                };
+                let bar_rect = Rect {
+                    x: bar_x,
+                    y: track_rect.y + 1.0,
+                    w: bar_w,
+                    h: (track_rect.h - 2.0).max(6.0),
+                };
+                let bar_color = if !theme.high_contrast && hi >= 85 {
+                    Color::rgb(217, 119, 6)
+                } else {
+                    theme.primary
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: bar_rect,
+                    color: bar_color,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: value_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: format!("{lo}..{hi}"),
+                    color: theme.muted_text,
+                    scale: 0.78 * scale,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_rb_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: label.to_string(),
+                    value: Some(format!("{lo}..{hi}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: bar_rect,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
         _ => 0.0,
     }
 }
@@ -4993,6 +5133,141 @@ fn render_interactive_widget(
                     focused: is_focused,
                     enabled: true,
                     bounds: pill_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
+        UiNodeKind::SegmentControl {
+            title,
+            segments,
+            active_idx,
+            action_prefix,
+        } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            let total_h = header_h + bar_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let act_sel = if segments.is_empty() {
+                0
+            } else {
+                (*active_idx).min(segments.len() - 1)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} segments active={act_sel}", segments.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = segments.len().clamp(1, 8);
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(40.0);
+            let gap = 2.0f32;
+            let seg_y = rect.y + header_h + 3.0;
+            let seg_h = (bar_h - 6.0).max(20.0);
+            let track_rect = Rect {
+                x: inner_x,
+                y: seg_y,
+                w: inner_w,
+                h: seg_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track_rect,
+                color: theme.bg,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track_rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let seg_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+            for (idx, raw) in segments.iter().take(8).enumerate() {
+                let label = raw.trim();
+                let item_key = format!("{}_seg_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_active = idx == act_sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let seg_rect = Rect {
+                    x: inner_x + (vis_idx as f32) * (seg_w + gap),
+                    y: seg_y,
+                    w: seg_w,
+                    h: seg_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: seg_rect,
+                    color: if is_active { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: seg_rect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else if is_active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: seg_rect.x + 8.0,
+                    y: seg_rect.y + (seg_rect.h - 8.0 * scale) * 0.5,
+                    text: label.to_string(),
+                    color: if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if is_active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        theme.text
+                    },
+                    scale: 0.82 * scale,
+                });
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: seg_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ToggleButton,
+                    name: label.to_string(),
+                    value: Some(if is_active { "active" } else { "inactive" }.to_string()),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: seg_rect,
                     action_id: Some(act),
                 });
             }

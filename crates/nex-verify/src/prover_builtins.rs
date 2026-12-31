@@ -527,6 +527,9 @@ pub(super) fn eval_rel_builtin(
         BuiltinOp::LcmI64 | BuiltinOp::Ilog10 => {
             eval_rel_builtin_tier24(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::Ilog2Ceil | BuiltinOp::MidpointCeil | BuiltinOp::BitParity => {
+            eval_rel_builtin_tier25(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -1844,6 +1847,196 @@ fn eval_rel_builtin_tier24(
             }
             let res_iv = Interval { lo, hi };
             let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier25(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    match op {
+        BuiltinOp::Ilog2Ceil => {
+            if args.len() != 1 || args[0].ty != TypeId::I64 {
+                return None;
+            }
+            let (x_iv, x_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            // Soundness trap gate: ilog2_ceil traps unless x >= 1.
+            if !x_iv.fits_i64() || x_iv.lo < 1 {
+                return None;
+            }
+            let ilog2_ceil_i128 = |v: i128| -> i128 {
+                if v <= 1 {
+                    0
+                } else {
+                    64i128 - i128::from(((v - 1) as u64).leading_zeros())
+                }
+            };
+            let lo = ilog2_ceil_i128(x_iv.lo);
+            let hi = ilog2_ceil_i128(x_iv.hi);
+            if lo == hi {
+                return Some((Interval::point(lo as i64), Some(LinearExpr::from_const(lo))));
+            }
+            let res_iv = Interval { lo, hi };
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(al) = x_lin {
+                // For all integer x >= 1: ilog2_ceil(x) <= x - 1 (rlin - al + 1 <= 0).
+                if let Some(d) = rlin
+                    .sub(&al)
+                    .and_then(|e| e.add(&LinearExpr::from_const(1)))
+                {
+                    state.assume_linear_le_zero(&d);
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::MidpointCeil => {
+            if args.len() != 2 || args[0].ty != TypeId::I64 || args[1].ty != TypeId::I64 {
+                return None;
+            }
+            let (a_iv, a_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            let (b_iv, b_lin) =
+                eval_rel_expr(&args[1], state, fn_map, proved, all_loops_terminating)?;
+            if !a_iv.fits_i64() || !b_iv.fits_i64() {
+                return None;
+            }
+            // Exact overflow-free ceiling midpoint: (a | b) - ((a ^ b) >> 1) == ceil((a + b) / 2).
+            if a_iv.lo == a_iv.hi && b_iv.lo == b_iv.hi {
+                let exact = (a_iv.lo + b_iv.lo + 1).div_euclid(2);
+                let iv = Interval {
+                    lo: exact,
+                    hi: exact,
+                };
+                return iv
+                    .fits_i64()
+                    .then_some((iv, Some(LinearExpr::from_const(exact))));
+            }
+            // Idempotence: midpoint_ceil(a, a) == a.
+            if a_lin.is_some() && a_lin == b_lin {
+                return Some((a_iv, a_lin));
+            }
+            // Commutativity canonicalization via sym_midpoint_ceil on sorted (ka, kb).
+            let sym_pair = match (
+                single_sym_key(a_lin.as_ref()),
+                single_sym_key(b_lin.as_ref()),
+            ) {
+                (Some(ka), Some(kb)) => {
+                    let pair = if ka.0 <= kb.0 { (ka, kb) } else { (kb, ka) };
+                    if let Some(&mk) = state.sym_midpoint_ceil.get(&pair) {
+                        let miv = state
+                            .sym_intervals
+                            .get(&mk)
+                            .copied()
+                            .unwrap_or_else(Interval::full_i64);
+                        return miv
+                            .fits_i64()
+                            .then_some((miv, Some(LinearExpr::from_key(mk))));
+                    }
+                    Some(pair)
+                }
+                _ => None,
+            };
+            let res_iv = Interval {
+                lo: (a_iv.lo + b_iv.lo + 1).div_euclid(2),
+                hi: (a_iv.hi + b_iv.hi + 1).div_euclid(2),
+            };
+            if !res_iv.fits_i64() {
+                return None;
+            }
+            if res_iv.lo == res_iv.hi {
+                return Some((res_iv, Some(LinearExpr::from_const(res_iv.lo))));
+            }
+            let rk = state.fresh_key(res_iv);
+            let rlin = LinearExpr::from_key(rk);
+            if let Some(pair) = sym_pair {
+                state.sym_midpoint_ceil.insert(pair, rk);
+            }
+            if let (Some(al), Some(bl)) = (a_lin, b_lin) {
+                if let (Some(two_m), Some(sum_ab)) = (rlin.scale(2), al.add(&bl)) {
+                    // Exact ceiling midpoint bounds: a + b <= 2*m <= a + b + 1.
+                    if let Some(d1) = sum_ab.sub(&two_m) {
+                        state.assume_linear_le_zero(&d1);
+                    }
+                    if let Some(d2) = two_m
+                        .sub(&sum_ab)
+                        .and_then(|e| e.add(&LinearExpr::from_const(-1)))
+                    {
+                        state.assume_linear_le_zero(&d2);
+                    }
+                }
+                let a_le_b = a_iv.hi <= b_iv.lo
+                    || al
+                        .sub(&bl)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0);
+                let b_le_a = b_iv.hi <= a_iv.lo
+                    || bl
+                        .sub(&al)
+                        .and_then(|d| d.bound_in(state))
+                        .is_some_and(|b| b.hi <= 0);
+                if a_le_b {
+                    if let Some(d) = al.sub(&rlin) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                    if let Some(d) = rlin.sub(&bl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                } else if b_le_a {
+                    if let Some(d) = bl.sub(&rlin) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                    if let Some(d) = rlin.sub(&al) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+            }
+            let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+            final_iv.fits_i64().then_some((final_iv, Some(rlin)))
+        }
+        BuiltinOp::BitParity => {
+            if args.len() != 1 || args[0].ty != TypeId::I64 {
+                return None;
+            }
+            let (x_iv, x_lin) =
+                eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+            if !x_iv.fits_i64() {
+                return None;
+            }
+            if x_iv.lo == x_iv.hi {
+                let exact = i64::from((x_iv.lo as i64).count_ones() & 1);
+                return Some((
+                    Interval::point(exact),
+                    Some(LinearExpr::from_const(i128::from(exact))),
+                ));
+            }
+            // Idempotence: for x in [0, 1], bit_parity(x) == x.
+            if x_iv.lo >= 0 && x_iv.hi <= 1 {
+                return Some((x_iv, x_lin));
+            }
+            let res_iv = Interval { lo: 0, hi: 1 };
+            let sym_key = single_sym_key(x_lin.as_ref());
+            if let Some(kx) = sym_key {
+                if let Some(&pk) = state.sym_parity.get(&kx) {
+                    let piv = state.sym_intervals.get(&pk).copied().unwrap_or(res_iv);
+                    return Some((piv, Some(LinearExpr::from_key(pk))));
+                }
+            }
+            let rk = state.fresh_key(res_iv);
+            state.sym_bits.insert(rk, (0, !1u64));
+            if let Some(kx) = sym_key {
+                state.sym_parity.insert(kx, rk);
+            }
             Some((res_iv, Some(LinearExpr::from_key(rk))))
         }
         _ => None,

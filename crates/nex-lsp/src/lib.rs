@@ -1809,6 +1809,30 @@ impl LspServer {
                         }
                     }
                 }
+                if d.message
+                    .contains("debe divergir (return, break o continue)")
+                {
+                    if let Some((ins_line, ins_col, insert_text)) =
+                        find_let_else_return_insert(src, d.span.line, d.span.col)
+                    {
+                        actions.push(json!({
+                            "title": "Añadir 'return 0;' al bloque 'else'",
+                            "kind": "quickfix",
+                            "isPreferred": true,
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": {
+                                            "start": { "line": ins_line, "character": ins_col },
+                                            "end": { "line": ins_line, "character": ins_col }
+                                        },
+                                        "newText": insert_text
+                                    }]
+                                }
+                            }
+                        }));
+                    }
+                }
             }
         }
 
@@ -2602,6 +2626,15 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 }
                 collect_unannotated_lets_expr(expr, out);
             }
+            StmtKind::LetElse {
+                pattern,
+                expr,
+                else_block,
+            } => {
+                collect_unannotated_pattern_binds(pattern, stmt.span, out);
+                collect_unannotated_lets_expr(expr, out);
+                collect_unannotated_lets_block(else_block, out);
+            }
             StmtKind::LetStruct { fields, expr, .. } => {
                 for (_, _, bname) in fields {
                     if bname != "_" {
@@ -3196,6 +3229,173 @@ fn find_struct_pattern_rest_insert(
     Some((ins_line, ins_col, text))
 }
 
+fn find_let_else_return_insert(
+    src: &str,
+    line_1based: usize,
+    col_1based: usize,
+) -> Option<(u32, u32, String)> {
+    let target_line = line_1based.saturating_sub(1);
+    let mut line_start = 0usize;
+    let mut cur_line = 0usize;
+    for (idx, b) in src.bytes().enumerate() {
+        if cur_line == target_line {
+            line_start = idx;
+            break;
+        }
+        if b == b'\n' {
+            cur_line += 1;
+            if cur_line == target_line {
+                line_start = idx + 1;
+                break;
+            }
+        }
+    }
+    let col_off = col_1based.saturating_sub(1);
+    let mut start_byte = (line_start + col_off).min(src.len());
+    while start_byte > 0 && !src.is_char_boundary(start_byte) {
+        start_byte -= 1;
+    }
+
+    let bytes = src.as_bytes();
+    let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut open_pos: Option<usize> = None;
+
+    let mut probe = start_byte;
+    while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
+        probe += 1;
+    }
+    if bytes.get(probe) == Some(&b'{') {
+        open_pos = Some(probe);
+    } else {
+        let mut i = start_byte;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut in_str = false;
+        let mut escape = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b == b'"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            match b {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.saturating_sub(1),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.saturating_sub(1),
+                b';' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => break,
+                b'e' if paren_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0
+                    && bytes[i..].starts_with(b"else")
+                    && (i == 0 || !is_id(bytes[i - 1]))
+                    && !bytes.get(i + 4).copied().is_some_and(is_id) =>
+                {
+                    let mut j = i + 4;
+                    while j < bytes.len() {
+                        if bytes[j].is_ascii_whitespace() {
+                            j += 1;
+                        } else if bytes[j] == b'/' && bytes.get(j + 1) == Some(&b'/') {
+                            while j < bytes.len() && bytes[j] != b'\n' {
+                                j += 1;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if bytes.get(j) == Some(&b'{') {
+                        open_pos = Some(j);
+                    }
+                    i += 4;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    let open_pos = open_pos?;
+    let mut depth = 0usize;
+    let mut close_pos = None;
+    let mut in_str = false;
+    let mut escape = false;
+    let mut i = open_pos;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close_pos = Some(i);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let close_pos = close_pos?;
+    let close_line_start = src[..close_pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let before_close = &src[close_line_start..close_pos];
+    if before_close.trim().is_empty() {
+        let ins_line = src[..close_line_start]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count() as u32;
+        Some((ins_line, 0, format!("{before_close}    return 0;\n")))
+    } else {
+        let prefix = &src[..close_pos];
+        let ins_line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+        let ins_col = src[close_line_start..close_pos].encode_utf16().count() as u32;
+        let text = if before_close.ends_with(' ') || before_close.ends_with('\t') {
+            "return 0; ".to_string()
+        } else {
+            " return 0; ".to_string()
+        };
+        Some((ins_line, ins_col, text))
+    }
+}
+
 fn find_enum_variant_end_col(
     src: &str,
     line_1based: usize,
@@ -3344,6 +3544,12 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
             | StmtKind::Print(expr)
             | StmtKind::Assert(expr)
             | StmtKind::Expr(expr) => collect_calls_in_expr(expr, out),
+            StmtKind::LetElse {
+                expr, else_block, ..
+            } => {
+                collect_calls_in_expr(expr, out);
+                collect_calls_in_stmts(&else_block.statements, out);
+            }
             StmtKind::IndexAssign { index, expr, .. } => {
                 collect_calls_in_expr(index, out);
                 collect_calls_in_expr(expr, out);
@@ -3518,6 +3724,12 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
             | StmtKind::Print(expr)
             | StmtKind::Assert(expr)
             | StmtKind::Expr(expr) => collect_call_sites_in_expr(expr, out),
+            StmtKind::LetElse {
+                expr, else_block, ..
+            } => {
+                collect_call_sites_in_expr(expr, out);
+                collect_call_sites_in_stmts(&else_block.statements, out);
+            }
             StmtKind::IndexAssign { index, expr, .. } => {
                 collect_call_sites_in_expr(index, out);
                 collect_call_sites_in_expr(expr, out);
@@ -4039,6 +4251,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
             } => {
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(actions, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::RangeBar { title, ranges } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(ranges, out);
+            }
+            ViewItemKind::SegmentControl {
+                title,
+                segments,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(segments, out);
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }

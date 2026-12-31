@@ -1,0 +1,98 @@
+struct Coord {
+    x: i64,
+    y: i64,
+}
+
+enum Packet {
+    Empty,
+    Pair((i64, i64)),
+}
+
+fn read_opt_or_neg(opt: Option<i64>) -> i64 {
+    let Some(val) = opt else {
+        return -1;
+    };
+    return val + 10;
+}
+
+fn read_ok_or_zero(res: Result<i64, String>) -> i64 {
+    let Ok(num) = res else {
+        return 0;
+    };
+    return num * 2;
+}
+
+fn read_packet_pair(pkt: Packet) -> i64 {
+    let Packet::Pair((a, b)) = pkt else {
+        return -2;
+    };
+    return a + b;
+}
+
+fn read_coord_sum(c: Coord) -> i64 {
+    let Coord { x, y } = c else {
+        return -3;
+    };
+    return x + y;
+}
+
+fn loop_let_else_sum(limit: i64) -> i64 {
+    let mut i = 0;
+    let mut acc = 0;
+    while i < 10 {
+        let cur: Option<i64> = if i >= limit { None } else { Some(i) };
+        let Some(step) = cur else {
+            break;
+        };
+        i = i + 1;
+        let keep: Option<i64> = if step == 2 { None } else { Some(step) };
+        let Some(addend) = keep else {
+            continue;
+        };
+        acc = acc + addend;
+    }
+    return acc;
+}
+
+fn main() -> i64 {
+    let r1 = ilog2_ceil(5);
+    let r2 = midpoint_ceil(-3, 0);
+    let r3 = bit_parity(7);
+    let r4 = read_opt_or_neg(Some(8));
+    let r5 = read_packet_pair(Packet::Pair((10, 20)));
+    print(r1);
+    print(r2);
+    print(r3);
+    print(r4);
+    print(r5);
+    return 0;
+}
+test "let else and ilog2_ceil midpoint_ceil bit_parity" {
+    assert_eq(read_opt_or_neg(Some(5)), 15);
+    assert_eq(read_opt_or_neg(None), -1);
+    assert_eq(read_ok_or_zero(parse_i64("21")), 42);
+    assert_eq(read_ok_or_zero(parse_i64("nope")), 0);
+    assert_eq(read_packet_pair(Packet::Pair((12, 30))), 42);
+    assert_eq(read_packet_pair(Packet::Empty), -2);
+    assert_eq(read_coord_sum(Coord { x: 4, y: 9 }), 13);
+    assert_eq(loop_let_else_sum(5), 8);
+    assert_eq(ilog2_ceil(1), 0);
+    assert_eq(ilog2_ceil(2), 1);
+    assert_eq(ilog2_ceil(3), 2);
+    assert_eq(ilog2_ceil(4), 2);
+    assert_eq(ilog2_ceil(5), 3);
+    assert_eq(ilog2_ceil(16), 4);
+    assert_eq(ilog2_ceil(17), 5);
+    assert_eq(midpoint_ceil(1, 2), 2);
+    assert_eq(midpoint_ceil(2, 4), 3);
+    assert_eq(midpoint_ceil(-1, -2), -1);
+    assert_eq(midpoint_ceil(-3, 0), -1);
+    assert_eq(midpoint_ceil(-5, -5), -5);
+    assert_eq(midpoint_ceil(bit_set(0, 63), bit_clear(bit_not(0), 63)), 0);
+    assert_eq(bit_parity(0), 0);
+    assert_eq(bit_parity(1), 1);
+    assert_eq(bit_parity(3), 0);
+    assert_eq(bit_parity(7), 1);
+    assert_eq(bit_parity(-1), 0);
+}
+

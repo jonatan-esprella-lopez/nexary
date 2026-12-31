@@ -3081,3 +3081,215 @@ fn handle(ev: Event) -> i64 {
     assert_eq!(edit["range"]["start"]["character"], json!(20));
     assert_eq!(edit["range"]["end"]["character"], json!(20));
 }
+
+#[test]
+fn lsp_let_else_inlay_hints_diverging_quickfix_and_sprint32_docs() {
+    let uri = "file:///sprint32_demo.nex";
+    let src = "\
+fn demo(opt: Option<i64>, pair_opt: Option<(i64, String)>) -> i64 {
+    let Some(port) = opt else {
+        return -1;
+    };
+    let Some((code, tag)) = pair_opt else {
+        return 0;
+    };
+    let _ilc = ilog2_ceil(5);
+    let _mpc = midpoint_ceil(1, 2);
+    let _bp = bit_parity(7);
+    let _linv = f64_lerp_inv(0.0, 10.0, 2.5);
+    let _sm = f64_smoothstep(0.0, 1.0, 0.5);
+    let _nrm = f64_is_normal(1.5);
+    let _ham = str_hamming(\"abcd\", \"abxy\");
+    let _tw = str_truncate_words(\"alpha beta gamma\", 10);
+    let _ss = list_is_strictly_sorted_i64([1, 2, 3]);
+    let _uq = list_unique_i64([1, 2, 2, 3]);
+    let _mfv = map_filter_values_gt_i64(map { \"a\": 1, \"b\": 5 }, 2);
+    let _mdk = map_diff_keys_str(map { \"a\": \"1\", \"b\": \"2\" }, map { \"b\": \"9\" });
+    let _bxr = bytes_xor_repeat(bytes_from_str(\"hello\"), bytes_from_str(\"k\"));
+    return port + code + len(tag) + _ilc + _mpc + _bp + unwrap_or(_ham, 0) + len(_tw) + len(_uq);
+}
+
+app RangeMini {
+    state active: i64 = 0;
+    view {
+        range_bar(\"Latencia\", [\"P50|10|40|ok\", \"P99|40|85|warn\"]);
+        segment_control(\"Modo\", [\"CPU|x64\", \"Wasm|mvp\"], active, \"seg_\");
+    }
+}
+";
+    let mut server = LspServer::new();
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+
+    // 1. inlayHint emits `: i64` and `: String` for `let ... else` bindings
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":0,"character":0},"end":{"line":7,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(1) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `port` in let-else, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(4) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `code` in let-else tuple, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(4) && h["label"] == json!(": String")),
+        "expected `: String` hint for `tag` in let-else tuple, got {h_arr:?}"
+    );
+
+    // 2. Hover & go-to-definition on `port` bound via `let ... else`
+    let line20 = src.lines().nth(20).expect("line 20");
+    let port_col = line20.find("port").expect("port col");
+    let port_hover = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":10,"method":"textDocument/hover",
+        "params":{"textDocument":{"uri":uri},"position":{"line":20,"character":port_col}}
+    }));
+    assert!(
+        port_hover[0]["result"]["contents"]["value"]
+            .as_str()
+            .unwrap_or("")
+            .contains("let port: i64"),
+        "hover on `port` must show `let port: i64`: {:?}",
+        port_hover[0]
+    );
+    let port_def = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":11,"method":"textDocument/definition",
+        "params":{"textDocument":{"uri":uri},"position":{"line":20,"character":port_col}}
+    }));
+    assert_eq!(port_def[0]["result"]["range"]["start"]["line"], json!(1));
+
+    // 3. Hover docs on all 15 Sprint 32 symbols
+    for (line_idx, needle, expect_sub) in [
+        (7usize, "ilog2_ceil", "ilog2_ceil(x: i64)"),
+        (8, "midpoint_ceil", "midpoint_ceil(a: i64, b: i64)"),
+        (9, "bit_parity", "bit_parity(x: i64)"),
+        (10, "f64_lerp_inv", "f64_lerp_inv(a: f64, b: f64, v: f64)"),
+        (11, "f64_smoothstep", "f64_smoothstep(edge0: f64, edge1: f64, x: f64)"),
+        (12, "f64_is_normal", "f64_is_normal(x: f64)"),
+        (13, "str_hamming", "str_hamming(a: String, b: String)"),
+        (14, "str_truncate_words", "str_truncate_words(s: String, max_words: i64)"),
+        (15, "list_is_strictly_sorted_i64", "list_is_strictly_sorted_i64(xs: List<i64>)"),
+        (16, "list_unique_i64", "list_unique_i64(xs: List<i64>)"),
+        (17, "map_filter_values_gt_i64", "map_filter_values_gt_i64("),
+        (18, "map_diff_keys_str", "map_diff_keys_str("),
+        (19, "bytes_xor_repeat", "bytes_xor_repeat(data: Bytes, key: Bytes)"),
+        (26, "range_bar", "range_bar(title: String, ranges: List<String>)"),
+        (27, "segment_control", "segment_control(title: String, segments: List<String>, active_idx: i64, action_prefix: String)"),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}"
+        );
+    }
+
+    // 4. signatureHelp on `segment_control` and `range_bar`
+    let line27 = src.lines().nth(27).expect("line 27");
+    let seg_col = line27.find("active,").expect("arg3 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":27,"character":seg_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!("segment_control(title: String, segments: List<String>, active_idx: i64, action_prefix: String)")
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+    let line26 = src.lines().nth(26).expect("line 26");
+    let rng_col = line26.find("[\"P50").expect("arg2 col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":26,"character":rng_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("range_bar(title: String, ranges: List<String>)")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    // 5. Completion includes all 15 Sprint 32 symbols
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":7,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "ilog2_ceil",
+        "midpoint_ceil",
+        "bit_parity",
+        "f64_lerp_inv",
+        "f64_smoothstep",
+        "f64_is_normal",
+        "str_hamming",
+        "str_truncate_words",
+        "list_is_strictly_sorted_i64",
+        "list_unique_i64",
+        "map_filter_values_gt_i64",
+        "map_diff_keys_str",
+        "bytes_xor_repeat",
+        "range_bar",
+        "segment_control",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 6. Non-diverging `let ... else` preferred NX300 quick-fix `codeAction`
+    let bad_uri = "file:///sprint32_let_else_qf.nex";
+    let bad_src = "\
+fn bad_let_else(opt: Option<i64>) -> i64 {
+    let Some(v) = opt else {
+        let ignored = 1;
+    };
+    return 0;
+}
+";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":bad_uri,"languageId":"nexary","version":1,"text":bad_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":bad_uri},
+            "range":{"start":{"line":1,"character":4},"end":{"line":3,"character":6}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    let le_fix = actions
+        .iter()
+        .find(|a| a["title"] == json!("Añadir 'return 0;' al bloque 'else'"))
+        .expect("expected let-else diverging quickfix");
+    assert_eq!(le_fix["isPreferred"], json!(true));
+    let edit = &le_fix["edit"]["changes"][bad_uri][0];
+    assert_eq!(edit["newText"], json!("        return 0;\n"));
+    assert_eq!(edit["range"]["start"]["line"], json!(3));
+    assert_eq!(edit["range"]["start"]["character"], json!(0));
+    assert_eq!(edit["range"]["end"]["character"], json!(0));
+}

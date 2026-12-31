@@ -194,7 +194,9 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::HexDump { .. }
                 | ViewItemKind::FilterBar { .. }
                 | ViewItemKind::MatrixGrid { .. }
-                | ViewItemKind::ActionBar { .. } => {
+                | ViewItemKind::ActionBar { .. }
+                | ViewItemKind::RangeBar { .. }
+                | ViewItemKind::SegmentControl { .. } => {
                     self.analyze_view_item_rich(&item.kind, item.span)?
                 }
             };
@@ -1689,6 +1691,79 @@ impl<'a> SemaCtx<'a> {
                 HirViewItem::ActionBar {
                     title: htitle,
                     actions: hactions,
+                    active_idx: Box::new(hactive),
+                    action_prefix: Box::new(hpref),
+                }
+            }
+            ViewItemKind::RangeBar { title, ranges } => {
+                let htitle = self.analyze_expr(title)?;
+                let hranges = self.analyze_expr(ranges)?;
+                for e in [&htitle, &hranges] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!("range_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                        ));
+                    }
+                }
+                if hranges.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        ranges.span,
+                        format!(
+                            "range_bar(...) requiere List<String> (recibido '{}')",
+                            hranges.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::RangeBar {
+                    title: htitle,
+                    ranges: hranges,
+                }
+            }
+            ViewItemKind::SegmentControl {
+                title,
+                segments,
+                active_idx,
+                action_prefix,
+            } => {
+                let htitle = self.analyze_expr(title)?;
+                let hsegments = self.analyze_expr(segments)?;
+                let hactive = self.analyze_expr(active_idx)?;
+                let hpref = self.analyze_expr(action_prefix)?;
+                for e in [&htitle, &hsegments, &hactive, &hpref] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!("segment_control(...) en vista pura no permite efecto '{impure:?}' (FR-03)"),
+                        ));
+                    }
+                }
+                if hsegments.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        segments.span,
+                        format!(
+                            "segment_control(...) requiere List<String> (recibido '{}')",
+                            hsegments.ty.display_name()
+                        ),
+                    ));
+                }
+                if hactive.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        format!(
+                            "segment_control(...) requiere i64 en segmento activo (recibido '{}')",
+                            hactive.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::SegmentControl {
+                    title: htitle,
+                    segments: hsegments,
                     active_idx: Box::new(hactive),
                     action_prefix: Box::new(hpref),
                 }

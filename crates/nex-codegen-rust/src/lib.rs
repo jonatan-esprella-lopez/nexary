@@ -1044,6 +1044,7 @@ fn emit_structs_and_fns(mir: &MirProgram, use_sqlite_kv: bool, out: &mut String)
                         | TypeId::ResultF64
                         | TypeId::ResultBool
                         | TypeId::ResultString
+                        | TypeId::ResultBytes
                         | TypeId::ResultStruct(_)
                         | TypeId::ResultEnum(_)
                         | TypeId::ListI64
@@ -1972,6 +1973,29 @@ fn emit_app_view_items(
                      {pad}{target_vec}.push(UiNode::action_bar(format!(\"abar_{idx}_{{__nex_key_seq}}\"), {t}, {acts}, ({act}).max(0) as usize, {pref}));\n"
                 ));
             }
+            HirViewItem::RangeBar { title, ranges } => {
+                let t = emit_display_string(title, ctx);
+                let rngs = emit_expr(ranges, false, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::range_bar(format!(\"rbar_{idx}_{{__nex_key_seq}}\"), {t}, {rngs}));\n"
+                ));
+            }
+            HirViewItem::SegmentControl {
+                title,
+                segments,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = emit_display_string(title, ctx);
+                let segs = emit_expr(segments, false, ctx);
+                let act = emit_expr(active_idx, false, ctx);
+                let pref = emit_display_string(action_prefix, ctx);
+                out.push_str(&format!(
+                    "{pad}__nex_key_seq += 1;\n\
+                     {pad}{target_vec}.push(UiNode::segment_control(format!(\"seg_{idx}_{{__nex_key_seq}}\"), {t}, {segs}, ({act}).max(0) as usize, {pref}));\n"
+                ));
+            }
             HirViewItem::SplitPane {
                 ratio_pct,
                 left,
@@ -2011,6 +2035,7 @@ fn emit_display_string(expr: &HirExpr, ctx: &EmitCtx) -> String {
         | TypeId::ResultF64
         | TypeId::ResultBool
         | TypeId::ResultString
+        | TypeId::ResultBytes
         | TypeId::ResultStruct(_)
         | TypeId::ResultEnum(_)
         | TypeId::ListI64
@@ -2190,6 +2215,7 @@ fn emit_stmt(stmt: &HirStmt, indent: usize, ctx: &EmitCtx, out: &mut String) {
                 | TypeId::ResultF64
                 | TypeId::ResultBool
                 | TypeId::ResultString
+                | TypeId::ResultBytes
                 | TypeId::ResultStruct(_)
                 | TypeId::ResultEnum(_)
                 | TypeId::ListI64
@@ -2471,6 +2497,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
                         | TypeId::ResultF64
                         | TypeId::ResultBool
                         | TypeId::ResultString
+                        | TypeId::ResultBytes
                         | TypeId::ResultStruct(_)
                         | TypeId::ResultEnum(_)
                         | TypeId::ListI64
@@ -2732,6 +2759,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             TypeId::ResultString => {
                 format!("Ok::<String, String>({})", emit_expr(inner, false, ctx))
             }
+            TypeId::ResultBytes => {
+                format!("Ok::<Vec<u8>, String>({})", emit_expr(inner, false, ctx))
+            }
             TypeId::ResultStruct(sid) => format!(
                 "Ok::<NexStruct{}, String>({})",
                 sid.0,
@@ -2753,6 +2783,9 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
             }
             TypeId::ResultString => {
                 format!("Err::<String, String>({})", emit_expr(inner, false, ctx))
+            }
+            TypeId::ResultBytes => {
+                format!("Err::<Vec<u8>, String>({})", emit_expr(inner, false, ctx))
             }
             TypeId::ResultStruct(sid) => format!(
                 "Err::<NexStruct{}, String>({})",
