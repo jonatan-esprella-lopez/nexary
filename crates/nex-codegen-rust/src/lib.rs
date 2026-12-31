@@ -30,7 +30,7 @@ mod nex_files {
         let mut full = root.clone();
         for comp in Path::new(path).components() {
             match comp {
-                Component::Normal(part) => full.push(part),
+                Component::Normal(part) if !part.to_string_lossy().contains(['\\', ':']) => full.push(part),
                 Component::CurDir => {}
                 _ => return Err(format!("ruta no permitida: '{path}'")),
             }

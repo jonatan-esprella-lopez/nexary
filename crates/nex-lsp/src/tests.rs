@@ -7,6 +7,12 @@ fn frame(msg: &Value) -> Vec<u8> {
     out
 }
 
+/// The temporary directory without links or short names, as the server reports paths.
+fn temp_root() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    fs::canonicalize(&dir).unwrap_or(dir)
+}
+
 #[test]
 fn lsp_lifecycle_diagnostics_hover_completion_definition_and_format() {
     let uri = "file:///demo.nex";
@@ -298,7 +304,7 @@ print(compute(len(list)));
 
 #[test]
 fn lsp_cross_file_workspace_at_pkg_diagnostics_hover_definition_and_inlay_hints() {
-    let tmp = std::env::temp_dir().join(format!("nexary_lsp_ws_test_{}", std::process::id()));
+    let tmp = temp_root().join(format!("nexary_lsp_ws_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let pkg_a = tmp.join("pkg_a");
     let pkg_b = tmp.join("pkg_b");
@@ -1186,8 +1192,7 @@ app TreeDemo {
 
 #[test]
 fn lsp_document_links_and_const_symbols() {
-    let root =
-        std::env::temp_dir().join(format!("nexary_lsp_doclink_const_{}", std::process::id()));
+    let root = temp_root().join(format!("nexary_lsp_doclink_const_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let pkg_a_src = root.join("packages").join("pkg_a").join("src");
     let app_b_src = root.join("packages").join("app_b").join("src");
@@ -1476,7 +1481,7 @@ app NetMini {
 
 #[test]
 fn lsp_type_aliases_symbols_hover_def_tokens_and_sprint20_docs() {
-    let root = std::env::temp_dir().join(format!(
+    let root = temp_root().join(format!(
         "nex_lsp_sprint20_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

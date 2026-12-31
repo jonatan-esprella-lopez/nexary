@@ -33,7 +33,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Workspace unit & integration tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
       - name: Strict 1 MB Windows stack gate
         if: runner.os == 'Windows'

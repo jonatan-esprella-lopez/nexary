@@ -253,9 +253,16 @@ impl FileGrant {
         let mut clean = PathBuf::new();
         for comp in rel.components() {
             match comp {
-                Component::Normal(part) => clean.push(part),
+                // `\` and `:` mean something else on other systems, and `:` opens hidden
+                // streams on Windows, so a path is accepted everywhere or nowhere.
+                Component::Normal(part) if !part.to_string_lossy().contains(['\\', ':']) => {
+                    clean.push(part);
+                }
                 Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                Component::Normal(_)
+                | Component::ParentDir
+                | Component::RootDir
+                | Component::Prefix(_) => {
                     return Err(ShieldError::PathTraversal(format!(
                         "componente de ruta prohibido en '{}'",
                         rel.display()
@@ -865,6 +872,9 @@ mod tests {
             .grant_filesystem(std::env::temp_dir())
             .expect("fs grant");
         assert!(fg.resolve_relative(Path::new("../secret.txt")).is_err());
+        assert!(fg
+            .resolve_relative(Path::new("notes/ok.txt:hidden"))
+            .is_err());
         assert!(fg.resolve_relative(Path::new("notes/ok.txt")).is_ok());
 
         let bad_json = r#"{"schema_version":1,"unknown_cap":true}"#;
