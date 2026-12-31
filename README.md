@@ -388,7 +388,7 @@ La meta: **tan rápido como C o Rust, con un compilador que demuestra que tus re
 
 ## Estado actual
 
-- Pasan 316 tests, 123 programas de conformidad válidos y 105 que deben ser rechazados. La insignia de arriba muestra el último resultado en Windows, Linux y macOS.
+- Pasan 317 tests, 123 programas de conformidad válidos y 105 que deben ser rechazados. La insignia de arriba muestra el último resultado en Windows, Linux y macOS.
 - Android e iOS tienen puentes de integración, sin probar en dispositivos físicos.
 - No hay todavía una auditoría de seguridad independiente.
 

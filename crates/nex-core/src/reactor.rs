@@ -80,29 +80,21 @@ impl TimerWheel {
     /// Runs the timer-wheel event loop until [`Self::shutdown`] is called.
     pub fn run_driver(self: Arc<Self>) {
         loop {
-            let next_deadline = self.fire_expired();
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            self.fire_expired();
+            let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.shutdown {
                 break;
             }
-            match next_deadline {
-                Some(dl) => {
-                    let now = Instant::now();
-                    if dl > now {
-                        let wait_dur = dl.saturating_duration_since(now);
-                        let (g, _) = self
-                            .notify
-                            .wait_timeout(guard, wait_dur)
-                            .unwrap_or_else(|e| e.into_inner());
-                        guard = g;
+            // Read the next deadline under the same lock the wait releases: a timer registered
+            // after `fire_expired` returned has already sent its notification.
+            match guard.entries.keys().next().copied() {
+                Some(deadline) => {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    if !wait.is_zero() {
+                        drop(self.notify.wait_timeout(guard, wait));
                     }
                 }
-                None => {
-                    guard = self.notify.wait(guard).unwrap_or_else(|e| e.into_inner());
-                }
-            }
-            if guard.shutdown {
-                break;
+                None => drop(self.notify.wait(guard)),
             }
         }
     }
@@ -728,6 +720,35 @@ mod tests {
             sleep(Duration::from_secs(5)),
         ));
         assert_eq!(res2, Err(CoreError::Cancelled));
+    }
+
+    #[test]
+    fn timer_registered_while_driver_goes_to_sleep_is_not_lost() {
+        struct Signal(std::sync::mpsc::Sender<()>);
+        impl Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let wheel = TimerWheel::new();
+        let driver = Arc::clone(&wheel);
+        let handle = thread::spawn(move || driver.run_driver());
+        // Each timer is registered right after the driver fires the previous one, which is when
+        // the driver is about to wait again.
+        for i in 0..300 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            wheel.register(
+                Instant::now() + Duration::from_micros(20),
+                Waker::from(Arc::new(Signal(tx))),
+            );
+            assert!(
+                rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "timer {i} never fired"
+            );
+        }
+        wheel.shutdown();
+        handle.join().expect("driver");
     }
 
     #[test]
