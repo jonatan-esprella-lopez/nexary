@@ -223,7 +223,7 @@ El detalle de cada crate y de cada etapa está en [docs/HISTORIAL.md](docs/HISTO
 
 <img src="assets/brand/mascota-pregunta.png" alt="" width="170" align="right">
 
-Hoy pasan 289 tests, 117 programas de conformidad válidos y 105 que deben ser rechazados.
+Hoy pasan 289 tests, 117 programas de conformidad válidos y 105 que deben ser rechazados. El CI pasa en Windows, Linux y macOS.
 
 Lo que todavía falta:
 
@@ -232,7 +232,6 @@ Lo que todavía falta:
 - Mapas de texto más rápidos.
 - Paquetes de terceros: aún no existe una comunidad.
 - Android e iOS: hay puentes de integración, sin probar en dispositivos físicos.
-- macOS: el CI lo incluye, pero aún no ha llegado a ejecutarse. Windows y Linux sí pasan.
 - Una auditoría de seguridad independiente.
 
 <br clear="right">

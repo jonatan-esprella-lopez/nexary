@@ -33,7 +33,7 @@ Implementación inicial de la plataforma **NEXARY** siguiendo el dossier de inge
 - **Contratos**: `verify --contracts` y `--strict-contracts` solo aprueban lo demostrado; un contrato no puede llamar a funciones con efectos, ni de forma indirecta.
 - **Lenguaje**: parámetros `ref` de solo lectura, funciones como valor (`fn(A) -> R`, closures con captura), `read_file`/`write_file`/`read_stdin`/`args` y límites de 4 MiB y 1M de tokens por archivo. Ejemplo: `apps/grep.nex`.
 - **Herramientas**: `nexary fmt` conserva los comentarios; `check --incremental` reutiliza función por función; `nexary run` acepta `--allow-fs` y argumentos tras `--`.
-- **Medido en Windows el 2026-12-31**: `289/289` tests, `117/117` pos, `105/105` neg, `clippy -D warnings` limpio. El CI de GitHub pasa en Windows y Linux. Comparación con otros lenguajes: [COMPARATIVA.md](../COMPARATIVA.md).
+- **Medido en Windows el 2026-12-31**: `289/289` tests, `117/117` pos, `105/105` neg, `clippy -D warnings` limpio. El CI de GitHub pasa en Windows, Linux y macOS. Comparación con otros lenguajes: [COMPARATIVA.md](../COMPARATIVA.md).
 - **Límites conocidos**: las funciones no se guardan ni se devuelven; sin listas anidadas; claves de `Map` solo `String`; los métodos de `impl` se vuelven a analizar en cada chequeo con cambios.
 
 ## Estado Sprint 41 — Brecha Estructural #5 (bloque local cerrado)
