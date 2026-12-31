@@ -25,8 +25,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use wasmi::{Engine, Linker, Module, Store};
 
+pub mod model_check;
 mod proof_elision;
 mod prover_builtins;
+pub use model_check::{
+    verify_model_checker_invariants, ActorOp, ActorProgram, ChannelSpec, InvariantSpec,
+    ModelCheckReport, ModelChecker, ModelSpec, ModelState, ModelViolation, TraceStep,
+};
 pub use proof_elision::{certify_mir_proofs, verify_proof_elision_differential};
 use prover_builtins::{
     eval_rel_builtin, eval_rel_is_aligned_pow2, eval_rel_is_multiple_of, eval_rel_is_pow2_or_zero,
@@ -113,6 +118,8 @@ pub struct VerifyReport {
     pub four_way_heap_programs_checked: usize,
     #[serde(default)]
     pub four_way_proof_elision_programs_checked: usize,
+    #[serde(default)]
+    pub model_check_models_verified: usize,
     pub contracts_cases_verified: usize,
     pub contracts_universally_proven: usize,
     pub capability_matrix_checked: usize,
@@ -5554,6 +5561,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
     let four_way_adt = verify_four_way_adt_differential()?;
     let four_way_heap = verify_four_way_heap_differential()?;
     let four_way_elision = verify_proof_elision_differential()?;
+    let model_checked = verify_model_checker_invariants()?;
     let (contracts, contracts_univ) = verify_reference_contracts()?;
     let cap_matrix = verify_capability_soundness()?;
     let traversal = verify_path_traversal_invariants()?;
@@ -5569,6 +5577,7 @@ pub fn run_all_invariants() -> Result<VerifyReport, String> {
         four_way_adt_programs_checked: four_way_adt,
         four_way_heap_programs_checked: four_way_heap,
         four_way_proof_elision_programs_checked: four_way_elision,
+        model_check_models_verified: model_checked,
         contracts_cases_verified: contracts,
         contracts_universally_proven: contracts_univ,
         capability_matrix_checked: cap_matrix,

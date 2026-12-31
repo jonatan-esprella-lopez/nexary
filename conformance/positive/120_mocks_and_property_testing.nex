@@ -1,0 +1,38 @@
+fn clamp_nonneg(x: i64, limit: i64) -> i64 {
+    if x < 0 {
+        return 0;
+    }
+    if x > limit {
+        return limit;
+    }
+    return x;
+}
+
+test "deterministic mocks without host capabilities" with mock_net("https://svc.nexary.test/ping" => 204), mock_fs("/app/config.ini" => "threads=4"), mock_clock(1735689600) {
+    let code = unwrap_or(http_status("https://svc.nexary.test/ping"), 0);
+    assert_eq(code, 204);
+    assert(is_err(http_status("https://svc.nexary.test/missing")));
+    let cfg = unwrap_or(read_file("/app/config.ini"), "");
+    assert_eq(cfg, "threads=4");
+    let written = unwrap_or(write_file("/app/state.txt", "ready"), 0);
+    assert_eq(written, 5);
+    assert_eq(unwrap_or(read_file("/app/state.txt"), ""), "ready");
+    assert_eq(clock_now(), 1735689600);
+}
+
+property "clamp_nonneg stays within bounds" (x: i64 in -500..=500, lim: i64 in 0..=250) {
+    let v = clamp_nonneg(x, lim);
+    assert(v >= 0);
+    assert(v <= lim);
+}
+
+property "addition commutativity and identity" (a: i64 in -1000..=1000, b: i64 in -1000..=1000, flag: bool) {
+    assert_eq(a + b, b + a);
+    if flag {
+        assert_eq(a + 0, a);
+    }
+}
+
+print(clamp_nonneg(-12, 50));
+print(clamp_nonneg(25, 50));
+print(clamp_nonneg(99, 50));

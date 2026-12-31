@@ -5,8 +5,8 @@
 
 use nex_syntax::{
     AppDecl, BinaryOp, Block, Diagnostic, EnumDecl, Expr, ExprKind, FnDecl, ImplDecl, MatchArm,
-    MatchExprArm, Param, Pattern, Program, Span, Stmt, StmtKind, StructDecl, TraitDecl, TypeRef,
-    UnaryOp, ViewDecl, ViewItem, ViewItemKind,
+    MatchExprArm, Param, Pattern, Program, PropertyDecl, Span, Stmt, StmtKind, StructDecl,
+    TestMockSpec, TraitDecl, TypeRef, UnaryOp, ViewDecl, ViewItem, ViewItemKind,
 };
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -154,6 +154,7 @@ pub fn analyze_reusing(
         current_return_type: None,
         policy,
         inferred_effects: EffectSet::default(),
+        test_mocked_capabilities: BTreeSet::new(),
     };
 
     // 2a-0. Pre-register module-level `type Alias = Target;` declarations
@@ -598,15 +599,57 @@ pub fn analyze_reusing(
         hir_apps.push(ctx.analyze_app(a)?);
     }
 
-    // 4d. Analyze built-in unit test blocks (`test "..." { ... }`)
+    // 4d. Analyze built-in unit test blocks (`test "..." [with mock_*] { ... }`)
     let mut hir_tests = Vec::with_capacity(program.tests.len());
     for t in &program.tests {
-        let body = ctx.analyze_block(&t.body, None)?;
+        let mut hir_mocks = Vec::with_capacity(t.mocks.len());
+        ctx.test_mocked_capabilities.clear();
+        for m in &t.mocks {
+            match m {
+                TestMockSpec::MockNet { url, status, span } => {
+                    ctx.test_mocked_capabilities.insert(Effect::Net);
+                    hir_mocks.push(HirTestMock::MockNet {
+                        url: url.clone(),
+                        status: *status,
+                        span: *span,
+                    });
+                }
+                TestMockSpec::MockFs {
+                    path,
+                    content,
+                    span,
+                } => {
+                    ctx.test_mocked_capabilities.insert(Effect::Fs);
+                    hir_mocks.push(HirTestMock::MockFs {
+                        path: path.clone(),
+                        content: content.clone(),
+                        span: *span,
+                    });
+                }
+                TestMockSpec::MockClock { timestamp, span } => {
+                    ctx.test_mocked_capabilities.insert(Effect::Clock);
+                    hir_mocks.push(HirTestMock::MockClock {
+                        timestamp: *timestamp,
+                        span: *span,
+                    });
+                }
+            }
+        }
+        let body_res = ctx.analyze_block(&t.body, None);
+        ctx.test_mocked_capabilities.clear();
+        let body = body_res?;
         hir_tests.push(HirTest {
             name: t.name.clone(),
+            mocks: hir_mocks,
             body,
             span: t.span,
         });
+    }
+
+    // 4e. Analyze property-based test blocks (`property "..." (x: i64 in lo..=hi, ...) { ... }`)
+    let mut hir_properties = Vec::with_capacity(program.properties.len());
+    for prop in &program.properties {
+        hir_properties.push(ctx.analyze_property(prop)?);
     }
 
     // 5. Analyze top-level statements
@@ -634,9 +677,12 @@ pub fn analyze_reusing(
     let hir_functions: Vec<HirFn> = ctx.hir_functions.into_iter().flatten().collect();
     propagate_effects(&hir_functions, &mut ctx.fn_effects);
     let test_blocks = hir_tests.iter().map(|t| t.body.as_slice());
+    let prop_blocks = hir_properties.iter().map(|p| p.body.as_slice());
     check_contract_purity(
         &hir_functions,
-        test_blocks.chain([main_stmts.as_slice()]),
+        test_blocks
+            .chain(prop_blocks)
+            .chain([main_stmts.as_slice()]),
         &ctx.fn_effects,
     )?;
     let fn_effects = hir_functions
@@ -654,6 +700,7 @@ pub fn analyze_reusing(
         views: hir_views,
         apps: hir_apps,
         tests: hir_tests,
+        properties: hir_properties,
         main_stmts,
         uninstantiated_contract_fns,
         fn_effects,
@@ -1116,9 +1163,99 @@ struct SemaCtx<'a> {
     current_return_type: Option<TypeId>,
     policy: &'a CompilePolicy,
     inferred_effects: EffectSet,
+    /// Capabilities temporarily satisfied by in-memory mocks inside a `test "..." with ...` block.
+    test_mocked_capabilities: BTreeSet<Effect>,
 }
 
 impl<'a> SemaCtx<'a> {
+    fn has_capability(&self, eff: Effect) -> bool {
+        self.policy.allowed_capabilities.contains(&eff)
+            || self.test_mocked_capabilities.contains(&eff)
+    }
+
+    fn record_effect(&mut self, eff: Effect) {
+        if !self.test_mocked_capabilities.contains(&eff) {
+            self.inferred_effects.insert(eff);
+        }
+    }
+
+    fn analyze_property(&mut self, prop: &PropertyDecl) -> Result<HirProperty, Diagnostic> {
+        self.scopes.push(HashMap::new());
+        let mut hir_params = Vec::with_capacity(prop.params.len());
+        for p in &prop.params {
+            let ty = self.resolve_type_ref(&p.ty)?;
+            if !(ty.is_int() || ty == TypeId::Bool) {
+                self.scopes.pop();
+                return Err(Diagnostic::error(
+                    "NX300",
+                    p.span,
+                    format!(
+                        "parámetro '{}' de property debe ser entero o bool (recibido '{}')",
+                        p.name,
+                        ty.display_name()
+                    ),
+                ));
+            }
+            if let Some((lo, hi, inclusive)) = p.range {
+                if !ty.is_int() {
+                    self.scopes.pop();
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        p.span,
+                        format!(
+                            "rango 'in' en property '{}' solo aplica a tipos enteros",
+                            p.name
+                        ),
+                    ));
+                }
+                let empty = if inclusive { lo > hi } else { lo >= hi };
+                if empty {
+                    self.scopes.pop();
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        p.span,
+                        format!("rango vacío {lo}..{hi} en parámetro '{}'", p.name),
+                    ));
+                }
+                if let Some((tlo, thi)) = ty.int_bounds() {
+                    let eff_hi = if inclusive {
+                        i128::from(hi)
+                    } else {
+                        i128::from(hi) - 1
+                    };
+                    if i128::from(lo) < tlo || eff_hi > thi {
+                        self.scopes.pop();
+                        return Err(Diagnostic::error(
+                            "NX300",
+                            p.span,
+                            format!(
+                                "rango de propiedad para '{}' fuera de límites de '{}'",
+                                p.name,
+                                ty.display_name()
+                            ),
+                        ));
+                    }
+                }
+            }
+            let sid = self.define_symbol(p.name.clone(), ty, false, p.span)?;
+            hir_params.push(HirPropertyParam {
+                symbol: sid,
+                name: p.name.clone(),
+                ty,
+                range: p.range,
+                span: p.span,
+            });
+        }
+        let body_res = self.analyze_block(&prop.body, None);
+        self.scopes.pop();
+        let body = body_res?;
+        Ok(HirProperty {
+            name: prop.name.clone(),
+            params: hir_params,
+            body,
+            span: prop.span,
+        })
+    }
     fn eval_const_expr_with_hint(
         &self,
         expr: &Expr,
@@ -3368,6 +3505,9 @@ impl<'a> SemaCtx<'a> {
                 }
                 if matches!(op, BuiltinOp::ReadStdin | BuiltinOp::Args) {
                     return Some(Effect::Io);
+                }
+                if matches!(op, BuiltinOp::ClockNow) {
+                    return Some(Effect::Clock);
                 }
                 args.iter().find_map(|a| self.find_impure_effect(a))
             }
@@ -6441,7 +6581,7 @@ impl<'a> SemaCtx<'a> {
                 (HirExprKind::ToString(Box::new(hi)), TypeId::String)
             }
             ExprKind::DbPut { key, value } => {
-                if !self.policy.allowed_capabilities.contains(&Effect::Fs) {
+                if !self.has_capability(Effect::Fs) {
                     return Err(Diagnostic::error(
                         "NX500",
                         expr.span,
@@ -6465,7 +6605,7 @@ impl<'a> SemaCtx<'a> {
                         "db_put requiere valor i64",
                     ));
                 }
-                self.inferred_effects.insert(Effect::Fs);
+                self.record_effect(Effect::Fs);
                 (
                     HirExprKind::DbPut {
                         key: Box::new(hk),
@@ -6475,7 +6615,7 @@ impl<'a> SemaCtx<'a> {
                 )
             }
             ExprKind::DbGet(key) => {
-                if !self.policy.allowed_capabilities.contains(&Effect::Fs) {
+                if !self.has_capability(Effect::Fs) {
                     return Err(Diagnostic::error(
                         "NX500",
                         expr.span,
@@ -6491,11 +6631,11 @@ impl<'a> SemaCtx<'a> {
                         "db_get requiere clave String",
                     ));
                 }
-                self.inferred_effects.insert(Effect::Fs);
+                self.record_effect(Effect::Fs);
                 (HirExprKind::DbGet(Box::new(hk)), TypeId::OptionI64)
             }
             ExprKind::HttpStatus(url) => {
-                if !self.policy.allowed_capabilities.contains(&Effect::Net) {
+                if !self.has_capability(Effect::Net) {
                     return Err(Diagnostic::error(
                         "NX500",
                         expr.span,
@@ -6511,7 +6651,7 @@ impl<'a> SemaCtx<'a> {
                         "http_status requiere URL String",
                     ));
                 }
-                self.inferred_effects.insert(Effect::Net);
+                self.record_effect(Effect::Net);
                 (HirExprKind::HttpStatus(Box::new(hu)), TypeId::ResultI64)
             }
             ExprKind::StructInit { name, fields } => {

@@ -11,7 +11,7 @@ mod fbip;
 pub use fbip::FbipStats;
 use nex_sema::{
     borrowed_root, BuiltinOp, Effect, FnId, HirApp, HirEnum, HirExpr, HirExprKind, HirFn,
-    HirPattern, HirStmt, HirStmtKind, HirStruct, HirViewItem, SymbolId, TypeId,
+    HirPattern, HirStmt, HirStmtKind, HirStruct, HirTestMock, HirViewItem, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Span, UnaryOp};
 use std::cell::Cell;
@@ -58,8 +58,25 @@ use nex_files::{nex_read_file, nex_write_file};
 "#;
 
 const STDIN_RUNTIME: &str = r#"
+#[allow(dead_code)]
 fn nex_read_stdin() -> Result<String, String> {
     std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())
+}
+"#;
+
+const CLOCK_RUNTIME: &str = r#"
+#[allow(dead_code)]
+fn nex_clock_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+"#;
+
+const HTTP_RUNTIME: &str = r#"
+#[allow(dead_code)]
+fn nex_http_status(_url: &str) -> Result<i64, String> {
+    Err(String::from("http_status requiere host runtime con capability net"))
 }
 "#;
 
@@ -1578,17 +1595,126 @@ fn emit_rust_internal(mir: &MirProgram, proven_fast: bool) -> (String, FbipStats
     }
     out.push_str("}\n");
 
-    if !mir.hir.tests.is_empty() {
+    if !mir.hir.tests.is_empty() || !mir.hir.properties.is_empty() {
         out.push_str("\n#[cfg(test)]\nmod nex_tests {\n    use super::*;\n");
         for (i, t) in mir.hir.tests.iter().enumerate() {
             out.push_str(&format!(
                 "    // test {}\n    #[test]\n    fn nex_test_{i}() {{\n",
                 t.name
             ));
+            let mut net_entries: Vec<(&str, i64)> = Vec::new();
+            let mut fs_entries: Vec<(&str, &str)> = Vec::new();
+            let mut clock_val: Option<i64> = None;
+            for m in &t.mocks {
+                match m {
+                    HirTestMock::MockNet { url, status, .. } => {
+                        net_entries.push((url.as_str(), *status));
+                    }
+                    HirTestMock::MockFs { path, content, .. } => {
+                        fs_entries.push((path.as_str(), content.as_str()));
+                    }
+                    HirTestMock::MockClock { timestamp, .. } => {
+                        clock_val = Some(*timestamp);
+                    }
+                }
+            }
+            if !net_entries.is_empty() {
+                out.push_str("        let nex_http_status = |url: &str| -> Result<i64, String> {\n            match url {\n");
+                for (u, st) in &net_entries {
+                    out.push_str(&format!("                {u:?} => Ok({st}_i64),\n"));
+                }
+                out.push_str("                other => Err(format!(\"mock_net: URL no registrada '{other}'\")),\n            }\n        };\n");
+            }
+            if !fs_entries.is_empty() {
+                out.push_str("        let _nex_mock_fs = std::cell::RefCell::new(std::collections::HashMap::<String, String>::from([\n");
+                for (p, c) in &fs_entries {
+                    out.push_str(&format!(
+                        "            (String::from({p:?}), String::from({c:?})),\n"
+                    ));
+                }
+                out.push_str("        ]));\n");
+                out.push_str("        let nex_read_file = |p: &str| -> Result<String, String> { _nex_mock_fs.borrow().get(p).cloned().ok_or_else(|| format!(\"mock_fs: archivo no encontrado '{p}'\")) };\n");
+                out.push_str("        let nex_write_file = |p: &str, c: &str| -> Result<i64, String> { _nex_mock_fs.borrow_mut().insert(p.to_string(), c.to_string()); Ok(c.len() as i64) };\n");
+            }
+            if let Some(ts) = clock_val {
+                out.push_str(&format!(
+                    "        let nex_clock_now = || -> i64 {{ {ts}_i64 }};\n"
+                ));
+            }
             for stmt in &t.body {
                 emit_stmt(stmt, 2, &ctx, &mut out);
             }
             out.push_str("    }\n");
+        }
+        for (i, p) in mir.hir.properties.iter().enumerate() {
+            let prop_seed: u64 = 0x005E_ED44 ^ ((i as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
+            out.push_str(&format!(
+                "    // property {}\n    #[test]\n    fn nex_prop_{i}() {{\n",
+                p.name
+            ));
+            out.push_str(&format!("        let mut _rng: u64 = {prop_seed}_u64;\n"));
+            out.push_str("        let mut _next = || -> u64 { _rng = _rng.wrapping_add(0x9E37_79B9_7F4A_7C15); let mut z = _rng; z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB); z ^ (z >> 31) };\n");
+            out.push_str("        for _case in 0..64usize {\n");
+            for param in &p.params {
+                let vname = format!("v_{}", param.symbol.0);
+                if param.ty == TypeId::Bool {
+                    out.push_str(&format!(
+                        "            let {vname}: bool = match _case {{ 0 => false, 1 => true, _ => (_next() & 1) != 0 }};\n"
+                    ));
+                } else {
+                    let (type_lo, type_hi): (i128, i128) = match param.ty {
+                        TypeId::I8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+                        TypeId::I16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
+                        TypeId::I32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
+                        TypeId::I64 => (-10_000, 10_000),
+                        TypeId::U8 => (0, i128::from(u8::MAX)),
+                        TypeId::U16 => (0, i128::from(u16::MAX)),
+                        TypeId::U32 | TypeId::U64 => (0, 65_535),
+                        _ => (0, 1_000),
+                    };
+                    let (lo, hi) = if let Some((r_lo, r_hi, inc)) = param.range {
+                        let hi_eff = if inc {
+                            i128::from(r_hi)
+                        } else {
+                            i128::from(r_hi) - 1
+                        };
+                        (i128::from(r_lo), hi_eff.max(i128::from(r_lo)))
+                    } else {
+                        (type_lo, type_hi)
+                    };
+                    let origin = if lo <= 0 && 0 <= hi {
+                        0
+                    } else if lo > 0 {
+                        lo
+                    } else {
+                        hi
+                    };
+                    let rust_ty = match param.ty {
+                        TypeId::I8 => "i8",
+                        TypeId::I16 => "i16",
+                        TypeId::I32 => "i32",
+                        TypeId::U8 => "u8",
+                        TypeId::U16 => "u16",
+                        TypeId::U32 => "u32",
+                        TypeId::U64 => "u64",
+                        _ => "i64",
+                    };
+                    let span = (hi - lo) as u128;
+                    let sample_expr = if span == 0 {
+                        format!("{lo}_i128")
+                    } else {
+                        let width = span + 1;
+                        format!("{lo}_i128 + ((u128::from(_next()) % {width}_u128) as i128)")
+                    };
+                    out.push_str(&format!(
+                        "            let {vname}: {rust_ty} = (match _case {{ 0 => {origin}_i128, 1 => {lo}_i128, 2 => {hi}_i128, _ => {sample_expr} }}) as {rust_ty};\n"
+                    ));
+                }
+            }
+            for stmt in &p.body {
+                emit_stmt(stmt, 3, &ctx, &mut out);
+            }
+            out.push_str("        }\n    }\n");
         }
         out.push_str("}\n");
     }
@@ -1597,6 +1723,12 @@ fn emit_rust_internal(mir: &MirProgram, proven_fast: bool) -> (String, FbipStats
     }
     if out.contains("nex_read_stdin(") {
         out.push_str(STDIN_RUNTIME);
+    }
+    if out.contains("nex_clock_now(") {
+        out.push_str(CLOCK_RUNTIME);
+    }
+    if out.contains("nex_http_status(") {
+        out.push_str(HTTP_RUNTIME);
     }
     let stats = FbipStats {
         in_place_rewrites: ctx.fbip_rewrites.get(),
@@ -3603,9 +3735,7 @@ fn emit_expr(expr: &HirExpr, borrow_read: bool, ctx: &EmitCtx) -> String {
         }
         HirExprKind::HttpStatus(url) => {
             let u = emit_expr(url, true, ctx);
-            format!(
-                "{{ let _ = {u}; Err::<i64, String>(String::from(\"http_status requiere host runtime con capability net\")) }}"
-            )
+            format!("nex_http_status(({u}).as_str())")
         }
         HirExprKind::StructInit { struct_id, fields } => {
             let parts: Vec<String> = fields
@@ -4036,5 +4166,34 @@ fn risky_add(a: i64, b: i64) -> i64 {
         assert!(fast_rs.contains("wrapping_add"));
         // Uncertified `risky_add` MUST retain checked_add!
         assert!(fast_rs.contains("checked_add"));
+    }
+
+    #[test]
+    fn emits_mocked_unit_tests_and_property_tests_safely() {
+        let src = r#"
+test "mocked net fs clock" with mock_net("https://x.test" => 200), mock_fs("/a" => "hi"), mock_clock(123456) {
+    assert_eq(unwrap_or(http_status("https://x.test"), 0), 200);
+    assert_eq(unwrap_or(read_file("/a"), ""), "hi");
+    assert_eq(clock_now(), 123456);
+}
+
+property "add id" (x: i64 in -100..=100, b: bool) {
+    if b {
+        assert_eq(x + 0, x);
+    }
+}
+
+print(42);
+"#;
+        let mir =
+            lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+        let rust = emit_rust(&mir);
+        assert!(rust.contains("#![forbid(unsafe_code)]"));
+        assert!(rust.contains("fn nex_test_0()"));
+        assert!(rust.contains("let nex_http_status ="));
+        assert!(rust.contains("let _nex_mock_fs ="));
+        assert!(rust.contains("let nex_clock_now = || -> i64 { 123456_i64 };"));
+        assert!(rust.contains("fn nex_prop_0()"));
+        assert!(rust.contains("for _case in 0..64usize"));
     }
 }

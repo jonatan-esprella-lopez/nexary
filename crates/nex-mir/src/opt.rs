@@ -36,6 +36,9 @@ pub fn optimize_hir(hir: &mut HirProgram, fuel: usize) -> OptStats {
     for t in &mut hir.tests {
         ctx.opt_stmts(&mut t.body);
     }
+    for p in &mut hir.properties {
+        ctx.opt_stmts(&mut p.body);
+    }
     ctx.opt_stmts(&mut hir.main_stmts);
     OptStats {
         rewrites_applied: ctx.rewrites,

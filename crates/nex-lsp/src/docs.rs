@@ -264,6 +264,7 @@ pub(super) const BUILTIN_COMPLETIONS: &[(&str, u32, &str)] = &[
     ),
     ("read_file", 3, "Lee un archivo -> Result<String, String> bajo capability fs"),
     ("write_file", 3, "Escribe un archivo -> Result<i64, String> bajo capability fs"),
+    ("clock_now", 3, "Timestamp Unix en segundos -> i64 bajo capability clock (o mock_clock)"),
     ("read_stdin", 3, "Lee la entrada estándar -> Result<String, String>"),
     ("args", 3, "Argumentos del programa -> List<String>"),
     ("ref", 14, "Parámetro prestado de solo lectura"),
@@ -271,7 +272,27 @@ pub(super) const BUILTIN_COMPLETIONS: &[(&str, u32, &str)] = &[
     (
         "test",
         14,
-        "Bloque de prueba unitaria integrada test \"nombre\" { ... }",
+        "Bloque de prueba unitaria integrada test \"nombre\" [with mock_net/mock_fs/mock_clock] { ... }",
+    ),
+    (
+        "property",
+        14,
+        "Prueba basada en propiedades con shrinking automático property \"nombre\" (x: i64 in a..=b) { ... }",
+    ),
+    (
+        "mock_net",
+        14,
+        "Mock inyectable de red para test: mock_net(\"url\" => status)",
+    ),
+    (
+        "mock_fs",
+        14,
+        "Mock inyectable de sistema de archivos para test: mock_fs(\"ruta\" => \"contenido\")",
+    ),
+    (
+        "mock_clock",
+        14,
+        "Mock inyectable de reloj Unix para test: mock_clock(timestamp_i64)",
     ),
     ("print", 3, "Salida estándar (efecto io)"),
     (
@@ -1890,6 +1911,11 @@ pub(super) fn builtin_hover_doc(word: &str) -> Option<&'static str> {
         "ref" => Some("```nex\nfn total(ref xs: List<i64>) -> i64 { ... } // llamada: total(xs)\n```\nPréstamo de solo lectura: quien llama conserva el valor. `NX400` si se mueve o muta en la misma llamada."),
         "read_file" => Some("```nex\nfn read_file(path: String) -> Result<String, String> [fs]\n```\nLee un archivo UTF-8 dentro del directorio de trabajo."),
         "write_file" => Some("```nex\nfn write_file(path: String, text: String) -> Result<i64, String> [fs]\n```\nEscribe un archivo dentro del directorio de trabajo y devuelve los bytes escritos."),
+        "clock_now" => Some("```nex\nfn clock_now() -> i64 [clock]\n```\nDevuelve el timestamp Unix en segundos bajo `capability clock` o `with mock_clock(ts)` en bloques `test`."),
+        "property" => Some("```nex\nproperty \"nombre\" (x: i64 in -100..=100, b: bool) { assert(...); }\n```\nPrueba basada en propiedades con generación determinista de casos límite + aleatorios y shrinking automático al contraejemplo mínimo."),
+        "mock_net" => Some("```nex\ntest \"...\" with mock_net(\"https://...\" => 200) { ... }\n```\nInyecta respuestas HTTP deterministas en memoria sin conceder `capability net` global."),
+        "mock_fs" => Some("```nex\ntest \"...\" with mock_fs(\"/cfg\" => \"k=v\") { ... }\n```\nInyecta un sistema de archivos determinista en memoria sin conceder `capability fs` global."),
+        "mock_clock" => Some("```nex\ntest \"...\" with mock_clock(1700000000) { ... }\n```\nInyecta un reloj determinista fijo para `clock_now()` sin conceder `capability clock` global."),
         "read_stdin" => Some("```nex\nfn read_stdin() -> Result<String, String> [io]\n```\nLee toda la entrada estándar."),
         "args" => Some("```nex\nfn args() -> List<String> [io]\n```\nArgumentos del programa: `nexary run app.nex -- uno dos`."),
         "inout" => Some("```nex\nfn mutate(inout target: T) { ... } // llamada: mutate(inout x)\n```\nSemántica de valores mutables (MVS): préstamo mutable exclusivo sin anotaciones de lifetime, con verificación estática anti-alias `NX400`."),
@@ -4215,6 +4241,11 @@ pub(super) fn builtin_signature_info(
             "fn write_file(path: String, text: String) -> Result<i64, String>",
             "Escribe un archivo dentro del directorio de trabajo.",
             &["path: String", "text: String"],
+        )),
+        "clock_now" => Some((
+            "fn clock_now() -> i64",
+            "Devuelve el timestamp Unix en segundos bajo capability clock (o mock_clock en tests).",
+            &[],
         )),
         "read_stdin" => Some((
             "fn read_stdin() -> Result<String, String>",

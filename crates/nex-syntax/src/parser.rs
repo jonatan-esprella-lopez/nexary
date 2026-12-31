@@ -441,9 +441,19 @@ impl Parser {
         let mut views = Vec::new();
         let mut apps = Vec::new();
         let mut tests = Vec::new();
+        let mut properties = Vec::new();
         let mut statements = Vec::new();
 
         while self.peek().kind != TokenKind::Eof {
+            let is_property_decl = matches!(&self.peek().kind, TokenKind::Ident(s) if s == "property")
+                && matches!(
+                    self.peek_next().map(|t| &t.kind),
+                    Some(TokenKind::String(_))
+                );
+            if is_property_decl {
+                properties.push(self.parse_property(0)?);
+                continue;
+            }
             match self.peek().kind {
                 TokenKind::Import => imports.push(self.parse_import()?),
                 TokenKind::Capability => capabilities.push(self.parse_capability()?),
@@ -474,6 +484,7 @@ impl Parser {
             views,
             apps,
             tests,
+            properties,
             statements,
         })
     }
@@ -543,6 +554,133 @@ impl Parser {
         })
     }
 
+    fn parse_signed_i64_lit(&mut self, label: &str) -> Result<(i64, Span), Diagnostic> {
+        let neg = if self.peek().kind == TokenKind::Minus {
+            Some(self.bump().span)
+        } else {
+            None
+        };
+        let tok = self.bump();
+        let TokenKind::Int(raw) = tok.kind else {
+            return Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("se esperaba literal entero en {label}"),
+            ));
+        };
+        let cleaned = raw.replace('_', "");
+        let parsed_abs: i128 = if let Some(hex) = cleaned
+            .strip_prefix("0x")
+            .or_else(|| cleaned.strip_prefix("0X"))
+        {
+            i128::from_str_radix(hex, 16)
+        } else if let Some(bin) = cleaned
+            .strip_prefix("0b")
+            .or_else(|| cleaned.strip_prefix("0B"))
+        {
+            i128::from_str_radix(bin, 2)
+        } else if let Some(oct) = cleaned
+            .strip_prefix("0o")
+            .or_else(|| cleaned.strip_prefix("0O"))
+        {
+            i128::from_str_radix(oct, 8)
+        } else {
+            cleaned.parse::<i128>()
+        }
+        .map_err(|_| {
+            Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("literal entero inválido '{raw}' en {label}"),
+            )
+        })?;
+        let signed = if neg.is_some() {
+            -parsed_abs
+        } else {
+            parsed_abs
+        };
+        let val = i64::try_from(signed).map_err(|_| {
+            Diagnostic::error(
+                "NX200",
+                tok.span,
+                format!("literal entero fuera de rango i64 en {label}"),
+            )
+        })?;
+        let span = match neg {
+            Some(ns) => ns.merge(tok.span),
+            None => tok.span,
+        };
+        Ok((val, span))
+    }
+
+    fn parse_test_mock(&mut self) -> Result<TestMockSpec, Diagnostic> {
+        let (kind_name, kspan) = self.expect_ident("mock_net, mock_fs o mock_clock")?;
+        self.expect(TokenKind::LParen, "'('")?;
+        let spec = match kind_name.as_str() {
+            "mock_net" => {
+                let utok = self.bump();
+                let TokenKind::String(url) = utok.kind else {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        utok.span,
+                        "se esperaba URL de cadena en mock_net(\"url\" => status)",
+                    ));
+                };
+                self.expect(TokenKind::FatArrow, "'=>'")?;
+                let (status, _) = self.parse_signed_i64_lit("mock_net")?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                TestMockSpec::MockNet {
+                    url,
+                    status,
+                    span: kspan.merge(close.span),
+                }
+            }
+            "mock_fs" => {
+                let ptok = self.bump();
+                let TokenKind::String(path) = ptok.kind else {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        ptok.span,
+                        "se esperaba ruta de cadena en mock_fs(\"ruta\" => \"contenido\")",
+                    ));
+                };
+                self.expect(TokenKind::FatArrow, "'=>'")?;
+                let ctok = self.bump();
+                let TokenKind::String(content) = ctok.kind else {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        ctok.span,
+                        "se esperaba contenido de cadena en mock_fs(\"ruta\" => \"contenido\")",
+                    ));
+                };
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                TestMockSpec::MockFs {
+                    path,
+                    content,
+                    span: kspan.merge(close.span),
+                }
+            }
+            "mock_clock" => {
+                let (timestamp, _) = self.parse_signed_i64_lit("mock_clock")?;
+                let close = self.expect(TokenKind::RParen, "')'")?;
+                TestMockSpec::MockClock {
+                    timestamp,
+                    span: kspan.merge(close.span),
+                }
+            }
+            other => {
+                return Err(Diagnostic::error(
+                    "NX200",
+                    kspan,
+                    format!(
+                        "mock de test desconocido '{other}' (usa mock_net, mock_fs o mock_clock)"
+                    ),
+                ));
+            }
+        };
+        Ok(spec)
+    }
+
     fn parse_test(&mut self, depth: usize) -> Result<TestDecl, Diagnostic> {
         let kw = self.bump();
         let tok = self.bump();
@@ -553,9 +691,100 @@ impl Parser {
                 "se esperaba nombre de cadena en 'test \"...\"'",
             ));
         };
+        let mut mocks = Vec::new();
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "with") {
+            self.bump(); // consume contextual `with`
+            loop {
+                mocks.push(self.parse_test_mock()?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.peek().kind == TokenKind::LBrace {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
         let body = self.parse_block(depth + 1)?;
         let span = kw.span.merge(body.span);
-        Ok(TestDecl { name, body, span })
+        Ok(TestDecl {
+            name,
+            mocks,
+            body,
+            span,
+        })
+    }
+
+    fn parse_property(&mut self, depth: usize) -> Result<PropertyDecl, Diagnostic> {
+        let kw = self.bump(); // contextual `property`
+        let tok = self.bump();
+        let TokenKind::String(name) = tok.kind else {
+            return Err(Diagnostic::error(
+                "NX200",
+                tok.span,
+                "se esperaba nombre de cadena en 'property \"...\"'",
+            ));
+        };
+        self.expect(TokenKind::LParen, "'('")?;
+        let mut params = Vec::new();
+        if self.peek().kind != TokenKind::RParen {
+            loop {
+                let (pname, pspan) = self.expect_ident("nombre de parámetro de propiedad")?;
+                self.expect(TokenKind::Colon, "':'")?;
+                let ty = self.parse_type_ref(depth + 1)?;
+                let mut end_span = ty.span;
+                let range = if self.peek().kind == TokenKind::In {
+                    self.bump();
+                    let (lo, _) = self.parse_signed_i64_lit("rango de propiedad")?;
+                    let inclusive = match self.peek().kind {
+                        TokenKind::DotDotEq => {
+                            self.bump();
+                            true
+                        }
+                        TokenKind::DotDot => {
+                            self.bump();
+                            false
+                        }
+                        _ => {
+                            return Err(Diagnostic::error(
+                                "NX200",
+                                self.peek().span,
+                                "se esperaba '..=' o '..' en rango de propiedad",
+                            ));
+                        }
+                    };
+                    let (hi, hi_span) = self.parse_signed_i64_lit("rango de propiedad")?;
+                    end_span = hi_span;
+                    Some((lo, hi, inclusive))
+                } else {
+                    None
+                };
+                params.push(PropertyParam {
+                    name: pname,
+                    ty,
+                    range,
+                    span: pspan.merge(end_span),
+                });
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                    if self.peek().kind == TokenKind::RParen {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen, "')'")?;
+        let body = self.parse_block(depth + 1)?;
+        let span = kw.span.merge(body.span);
+        Ok(PropertyDecl {
+            name,
+            params,
+            body,
+            span,
+        })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, Diagnostic> {

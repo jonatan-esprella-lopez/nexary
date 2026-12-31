@@ -258,7 +258,7 @@ impl<'a> SemaCtx<'a> {
             "async_yield" | "async_join2" | "async_http_get" | "async_tcp_roundtrip" => {
                 self.analyze_builtin_call_async(callee, args, span)
             }
-            "read_file" | "write_file" | "read_stdin" | "args" => {
+            "read_file" | "write_file" | "read_stdin" | "args" | "clock_now" => {
                 self.analyze_builtin_call_host_io(callee, args, span)
             }
             _ => self.analyze_builtin_call_recent_tiers(callee, args, span),
@@ -276,6 +276,7 @@ impl<'a> SemaCtx<'a> {
             "read_file" => (BuiltinOp::ReadFile, 1, TypeId::ResultString, Effect::Fs),
             "write_file" => (BuiltinOp::WriteFile, 2, TypeId::ResultI64, Effect::Fs),
             "read_stdin" => (BuiltinOp::ReadStdin, 0, TypeId::ResultString, Effect::Io),
+            "clock_now" => (BuiltinOp::ClockNow, 0, TypeId::I64, Effect::Clock),
             _ => (BuiltinOp::Args, 0, TypeId::ListString, Effect::Io),
         };
         if self.in_app_handler || self.in_app_view {
@@ -285,7 +286,7 @@ impl<'a> SemaCtx<'a> {
                 format!("{callee} no está disponible dentro de 'app'"),
             ));
         }
-        if !self.policy.allowed_capabilities.contains(&effect) {
+        if !self.has_capability(effect) {
             return Err(Diagnostic::error(
                 "NX500",
                 span,
@@ -294,7 +295,7 @@ impl<'a> SemaCtx<'a> {
                     effect.as_str()
                 ),
             )
-            .with_help("declara filesystem en manifest.json o ejecuta con --allow-fs"));
+            .with_help("declara la capacidad en manifest.json o usa mocks en bloques test"));
         }
         if args.len() != arity {
             return Err(Diagnostic::error(
@@ -321,7 +322,7 @@ impl<'a> SemaCtx<'a> {
             }
             hir_args.push(ha);
         }
-        self.inferred_effects.insert(effect);
+        self.record_effect(effect);
         Ok((HirExprKind::Builtin { op, args: hir_args }, ty))
     }
 
@@ -7427,4 +7428,5 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "write_file",
     "read_stdin",
     "args",
+    "clock_now",
 ];

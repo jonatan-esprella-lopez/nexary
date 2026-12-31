@@ -17,6 +17,8 @@ pub struct Program {
     pub views: Vec<ViewDecl>,
     pub apps: Vec<AppDecl>,
     pub tests: Vec<TestDecl>,
+    #[serde(default)]
+    pub properties: Vec<PropertyDecl>,
     pub statements: Vec<Stmt>,
 }
 
@@ -36,8 +38,45 @@ pub struct ConstDecl {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestMockSpec {
+    MockNet {
+        url: String,
+        status: i64,
+        span: Span,
+    },
+    MockFs {
+        path: String,
+        content: String,
+        span: Span,
+    },
+    MockClock {
+        timestamp: i64,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestDecl {
     pub name: String,
+    #[serde(default)]
+    pub mocks: Vec<TestMockSpec>,
+    pub body: Block,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyParam {
+    pub name: String,
+    pub ty: TypeRef,
+    /// Optional `(lo, hi, inclusive)` range constraint (`in lo..=hi` or `in lo..hi`).
+    pub range: Option<(i64, i64, bool)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyDecl {
+    pub name: String,
+    pub params: Vec<PropertyParam>,
     pub body: Block,
     pub span: Span,
 }

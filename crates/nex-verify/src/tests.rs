@@ -9,6 +9,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.four_way_adt_programs_checked, 10);
     assert_eq!(rep.four_way_heap_programs_checked, 6);
     assert_eq!(rep.four_way_proof_elision_programs_checked, 5);
+    assert_eq!(rep.model_check_models_verified, 4);
     assert_eq!(rep.wasm_programs_checked, 271);
     assert!(rep.contracts_cases_verified >= 100);
     assert_eq!(rep.contracts_universally_proven, 31);
@@ -3000,4 +3001,11 @@ fn proof_driven_check_elision_matches_checked_and_preserves_soundness() {
     let checked =
         verify_proof_elision_differential().expect("proof-driven check elision must pass");
     assert_eq!(checked, 5);
+}
+
+#[test]
+fn model_checker_proves_safe_and_catches_deadlock_and_invariant_violation() {
+    let checked = verify_model_checker_invariants()
+        .expect("all 4 finite-state concurrency model checks must pass");
+    assert_eq!(checked, 4);
 }

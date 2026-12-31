@@ -11,6 +11,7 @@ impl<'a> Runtime<'a> {
         env: &mut HashMap<SymbolId, Value>,
     ) -> Result<Value, Diagnostic> {
         match op {
+            BuiltinOp::ClockNow => Ok(Value::I64(self.clock.now_unix())),
             BuiltinOp::ReadFile | BuiltinOp::WriteFile | BuiltinOp::ReadStdin | BuiltinOp::Args => {
                 self.eval_host_io(op, args, span, env)
             }

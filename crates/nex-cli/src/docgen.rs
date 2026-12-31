@@ -141,6 +141,7 @@ fn format_expr_canonical(expr: &Expr) -> String {
         views: Vec::new(),
         apps: Vec::new(),
         tests: Vec::new(),
+        properties: Vec::new(),
         statements: vec![Stmt {
             kind: StmtKind::Expr(expr.clone()),
             span: expr.span,

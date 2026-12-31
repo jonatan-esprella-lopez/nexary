@@ -5,15 +5,17 @@
 
 mod builtins;
 pub mod opt;
+mod testing;
 
 use nex_sema::{
     borrowed_root, BuiltinOp, EnumId, FnId, HirApp, HirExpr, HirExprKind, HirFn, HirPattern,
-    HirProgram, HirStmt, HirStmtKind, HirViewItem, StructId, SymbolId, TypeId,
+    HirProgram, HirStmt, HirStmtKind, HirTestMock, HirViewItem, StructId, SymbolId, TypeId,
 };
 use nex_syntax::{BinaryOp, Diagnostic, Span, UnaryOp};
 pub use opt::{optimize_hir, OptStats};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+pub use testing::{run_property_tests, PropertyTestResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockId(pub usize);
@@ -326,6 +328,12 @@ pub fn lower_and_check_with_fuel(hir: &HirProgram, fuel: usize) -> Result<MirPro
 
     for t in &optimized_hir.tests {
         let _ = check_and_build_cfg(&optimized_hir, &[], HashSet::new(), &t.body)?;
+    }
+
+    for p in &optimized_hir.properties {
+        let params: Vec<(SymbolId, TypeId)> =
+            p.params.iter().map(|pp| (pp.symbol, pp.ty)).collect();
+        let _ = check_and_build_cfg(&optimized_hir, &params, HashSet::new(), &p.body)?;
     }
 
     let main_cfg = check_and_build_cfg(
@@ -1378,6 +1386,93 @@ impl HostIo for NoHostIo {
     }
 }
 
+/// Capability-gated wall-clock provider backing `.nex` `clock_now() -> i64`.
+pub trait ClockProvider: std::fmt::Debug {
+    fn now_unix(&self) -> i64;
+}
+
+/// Default wall-clock provider backed by `std::time::SystemTime`.
+#[derive(Debug, Default, Clone)]
+pub struct SystemClock;
+
+impl ClockProvider for SystemClock {
+    fn now_unix(&self) -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    }
+}
+
+/// Deterministic fixed wall-clock used by `test "..." with mock_clock(ts)`.
+#[derive(Debug, Clone, Copy)]
+pub struct MockClock(pub i64);
+
+impl ClockProvider for MockClock {
+    fn now_unix(&self) -> i64 {
+        self.0
+    }
+}
+
+/// Deterministic in-memory network mock used by `test "..." with mock_net(url => status)`.
+#[derive(Debug, Default, Clone)]
+pub struct MockNetClient {
+    responses: HashMap<String, i64>,
+}
+
+impl MockNetClient {
+    pub fn new(responses: HashMap<String, i64>) -> Self {
+        Self { responses }
+    }
+}
+
+impl NetClient for MockNetClient {
+    fn get_status(&self, url: &str) -> Result<i64, String> {
+        self.responses
+            .get(url)
+            .copied()
+            .ok_or_else(|| format!("mock_net: URL no registrada '{url}'"))
+    }
+}
+
+/// Deterministic in-memory filesystem mock used by `test "..." with mock_fs(path => content)`.
+#[derive(Debug, Default, Clone)]
+pub struct MockHostIo {
+    files: std::cell::RefCell<HashMap<String, String>>,
+}
+
+impl MockHostIo {
+    pub fn new(files: HashMap<String, String>) -> Self {
+        Self {
+            files: std::cell::RefCell::new(files),
+        }
+    }
+}
+
+impl HostIo for MockHostIo {
+    fn read_file(&self, path: &str) -> Result<String, String> {
+        self.files
+            .borrow()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| format!("mock_fs: archivo no encontrado '{path}'"))
+    }
+
+    fn write_file(&self, path: &str, contents: &str) -> Result<(), String> {
+        self.files
+            .borrow_mut()
+            .insert(path.to_string(), contents.to_string());
+        Ok(())
+    }
+
+    fn read_stdin(&self) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn args(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
 /// Reference interpreter for differential testing against generated Rust binaries.
 pub fn evaluate(mir: &MirProgram) -> Result<Vec<String>, Diagnostic> {
     evaluate_with_stats(mir).map(|(out, _)| out)
@@ -1396,6 +1491,7 @@ pub fn evaluate_with_stats(mir: &MirProgram) -> Result<(Vec<String>, usize), Dia
         store: &mut store,
         net: &net,
         io: &NoHostIo,
+        clock: &SystemClock,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1452,6 +1548,7 @@ pub fn eval_fn_contract_case(mir: &MirProgram, fn_id: FnId, args: &[Value]) -> C
         store: &mut store,
         net: &net,
         io: &NoHostIo,
+        clock: &SystemClock,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1543,6 +1640,7 @@ pub fn evaluate_with_host_io(
         store,
         net,
         io,
+        clock: &SystemClock,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -1564,13 +1662,55 @@ pub struct UnitTestResult {
     pub duration_us: f64,
 }
 
-/// Executes all built-in `test "..." { ... }` blocks in `mir` in isolated environments.
+/// Executes all built-in `test "..." { ... }` blocks in `mir` in isolated environments,
+/// injecting deterministic in-memory mocks (`mock_net`, `mock_fs`, `mock_clock`) when declared.
 pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
     let mut results = Vec::with_capacity(mir.hir.tests.len());
     for t in &mir.hir.tests {
         let t0 = std::time::Instant::now();
         let mut store = MemoryKvStore::default();
-        let net = OfflineNetClient;
+        let mut net_map = HashMap::new();
+        let mut fs_map = HashMap::new();
+        let mut has_mock_net = false;
+        let mut has_mock_fs = false;
+        let mut mock_clock_val: Option<i64> = None;
+
+        for m in &t.mocks {
+            match m {
+                HirTestMock::MockNet { url, status, .. } => {
+                    has_mock_net = true;
+                    net_map.insert(url.clone(), *status);
+                }
+                HirTestMock::MockFs { path, content, .. } => {
+                    has_mock_fs = true;
+                    fs_map.insert(path.clone(), content.clone());
+                }
+                HirTestMock::MockClock { timestamp, .. } => {
+                    mock_clock_val = Some(*timestamp);
+                }
+            }
+        }
+
+        let mock_net = MockNetClient::new(net_map);
+        let offline_net = OfflineNetClient;
+        let net: &dyn NetClient = if has_mock_net {
+            &mock_net
+        } else {
+            &offline_net
+        };
+
+        let mock_io = MockHostIo::new(fs_map);
+        let no_io = NoHostIo;
+        let io: &dyn HostIo = if has_mock_fs { &mock_io } else { &no_io };
+
+        let mock_clock = MockClock(mock_clock_val.unwrap_or(0));
+        let sys_clock = SystemClock;
+        let clock: &dyn ClockProvider = if mock_clock_val.is_some() {
+            &mock_clock
+        } else {
+            &sys_clock
+        };
+
         let mut inputs = HashMap::new();
         let mut rt = Runtime {
             hir: &mir.hir,
@@ -1578,8 +1718,9 @@ pub fn run_unit_tests(mir: &MirProgram) -> Vec<UnitTestResult> {
             steps: 0,
             max_steps: 100_000,
             store: &mut store,
-            net: &net,
-            io: &NoHostIo,
+            net,
+            io,
+            clock,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -1623,6 +1764,7 @@ pub fn eval_pure_view(
         store: &mut store,
         net: &net,
         io: &NoHostIo,
+        clock: &SystemClock,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -2811,6 +2953,7 @@ pub fn eval_pure_string(mir: &MirProgram, expr: &HirExpr) -> Result<String, Diag
         store: &mut store,
         net: &net,
         io: &NoHostIo,
+        clock: &SystemClock,
         inputs: &mut inputs,
         channels: Vec::new(),
         cancel_tokens: Vec::new(),
@@ -3150,6 +3293,7 @@ impl AppRuntime {
                 store: store.as_mut(),
                 net: net.as_ref(),
                 io: &NoHostIo,
+                clock: &SystemClock,
                 inputs: &mut inputs,
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
@@ -3192,6 +3336,7 @@ impl AppRuntime {
             store: &mut store,
             net: &net,
             io: &NoHostIo,
+            clock: &SystemClock,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3257,6 +3402,7 @@ impl AppRuntime {
                 store: self.store.as_mut(),
                 net: self.net.as_ref(),
                 io: &NoHostIo,
+                clock: &SystemClock,
                 inputs: &mut self.inputs,
                 channels: Vec::new(),
                 cancel_tokens: Vec::new(),
@@ -3294,6 +3440,7 @@ impl AppRuntime {
             store: self.store.as_mut(),
             net: self.net.as_ref(),
             io: &NoHostIo,
+            clock: &SystemClock,
             inputs: &mut self.inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3319,6 +3466,7 @@ impl AppRuntime {
             store: &mut dummy_store,
             net: &dummy_net,
             io: &NoHostIo,
+            clock: &SystemClock,
             inputs: &mut view_inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -3353,6 +3501,7 @@ struct Runtime<'a> {
     store: &'a mut dyn KvStore,
     net: &'a dyn NetClient,
     io: &'a dyn HostIo,
+    clock: &'a dyn ClockProvider,
     inputs: &'a mut HashMap<String, String>,
     channels: Vec<ChannelState>,
     cancel_tokens: Vec<CancelTokenState>,
@@ -6358,6 +6507,7 @@ print(bytes_to_hex(bs));
             store: &mut store,
             net: &net,
             io: &NoHostIo,
+            clock: &SystemClock,
             inputs: &mut inputs,
             channels: Vec::new(),
             cancel_tokens: Vec::new(),
@@ -6408,5 +6558,106 @@ print(first + second);
         let hir = analyze(&parse(src).expect("parse")).expect("sema");
         let err = lower_and_check(&hir).expect_err("double await must fail NX400");
         assert_eq!(err.code, "NX400");
+    }
+
+    #[test]
+    fn mir_executes_mocked_unit_tests_deterministically_without_host_io() {
+        let src = r#"
+test "mocked net fs and clock" with
+    mock_net("https://api.nexary.test/health" => 200),
+    mock_fs("/etc/nex.cfg" => "mode=fast"),
+    mock_clock(1700000000)
+{
+    let status = unwrap_or(http_status("https://api.nexary.test/health"), 0);
+    assert_eq(status, 200);
+    let missing = http_status("https://api.nexary.test/unknown");
+    assert(is_err(missing));
+
+    let cfg = unwrap_or(read_file("/etc/nex.cfg"), "");
+    assert_eq(cfg, "mode=fast");
+    let written = unwrap_or(write_file("/tmp/out.txt", "ok"), 0);
+    assert_eq(written, 2);
+    assert_eq(unwrap_or(read_file("/tmp/out.txt"), ""), "ok");
+
+    assert_eq(clock_now(), 1700000000);
+}
+print(1);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema must allow scoped mocks");
+        assert!(
+            !hir.inferred_effects
+                .effects
+                .contains(&nex_sema::Effect::Net)
+                && !hir.inferred_effects.effects.contains(&nex_sema::Effect::Fs)
+                && !hir
+                    .inferred_effects
+                    .effects
+                    .contains(&nex_sema::Effect::Clock),
+            "scoped test mocks must not pollute production inferred_effects: {:?}",
+            hir.inferred_effects.effects
+        );
+        let mir = lower_and_check(&hir).expect("mir");
+        let results = run_unit_tests(&mir);
+        assert_eq!(results.len(), 1);
+        assert!(
+            results[0].passed,
+            "mocked test failed: {:?}",
+            results[0].error
+        );
+    }
+
+    #[test]
+    fn mir_rejects_unmocked_test_io_without_capability() {
+        let src = r#"
+test "unmocked clock fails deny-by-default" {
+    let t = clock_now();
+    assert(t >= 0);
+}
+print(1);
+"#;
+        let err =
+            analyze(&parse(src).expect("parse")).expect_err("unmocked clock_now must fail NX500");
+        assert_eq!(err.code, "NX500");
+    }
+
+    #[test]
+    fn mir_property_tests_pass_and_shrink_counterexample_to_minimal() {
+        let src = r#"
+property "add commutes" (a: i64 in -500..=500, b: i64 in -500..=500) {
+    assert_eq(a + b, b + a);
+}
+
+property "deliberate failure shrinks" (x: i64 in -1000..=1000, y: i64 in 0..=100, flag: bool) {
+    assert(x < 10 || y < 5);
+}
+
+print(1);
+"#;
+        let hir = analyze(&parse(src).expect("parse")).expect("sema");
+        let mir = lower_and_check(&hir).expect("mir");
+        let results = run_property_tests(&mir, 64, 0x005E_ED44);
+        assert_eq!(results.len(), 2);
+
+        assert!(results[0].passed, "commutativity property should pass");
+        assert_eq!(results[0].cases_tested, 64);
+
+        let failing = &results[1];
+        assert!(!failing.passed, "second property must fail");
+        assert!(
+            failing.shrink_steps > 0,
+            "shrinker should reduce counterexample"
+        );
+        let shrunk = failing
+            .shrunk_counterexample
+            .as_ref()
+            .expect("shrunk counterexample");
+        assert_eq!(
+            shrunk,
+            &vec![
+                ("x".to_string(), "10".to_string()),
+                ("y".to_string(), "5".to_string()),
+                ("flag".to_string(), "false".to_string()),
+            ]
+        );
     }
 }

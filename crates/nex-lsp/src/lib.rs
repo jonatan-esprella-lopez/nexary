@@ -5499,6 +5499,7 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
         views: Vec::new(),
         apps: Vec::new(),
         tests: Vec::new(),
+        properties: Vec::new(),
         statements: Vec::new(),
     };
     for (_, p) in imported {
@@ -5524,6 +5525,7 @@ fn merge_workspace_programs(entry: Program, imported: Vec<(PathBuf, Program)>) -
     merged.views.extend(entry.views);
     merged.apps.extend(entry.apps);
     merged.tests.extend(entry.tests);
+    merged.properties.extend(entry.properties);
     merged.statements.extend(entry.statements);
     merged
 }

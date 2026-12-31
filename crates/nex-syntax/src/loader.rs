@@ -132,6 +132,7 @@ pub fn load_program_with(
         views: Vec::new(),
         apps: Vec::new(),
         tests: Vec::new(),
+        properties: Vec::new(),
         statements: Vec::new(),
     };
     load_recursive(
@@ -195,6 +196,7 @@ fn load_recursive(
     merged.apps.extend(prog.apps);
     if is_entry {
         merged.tests.extend(prog.tests);
+        merged.properties.extend(prog.properties);
         merged.statements.extend(prog.statements);
     }
 

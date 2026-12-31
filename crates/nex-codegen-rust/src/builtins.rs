@@ -8,6 +8,7 @@ pub(super) fn emit_builtin(
     ctx: &EmitCtx,
 ) -> String {
     match op {
+        BuiltinOp::ClockNow => "nex_clock_now()".to_string(),
         BuiltinOp::ReadFile => format!("nex_read_file({})", emit_ref(&args[0], ctx)),
         BuiltinOp::WriteFile => format!(
             "nex_write_file({}, {})",

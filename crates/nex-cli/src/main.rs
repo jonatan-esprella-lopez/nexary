@@ -22,9 +22,9 @@ use nex_gpu::canvas::render_display_list_offscreen;
 use nex_gpu::{run_e07_experiment, E07ParityResult};
 use nex_hub::{PackageRegistry, PackageRelease, SemVer};
 use nex_mir::{
-    eval_pure_view, evaluate, evaluate_with_host_io, lower_and_check, run_unit_tests, AppRuntime,
-    HostIo, KvStore, MemoryKvStore, MirProgram, NetClient, OfflineNetClient, RenderedViewItem,
-    UnitTestResult,
+    eval_pure_view, evaluate, evaluate_with_host_io, lower_and_check, run_property_tests,
+    run_unit_tests, AppRuntime, HostIo, KvStore, MemoryKvStore, MirProgram, NetClient,
+    OfflineNetClient, PropertyTestResult, RenderedViewItem, UnitTestResult,
 };
 use nex_platform::TargetOs;
 use nex_query::{
@@ -2356,6 +2356,7 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
             ResolvedTarget::SingleFile(_) => Vec::new(),
         };
         let mut all_results: Vec<UnitTestResult> = Vec::new();
+        let mut all_props: Vec<PropertyTestResult> = Vec::new();
         for proj in &projects {
             let (policy, _) = match project_compile_policy(proj, override_m, target_flag.clone()) {
                 Ok(pair) => pair,
@@ -2375,9 +2376,17 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
                 r.name = format!("{}::{}", proj.name, r.name);
                 all_results.push(r);
             }
+            for mut p in run_property_tests(&mir, 64, 0x005E_ED44) {
+                p.name = format!("{}::{}", proj.name, p.name);
+                all_props.push(p);
+            }
         }
-        let passed = all_results.iter().filter(|r| r.passed).count();
-        let failed = all_results.len() - passed;
+        let unit_passed = all_results.iter().filter(|r| r.passed).count();
+        let unit_failed = all_results.len() - unit_passed;
+        let prop_passed = all_props.iter().filter(|p| p.passed).count();
+        let prop_failed = all_props.len() - prop_passed;
+        let passed = unit_passed + prop_passed;
+        let failed = unit_failed + prop_failed;
         #[derive(Serialize)]
         struct ProjectTestOut {
             target: String,
@@ -2386,11 +2395,13 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
             passed: usize,
             failed: usize,
             tests: Vec<UnitTestResult>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            property_tests: Vec<PropertyTestResult>,
         }
         let human = format!(
-            "Project tests ({}): {passed}/{} passed, {failed} failed",
+            "Project tests ({}): {passed}/{} passed ({unit_passed} unit, {prop_passed} property), {failed} failed",
             target.display(),
-            all_results.len()
+            all_results.len() + all_props.len()
         );
         emit_ok(
             "test",
@@ -2398,10 +2409,11 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
             ProjectTestOut {
                 target: target.display().to_string(),
                 packages_tested: projects.len(),
-                total: all_results.len(),
+                total: all_results.len() + all_props.len(),
                 passed,
                 failed,
                 tests: all_results,
+                property_tests: all_props,
             },
             &human,
         );
@@ -2423,19 +2435,33 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
             }
         };
         let results = run_unit_tests(&mir);
-        let passed = results.iter().filter(|r| r.passed).count();
-        let failed = results.len().saturating_sub(passed);
+        let property_tests = run_property_tests(&mir, 64, 0x005E_ED44);
+        let unit_passed = results.iter().filter(|r| r.passed).count();
+        let unit_failed = results.len().saturating_sub(unit_passed);
+        let property_passed = property_tests.iter().filter(|p| p.passed).count();
+        let property_failed = property_tests.len().saturating_sub(property_passed);
+        let passed = unit_passed + property_passed;
+        let failed = unit_failed + property_failed;
         #[derive(Serialize)]
         struct NexUnitTestOut {
             file: String,
             passed: usize,
             failed: usize,
             results: Vec<UnitTestResult>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            property_tests: Vec<PropertyTestResult>,
         }
-        let summary = format!(
-            "NEXARY unit tests ({}): {passed} passed, {failed} failed",
-            target.display()
-        );
+        let summary = if property_tests.is_empty() {
+            format!(
+                "NEXARY unit tests ({}): {unit_passed} passed, {unit_failed} failed",
+                target.display()
+            )
+        } else {
+            format!(
+                "NEXARY tests ({}): {unit_passed} unit + {property_passed} property passed, {failed} failed",
+                target.display()
+            )
+        };
         if failed == 0 {
             emit_ok(
                 "test",
@@ -2445,12 +2471,13 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
                     passed,
                     failed,
                     results,
+                    property_tests,
                 },
                 &summary,
             );
             return 0;
         } else {
-            let errs: Vec<String> = results
+            let mut errs: Vec<String> = results
                 .iter()
                 .filter_map(|r| {
                     r.error
@@ -2458,6 +2485,26 @@ fn cmd_test(args: &[String], json_mode: bool) -> u8 {
                         .map(|e| format!("test '{}' FAILED: {e}", r.name))
                 })
                 .collect();
+            for p in &property_tests {
+                if !p.passed {
+                    let shrunk = p
+                        .shrunk_counterexample
+                        .as_ref()
+                        .map(|pairs| {
+                            pairs
+                                .iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    let err_msg = p.error.as_deref().unwrap_or("property failed");
+                    errs.push(format!(
+                        "property '{}' FAILED after {} cases (minimal counterexample after {} shrink steps: [{shrunk}]): {err_msg}",
+                        p.name, p.cases_tested, p.shrink_steps
+                    ));
+                }
+            }
             emit_err("test", json_mode, vec![], errs.join("; "));
             return 1;
         }

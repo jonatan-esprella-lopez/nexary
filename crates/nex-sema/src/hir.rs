@@ -746,8 +746,45 @@ pub struct HirApp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HirTestMock {
+    MockNet {
+        url: String,
+        status: i64,
+        span: Span,
+    },
+    MockFs {
+        path: String,
+        content: String,
+        span: Span,
+    },
+    MockClock {
+        timestamp: i64,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HirTest {
     pub name: String,
+    #[serde(default)]
+    pub mocks: Vec<HirTestMock>,
+    pub body: Vec<HirStmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirPropertyParam {
+    pub symbol: SymbolId,
+    pub name: String,
+    pub ty: TypeId,
+    pub range: Option<(i64, i64, bool)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HirProperty {
+    pub name: String,
+    pub params: Vec<HirPropertyParam>,
     pub body: Vec<HirStmt>,
     pub span: Span,
 }
@@ -763,6 +800,8 @@ pub struct HirProgram {
     pub views: Vec<HirView>,
     pub apps: Vec<HirApp>,
     pub tests: Vec<HirTest>,
+    #[serde(default)]
+    pub properties: Vec<HirProperty>,
     pub main_stmts: Vec<HirStmt>,
     /// Generic functions and methods with contracts that were never instantiated, so they have
     /// no entry in `functions` and nothing can be verified about them.
@@ -1299,11 +1338,12 @@ pub enum BuiltinOp {
     AsyncJoin2,
     AsyncHttpGet,
     AsyncTcpRoundtrip,
-    /// Host I/O: `read_file`, `write_file` (effect `fs`), `read_stdin`, `args` (effect `io`).
+    /// Host I/O & Clock: `read_file`, `write_file` (effect `fs`), `read_stdin`, `args` (effect `io`), `clock_now` (effect `clock`).
     ReadFile,
     WriteFile,
     ReadStdin,
     Args,
+    ClockNow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

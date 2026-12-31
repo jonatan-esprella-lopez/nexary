@@ -34,6 +34,14 @@
 | NX-031 | P3 | Cloud | Completado (local) | `crates/nex-hub` (`BuildCoordinator`: cuotas por tenant, aislamiento caché PR/Release, idempotencia, DLQ, 1k jobs) |
 | NX-032 | P3 | Product | Completado (local) | `crates/nex-hub` (`PackageRegistry` inmutable persistente SemVer + yank sin borrar historial conectado a `nexary pkg publish|resolve|yank|list`) + `crates/nex-query` (caché DAG persistente E10 con aislamiento por target/policy + proyectos, `[dependencies]` SemVer, imports inter-paquete `@pkg/...` con invalidación transitiva y workspaces multi-paquete `nexary.toml` en `apps/workspace_demo`) |
 
+## Hito Etapa 3 (Plan Rattle/Blood/Rust) — Mocks inyectables, Property Testing con shrinking y Model Checker de concurrencia
+- **Cerrado**: verificación dinámica determinista y comprobación exhaustiva de protocolos concurrentes (sin dependencias externas, `Cargo.lock` intacto):
+  - `crates/nex-syntax` + `crates/nex-sema`: `test "..." with mock_net/mock_fs/mock_clock`, `property "..." (x: i64 in lo..=hi, b: bool)` y `clock_now()` (`Effect::Clock`) con aislamiento estricto de capacidades por bloque `test` (`NX500` intacto en producción y tests sin mock).
+  - `crates/nex-mir/src/{lib,builtins,opt,testing}.rs`: `ClockProvider`/`MockClock`/`MockNetClient`/`MockHostIo` 100 % en memoria y `run_property_tests` con generación determinista + **shrinking automático al contraejemplo mínimo** (**15/15** tests).
+  - `crates/nex-verify/src/model_check.rs`: model checker explícito BFS (`ModelChecker::check`) para canales acotados, `CancelToken` jerárquico, deadlocks e invariantes con reconstrucción de traza más corta (**4** modelos en `verify_model_checker_invariants`, **41/41** `nex-verify`).
+  - `crates/nex-codegen-rust` (**11/11**), `crates/nex-cli` (`nexary test`), `crates/nex-lsp` y conformidad `#120` (`120_mocks_and_property_testing.nex`).
+- **Métricas empíricas verificadas**: **303/303** tests únicos, **120/120** pos (`rustc_verified: true`), **105/105** neg, **271** Wasm, **4** modelos BFS, **31/31** contratos universales (`1,174` casos), `5/5` reruns pila 1 MB Windows, `35/35` apps AOT, `22/24` `#![forbid(unsafe_code)]`, `audit` 0 hallazgos, `certified: false`.
+
 ## Hito Etapa 2 (Plan Rattle/Blood/Rust) — Elisión de chequeos guiada por prueba formal (`--proven-fast`)
 - **Cerrado**: elisión sana de ramas de overflow, división por cero y cotas de `List<i64>` guiada por certificado formal `ProofAnnotations` en **los 3 backends**:
   - `crates/nex-mir/src/lib.rs` + `crates/nex-verify/src/proof_elision.rs`: `ProofAnnotations`, `certify_mir_proofs(&mut mir)` (probador relacional SSA+DBM + pase sano de cotas `for i in 0..len(xs)` / `if i >= 0 && i < len(xs)`) y `verify_proof_elision_differential()` (**5** suites incl. test negativo de sanidad -> **271** Wasm totales, **40/40** `nex-verify`).

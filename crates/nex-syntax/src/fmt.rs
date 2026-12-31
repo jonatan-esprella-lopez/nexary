@@ -276,8 +276,52 @@ pub fn format_program(prog: &Program) -> String {
         out.push_str("}\n\n");
     }
     for t in &prog.tests {
-        out.push_str(&format!("test \"{}\" {{\n", t.name));
+        out.push_str(&format!("test \"{}\"", t.name));
+        if !t.mocks.is_empty() {
+            out.push_str(" with ");
+            for (i, m) in t.mocks.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                match m {
+                    TestMockSpec::MockNet { url, status, .. } => {
+                        out.push_str(&format!("mock_net(\"{url}\" => {status})"));
+                    }
+                    TestMockSpec::MockFs { path, content, .. } => {
+                        out.push_str(&format!(
+                            "mock_fs(\"{}\" => \"{}\")",
+                            path.escape_default(),
+                            content.escape_default()
+                        ));
+                    }
+                    TestMockSpec::MockClock { timestamp, .. } => {
+                        out.push_str(&format!("mock_clock({timestamp})"));
+                    }
+                }
+            }
+        }
+        out.push_str(" {\n");
         for s in &t.body.statements {
+            format_stmt(s, 1, &mut out);
+        }
+        out.push_str("}\n\n");
+    }
+    for p in &prog.properties {
+        out.push_str(&format!("property \"{}\" (", p.name));
+        for (i, param) in p.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&param.name);
+            out.push_str(": ");
+            format_type_ref(&param.ty, &mut out);
+            if let Some((lo, hi, inclusive)) = param.range {
+                let op = if inclusive { "..=" } else { ".." };
+                out.push_str(&format!(" in {lo}{op}{hi}"));
+            }
+        }
+        out.push_str(") {\n");
+        for s in &p.body.statements {
             format_stmt(s, 1, &mut out);
         }
         out.push_str("}\n\n");
