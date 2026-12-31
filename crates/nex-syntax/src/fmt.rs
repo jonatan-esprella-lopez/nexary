@@ -1001,6 +1001,31 @@ fn format_view_item(item: &ViewItem, indent: usize, out: &mut String) {
             format_expr(action_prefix, out);
             out.push_str(");\n");
         }
+        ViewItemKind::DonutChart { title, slices } => {
+            out.push_str(&pad);
+            out.push_str("donut_chart(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(slices, out);
+            out.push_str(");\n");
+        }
+        ViewItemKind::ChipBar {
+            title,
+            chips,
+            active_idx,
+            action_prefix,
+        } => {
+            out.push_str(&pad);
+            out.push_str("chip_bar(");
+            format_expr(title, out);
+            out.push_str(", ");
+            format_expr(chips, out);
+            out.push_str(", ");
+            format_expr(active_idx, out);
+            out.push_str(", ");
+            format_expr(action_prefix, out);
+            out.push_str(");\n");
+        }
         ViewItemKind::SplitPane {
             ratio_pct,
             left,
@@ -1270,6 +1295,14 @@ fn format_stmt(stmt: &Stmt, indent: usize, out: &mut String) {
         StmtKind::AssertEq { left, right } => {
             out.push_str(&pad);
             out.push_str("assert_eq(");
+            format_expr(left, out);
+            out.push_str(", ");
+            format_expr(right, out);
+            out.push_str(");\n");
+        }
+        StmtKind::AssertNe { left, right } => {
+            out.push_str(&pad);
+            out.push_str("assert_ne(");
             format_expr(left, out);
             out.push_str(", ");
             format_expr(right, out);

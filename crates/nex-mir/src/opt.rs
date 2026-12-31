@@ -613,6 +613,9 @@ fn fold_pure_builtin(op: BuiltinOp, args: &[HirExpr]) -> Option<HirExprKind> {
                 BuiltinOp::Ilog10 => {
                     (x > 0).then(|| HirExprKind::IntLit((x as u64).ilog10() as i64))
                 }
+                BuiltinOp::BitClearLsb => Some(HirExprKind::IntLit(x & x.wrapping_sub(1))),
+                BuiltinOp::BitIsolateLsb => Some(HirExprKind::IntLit(x.isolate_lowest_one())),
+                BuiltinOp::BitTrailingMask => Some(HirExprKind::IntLit(x ^ x.wrapping_sub(1))),
                 _ => None,
             }
         }

@@ -1092,6 +1092,44 @@ impl UiNode {
             },
         }
     }
+
+    /// Builds an accessible proportional donut chart with segmented blocks and legend rows
+    /// (`Role::List` + `Role::ListItem`, RTL-aware, single-pass DrawCmds).
+    /// Each slice uses `"label|val|tone"` (`ok`/`warn`/`crit`/`info`).
+    pub fn donut_chart(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        slices: Vec<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::DonutChart {
+                title: title.into(),
+                slices,
+            },
+        }
+    }
+
+    /// Builds an accessible interactive horizontal chip bar (`Role::List` + focusable `Role::ToggleButton`,
+    /// `ArrowLeft`/`ArrowRight` navigation via `_cbar_` keys, RTL-aware).
+    /// Each chip uses `"label|count"` or `"label"`.
+    pub fn chip_bar(
+        key: impl Into<String>,
+        title: impl Into<String>,
+        chips: Vec<String>,
+        active_idx: usize,
+        action_prefix: impl Into<String>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            kind: UiNodeKind::ChipBar {
+                title: title.into(),
+                chips,
+                active_idx,
+                action_prefix: action_prefix.into(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1432,6 +1470,18 @@ pub enum UiNodeKind {
         active_idx: usize,
         action_prefix: String,
     },
+    /// Accessible proportional donut chart (`Role::List` + `Role::ListItem`, RTL-aware).
+    DonutChart {
+        title: String,
+        slices: Vec<String>,
+    },
+    /// Accessible interactive horizontal chip bar (`Role::List` + focusable `Role::ToggleButton`, RTL-aware).
+    ChipBar {
+        title: String,
+        chips: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1629,7 +1679,8 @@ pub fn resolve_arrow_key(
             if cur_key.contains("_tag_")
                 || cur_key.contains("_flt_")
                 || cur_key.contains("_act_")
-                || cur_key.contains("_seg_") =>
+                || cur_key.contains("_seg_")
+                || cur_key.contains("_cbar_") =>
         {
             let marker = if cur_key.contains("_act_") {
                 "_act_"
@@ -1637,6 +1688,8 @@ pub fn resolve_arrow_key(
                 "_flt_"
             } else if cur_key.contains("_seg_") {
                 "_seg_"
+            } else if cur_key.contains("_cbar_") {
+                "_cbar_"
             } else {
                 "_tag_"
             };

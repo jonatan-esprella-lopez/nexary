@@ -536,6 +536,9 @@ pub(super) fn eval_rel_builtin(
         BuiltinOp::AlignUpPow2 | BuiltinOp::AlignDownPow2 | BuiltinOp::IsAlignedPow2 => {
             eval_rel_builtin_tier27(op, args, state, fn_map, proved, all_loops_terminating)
         }
+        BuiltinOp::BitClearLsb | BuiltinOp::BitIsolateLsb | BuiltinOp::BitTrailingMask => {
+            eval_rel_builtin_tier28(op, args, state, fn_map, proved, all_loops_terminating)
+        }
         _ => None,
     }
 }
@@ -2508,6 +2511,170 @@ fn eval_rel_builtin_tier27(
                     Some((res_iv, Some(LinearExpr::from_key(rk))))
                 }
             }
+        }
+        _ => None,
+    }
+}
+
+#[inline(never)]
+fn eval_rel_builtin_tier28(
+    op: BuiltinOp,
+    args: &[HirExpr],
+    state: &mut RelState,
+    fn_map: &HashMap<FnId, &HirFn>,
+    proved: &HashMap<FnId, ProvedFnSummary>,
+    all_loops_terminating: &mut bool,
+) -> Option<(Interval, Option<LinearExpr>)> {
+    if args.len() != 1 || args[0].ty != TypeId::I64 {
+        return None;
+    }
+    let (x_iv, x_lin) = eval_rel_expr(&args[0], state, fn_map, proved, all_loops_terminating)?;
+    if !x_iv.fits_i64() {
+        return None;
+    }
+    match op {
+        BuiltinOp::BitClearLsb => {
+            if x_iv.lo == x_iv.hi {
+                let u = x_iv.lo as i64 as u64;
+                let exact = i128::from((u & u.wrapping_sub(1)) as i64);
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            if (x_iv.lo == 0 && x_iv.hi == 0)
+                || is_proven_pow2(x_iv, x_lin.as_ref(), state)
+                || (x_iv.lo >= 0 && x_iv.hi <= 2)
+            {
+                return Some((Interval::point(0), Some(LinearExpr::from_const(0))));
+            }
+            if x_iv.lo >= 1 {
+                let res_iv = Interval {
+                    lo: 0,
+                    hi: x_iv.hi - 1,
+                };
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(xl) = x_lin.as_ref() {
+                    if let Some(d) = rlin.sub(xl).and_then(|e| e.add(&LinearExpr::from_const(1))) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            if x_iv.lo >= 0 {
+                let res_iv = Interval { lo: 0, hi: x_iv.hi };
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(xl) = x_lin.as_ref() {
+                    if let Some(d) = rlin.sub(xl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            let res_iv = Interval::full_i64();
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::BitIsolateLsb => {
+            if x_iv.lo == x_iv.hi {
+                let u = x_iv.lo as i64 as u64;
+                let exact = i128::from((u.isolate_lowest_one()) as i64);
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            if is_proven_pow2(x_iv, x_lin.as_ref(), state) {
+                return Some((x_iv, x_lin));
+            }
+            if x_iv.lo >= 1 {
+                let res_iv = Interval {
+                    lo: 1,
+                    hi: x_iv.hi.min(1i128 << 62),
+                };
+                let rk = state.fresh_key(res_iv);
+                state.sym_pow2.insert(rk);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(xl) = x_lin.as_ref() {
+                    if let Some(d) = rlin.sub(xl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            if x_iv.lo >= 0 {
+                let res_iv = Interval {
+                    lo: 0,
+                    hi: x_iv.hi.min(1i128 << 62),
+                };
+                let rk = state.fresh_key(res_iv);
+                let rlin = LinearExpr::from_key(rk);
+                if let Some(xl) = x_lin.as_ref() {
+                    if let Some(d) = rlin.sub(xl) {
+                        state.assume_linear_le_zero(&d);
+                    }
+                }
+                let final_iv = state.sym_intervals.get(&rk).copied().unwrap_or(res_iv);
+                return final_iv.fits_i64().then_some((final_iv, Some(rlin)));
+            }
+            let res_iv = Interval::full_i64();
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
+        }
+        BuiltinOp::BitTrailingMask => {
+            if x_iv.lo == x_iv.hi {
+                let u = x_iv.lo as i64 as u64;
+                let exact = i128::from((u ^ u.wrapping_sub(1)) as i64);
+                return Some((
+                    Interval {
+                        lo: exact,
+                        hi: exact,
+                    },
+                    Some(LinearExpr::from_const(exact)),
+                ));
+            }
+            if x_iv.lo >= 1 {
+                let hi = (max_pow2_le_i128(x_iv.hi) * 2 - 1).min(Interval::I64_MAX);
+                let res_iv = Interval { lo: 1, hi };
+                if is_proven_pow2(x_iv, x_lin.as_ref(), state) {
+                    if let Some(lin) = x_lin
+                        .as_ref()
+                        .and_then(|xl| xl.scale(2))
+                        .and_then(|e| e.add(&LinearExpr::from_const(-1)))
+                    {
+                        return res_iv.fits_i64().then_some((res_iv, Some(lin)));
+                    }
+                }
+                let rk = state.fresh_key(res_iv);
+                return res_iv
+                    .fits_i64()
+                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            if x_iv.lo >= 0 {
+                let hi = (max_pow2_le_i128(x_iv.hi) * 2 - 1).min(Interval::I64_MAX);
+                let res_iv = Interval { lo: -1, hi };
+                let rk = state.fresh_key(res_iv);
+                return res_iv
+                    .fits_i64()
+                    .then_some((res_iv, Some(LinearExpr::from_key(rk))));
+            }
+            let res_iv = Interval {
+                lo: -1,
+                hi: Interval::I64_MAX,
+            };
+            let rk = state.fresh_key(res_iv);
+            Some((res_iv, Some(LinearExpr::from_key(rk))))
         }
         _ => None,
     }

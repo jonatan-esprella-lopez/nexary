@@ -3529,6 +3529,30 @@ impl<'a> SemaCtx<'a> {
                     right: hr,
                 }
             }
+            StmtKind::AssertNe { left, right } => {
+                let hl = self.analyze_expr(left)?;
+                let hr = self.analyze_expr(right)?;
+                if hl.ty != hr.ty {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        stmt.span,
+                        format!(
+                            "assert_ne requiere operandos del mismo tipo ('{}' vs '{}')",
+                            hl.ty.display_name(),
+                            hr.ty.display_name()
+                        ),
+                    ));
+                }
+                HirStmtKind::Assert(HirExpr {
+                    kind: HirExprKind::Binary {
+                        op: BinaryOp::Ne,
+                        left: Box::new(hl),
+                        right: Box::new(hr),
+                    },
+                    ty: TypeId::Bool,
+                    span: stmt.span,
+                })
+            }
             StmtKind::If {
                 cond,
                 then_block,

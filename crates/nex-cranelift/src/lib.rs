@@ -2409,6 +2409,21 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 let rem = self.builder.ins().band(x, mask);
                 Ok(self.builder.ins().icmp(IntCC::Equal, rem, zero))
             }
+            BuiltinOp::BitClearLsb => {
+                let x = self.lower_expr(&args[0])?;
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                Ok(self.builder.ins().band(x, xm1))
+            }
+            BuiltinOp::BitIsolateLsb => {
+                let x = self.lower_expr(&args[0])?;
+                let neg_x = self.builder.ins().ineg(x);
+                Ok(self.builder.ins().band(x, neg_x))
+            }
+            BuiltinOp::BitTrailingMask => {
+                let x = self.lower_expr(&args[0])?;
+                let xm1 = self.builder.ins().iadd_imm(x, -1);
+                Ok(self.builder.ins().bxor(x, xm1))
+            }
             other => Err(CraneliftError::UnsupportedFeature(format!(
                 "builtin {other:?} no soportado en backend Cranelift"
             ))),

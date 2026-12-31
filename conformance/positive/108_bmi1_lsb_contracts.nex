@@ -1,0 +1,81 @@
+fn bmi1_clear_and_isolate_positive(val: i64) -> i64 requires((val >= 1) && (val <= 100000)) ensures((result >= 0) && (result < val)) {
+    let cleared = bit_clear_lsb(val);
+    assert((cleared >= 0) && (cleared < val));
+    assert_ne(cleared, val);
+    let isolated = bit_isolate_lsb(val);
+    assert((isolated >= 1) && (isolated <= val));
+    assert(is_power_of_two(isolated));
+    assert_ne(isolated, 0);
+    assert_eq(bit_clear_lsb(isolated), 0);
+    assert_eq(bit_trailing_mask(isolated), (isolated * 2) - 1);
+    return cleared;
+}
+
+fn bmi1_pow2_identities(stride: i64) -> i64 requires(((stride >= 1) && (stride <= 1024)) && is_power_of_two(stride)) ensures((result >= 1) && (result <= 2047)) {
+    assert_eq(bit_clear_lsb(0), 0);
+    assert_eq(bit_clear_lsb(1), 0);
+    assert_eq(bit_clear_lsb(6), 4);
+    assert_eq(bit_clear_lsb(stride), 0);
+    assert_eq(bit_isolate_lsb(0), 0);
+    assert_eq(bit_isolate_lsb(6), 2);
+    assert_eq(bit_isolate_lsb(stride), stride);
+    assert_eq(bit_trailing_mask(0), -1);
+    assert_eq(bit_trailing_mask(1), 1);
+    assert_eq(bit_trailing_mask(6), 3);
+    let mask = bit_trailing_mask(stride);
+    assert_eq(mask, (stride * 2) - 1);
+    assert_ne(mask, 0);
+    return mask;
+}
+
+fn bmi1_guarded_nonzero(val: i64, stride: i64) -> i64 requires(((((val >= 0) && (val <= 65536)) && (stride >= 1)) && (stride <= 256)) && is_power_of_two(stride)) ensures((result >= 0) && (result <= 65536)) {
+    assert_eq(bit_clear_lsb(stride), 0);
+    if val != 0 {
+        let cleared = bit_clear_lsb(val);
+        assert((cleared >= 0) && (cleared < val));
+        assert_ne(cleared, val);
+        let isolated = bit_isolate_lsb(val);
+        assert((isolated >= 1) && (isolated <= val));
+        assert(is_power_of_two(isolated));
+        assert_ne(isolated, 0);
+        let mask = bit_trailing_mask(val);
+        assert((mask >= 1) && (mask <= 131071));
+        assert_ne(mask, 0);
+        return isolated;
+    }
+    return 0;
+}
+
+fn bmi1_total_mask_lower_bound(val: i64) -> i64 ensures(result >= -1) {
+    return bit_trailing_mask(val);
+}
+
+fn main() -> i64 {
+    let c = bmi1_clear_and_isolate_positive(12);
+    let m = bmi1_pow2_identities(16);
+    let g = bmi1_guarded_nonzero(10, 8);
+    let t = bmi1_total_mask_lower_bound(0);
+    print(c);
+    print(m);
+    print(g);
+    print(t);
+    return 0;
+}
+test "bmi1 bit_clear_lsb bit_isolate_lsb bit_trailing_mask contracts" {
+    assert_eq(bmi1_clear_and_isolate_positive(1), 0);
+    assert_eq(bmi1_clear_and_isolate_positive(6), 4);
+    assert_eq(bmi1_clear_and_isolate_positive(12), 8);
+    assert_eq(bmi1_clear_and_isolate_positive(8), 0);
+    assert_eq(bmi1_pow2_identities(1), 1);
+    assert_eq(bmi1_pow2_identities(8), 15);
+    assert_eq(bmi1_pow2_identities(16), 31);
+    assert_eq(bmi1_guarded_nonzero(0, 8), 0);
+    assert_eq(bmi1_guarded_nonzero(10, 8), 2);
+    assert_eq(bmi1_guarded_nonzero(12, 8), 4);
+    assert_eq(bmi1_total_mask_lower_bound(0), -1);
+    assert_eq(bmi1_total_mask_lower_bound(1), 1);
+    assert_eq(bmi1_total_mask_lower_bound(6), 3);
+    assert_ne(bmi1_total_mask_lower_bound(0), 0);
+    assert_ne(bmi1_clear_and_isolate_positive(6), 6);
+}
+

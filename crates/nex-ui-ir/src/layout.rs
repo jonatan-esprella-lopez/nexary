@@ -333,6 +333,17 @@ pub fn estimate_node_height(node: &UiNode, avail_h: f32, font_scale: f32) -> f32
             let bar_h = (36.0 * scale).max(32.0);
             header_h + bar_h + 10.0
         }
+        UiNodeKind::DonutChart { slices, .. } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let ring_h = (28.0 * scale).max(24.0);
+            let row_h = (24.0 * scale).max(22.0);
+            header_h + ring_h + (slices.len().clamp(1, 16) as f32) * row_h + 16.0
+        }
+        UiNodeKind::ChipBar { .. } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            header_h + bar_h + 10.0
+        }
         UiNodeKind::SplitPane { left, right, .. } => {
             let pad = 8.0 * scale;
             let pane_h = |xs: &[UiNode]| -> f32 {

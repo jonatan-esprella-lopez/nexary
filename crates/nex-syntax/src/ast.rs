@@ -428,6 +428,16 @@ pub enum ViewItemKind {
         active_idx: Box<Expr>,
         action_prefix: Box<Expr>,
     },
+    DonutChart {
+        title: Expr,
+        slices: Expr,
+    },
+    ChipBar {
+        title: Expr,
+        chips: Expr,
+        active_idx: Box<Expr>,
+        action_prefix: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,6 +538,10 @@ pub enum StmtKind {
     Print(Expr),
     Assert(Expr),
     AssertEq {
+        left: Expr,
+        right: Expr,
+    },
+    AssertNe {
         left: Expr,
         right: Expr,
     },

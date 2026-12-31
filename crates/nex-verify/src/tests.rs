@@ -8,7 +8,7 @@ fn all_formal_and_differential_invariants_pass() {
     assert_eq!(rep.three_way_f64_programs_checked, 50);
     assert_eq!(rep.wasm_programs_checked, 250);
     assert!(rep.contracts_cases_verified >= 100);
-    assert_eq!(rep.contracts_universally_proven, 29);
+    assert_eq!(rep.contracts_universally_proven, 30);
     assert_eq!(rep.capability_matrix_checked, 160);
     assert!(rep.path_traversal_cases_blocked >= 12);
     assert_eq!(rep.parser_fuzz_cases_survived, 500);
@@ -2169,7 +2169,7 @@ fn bad_lcm_pair(a: i64, b: i64) -> i64
 #[test]
 fn ilog2_ceil_midpoint_ceil_and_parity_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 29);
+    assert_eq!(ref_rep.1, 30);
 
     let src = r#"
 fn ilog2_ceil_bounds_and_exact(x: i64) -> i64
@@ -2282,7 +2282,7 @@ fn bad_ilog2_ceil_nonneg(x: i64) -> i64
 #[test]
 fn bit_extract_signed_pow2_or_zero_and_mul_add_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 29);
+    assert_eq!(ref_rep.1, 30);
 
     let src = r#"
 fn bit_extract_signed_bounds_and_idempotence(x: i64, start: i64) -> i64
@@ -2410,7 +2410,7 @@ fn bad_checked_mul_add_sum_overflow(a: i64, c: i64) -> i64
 #[test]
 fn align_pow2_prover() {
     let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
-    assert_eq!(ref_rep.1, 29);
+    assert_eq!(ref_rep.1, 30);
 
     let src = r#"
 fn align_up_down_const(x: i64) -> i64
@@ -2547,4 +2547,197 @@ fn bad_is_aligned_zero(x: i64) -> i64
         !ov4 && !univ4,
         "is_aligned_pow2(x, 0) traps (zero align) and MUST NOT prove"
     );
+}
+
+#[test]
+fn bmi1_lsb_prover() {
+    let ref_rep = verify_reference_contracts().expect("reference contracts must verify");
+    assert_eq!(ref_rep.1, 30);
+
+    let src = r#"
+fn bmi1_const_and_pow2_laws(p: i64) -> i64
+    requires(p >= 1 && p <= 1024 && is_power_of_two(p))
+    ensures(result >= 1 && result <= 2047)
+{
+    assert_eq(bit_clear_lsb(0), 0);
+    assert_eq(bit_clear_lsb(1), 0);
+    assert_eq(bit_clear_lsb(6), 4);
+    assert_eq(bit_clear_lsb(8), 0);
+    assert_eq(bit_clear_lsb(-1), -2);
+    assert_eq(bit_clear_lsb(p), 0);
+    assert_eq(bit_isolate_lsb(0), 0);
+    assert_eq(bit_isolate_lsb(6), 2);
+    assert_eq(bit_isolate_lsb(12), 4);
+    assert_eq(bit_isolate_lsb(-1), 1);
+    assert_eq(bit_isolate_lsb(-2), 2);
+    assert_eq(bit_isolate_lsb(p), p);
+    assert_eq(bit_trailing_mask(0), -1);
+    assert_eq(bit_trailing_mask(1), 1);
+    assert_eq(bit_trailing_mask(6), 3);
+    assert_eq(bit_trailing_mask(8), 15);
+    assert_eq(bit_trailing_mask(-1), 1);
+    assert_eq(bit_trailing_mask(p), p * 2 - 1);
+    assert_ne(bit_trailing_mask(0), 0);
+    assert_ne(bit_clear_lsb(6), 6);
+    return bit_trailing_mask(p);
+}
+
+fn bmi1_positive_and_assert_ne(x: i64) -> i64
+    requires(x >= 1 && x <= 10000)
+    ensures(result >= 0 && result < x)
+{
+    let cleared = bit_clear_lsb(x);
+    assert(cleared >= 0 && cleared < x);
+    assert_ne(cleared, x);
+    let iso = bit_isolate_lsb(x);
+    assert(iso >= 1 && iso <= x);
+    assert(is_power_of_two(iso));
+    assert_ne(iso, 0);
+    assert_eq(bit_clear_lsb(iso), 0);
+    assert_eq(bit_trailing_mask(iso), iso * 2 - 1);
+    let mask = bit_trailing_mask(x);
+    assert(mask >= 1 && mask <= 16383);
+    assert_ne(mask, 0);
+    return cleared;
+}
+
+fn bmi1_nonneg_assert_ne_refine(x: i64) -> i64
+    requires(x >= 0 && x <= 1000)
+    ensures(result >= 0 && result <= 1000)
+{
+    let c0 = bit_clear_lsb(x);
+    assert(c0 >= 0 && c0 <= x);
+    if x != 0 {
+        let c1 = bit_clear_lsb(x);
+        assert(c1 >= 0 && c1 < x);
+        assert_ne(c1, x);
+        let iso = bit_isolate_lsb(x);
+        assert(iso >= 1 && iso <= x);
+        assert(is_power_of_two(iso));
+        assert_ne(iso, 0);
+        let mask = bit_trailing_mask(x);
+        assert(mask >= 1 && mask <= 1023);
+        assert_ne(mask, 0);
+        return iso;
+    }
+    return 0;
+}
+
+fn bmi1_assert_ne_precond(x: i64) -> i64
+    requires(x >= 0 && x != 0 && x <= 1000)
+    ensures(result >= 1 && result <= 1000)
+{
+    let iso = bit_isolate_lsb(x);
+    assert(is_power_of_two(iso));
+    assert_ne(iso, 0);
+    return iso;
+}
+
+fn bmi1_total_trailing_mask_lb(x: i64) -> i64
+    ensures(result >= -1)
+{
+    return bit_trailing_mask(x);
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("p")).expect("s")).expect("m");
+    let rep = verify_contracts_bounded(&mir).expect("all 5 Tier-28 contracts must verify");
+    assert_eq!(rep.functions_checked, 5);
+    assert_eq!(rep.universally_proven_functions, 5);
+    assert_eq!(rep.termination_proven_functions, 5);
+    for f in &rep.functions {
+        assert_eq!(
+            f.proof_level, "universally_proven",
+            "{} must be universally proven (notes: {:?})",
+            f.name, f.proof_notes
+        );
+        assert!(f.overflow_free_proven);
+        assert!(f.termination_proven);
+    }
+
+    // Soundness 1: bit_clear_lsb(x) >= 0 without requires x >= 0 fails (bit_clear_lsb(-1) == -2).
+    let bad_clear_neg = r#"
+fn bad_bit_clear_lsb_nonneg(x: i64) -> i64
+    ensures(result >= 0)
+{
+    return bit_clear_lsb(x);
+}
+"#;
+    let b1 = lower_and_check(&analyze(&parse(bad_clear_neg).expect("p")).expect("s")).expect("m");
+    let (ov1, univ1, _) = prove_fn_intervals_universally(&b1.hir.functions[0]);
+    assert!(
+        ov1 && !univ1,
+        "bit_clear_lsb(x) >= 0 without x >= 0 MUST NOT universally prove"
+    );
+    let err1 = verify_contracts_bounded(&b1).expect_err("must catch negative counterexample");
+    assert!(err1.contains("CONTRAEJEMPLO"));
+
+    // Soundness 2: bit_trailing_mask(x) >= 1 without requires x >= 1 fails (bit_trailing_mask(0) == -1).
+    let bad_mask_no_req = r#"
+fn bad_bit_trailing_mask_pos(x: i64) -> i64
+    ensures(result >= 1)
+{
+    return bit_trailing_mask(x);
+}
+"#;
+    let b2 = lower_and_check(&analyze(&parse(bad_mask_no_req).expect("p")).expect("s")).expect("m");
+    let (ov2, univ2, _) = prove_fn_intervals_universally(&b2.hir.functions[0]);
+    assert!(
+        ov2 && !univ2,
+        "bit_trailing_mask(x) >= 1 without x >= 1 MUST NOT universally prove"
+    );
+    let err2 = verify_contracts_bounded(&b2).expect_err("must catch zero counterexample");
+    assert!(err2.contains("CONTRAEJEMPLO"));
+
+    // Soundness 3: bit_trailing_mask(x) >= 1 with requires x >= 0 still allows x == 0 -> -1!
+    let bad_mask_nonneg = r#"
+fn bad_bit_trailing_mask_nonneg(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 1)
+{
+    return bit_trailing_mask(x);
+}
+"#;
+    let b3 = lower_and_check(&analyze(&parse(bad_mask_nonneg).expect("p")).expect("s")).expect("m");
+    let (ov3, univ3, _) = prove_fn_intervals_universally(&b3.hir.functions[0]);
+    assert!(
+        ov3 && !univ3,
+        "bit_trailing_mask(x) >= 1 with x >= 0 MUST NOT universally prove"
+    );
+    let err3 = verify_contracts_bounded(&b3).expect_err("must catch x == 0 counterexample");
+    assert!(err3.contains("CONTRAEJEMPLO"));
+
+    // Soundness 4: bit_isolate_lsb(x) >= 1 with requires x >= 0 allows x == 0 -> 0!
+    let bad_iso_nonneg = r#"
+fn bad_bit_isolate_lsb_nonneg(x: i64) -> i64
+    requires(x >= 0 && x <= 100)
+    ensures(result >= 1)
+{
+    return bit_isolate_lsb(x);
+}
+"#;
+    let b4 = lower_and_check(&analyze(&parse(bad_iso_nonneg).expect("p")).expect("s")).expect("m");
+    let (ov4, univ4, _) = prove_fn_intervals_universally(&b4.hir.functions[0]);
+    assert!(
+        ov4 && !univ4,
+        "bit_isolate_lsb(x) >= 1 with x >= 0 MUST NOT universally prove"
+    );
+    let err4 = verify_contracts_bounded(&b4).expect_err("must catch x == 0 counterexample");
+    assert!(err4.contains("CONTRAEJEMPLO"));
+
+    // Soundness 5: bit_isolate_lsb(x) >= 0 without requires x >= 0 allows i64::MIN -> i64::MIN!
+    let bad_iso_no_req = r#"
+fn bad_bit_isolate_lsb_no_req(x: i64) -> i64
+    ensures(result >= 0)
+{
+    return bit_isolate_lsb(x);
+}
+"#;
+    let b5 = lower_and_check(&analyze(&parse(bad_iso_no_req).expect("p")).expect("s")).expect("m");
+    let (ov5, univ5, _) = prove_fn_intervals_universally(&b5.hir.functions[0]);
+    assert!(
+        ov5 && !univ5,
+        "bit_isolate_lsb(x) >= 0 without x >= 0 MUST NOT universally prove"
+    );
+    let err5 = verify_contracts_bounded(&b5).expect_err("must catch i64::MIN counterexample");
+    assert!(err5.contains("CONTRAEJEMPLO"));
 }

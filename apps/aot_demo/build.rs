@@ -277,5 +277,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         None,
         "allocator_inspector.rs",
     )?;
+    compile_nex_app(
+        &manifest_dir,
+        &out_dir,
+        "../crypto_vault.nex",
+        None,
+        "crypto_vault.rs",
+    )?;
     Ok(())
 }

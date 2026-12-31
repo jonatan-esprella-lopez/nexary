@@ -1861,7 +1861,8 @@ impl LspServer {
                 && d.message
                     .contains("matches(expr, patrón) requiere una coma seguida de un patrón")
             {
-                if let Some((ins_line, ins_col)) = find_matches_missing_pattern_insert(src, d.span)
+                if let Some((ins_line, ins_col)) =
+                    find_call_missing_arg_insert(src, d.span, "matches")
                 {
                     actions.push(json!({
                         "title": "Añadir ', _' a matches(...)",
@@ -1875,6 +1876,32 @@ impl LspServer {
                                         "end": { "line": ins_line, "character": ins_col }
                                     },
                                     "newText": ", _"
+                                }]
+                            }
+                        }
+                    }));
+                }
+            }
+            if matches!(d.code.as_str(), "NX100" | "NX200")
+                && d.message.contains(
+                    "assert_ne(a, b) requiere exactamente dos argumentos separados por ','",
+                )
+            {
+                if let Some((ins_line, ins_col)) =
+                    find_call_missing_arg_insert(src, d.span, "assert_ne")
+                {
+                    actions.push(json!({
+                        "title": "Añadir ', 0' a assert_ne(...)",
+                        "kind": "quickfix",
+                        "isPreferred": true,
+                        "edit": {
+                            "changes": {
+                                uri: [{
+                                    "range": {
+                                        "start": { "line": ins_line, "character": ins_col },
+                                        "end": { "line": ins_line, "character": ins_col }
+                                    },
+                                    "newText": ", 0"
                                 }]
                             }
                         }
@@ -2524,6 +2551,7 @@ fn is_reserved_keyword(word: &str) -> bool {
             | "test"
             | "assert"
             | "assert_eq"
+            | "assert_ne"
     )
 }
 
@@ -2790,7 +2818,7 @@ fn collect_unannotated_lets_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>)
                 collect_unannotated_lets_expr(index, out);
                 collect_unannotated_lets_expr(expr, out);
             }
-            StmtKind::AssertEq { left, right } => {
+            StmtKind::AssertEq { left, right } | StmtKind::AssertNe { left, right } => {
                 collect_unannotated_lets_expr(left, out);
                 collect_unannotated_lets_expr(right, out);
             }
@@ -3722,7 +3750,7 @@ fn find_if_let_else_insert(src: &str, span: Span) -> Option<(u32, u32)> {
     Some((ins_line, ins_col))
 }
 
-fn find_matches_missing_pattern_insert(src: &str, span: Span) -> Option<(u32, u32)> {
+fn find_call_missing_arg_insert(src: &str, span: Span, fn_name: &str) -> Option<(u32, u32)> {
     let bytes = src.as_bytes();
     let err_byte = if span.start > 0 || (span.line <= 1 && span.col <= 1) {
         span.start.min(bytes.len())
@@ -3752,11 +3780,12 @@ fn find_matches_missing_pattern_insert(src: &str, span: Span) -> Option<(u32, u3
     } else {
         let mut i = err_byte;
         let mut depth = 1usize;
-        if bytes.get(i..).is_some_and(|s| s.starts_with(b"matches"))
+        let name_bytes = fn_name.as_bytes();
+        if bytes.get(i..).is_some_and(|s| s.starts_with(name_bytes))
             && (i == 0 || !is_id(bytes[i - 1]))
-            && !bytes.get(i + 7).copied().is_some_and(is_id)
+            && !bytes.get(i + name_bytes.len()).copied().is_some_and(is_id)
         {
-            i += 7;
+            i += name_bytes.len();
             while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                 i += 1;
             }
@@ -3971,7 +4000,7 @@ fn collect_calls_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Span)>) {
                 collect_calls_in_expr(index, out);
                 collect_calls_in_expr(expr, out);
             }
-            StmtKind::AssertEq { left, right } => {
+            StmtKind::AssertEq { left, right } | StmtKind::AssertNe { left, right } => {
                 collect_calls_in_expr(left, out);
                 collect_calls_in_expr(right, out);
             }
@@ -4171,7 +4200,7 @@ fn collect_call_sites_in_stmts(stmts: &[Stmt], out: &mut Vec<(String, Vec<Expr>)
                 collect_call_sites_in_expr(index, out);
                 collect_call_sites_in_expr(expr, out);
             }
-            StmtKind::AssertEq { left, right } => {
+            StmtKind::AssertEq { left, right } | StmtKind::AssertNe { left, right } => {
                 collect_call_sites_in_expr(left, out);
                 collect_call_sites_in_expr(right, out);
             }
@@ -4753,6 +4782,21 @@ fn collect_call_sites_in_view_items(items: &[ViewItem], out: &mut Vec<(String, V
             } => {
                 collect_call_sites_in_expr(title, out);
                 collect_call_sites_in_expr(tabs, out);
+                collect_call_sites_in_expr(active_idx, out);
+                collect_call_sites_in_expr(action_prefix, out);
+            }
+            ViewItemKind::DonutChart { title, slices } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(slices, out);
+            }
+            ViewItemKind::ChipBar {
+                title,
+                chips,
+                active_idx,
+                action_prefix,
+            } => {
+                collect_call_sites_in_expr(title, out);
+                collect_call_sites_in_expr(chips, out);
                 collect_call_sites_in_expr(active_idx, out);
                 collect_call_sites_in_expr(action_prefix, out);
             }

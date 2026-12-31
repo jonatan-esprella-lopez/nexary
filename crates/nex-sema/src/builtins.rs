@@ -6196,6 +6196,263 @@ impl<'a> SemaCtx<'a> {
                     ret_ty,
                 ))
             }
+            "bit_clear_lsb" | "bit_isolate_lsb" | "bit_trailing_mask" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento i64"),
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if x.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!("{callee} requiere i64 (recibido '{}')", x.ty.display_name()),
+                    ));
+                }
+                let op = match callee {
+                    "bit_clear_lsb" => BuiltinOp::BitClearLsb,
+                    "bit_isolate_lsb" => BuiltinOp::BitIsolateLsb,
+                    _ => BuiltinOp::BitTrailingMask,
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![x] }, TypeId::I64))
+            }
+            "f64_to_bits_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_to_bits_i64 espera 1 argumento f64",
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if x.ty != TypeId::F64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "f64_to_bits_i64 requiere f64 (recibido '{}')",
+                            x.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::F64ToBitsI64,
+                        args: vec![x],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "f64_from_bits_i64" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_from_bits_i64 espera 1 argumento i64",
+                    ));
+                }
+                let bits = self.analyze_expr(&args[0])?;
+                if bits.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "f64_from_bits_i64 requiere i64 (recibido '{}')",
+                            bits.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::F64FromBitsI64,
+                        args: vec![bits],
+                    },
+                    TypeId::F64,
+                ))
+            }
+            "f64_signbit" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "f64_signbit espera 1 argumento f64",
+                    ));
+                }
+                let x = self.analyze_expr(&args[0])?;
+                if x.ty != TypeId::F64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "f64_signbit requiere f64 (recibido '{}')",
+                            x.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::F64Signbit,
+                        args: vec![x],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "str_is_ascii_binary" | "str_dedup_chars" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        format!("{callee} espera 1 argumento String"),
+                    ));
+                }
+                let s = self.analyze_expr(&args[0])?;
+                if s.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "{callee} requiere String (recibido '{}')",
+                            s.ty.display_name()
+                        ),
+                    ));
+                }
+                let (op, ret_ty) = if callee == "str_is_ascii_binary" {
+                    (BuiltinOp::StrIsAsciiBinary, TypeId::Bool)
+                } else {
+                    (BuiltinOp::StrDedupChars, TypeId::String)
+                };
+                Ok((HirExprKind::Builtin { op, args: vec![s] }, ret_ty))
+            }
+            "list_sliding_sum_i64" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_sliding_sum_i64 espera 2 argumentos (List<i64>, i64)",
+                    ));
+                }
+                let xs = self.analyze_expr(&args[0])?;
+                let window = self.analyze_expr(&args[1])?;
+                if xs.ty != TypeId::ListI64 || window.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_sliding_sum_i64 requiere (List<i64>, i64)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListSlidingSumI64,
+                        args: vec![xs, window],
+                    },
+                    TypeId::ListI64,
+                ))
+            }
+            "list_zip_diff_i64" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_zip_diff_i64 espera 2 argumentos (List<i64>, List<i64>)",
+                    ));
+                }
+                let a = self.analyze_expr(&args[0])?;
+                let b = self.analyze_expr(&args[1])?;
+                if a.ty != TypeId::ListI64 || b.ty != TypeId::ListI64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "list_zip_diff_i64 requiere (List<i64>, List<i64>)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::ListZipDiffI64,
+                        args: vec![a, b],
+                    },
+                    TypeId::ListI64,
+                ))
+            }
+            "map_has_all_keys_str" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_has_all_keys_str espera 2 argumentos (Map<String, String>, List<String>)",
+                    ));
+                }
+                let m = self.analyze_expr(&args[0])?;
+                let keys = self.analyze_expr(&args[1])?;
+                if m.ty != TypeId::MapStringString || keys.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "map_has_all_keys_str requiere (Map<String, String>, List<String>)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::MapHasAllKeysStr,
+                        args: vec![m, keys],
+                    },
+                    TypeId::Bool,
+                ))
+            }
+            "bytes_index_of" => {
+                if args.len() != 2 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_index_of espera 2 argumentos (Bytes, Bytes)",
+                    ));
+                }
+                let data = self.analyze_expr(&args[0])?;
+                let needle = self.analyze_expr(&args[1])?;
+                if data.ty != TypeId::Bytes || needle.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_index_of requiere (Bytes, Bytes)",
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesIndexOf,
+                        args: vec![data, needle],
+                    },
+                    TypeId::I64,
+                ))
+            }
+            "bytes_crc16_ccitt" => {
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        span,
+                        "bytes_crc16_ccitt espera 1 argumento Bytes",
+                    ));
+                }
+                let data = self.analyze_expr(&args[0])?;
+                if data.ty != TypeId::Bytes {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        args[0].span,
+                        format!(
+                            "bytes_crc16_ccitt requiere Bytes (recibido '{}')",
+                            data.ty.display_name()
+                        ),
+                    ));
+                }
+                Ok((
+                    HirExprKind::Builtin {
+                        op: BuiltinOp::BytesCrc16Ccitt,
+                        args: vec![data],
+                    },
+                    TypeId::I64,
+                ))
+            }
             "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "sar" | "bit_get" | "bit_set"
             | "bit_clear" | "bit_toggle" | "rotate_left" | "rotate_right" | "saturating_add"
             | "saturating_sub" | "saturating_mul" | "saturating_pow" | "wrapping_add"
@@ -6496,6 +6753,19 @@ pub(super) const KNOWN_BUILTINS: &[&str] = &[
     "align_up_pow2",
     "align_down_pow2",
     "is_aligned_pow2",
+    "bit_clear_lsb",
+    "bit_isolate_lsb",
+    "bit_trailing_mask",
+    "f64_to_bits_i64",
+    "f64_from_bits_i64",
+    "f64_signbit",
+    "str_is_ascii_binary",
+    "str_dedup_chars",
+    "list_sliding_sum_i64",
+    "list_zip_diff_i64",
+    "map_has_all_keys_str",
+    "bytes_index_of",
+    "bytes_crc16_ccitt",
     "ilog2",
     "ilog2_ceil",
     "ilog10",

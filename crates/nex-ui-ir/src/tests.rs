@@ -1493,3 +1493,122 @@ fn meter_bar_and_tab_strip_emit_semantics_rtl_and_arrow_nav() {
     assert!(find_tab_x(&dl_rtl, "ts_tstrip_0") > find_tab_x(&dl_ltr, "ts_tstrip_0"));
     assert!(find_tab_x(&dl_rtl, "ts_tstrip_2") < find_tab_x(&dl_ltr, "ts_tstrip_2"));
 }
+
+#[test]
+fn donut_chart_and_chip_bar_emit_semantics_rtl_and_arrow_nav() {
+    let tree = UiNode::column(
+        "root",
+        vec![
+            UiNode::donut_chart(
+                "dc",
+                "Vault Mix",
+                vec![
+                    "AES|60|ok".to_string(),
+                    "RSA|30|warn".to_string(),
+                    "Legacy|10|crit".to_string(),
+                ],
+            ),
+            UiNode::chip_bar(
+                "cb",
+                "Key Tiers",
+                vec![
+                    "Active|4".to_string(),
+                    "Rotating|2".to_string(),
+                    "Revoked|1".to_string(),
+                ],
+                0,
+                "tier_",
+            ),
+        ],
+    );
+    let dl_ltr = build_scene(&tree, 680.0, 480.0, &Theme::default(), Some("cb_cbar_0"));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Vault Mix"
+            && n.value.as_deref() == Some("3 slices")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "AES"
+            && n.value.as_deref() == Some("60 (60%):ok")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ListItem
+            && n.name == "Legacy"
+            && n.value.as_deref() == Some("10 (10%):crit")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::List
+            && n.name == "Key Tiers"
+            && n.value.as_deref() == Some("3 chips active=0")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ToggleButton
+            && n.key == "cb_cbar_0"
+            && n.name == "Active"
+            && n.focused
+            && n.value.as_deref() == Some("4:active")
+    }));
+    assert!(dl_ltr.semantics.nodes.iter().any(|n| {
+        n.role == SemanticRole::ToggleButton
+            && n.key == "cb_cbar_1"
+            && n.name == "Rotating"
+            && n.value.as_deref() == Some("2:inactive")
+    }));
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("cb_cbar_0"), true),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "cb_cbar_1".to_string(),
+            action_id: "tier_1".to_string(),
+        }
+    );
+    assert_eq!(
+        resolve_arrow_key(&dl_ltr.semantics, Some("cb_cbar_0"), false),
+        KeyNavOutcome::FocusAndAction {
+            focus_key: "cb_cbar_2".to_string(),
+            action_id: "tier_2".to_string(),
+        }
+    );
+
+    let mut rtl = Theme::default();
+    rtl.direction = TextDirection::Rtl;
+    let dl_rtl = build_scene(&tree, 680.0, 480.0, &rtl, Some("cb_cbar_0"));
+
+    let find_slice_x = |dl: &DisplayList, label: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ListItem && n.name == label)
+            .expect("donut slice item")
+            .bounds
+            .x
+    };
+    assert!(find_slice_x(&dl_rtl, "AES") > find_slice_x(&dl_ltr, "AES"));
+
+    let find_seg_x = |dl: &DisplayList, color: Color| -> f32 {
+        dl.commands
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::FillRect { rect, color: c } if *c == color && rect.h > 14.0 => {
+                    Some(rect.x)
+                }
+                _ => None,
+            })
+            .expect("donut segment block")
+    };
+    assert!(
+        find_seg_x(&dl_rtl, Color::rgb(22, 163, 74)) > find_seg_x(&dl_ltr, Color::rgb(22, 163, 74))
+    );
+
+    let find_chip_x = |dl: &DisplayList, key: &str| -> f32 {
+        dl.semantics
+            .nodes
+            .iter()
+            .find(|n| n.role == SemanticRole::ToggleButton && n.key == key)
+            .expect("chip bar item")
+            .bounds
+            .x
+    };
+    assert!(find_chip_x(&dl_rtl, "cb_cbar_0") > find_chip_x(&dl_ltr, "cb_cbar_0"));
+    assert!(find_chip_x(&dl_rtl, "cb_cbar_2") < find_chip_x(&dl_ltr, "cb_cbar_2"));
+}

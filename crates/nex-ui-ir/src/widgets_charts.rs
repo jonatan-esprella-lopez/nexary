@@ -1783,6 +1783,188 @@ fn render_chart_widget_ext(
             }
             total_h
         }
+        UiNodeKind::DonutChart { title, slices } => {
+            let header_h = (28.0 * scale).max(26.0);
+            let ring_h = (28.0 * scale).max(24.0);
+            let row_h = (24.0 * scale).max(22.0);
+            let visible = slices.len().min(16);
+            let total_h = header_h + ring_h + (visible.max(1) as f32) * row_h + 16.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: format!("{title} ({} slices)", slices.len()),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} slices", slices.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let inner_x = rect.x + 10.0;
+            let inner_w = (rect.w - 20.0).max(80.0);
+            let ring_y = rect.y + header_h + 2.0;
+            let track_rect = Rect {
+                x: inner_x,
+                y: ring_y,
+                w: inner_w,
+                h: ring_h,
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect: track_rect,
+                color: theme.bg,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect: track_rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            let parsed: Vec<(&str, &str, f64, String)> = slices
+                .iter()
+                .take(16)
+                .map(|raw| {
+                    let mut parts = raw.splitn(3, '|');
+                    let label = parts.next().unwrap_or(raw).trim();
+                    let val_raw = parts.next().map(str::trim).unwrap_or("0");
+                    let tone_raw = parts.next().map(str::trim).unwrap_or("info");
+                    let val = val_raw.parse::<f64>().unwrap_or(0.0).max(0.0);
+                    let tone = tone_raw.to_ascii_lowercase();
+                    (label, val_raw, val, tone)
+                })
+                .collect();
+            let raw_sum: f64 = parsed.iter().map(|(_, _, v, _)| *v).sum();
+            let has_pos = raw_sum > 0.0;
+            let denom = if has_pos { raw_sum } else { 1.0 };
+            let slice_color = |tone: &str| -> Color {
+                if theme.high_contrast {
+                    theme.primary
+                } else {
+                    match tone {
+                        "ok" | "good" | "pass" => Color::rgb(22, 163, 74),
+                        "warn" | "warning" => Color::rgb(217, 119, 6),
+                        "crit" | "err" | "error" => Color::rgb(220, 38, 38),
+                        _ => theme.primary,
+                    }
+                }
+            };
+            let mut consumed = 0.0f32;
+            let slice_count = parsed.len();
+            let legend_y = ring_y + ring_h + 8.0;
+            let swatch_sz = 12.0f32;
+            let val_w = (96.0 * scale).clamp(72.0, 140.0);
+            let gap = 8.0f32;
+            let label_w = (inner_w - swatch_sz - val_w - 2.0 * gap).max(40.0);
+            for (idx, (label, val_raw, val, tone)) in parsed.iter().enumerate() {
+                let col = slice_color(tone.as_str());
+                let ratio = if has_pos {
+                    (*val / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct = (ratio * 100.0).round() as i64;
+                if has_pos && *val > 0.0 {
+                    let rem = (inner_w - consumed).max(0.0);
+                    let seg_w = if idx + 1 == slice_count {
+                        rem
+                    } else {
+                        ((ratio as f32) * inner_w).clamp(0.0, rem)
+                    };
+                    if seg_w > 0.5 {
+                        let seg_x = if theme.direction == TextDirection::Rtl {
+                            inner_x + inner_w - consumed - seg_w
+                        } else {
+                            inner_x + consumed
+                        };
+                        dl.commands.push(DrawCmd::FillRect {
+                            rect: Rect {
+                                x: seg_x,
+                                y: ring_y + 2.0,
+                                w: seg_w,
+                                h: (ring_h - 4.0).max(8.0),
+                            },
+                            color: col,
+                        });
+                        consumed += seg_w;
+                    }
+                }
+                let row_y = legend_y + (idx as f32) * row_h;
+                let (swatch_x, label_x, val_x) = if theme.direction == TextDirection::Rtl {
+                    (
+                        inner_x + inner_w - swatch_sz,
+                        inner_x + val_w + gap,
+                        inner_x,
+                    )
+                } else {
+                    (
+                        inner_x,
+                        inner_x + swatch_sz + gap,
+                        inner_x + swatch_sz + gap + label_w + gap,
+                    )
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: Rect {
+                        x: swatch_x,
+                        y: row_y + (row_h - swatch_sz) * 0.5,
+                        w: swatch_sz,
+                        h: swatch_sz,
+                    },
+                    color: col,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: label_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: (*label).to_string(),
+                    color: theme.text,
+                    scale: 0.82 * scale,
+                });
+                dl.commands.push(DrawCmd::DrawText {
+                    x: val_x,
+                    y: row_y + (row_h - 8.0 * scale) * 0.5,
+                    text: format!("{val_raw} ({pct}%)"),
+                    color: theme.muted_text,
+                    scale: 0.78 * scale,
+                });
+                let item_bounds = Rect {
+                    x: label_x,
+                    y: row_y,
+                    w: label_w,
+                    h: row_h,
+                };
+                dl.semantics.nodes.push(SemanticNode {
+                    key: format!("{}_dnt_{idx}", node.key),
+                    role: SemanticRole::ListItem,
+                    name: (*label).to_string(),
+                    value: Some(format!("{val_raw} ({pct}%):{tone}")),
+                    focusable: false,
+                    focused: false,
+                    enabled: true,
+                    bounds: item_bounds,
+                    action_id: None,
+                });
+            }
+            total_h
+        }
         _ => 0.0,
     }
 }
@@ -3211,6 +3393,139 @@ pub(super) fn render_interactive_widget(
                     focused: is_focused,
                     enabled: true,
                     bounds: tab_rect,
+                    action_id: Some(act),
+                });
+            }
+            total_h
+        }
+        UiNodeKind::ChipBar {
+            title,
+            chips,
+            active_idx,
+            action_prefix,
+        } => {
+            let header_h = (26.0 * scale).max(24.0);
+            let bar_h = (36.0 * scale).max(32.0);
+            let total_h = header_h + bar_h + 10.0;
+            let rect = Rect {
+                x: avail.x,
+                y: avail.y,
+                w: avail.w,
+                h: total_h,
+            };
+            let act_sel = if chips.is_empty() {
+                0
+            } else {
+                (*active_idx).min(chips.len() - 1)
+            };
+            dl.commands.push(DrawCmd::FillRect {
+                rect,
+                color: theme.surface,
+            });
+            dl.commands.push(DrawCmd::StrokeRect {
+                rect,
+                color: theme.border,
+                thickness: 1.0,
+            });
+            dl.commands.push(DrawCmd::DrawText {
+                x: rect.x + 10.0,
+                y: rect.y + (header_h - 8.0 * scale) * 0.5,
+                text: title.clone(),
+                color: theme.primary,
+                scale: 0.9 * scale,
+            });
+            dl.semantics.nodes.push(SemanticNode {
+                key: node.key.clone(),
+                role: SemanticRole::List,
+                name: title.clone(),
+                value: Some(format!("{} chips active={act_sel}", chips.len())),
+                focusable: false,
+                focused: false,
+                enabled: true,
+                bounds: rect,
+                action_id: None,
+            });
+            let n = chips.len().clamp(1, 8);
+            let inner_x = rect.x + 8.0;
+            let inner_w = (rect.w - 16.0).max(40.0);
+            let gap = 6.0f32;
+            let chip_y = rect.y + header_h + 3.0;
+            let chip_h = (bar_h - 6.0).max(20.0);
+            let chip_w = ((inner_w - gap * (n.saturating_sub(1) as f32)) / (n as f32)).max(24.0);
+            for (idx, raw) in chips.iter().take(8).enumerate() {
+                let (label, count) = match raw.split_once('|') {
+                    Some((l, c)) => (l.trim(), c.trim()),
+                    None => (raw.trim(), ""),
+                };
+                let item_key = format!("{}_cbar_{idx}", node.key);
+                let act = format!("{action_prefix}{idx}");
+                let is_active = idx == act_sel;
+                let is_focused = focused_key == Some(item_key.as_str());
+                let vis_idx = if theme.direction == TextDirection::Rtl {
+                    n - 1 - idx
+                } else {
+                    idx
+                };
+                let chip_rect = Rect {
+                    x: inner_x + (vis_idx as f32) * (chip_w + gap),
+                    y: chip_y,
+                    w: chip_w,
+                    h: chip_h,
+                };
+                dl.commands.push(DrawCmd::FillRect {
+                    rect: chip_rect,
+                    color: if is_active { theme.primary } else { theme.bg },
+                });
+                dl.commands.push(DrawCmd::StrokeRect {
+                    rect: chip_rect,
+                    color: if is_focused {
+                        theme.focus_ring
+                    } else if is_active {
+                        theme.primary
+                    } else {
+                        theme.border
+                    },
+                    thickness: if is_focused { 2.5 } else { 1.0 },
+                });
+                let shown = if count.is_empty() {
+                    label.to_string()
+                } else {
+                    format!("{label} ({count})")
+                };
+                dl.commands.push(DrawCmd::DrawText {
+                    x: chip_rect.x + 8.0,
+                    y: chip_rect.y + (chip_rect.h - 8.0 * scale) * 0.5,
+                    text: shown,
+                    color: if is_active && theme.high_contrast {
+                        Color::rgb(0, 0, 0)
+                    } else if is_active {
+                        Color::rgb(255, 255, 255)
+                    } else {
+                        theme.text
+                    },
+                    scale: 0.82 * scale,
+                });
+                let sem_val = if count.is_empty() {
+                    if is_active { "active" } else { "inactive" }.to_string()
+                } else {
+                    format!("{count}:{}", if is_active { "active" } else { "inactive" })
+                };
+                dl.hit_regions.push(HitRegion {
+                    key: item_key.clone(),
+                    rect: chip_rect,
+                    action_id: Some(act.clone()),
+                    input_id: None,
+                    focusable: true,
+                });
+                dl.semantics.nodes.push(SemanticNode {
+                    key: item_key,
+                    role: SemanticRole::ToggleButton,
+                    name: label.to_string(),
+                    value: Some(sem_val),
+                    focusable: true,
+                    focused: is_focused,
+                    enabled: true,
+                    bounds: chip_rect,
                     action_id: Some(act),
                 });
             }

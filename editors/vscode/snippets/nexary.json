@@ -719,5 +719,26 @@
       "tab_strip(\"${1:Secciones}\", [\"${2:Resumen}\", \"${3:Metricas}\", \"${4:Logs}\"], ${5:tab_idx}, \"${6:tab_}\");"
     ],
     "description": "Tira de pestañas titulada accesible (Role::TabList + Role::Tab, navegación ArrowLeft/ArrowRight, soporte RTL) en view"
+  },
+  "NEXARY Assert Not Equal": {
+    "prefix": "assert_ne",
+    "body": [
+      "assert_ne(${1:actual}, ${2:unexpected});"
+    ],
+    "description": "Aserción de desigualdad estructural assert_ne(left, right) en funciones y tests"
+  },
+  "NEXARY Accessible Donut Chart": {
+    "prefix": "donutchart",
+    "body": [
+      "donut_chart(\"${1:Distribucion}\", [\"${2:API}|${3:60}|${4|ok,warn,crit|}\", \"${5:Worker}|${6:40}|${7|warn,ok,crit|}\"]);"
+    ],
+    "description": "Gráfico de anillo proporcional accesible ('Etiqueta|valor|tono', 1 draw-call, soporte RTL) en view"
+  },
+  "NEXARY Accessible Chip Bar": {
+    "prefix": "chipbar",
+    "body": [
+      "chip_bar(\"${1:Etiquetas}\", [\"${2:All}|${3:4}\", \"${4:Errors}|${5:1}\"], ${6:chip_idx}, \"${7:chip_}\");"
+    ],
+    "description": "Barra horizontal interactiva de chips accesible ('Etiqueta|valor', ArrowLeft/ArrowRight, soporte RTL) en view"
   }
 }

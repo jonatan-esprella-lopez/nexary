@@ -2488,6 +2488,36 @@ impl<'a> FnEmitter<'a> {
                     self.code.push(0x83); // i64.and
                     self.code.push(0x50); // i64.eqz
                 }
+                (BuiltinOp::BitClearLsb, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_local_get(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x83); // i64.and
+                }
+                (BuiltinOp::BitIsolateLsb, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(0);
+                    self.emit_local_get(x);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x83); // i64.and
+                }
+                (BuiltinOp::BitTrailingMask, TypeId::I64) => {
+                    let x = self.alloc_local(WASM_I64);
+                    self.emit_expr(&args[0])?;
+                    self.emit_local_set(x);
+                    self.emit_local_get(x);
+                    self.emit_local_get(x);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7D); // i64.sub
+                    self.code.push(0x85); // i64.xor
+                }
                 (BuiltinOp::SaturatingAdd, TypeId::I64) => {
                     let a_loc = self.alloc_local(WASM_I64);
                     let b_loc = self.alloc_local(WASM_I64);

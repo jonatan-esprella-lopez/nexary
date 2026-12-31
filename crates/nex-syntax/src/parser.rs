@@ -1463,6 +1463,27 @@ impl Parser {
                     input_id,
                 }
             }
+            "donut_chart" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let slices = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::DonutChart { title, slices }
+            }
+            "chip_bar" => {
+                let title = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let chips = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let active_idx = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::Comma, "','")?;
+                let action_prefix = self.parse_expr(0, depth + 1)?;
+                ViewItemKind::ChipBar {
+                    title,
+                    chips,
+                    active_idx: Box::new(active_idx),
+                    action_prefix: Box::new(action_prefix),
+                }
+            }
             other => {
                 return Err(Diagnostic::error(
                     "NX200",
@@ -2110,6 +2131,31 @@ impl Parser {
                 let semi = self.expect(TokenKind::Semi, "';'")?;
                 Ok(Stmt {
                     kind: StmtKind::AssertEq { left, right },
+                    span: start.merge(semi.span),
+                })
+            }
+            TokenKind::Ident(name)
+                if name == "assert_ne"
+                    && self
+                        .peek_next()
+                        .is_some_and(|t| t.kind == TokenKind::LParen) =>
+            {
+                let start = self.bump().span;
+                self.expect(TokenKind::LParen, "'('")?;
+                let left = self.parse_expr(0, depth + 1)?;
+                if self.peek().kind != TokenKind::Comma {
+                    return Err(Diagnostic::error(
+                        "NX200",
+                        self.peek().span,
+                        "assert_ne(a, b) requiere exactamente dos argumentos separados por ','",
+                    ));
+                }
+                self.bump();
+                let right = self.parse_expr(0, depth + 1)?;
+                self.expect(TokenKind::RParen, "')'")?;
+                let semi = self.expect(TokenKind::Semi, "';'")?;
+                Ok(Stmt {
+                    kind: StmtKind::AssertNe { left, right },
                     span: start.merge(semi.span),
                 })
             }

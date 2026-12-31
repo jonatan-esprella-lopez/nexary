@@ -3845,3 +3845,261 @@ fn bad_matches(opt: Option<i64>) -> bool {
     assert_eq!(edit["range"]["start"]["character"], json!(24));
     assert_eq!(edit["range"]["end"]["character"], json!(24));
 }
+
+#[test]
+fn lsp_assert_ne_quickfix_and_sprint36_docs() {
+    let uri = "file:///sprint36_demo.nex";
+    let src = "\
+fn helper_val(v: i64) -> i64 {
+    return v + 1;
+}
+
+fn demo(seed: i64) -> bool {
+    let bcl = bit_clear_lsb(12);
+    let bil = bit_isolate_lsb(12);
+    let btm = bit_trailing_mask(12);
+    let f2b = f64_to_bits_i64(1.5);
+    let b2f = f64_from_bits_i64(f2b);
+    let fsb = f64_signbit(-0.0);
+    let sab = str_is_ascii_binary(\"10101\");
+    let sdc = str_dedup_chars(\"aaabbbcc\");
+    let lss = list_sliding_sum_i64([1, 2, 3, 4], 2);
+    let lzd = list_zip_diff_i64([10, 20], [3, 5]);
+    let mhk = map_has_all_keys_str(map { \"a\": \"1\", \"b\": \"2\" }, [\"a\", \"b\"]);
+    let bio = bytes_index_of(bytes_from_str(\"nexary\"), bytes_from_str(\"xar\"));
+    let crc = bytes_crc16_ccitt(bytes_from_str(\"123456789\"));
+    assert_ne(helper_val(seed), 0);
+    return fsb && sab && mhk && (bcl == 8) && (bil == 4) && (btm == 3) && (f2b != 0) && (b2f > 1.0) && (len(sdc) == 3) && (len(lss) == 3) && (len(lzd) == 2) && (bio == 2) && (crc > 0);
+}
+
+app DonutMini {
+    state active: i64 = 0;
+    view {
+        donut_chart(\"Distribucion\", [\"API|60|ok\", \"Worker|40|warn\"]);
+        chip_bar(\"Etiquetas\", [\"All|4\", \"Err|1\"], active, \"chip_\");
+    }
+}
+";
+    let mut server = LspServer::new();
+    let open = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":uri,"languageId":"nexary","version":1,"text":src}}
+    }));
+    assert_eq!(
+        open[0]["params"]["diagnostics"].as_array().map(|a| a.len()),
+        Some(0),
+        "sprint36_demo should produce 0 diagnostics: {:?}",
+        open[0]
+    );
+
+    // 1. inlayHint emits `: i64` / `: bool` and parameter hint `v:` inside `assert_ne(helper_val(seed), 0)`
+    let hints = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":2,"method":"textDocument/inlayHint",
+        "params":{
+            "textDocument":{"uri":uri},
+            "range":{"start":{"line":4,"character":0},"end":{"line":20,"character":0}}
+        }
+    }));
+    let h_arr = hints[0]["result"].as_array().expect("inlayHint array");
+    assert!(
+        h_arr.iter().any(|h| h["position"]["line"] == json!(18)
+            && h["label"] == json!("v:")
+            && h["kind"] == json!(2)),
+        "expected parameter hint `v:` inside `assert_ne(...)` on line 18, got {h_arr:?}"
+    );
+    assert!(
+        h_arr
+            .iter()
+            .any(|h| h["position"]["line"] == json!(5) && h["label"] == json!(": i64")),
+        "expected `: i64` hint for `bcl` on line 5, got {h_arr:?}"
+    );
+
+    // 2. callHierarchy/outgoingCalls from `demo` includes `helper_val` inside `assert_ne`
+    let line4 = src.lines().nth(4).expect("line 4");
+    let demo_col = line4.find("demo").expect("demo col");
+    let prep_ch = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":10,"method":"textDocument/prepareCallHierarchy",
+        "params":{"textDocument":{"uri":uri},"position":{"line":4,"character":demo_col}}
+    }));
+    let item = prep_ch[0]["result"][0].clone();
+    let out_calls = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":11,"method":"callHierarchy/outgoingCalls",
+        "params":{"item":item}
+    }));
+    assert!(
+        out_calls[0]["result"]
+            .as_array()
+            .expect("outgoingCalls")
+            .iter()
+            .any(|c| c["to"]["name"] == json!("helper_val")),
+        "expected outgoingCalls from demo to include helper_val inside assert_ne: {:?}",
+        out_calls[0]
+    );
+
+    // 3. Hover docs on all 16 Sprint 36 symbols with exact signatures
+    for (line_idx, needle, expect_sub) in [
+        (5usize, "bit_clear_lsb", "fn bit_clear_lsb(x: i64) -> i64"),
+        (6, "bit_isolate_lsb", "fn bit_isolate_lsb(x: i64) -> i64"),
+        (
+            7,
+            "bit_trailing_mask",
+            "fn bit_trailing_mask(x: i64) -> i64",
+        ),
+        (8, "f64_to_bits_i64", "fn f64_to_bits_i64(x: f64) -> i64"),
+        (
+            9,
+            "f64_from_bits_i64",
+            "fn f64_from_bits_i64(bits: i64) -> f64",
+        ),
+        (10, "f64_signbit", "fn f64_signbit(x: f64) -> bool"),
+        (
+            11,
+            "str_is_ascii_binary",
+            "fn str_is_ascii_binary(s: String) -> bool",
+        ),
+        (
+            12,
+            "str_dedup_chars",
+            "fn str_dedup_chars(s: String) -> String",
+        ),
+        (
+            13,
+            "list_sliding_sum_i64",
+            "fn list_sliding_sum_i64(xs: List<i64>, window: i64) -> List<i64>",
+        ),
+        (
+            14,
+            "list_zip_diff_i64",
+            "fn list_zip_diff_i64(a: List<i64>, b: List<i64>) -> List<i64>",
+        ),
+        (
+            15,
+            "map_has_all_keys_str",
+            "fn map_has_all_keys_str(m: Map<String, String>, keys: List<String>) -> bool",
+        ),
+        (
+            16,
+            "bytes_index_of",
+            "fn bytes_index_of(data: Bytes, needle: Bytes) -> i64",
+        ),
+        (
+            17,
+            "bytes_crc16_ccitt",
+            "fn bytes_crc16_ccitt(data: Bytes) -> i64",
+        ),
+        (18, "assert_ne", "assert_ne(left, right)"),
+        (
+            25,
+            "donut_chart",
+            "donut_chart(title: String, slices: List<String>)",
+        ),
+        (
+            26,
+            "chip_bar",
+            "chip_bar(title: String, chips: List<String>, active_idx: i64, action_prefix: String)",
+        ),
+    ] {
+        let line = src.lines().nth(line_idx).expect("line");
+        let col = line.find(needle).expect("needle col");
+        let h = server.handle_message(&json!({
+            "jsonrpc":"2.0","id":70 + line_idx,"method":"textDocument/hover",
+            "params":{"textDocument":{"uri":uri},"position":{"line":line_idx,"character":col}}
+        }));
+        assert!(
+            h[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap_or("")
+                .contains(expect_sub),
+            "hover for {needle} must contain {expect_sub}: {:?}",
+            h[0]
+        );
+    }
+
+    // 4. signatureHelp on `chip_bar` and `donut_chart`
+    let line26 = src.lines().nth(26).expect("line 26");
+    let chip_col = line26.find("active,").expect("arg3 col");
+    let sig = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":130,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":26,"character":chip_col}}
+    }));
+    assert_eq!(
+        sig[0]["result"]["signatures"][0]["label"],
+        json!(
+            "chip_bar(title: String, chips: List<String>, active_idx: i64, action_prefix: String)"
+        )
+    );
+    assert_eq!(sig[0]["result"]["activeParameter"], json!(2));
+
+    let line25 = src.lines().nth(25).expect("line 25");
+    let dnt_col = line25.find("[\"API").expect("arg2 col");
+    let sig2 = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":131,"method":"textDocument/signatureHelp",
+        "params":{"textDocument":{"uri":uri},"position":{"line":25,"character":dnt_col}}
+    }));
+    assert_eq!(
+        sig2[0]["result"]["signatures"][0]["label"],
+        json!("donut_chart(title: String, slices: List<String>)")
+    );
+    assert_eq!(sig2[0]["result"]["activeParameter"], json!(1));
+
+    // 5. Completion includes all 16 Sprint 36 symbols
+    let comp = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":140,"method":"textDocument/completion",
+        "params":{"textDocument":{"uri":uri},"position":{"line":5,"character":4}}
+    }));
+    let comp_arr = comp[0]["result"].as_array().expect("completion array");
+    for sym in [
+        "assert_ne",
+        "bit_clear_lsb",
+        "bit_isolate_lsb",
+        "bit_trailing_mask",
+        "f64_to_bits_i64",
+        "f64_from_bits_i64",
+        "f64_signbit",
+        "str_is_ascii_binary",
+        "str_dedup_chars",
+        "list_sliding_sum_i64",
+        "list_zip_diff_i64",
+        "map_has_all_keys_str",
+        "bytes_index_of",
+        "bytes_crc16_ccitt",
+        "donut_chart",
+        "chip_bar",
+    ] {
+        assert!(
+            comp_arr.iter().any(|c| c["label"] == json!(sym)),
+            "completion missing {sym}"
+        );
+    }
+
+    // 6. Missing second argument in `assert_ne(x)` preferred NX200 quick-fix `codeAction`
+    let bad_uri = "file:///sprint36_assert_ne_qf.nex";
+    let bad_src = "\
+fn bad_assert_ne(x: i64) {
+    assert_ne(x);
+}
+";
+    let _ = server.handle_message(&json!({
+        "jsonrpc":"2.0","method":"textDocument/didOpen",
+        "params":{"textDocument":{"uri":bad_uri,"languageId":"nexary","version":1,"text":bad_src}}
+    }));
+    let ca = server.handle_message(&json!({
+        "jsonrpc":"2.0","id":145,"method":"textDocument/codeAction",
+        "params":{
+            "textDocument":{"uri":bad_uri},
+            "range":{"start":{"line":1,"character":4},"end":{"line":1,"character":17}},
+            "context":{"diagnostics":[]}
+        }
+    }));
+    let actions = ca[0]["result"].as_array().expect("codeAction array");
+    let qf = actions
+        .iter()
+        .find(|a| a["title"] == json!("Añadir ', 0' a assert_ne(...)"))
+        .expect("expected missing arg in assert_ne(...) quickfix");
+    assert_eq!(qf["isPreferred"], json!(true));
+    let edit = &qf["edit"]["changes"][bad_uri][0];
+    assert_eq!(edit["newText"], json!(", 0"));
+    assert_eq!(edit["range"]["start"]["line"], json!(1));
+    assert_eq!(edit["range"]["start"]["character"], json!(15));
+    assert_eq!(edit["range"]["end"]["character"], json!(15));
+}

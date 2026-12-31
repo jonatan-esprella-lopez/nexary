@@ -517,6 +517,16 @@ pub enum HirViewItem {
         active_idx: Box<HirExpr>,
         action_prefix: Box<HirExpr>,
     },
+    DonutChart {
+        title: HirExpr,
+        slices: HirExpr,
+    },
+    ChipBar {
+        title: HirExpr,
+        chips: HirExpr,
+        active_idx: Box<HirExpr>,
+        action_prefix: Box<HirExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,6 +1090,19 @@ pub enum BuiltinOp {
     ListAllUniqueI64,
     ListDeltasI64,
     MapCountValuesGtI64,
+    BitClearLsb,
+    BitIsolateLsb,
+    BitTrailingMask,
+    F64ToBitsI64,
+    F64FromBitsI64,
+    F64Signbit,
+    StrIsAsciiBinary,
+    StrDedupChars,
+    ListSlidingSumI64,
+    ListZipDiffI64,
+    MapHasAllKeysStr,
+    BytesIndexOf,
+    BytesCrc16Ccitt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

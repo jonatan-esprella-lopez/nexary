@@ -2153,6 +2153,55 @@ fn refine_rel_state(state: &RelState, cond: &HirExpr, assume_true: bool) -> RelS
                             out.assume_linear_le_zero(&d2);
                         }
                     }
+                    BinaryOp::Ne => {
+                        if let Some(d) = ll.sub(&rl) {
+                            if let Some(div) = d.bound_in(&out) {
+                                if div.lo == 0 && div.hi == 0 {
+                                    out.assume_linear_le_zero(&LinearExpr::from_const(1));
+                                } else if div.lo == 0 {
+                                    if let Some(d_ge1) = LinearExpr::from_const(1).sub(&d) {
+                                        out.assume_linear_le_zero(&d_ge1);
+                                    }
+                                } else if div.hi == 0 {
+                                    if let Some(d_le_m1) = d.add(&LinearExpr::from_const(1)) {
+                                        out.assume_linear_le_zero(&d_le_m1);
+                                    }
+                                }
+                            }
+                        }
+                        let var_const = match (&left.kind, &right.kind) {
+                            (HirExprKind::Var(sid), _) if rl.as_const().is_some() => {
+                                rl.as_const().map(|c| (*sid, c))
+                            }
+                            (_, HirExprKind::Var(sid)) if ll.as_const().is_some() => {
+                                ll.as_const().map(|c| (*sid, c))
+                            }
+                            _ => None,
+                        };
+                        if let Some((sid, c)) = var_const {
+                            if let Some(&cur) = out.var_iv.get(&sid) {
+                                if cur.lo == c && cur.hi == c {
+                                    out.var_iv.insert(sid, Interval { lo: 1, hi: 0 });
+                                } else if cur.lo == c {
+                                    out.var_iv.insert(
+                                        sid,
+                                        Interval {
+                                            lo: c + 1,
+                                            hi: cur.hi,
+                                        },
+                                    );
+                                } else if cur.hi == c {
+                                    out.var_iv.insert(
+                                        sid,
+                                        Interval {
+                                            lo: cur.lo,
+                                            hi: c - 1,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -4312,18 +4361,61 @@ fn align_pow2_laws(x: i64, a: i64) -> i64
     assert(is_aligned_pow2(da, a));
     return ua;
 }
+
+fn bmi1_lsb_laws(x: i64, p: i64) -> i64
+    requires(x >= 0 && x <= 100000 && p >= 1 && p <= 64 && is_power_of_two(p))
+    ensures(result >= 0 && result <= 100000)
+{
+    assert_eq(bit_clear_lsb(0), 0);
+    assert_eq(bit_clear_lsb(1), 0);
+    assert_eq(bit_clear_lsb(6), 4);
+    assert_eq(bit_clear_lsb(8), 0);
+    assert_eq(bit_clear_lsb(p), 0);
+    assert_eq(bit_isolate_lsb(0), 0);
+    assert_eq(bit_isolate_lsb(6), 2);
+    assert_eq(bit_isolate_lsb(p), p);
+    assert_eq(bit_trailing_mask(0), -1);
+    assert_eq(bit_trailing_mask(1), 1);
+    assert_eq(bit_trailing_mask(6), 3);
+    assert_eq(bit_trailing_mask(p), p * 2 - 1);
+    let c = bit_clear_lsb(x);
+    assert(c >= 0 && c <= x);
+    let iso = bit_isolate_lsb(x);
+    assert(iso >= 0 && iso <= x);
+    if x != 0 {
+        let c_nz = bit_clear_lsb(x);
+        assert(c_nz >= 0 && c_nz < x);
+        assert_ne(c_nz, x);
+        let iso_nz = bit_isolate_lsb(x);
+        assert(iso_nz >= 1 && iso_nz <= x);
+        assert(is_power_of_two(iso_nz));
+        assert_eq(bit_clear_lsb(iso_nz), 0);
+        let tm_nz = bit_trailing_mask(x);
+        assert(tm_nz >= 1);
+        assert_ne(tm_nz, 0);
+    }
+    return c;
+}
 "#;
-    let ast = parse(src).map_err(|d| format!("contracts parse: {d}"))?;
+    let limits = nex_syntax::ParseLimits {
+        lex: nex_syntax::LexLimits {
+            max_source_bytes: 131_072,
+            max_tokens: 16_384,
+        },
+        ..nex_syntax::ParseLimits::default()
+    };
+    let ast =
+        nex_syntax::parse_with_limits(src, limits).map_err(|d| format!("contracts parse: {d}"))?;
     let hir = analyze(&ast).map_err(|d| format!("contracts sema: {d}"))?;
     let mir = lower_and_check(&hir).map_err(|d| format!("contracts mir: {d}"))?;
     let rep = verify_contracts_bounded(&mir)?;
-    if rep.functions_checked != 29
+    if rep.functions_checked != 30
         || rep.total_admissible_verified == 0
-        || rep.universally_proven_functions != 29
-        || rep.termination_proven_functions != 29
+        || rep.universally_proven_functions != 30
+        || rep.termination_proven_functions != 30
     {
         return Err(
-            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 29 funciones de referencia"
+            "verificador relacional inductivo/interprocedimental no probó universalmente (y terminación total) las 30 funciones de referencia"
                 .to_string(),
         );
     }

@@ -181,6 +181,19 @@ pub(super) fn emit_builtin(
         | BuiltinOp::ListAllUniqueI64
         | BuiltinOp::ListDeltasI64
         | BuiltinOp::MapCountValuesGtI64 => emit_builtin_tier26(op, args, ctx),
+        BuiltinOp::BitClearLsb
+        | BuiltinOp::BitIsolateLsb
+        | BuiltinOp::BitTrailingMask
+        | BuiltinOp::F64ToBitsI64
+        | BuiltinOp::F64FromBitsI64
+        | BuiltinOp::F64Signbit
+        | BuiltinOp::StrIsAsciiBinary
+        | BuiltinOp::StrDedupChars
+        | BuiltinOp::ListSlidingSumI64
+        | BuiltinOp::ListZipDiffI64
+        | BuiltinOp::MapHasAllKeysStr
+        | BuiltinOp::BytesIndexOf
+        | BuiltinOp::BytesCrc16Ccitt => emit_builtin_tier27(op, args, ctx),
         _ => emit_builtin_part2(op, args, ret_ty, ctx),
     }
 }
@@ -2087,6 +2100,83 @@ fn emit_builtin_tier26(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String
             let threshold = emit_expr(&args[1], false, ctx);
             format!(
                 "{{ let __m = {m}; let __t: i64 = ({threshold}); __m.values().filter(|&&__v| __v > __t).count() as i64 }}"
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[inline(never)]
+fn emit_builtin_tier27(op: BuiltinOp, args: &[HirExpr], ctx: &EmitCtx) -> String {
+    match op {
+        BuiltinOp::BitClearLsb => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); __x & __x.wrapping_sub(1) }}")
+        }
+        BuiltinOp::BitIsolateLsb => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); __x.isolate_lowest_one() }}")
+        }
+        BuiltinOp::BitTrailingMask => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("{{ let __x: i64 = ({x}); __x ^ __x.wrapping_sub(1) }}")
+        }
+        BuiltinOp::F64ToBitsI64 => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).to_bits() as i64)")
+        }
+        BuiltinOp::F64FromBitsI64 => {
+            let bits = emit_expr(&args[0], false, ctx);
+            format!("f64::from_bits(({bits}) as u64)")
+        }
+        BuiltinOp::F64Signbit => {
+            let x = emit_expr(&args[0], false, ctx);
+            format!("(({x}).is_sign_negative())")
+        }
+        BuiltinOp::StrIsAsciiBinary => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; !__s.is_empty() && __s.bytes().all(|__b| __b == b'0' || __b == b'1') }}"
+            )
+        }
+        BuiltinOp::StrDedupChars => {
+            let s = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __s = {s}; let mut __out = String::with_capacity(__s.len()); let mut __prev: Option<char> = None; for __ch in __s.chars() {{ if __prev != Some(__ch) {{ __out.push(__ch); __prev = Some(__ch); }} }} __out }}"
+            )
+        }
+        BuiltinOp::ListSlidingSumI64 => {
+            let xs = emit_expr(&args[0], true, ctx);
+            let window = emit_expr(&args[1], false, ctx);
+            format!(
+                "{{ let __xs = {xs}; let __w_i64: i64 = ({window}); if __w_i64 <= 0 {{ panic!(\"list_sliding_sum_i64: ventana debe ser positiva\"); }} let __w = __w_i64 as usize; if __xs.len() < __w {{ Vec::<i64>::new() }} else {{ let mut __out = Vec::<i64>::with_capacity(__xs.len() - __w + 1); for __win in __xs.windows(__w) {{ let mut __acc: i64 = 0; for &__v in __win {{ match __acc.checked_add(__v) {{ Some(__s) => __acc = __s, None => panic!(\"list_sliding_sum_i64 overflow\"), }} }} __out.push(__acc); }} __out }} }}"
+            )
+        }
+        BuiltinOp::ListZipDiffI64 => {
+            let a = emit_expr(&args[0], true, ctx);
+            let b = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __a = {a}; let __b = {b}; let mut __out = Vec::<i64>::with_capacity(__a.len().min(__b.len())); for (&__x, &__y) in __a.iter().zip(__b.iter()) {{ match __x.checked_sub(__y) {{ Some(__d) => __out.push(__d), None => panic!(\"list_zip_diff_i64 overflow\"), }} }} __out }}"
+            )
+        }
+        BuiltinOp::MapHasAllKeysStr => {
+            let m = emit_expr(&args[0], true, ctx);
+            let keys = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __m = {m}; let __ks = {keys}; __ks.iter().all(|__k| __m.contains_key(__k.as_str())) }}"
+            )
+        }
+        BuiltinOp::BytesIndexOf => {
+            let data = emit_expr(&args[0], true, ctx);
+            let needle = emit_expr(&args[1], true, ctx);
+            format!(
+                "{{ let __d = {data}; let __n = {needle}; if __n.is_empty() {{ 0_i64 }} else {{ __d.windows(__n.len()).position(|__w| __w == __n.as_slice()).map_or(-1_i64, |__i| __i as i64) }} }}"
+            )
+        }
+        BuiltinOp::BytesCrc16Ccitt => {
+            let data = emit_expr(&args[0], true, ctx);
+            format!(
+                "{{ let __d = {data}; let mut __crc: u16 = 0xFFFF; for &__b in __d.iter() {{ __crc ^= u16::from(__b) << 8; for _ in 0..8 {{ __crc = if (__crc & 0x8000) != 0 {{ (__crc << 1) ^ 0x1021 }} else {{ __crc << 1 }}; }} }} i64::from(__crc) }}"
             )
         }
         _ => unreachable!(),

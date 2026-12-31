@@ -503,6 +503,22 @@ pub mod allocator_inspector {
     include!(concat!(env!("OUT_DIR"), "/allocator_inspector.rs"));
 }
 
+#[allow(
+    unused_parens,
+    dead_code,
+    unused_variables,
+    unused_mut,
+    clippy::style,
+    clippy::complexity,
+    clippy::perf,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::manual_unwrap_or_default
+)]
+pub mod crypto_vault {
+    include!(concat!(env!("OUT_DIR"), "/crypto_vault.rs"));
+}
+
 fn main() {
     let app = task_monitor::TaskMonitorApp::default();
     if std::env::args().any(|a| a == "--headless") {
@@ -2958,5 +2974,105 @@ mod tests {
         assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
         assert!(find_tab_x(&session, "Slab (64B)") > tab_ltr);
         assert!(find_meter_x(&session, "Aligned") > meter_ltr);
+    }
+
+    #[test]
+    fn aot_crypto_vault_donut_chart_chip_bar_rtl_and_tier27() {
+        let mut session = HeadlessSession::new(crypto_vault::CryptoVaultApp::default(), 920, 860);
+
+        let labels = semantic_labels(&session);
+        assert!(labels.iter().any(|l| l == "NEXARY Crypto Vault"));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Key Tiers"
+                && n.value.as_deref() == Some("3 chips active=0")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ToggleButton
+                && n.name == "Active"
+                && n.value.as_deref() == Some("4:active")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Vault Mix"
+                && n.value.as_deref() == Some("3 slices")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "AES"
+                && n.value.as_deref() == Some("60 (60%):ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Bits"
+                && n.value.as_deref() == Some("mode=active clr=8 iso=4 trl=7")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Float"
+                && n.value.as_deref() == Some("rt=ok bin=bin dedup=abcda")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Lists"
+                && n.value.as_deref() == Some("w0=3 d0=9 keys=ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Bytes"
+                && n.value.as_deref() == Some("idx=7 crc=10673")
+        }));
+
+        // Focus first chip_bar item via Tab, press ArrowRight -> switches to Rotating & updates donut_chart!
+        session.focus_next();
+        assert!(session.press_arrow_right());
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::List
+                && n.name == "Key Tiers"
+                && n.value.as_deref() == Some("3 chips active=1")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "AES"
+                && n.value.as_deref() == Some("50 (50%):ok")
+        }));
+        assert!(session.semantics().nodes.iter().any(|n| {
+            n.role == nex_ui_ir::SemanticRole::ListItem
+                && n.name == "Bits"
+                && n.value.as_deref() == Some("mode=rotating clr=32 iso=8 trl=15")
+        }));
+
+        // Toggle RTL -> chip_bar Active flips right AND donut_chart AES flips right!
+        let find_chip_x = |s: &HeadlessSession<crypto_vault::CryptoVaultApp>, label: &str| -> f32 {
+            s.semantics()
+                .nodes
+                .iter()
+                .find(|n| n.role == nex_ui_ir::SemanticRole::ToggleButton && n.name == label)
+                .expect("chip_bar chip")
+                .bounds
+                .x
+        };
+        let find_slice_x =
+            |s: &HeadlessSession<crypto_vault::CryptoVaultApp>, label: &str| -> f32 {
+                s.semantics()
+                    .nodes
+                    .iter()
+                    .find(|n| n.role == nex_ui_ir::SemanticRole::ListItem && n.name == label)
+                    .expect("donut_chart slice")
+                    .bounds
+                    .x
+            };
+        let chip_ltr = find_chip_x(&session, "Active");
+        let slice_ltr = find_slice_x(&session, "AES");
+        session.app.on_action("toggle_rtl");
+        session.render_frame();
+        assert_eq!(session.app.theme().direction, nex_ui_ir::TextDirection::Rtl);
+        assert!(find_chip_x(&session, "Active") > chip_ltr);
+        assert!(find_slice_x(&session, "AES") > slice_ltr);
+        assert!(!session
+            .last_scene
+            .commands
+            .iter()
+            .any(|c| matches!(c, nex_ui_ir::DrawCmd::PushClip { .. })));
     }
 }

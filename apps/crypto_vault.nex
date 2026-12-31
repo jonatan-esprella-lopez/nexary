@@ -1,0 +1,123 @@
+fn resolve_mask(idx: i64) -> i64 {
+    if idx == 1 {
+        return 40;
+    } else {
+        if idx == 2 {
+            return 24;
+        }
+    }
+    return 12;
+}
+
+fn build_chips() -> List<String> {
+    return ["Active|4", "Rotating|2", "Revoked|1"];
+}
+
+fn build_slices(mode: i64) -> List<String> {
+    if mode == 1 {
+        return ["AES|50|ok", "ECDSA|30|warn", "Legacy|20|crit"];
+    } else {
+        if mode == 2 {
+            return ["AES|20|ok", "RSA|30|warn", "Revoked|50|crit"];
+        }
+    }
+    return ["AES|60|ok", "RSA|30|warn", "Legacy|10|crit"];
+}
+
+fn build_diag_rows(mode: i64) -> List<String> {
+    let mask_val = resolve_mask(mode);
+    let clr = bit_clear_lsb(mask_val);
+    let iso = bit_isolate_lsb(mask_val);
+    let trl = bit_trailing_mask(mask_val);
+    let mode_lbl = if mode == 1 { "rotating" } else if mode == 2 { "revoked" } else { "active" };
+    let bits_val = f64_to_bits_i64(1.0);
+    let round_ok = f64_from_bits_i64(bits_val) == 1.0;
+    let neg_ok = f64_signbit(-2.5) && !f64_signbit(1.0);
+    let f64_tag = if round_ok && neg_ok { "ok" } else { "bad" };
+    let bin_ok = str_is_ascii_binary("1011001") && !str_is_ascii_binary("102");
+    let bin_tag = if bin_ok { "bin" } else { "bad" };
+    let dedup = str_dedup_chars("aaabbcdda");
+    let win = list_sliding_sum_i64([1, 2, 3, 4], 2);
+    let diff = list_zip_diff_i64([10, 20, 30], [1, 2, 3]);
+    let keys_ok = map_has_all_keys_str(map { "alg": "aes", "ver": "2", "tier": "hot" }, ["alg", "ver"]);
+    let keys_tag = if keys_ok { "ok" } else { "bad" };
+    let idx_pos = bytes_index_of(bytes_from_str("nexary-vault"), bytes_from_str("vault"));
+    let crc_std = bytes_crc16_ccitt(bytes_from_str("123456789"));
+    return [((("Bits|mode=" + mode_lbl) + " clr=") + to_string(clr)) + ((" iso=" + to_string(iso)) + (" trl=" + to_string(trl))), ((("Float|rt=" + f64_tag) + " bin=") + bin_tag) + (" dedup=" + dedup), ((("Lists|w0=" + to_string(win[0])) + " d0=") + to_string(diff[0])) + (" keys=" + keys_tag), (("Bytes|idx=" + to_string(idx_pos)) + " crc=") + to_string(crc_std)];
+}
+app CryptoVault {
+    theme rtl(is_rtl);
+    state tier_idx: i64 = 0;
+    state is_rtl: bool = false;
+    on "tier_0" {
+        tier_idx = 0;
+    }
+    on "tier_1" {
+        tier_idx = 1;
+    }
+    on "tier_2" {
+        tier_idx = 2;
+    }
+    on "toggle_rtl" {
+        is_rtl = !is_rtl;
+    }
+    view {
+        heading("NEXARY Crypto Vault");
+        chip_bar("Key Tiers", build_chips(), tier_idx, "tier_");
+        donut_chart("Vault Mix", build_slices(tier_idx));
+        key_value_list("Telemetria Tier-27", build_diag_rows(tier_idx));
+        button("Alternar RTL", "toggle_rtl");
+    }
+}
+
+test "crypto vault assert_ne bit ops and tier27 stdlib" {
+    assert_eq(resolve_mask(0), 12);
+    assert_eq(resolve_mask(1), 40);
+    assert_eq(resolve_mask(2), 24);
+    assert_eq(resolve_mask(99), 12);
+    assert_ne(resolve_mask(0), resolve_mask(1));
+    assert_eq(bit_clear_lsb(12), 8);
+    assert_eq(bit_isolate_lsb(12), 4);
+    assert_eq(bit_trailing_mask(12), 7);
+    assert_ne(bit_clear_lsb(12), bit_isolate_lsb(12));
+    assert_eq(bit_clear_lsb(0), 0);
+    assert_eq(bit_isolate_lsb(0), 0);
+    let bits_val = f64_to_bits_i64(1.0);
+    assert_ne(bits_val, 0);
+    assert_eq(bits_val, 4607182418800017408);
+    assert_eq(f64_from_bits_i64(bits_val), 1.0);
+    assert(f64_signbit(-2.5));
+    assert(!f64_signbit(1.0));
+    assert(str_is_ascii_binary("1011001"));
+    assert(!str_is_ascii_binary("102"));
+    assert_eq(str_dedup_chars("aaabbcdda"), "abcda");
+    let win = list_sliding_sum_i64([1, 2, 3, 4], 2);
+    assert_eq(len(win), 3);
+    assert_eq(win[0], 3);
+    assert_eq(win[1], 5);
+    assert_eq(win[2], 7);
+    let diff = list_zip_diff_i64([10, 20, 30], [1, 2, 3]);
+    assert_eq(len(diff), 3);
+    assert_eq(diff[0], 9);
+    assert_eq(diff[1], 18);
+    assert_eq(diff[2], 27);
+    assert(map_has_all_keys_str(map { "alg": "aes", "ver": "2", "tier": "hot" }, ["alg", "ver"]));
+    assert(!map_has_all_keys_str(map { "alg": "aes" }, ["alg", "ver"]));
+    let idx_pos = bytes_index_of(bytes_from_str("nexary-vault"), bytes_from_str("vault"));
+    let miss_idx = bytes_index_of(bytes_from_str("nexary-vault"), bytes_from_str("nope"));
+    assert_eq(idx_pos, 7);
+    assert_eq(miss_idx, -1);
+    assert_ne(idx_pos, miss_idx);
+    let crc_std = bytes_crc16_ccitt(bytes_from_str("123456789"));
+    let crc_alt = bytes_crc16_ccitt(bytes_from_str("nex"));
+    assert_eq(crc_std, 10673);
+    assert_eq(crc_alt, 18358);
+    assert_ne(crc_std, crc_alt);
+    let rows = build_diag_rows(0);
+    assert_eq(len(rows), 4);
+    assert_eq(rows[0], "Bits|mode=active clr=8 iso=4 trl=7");
+    assert_eq(rows[1], "Float|rt=ok bin=bin dedup=abcda");
+    assert_eq(rows[2], "Lists|w0=3 d0=9 keys=ok");
+    assert_eq(rows[3], "Bytes|idx=7 crc=10673");
+}
+

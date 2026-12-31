@@ -2077,6 +2077,29 @@ fn emit_app_leaf_view_item(
                  {pad}{target_vec}.push(UiNode::tab_strip(format!(\"tstr_{idx}_{{__nex_key_seq}}\"), {t}, {tbs}, ({act}).max(0) as usize, {pref}));\n"
             ));
         }
+        HirViewItem::DonutChart { title, slices } => {
+            let t = emit_display_string(title, ctx);
+            let sl = emit_expr(slices, false, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::donut_chart(format!(\"donut_{idx}_{{__nex_key_seq}}\"), {t}, {sl}));\n"
+            ));
+        }
+        HirViewItem::ChipBar {
+            title,
+            chips,
+            active_idx,
+            action_prefix,
+        } => {
+            let t = emit_display_string(title, ctx);
+            let ch = emit_expr(chips, false, ctx);
+            let act = emit_expr(active_idx, false, ctx);
+            let pref = emit_display_string(action_prefix, ctx);
+            out.push_str(&format!(
+                "{pad}__nex_key_seq += 1;\n\
+                 {pad}{target_vec}.push(UiNode::chip_bar(format!(\"chip_{idx}_{{__nex_key_seq}}\"), {t}, {ch}, ({act}).max(0) as usize, {pref}));\n"
+            ));
+        }
         HirViewItem::If { .. }
         | HirViewItem::For { .. }
         | HirViewItem::Row(_)

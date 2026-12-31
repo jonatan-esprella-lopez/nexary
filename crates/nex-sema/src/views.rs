@@ -202,7 +202,9 @@ impl<'a> SemaCtx<'a> {
                 | ViewItemKind::Candlestick { .. }
                 | ViewItemKind::RadioGroup { .. }
                 | ViewItemKind::MeterBar { .. }
-                | ViewItemKind::TabStrip { .. } => {
+                | ViewItemKind::TabStrip { .. }
+                | ViewItemKind::DonutChart { .. }
+                | ViewItemKind::ChipBar { .. } => {
                     self.analyze_view_item_charts_and_controls(&item.kind, item.span)?
                 }
             };
@@ -1971,6 +1973,113 @@ impl<'a> SemaCtx<'a> {
                 HirViewItem::TabStrip {
                     title: htitle,
                     tabs: htabs,
+                    active_idx: Box::new(hactive),
+                    action_prefix: Box::new(hpref),
+                }
+            }
+            ViewItemKind::DonutChart { title, slices } => {
+                let htitle = self.analyze_expr(title)?;
+                let hslices = self.analyze_expr(slices)?;
+                for e in [&htitle, &hslices] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "donut_chart(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if htitle.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        title.span,
+                        format!(
+                            "donut_chart(...) requiere String en título (recibido '{}')",
+                            htitle.ty.display_name()
+                        ),
+                    ));
+                }
+                if hslices.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        slices.span,
+                        format!(
+                            "donut_chart(...) requiere List<String> (recibido '{}')",
+                            hslices.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::DonutChart {
+                    title: htitle,
+                    slices: hslices,
+                }
+            }
+            ViewItemKind::ChipBar {
+                title,
+                chips,
+                active_idx,
+                action_prefix,
+            } => {
+                let htitle = self.analyze_expr(title)?;
+                let hchips = self.analyze_expr(chips)?;
+                let hactive = self.analyze_expr(active_idx)?;
+                let hpref = self.analyze_expr(action_prefix)?;
+                for e in [&htitle, &hchips, &hactive, &hpref] {
+                    if let Some(impure) = self.find_impure_effect(e) {
+                        return Err(Diagnostic::error(
+                            "NX500",
+                            e.span,
+                            format!(
+                                "chip_bar(...) en vista pura no permite efecto '{impure:?}' (FR-03)"
+                            ),
+                        ));
+                    }
+                }
+                if htitle.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        title.span,
+                        format!(
+                            "chip_bar(...) requiere String en título (recibido '{}')",
+                            htitle.ty.display_name()
+                        ),
+                    ));
+                }
+                if hchips.ty != TypeId::ListString {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        chips.span,
+                        format!(
+                            "chip_bar(...) requiere List<String> (recibido '{}')",
+                            hchips.ty.display_name()
+                        ),
+                    ));
+                }
+                if hactive.ty != TypeId::I64 {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        format!(
+                            "chip_bar(...) requiere i64 en índice activo (recibido '{}')",
+                            hactive.ty.display_name()
+                        ),
+                    ));
+                }
+                if hpref.ty != TypeId::String {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        action_prefix.span,
+                        format!(
+                            "chip_bar(...) requiere String en prefijo de acción (recibido '{}')",
+                            hpref.ty.display_name()
+                        ),
+                    ));
+                }
+                HirViewItem::ChipBar {
+                    title: htitle,
+                    chips: hchips,
                     active_idx: Box::new(hactive),
                     action_prefix: Box::new(hpref),
                 }

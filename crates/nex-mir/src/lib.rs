@@ -848,6 +848,13 @@ impl<'a> MoveState<'a> {
                     | BuiltinOp::MapDiffKeysStr
                     | BuiltinOp::MapIntersectKeysStr
                     | BuiltinOp::MapCountValuesGtI64
+                    | BuiltinOp::StrIsAsciiBinary
+                    | BuiltinOp::StrDedupChars
+                    | BuiltinOp::ListSlidingSumI64
+                    | BuiltinOp::ListZipDiffI64
+                    | BuiltinOp::MapHasAllKeysStr
+                    | BuiltinOp::BytesIndexOf
+                    | BuiltinOp::BytesCrc16Ccitt
                     | BuiltinOp::Sha256Hex => UseMode::BorrowRead,
                     _ => UseMode::MoveOrCopy,
                 };
@@ -2466,6 +2473,49 @@ fn eval_view_items_into(
                     action_prefix: pref,
                 });
             }
+            HirViewItem::DonutChart { title, slices } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(sls) = rt.eval_expr(slices, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        slices.span,
+                        "donut_chart(...) requiere List<String>",
+                    ));
+                };
+                out.push(RenderedViewItem::DonutChart {
+                    title: t,
+                    slices: sls,
+                });
+            }
+            HirViewItem::ChipBar {
+                title,
+                chips,
+                active_idx,
+                action_prefix,
+            } => {
+                let t = rt.eval_expr(title, env)?.format_output();
+                let Value::ListString(chs) = rt.eval_expr(chips, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        chips.span,
+                        "chip_bar(...) requiere List<String>",
+                    ));
+                };
+                let Value::I64(act) = rt.eval_expr(active_idx, env)? else {
+                    return Err(Diagnostic::error(
+                        "NX300",
+                        active_idx.span,
+                        "chip_bar(...) requiere i64 en índice activo",
+                    ));
+                };
+                let pref = rt.eval_expr(action_prefix, env)?.format_output();
+                out.push(RenderedViewItem::ChipBar {
+                    title: t,
+                    chips: chs,
+                    active_idx: act.max(0) as usize,
+                    action_prefix: pref,
+                });
+            }
         }
     }
     Ok(())
@@ -2757,6 +2807,16 @@ pub enum RenderedViewItem {
     TabStrip {
         title: String,
         tabs: Vec<String>,
+        active_idx: usize,
+        action_prefix: String,
+    },
+    DonutChart {
+        title: String,
+        slices: Vec<String>,
+    },
+    ChipBar {
+        title: String,
+        chips: Vec<String>,
         active_idx: usize,
         action_prefix: String,
     },

@@ -1497,3 +1497,62 @@ fn ia(x: i64, align: i64) -> i64 {
     assert_eq!(fia.call(8, -8), Err(CraneliftError::RuntimeOverflow));
     assert_eq!(fia.call(8, i64::MIN), Err(CraneliftError::RuntimeOverflow));
 }
+
+#[test]
+fn cranelift_executes_bmi1_lsb_ops() {
+    let src = r#"
+fn bcl(x: i64) -> i64 {
+    return bit_clear_lsb(x);
+}
+
+fn bis(x: i64) -> i64 {
+    return bit_isolate_lsb(x);
+}
+
+fn btm(x: i64) -> i64 {
+    return bit_trailing_mask(x);
+}
+
+fn ne_ok(a: i64, b: i64) -> i64 {
+    assert_ne(a, b);
+    return 1;
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+
+    let fbcl = compile_unary_i64_fn(&mir, "bcl").expect("bcl");
+    assert_eq!(fbcl.call(0), Ok(0));
+    assert_eq!(fbcl.call(1), Ok(0));
+    assert_eq!(fbcl.call(12), Ok(8));
+    assert_eq!(fbcl.call(8), Ok(0));
+    assert_eq!(fbcl.call(-1), Ok(-2));
+    assert_eq!(fbcl.call(i64::MIN), Ok(0));
+    assert_eq!(fbcl.call(i64::MAX), Ok(i64::MAX - 1));
+
+    let fbis = compile_unary_i64_fn(&mir, "bis").expect("bis");
+    assert_eq!(fbis.call(0), Ok(0));
+    assert_eq!(fbis.call(1), Ok(1));
+    assert_eq!(fbis.call(12), Ok(4));
+    assert_eq!(fbis.call(8), Ok(8));
+    assert_eq!(fbis.call(-1), Ok(1));
+    assert_eq!(fbis.call(i64::MIN), Ok(i64::MIN));
+    assert_eq!(fbis.call(i64::MAX), Ok(1));
+
+    let fbtm = compile_unary_i64_fn(&mir, "btm").expect("btm");
+    assert_eq!(fbtm.call(0), Ok(-1));
+    assert_eq!(fbtm.call(1), Ok(1));
+    assert_eq!(fbtm.call(12), Ok(7));
+    assert_eq!(fbtm.call(8), Ok(15));
+    assert_eq!(fbtm.call(-1), Ok(1));
+    assert_eq!(fbtm.call(i64::MIN), Ok(-1));
+    assert_eq!(fbtm.call(i64::MAX), Ok(1));
+
+    let fne = compile_binary_i64_fn(&mir, "ne_ok").expect("ne_ok");
+    assert_eq!(fne.call(12, 8), Ok(1));
+    assert_eq!(fne.call(i64::MIN, i64::MAX), Ok(1));
+    assert_eq!(fne.call(0, 0), Err(CraneliftError::RuntimeOverflow));
+    assert_eq!(
+        fne.call(i64::MIN, i64::MIN),
+        Err(CraneliftError::RuntimeOverflow)
+    );
+}

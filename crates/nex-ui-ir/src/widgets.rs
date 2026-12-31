@@ -63,7 +63,8 @@ pub(super) fn render_leaf_widget(
         | UiNodeKind::MatrixGrid { .. }
         | UiNodeKind::RangeBar { .. }
         | UiNodeKind::Candlestick { .. }
-        | UiNodeKind::MeterBar { .. } => render_chart_widget(node, avail, theme, dl, scale),
+        | UiNodeKind::MeterBar { .. }
+        | UiNodeKind::DonutChart { .. } => render_chart_widget(node, avail, theme, dl, scale),
         UiNodeKind::TagGroup { .. }
         | UiNodeKind::CommandPalette { .. }
         | UiNodeKind::AlertFeed { .. }
@@ -73,7 +74,8 @@ pub(super) fn render_leaf_widget(
         | UiNodeKind::ActionBar { .. }
         | UiNodeKind::SegmentControl { .. }
         | UiNodeKind::RadioGroup { .. }
-        | UiNodeKind::TabStrip { .. } => {
+        | UiNodeKind::TabStrip { .. }
+        | UiNodeKind::ChipBar { .. } => {
             render_interactive_widget(node, avail, theme, focused_key, dl, scale)
         }
         UiNodeKind::Column { .. }

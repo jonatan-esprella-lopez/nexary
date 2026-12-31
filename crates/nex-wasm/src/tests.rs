@@ -1796,3 +1796,78 @@ fn ia(x: i64, align: i64) -> bool {
     assert!(fia.call(&mut store, (8, -8)).is_err());
     assert!(fia.call(&mut store, (8, i64::MIN)).is_err());
 }
+
+#[test]
+fn wasm_executes_bmi1_lsb_ops() {
+    let src = r#"
+fn bcl(x: i64) -> i64 {
+    return bit_clear_lsb(x);
+}
+
+fn bis(x: i64) -> i64 {
+    return bit_isolate_lsb(x);
+}
+
+fn btm(x: i64) -> i64 {
+    return bit_trailing_mask(x);
+}
+
+fn ne_ok(a: i64, b: i64) -> i64 {
+    assert_ne(a, b);
+    return 1;
+}
+"#;
+    let mir = lower_and_check(&analyze(&parse(src).expect("parse")).expect("sema")).expect("mir");
+    let emitted = emit_wasm_bytes(&mir).expect("emit wasm");
+    let engine = Engine::default();
+    let module = Module::new(&engine, &emitted.bytes).expect("valid wasm");
+    let mut store = Store::new(&engine, ());
+    let linker = Linker::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("instantiate");
+
+    let fbcl = instance
+        .get_typed_func::<i64, i64>(&store, "bcl")
+        .expect("bcl");
+    assert_eq!(fbcl.call(&mut store, 0).expect("bcl0"), 0);
+    assert_eq!(fbcl.call(&mut store, 1).expect("bcl1"), 0);
+    assert_eq!(fbcl.call(&mut store, 12).expect("bcl12"), 8);
+    assert_eq!(fbcl.call(&mut store, 8).expect("bcl8"), 0);
+    assert_eq!(fbcl.call(&mut store, -1).expect("bclm1"), -2);
+    assert_eq!(fbcl.call(&mut store, i64::MIN).expect("bclmin"), 0);
+    assert_eq!(
+        fbcl.call(&mut store, i64::MAX).expect("bclmax"),
+        i64::MAX - 1
+    );
+
+    let fbis = instance
+        .get_typed_func::<i64, i64>(&store, "bis")
+        .expect("bis");
+    assert_eq!(fbis.call(&mut store, 0).expect("bis0"), 0);
+    assert_eq!(fbis.call(&mut store, 1).expect("bis1"), 1);
+    assert_eq!(fbis.call(&mut store, 12).expect("bis12"), 4);
+    assert_eq!(fbis.call(&mut store, 8).expect("bis8"), 8);
+    assert_eq!(fbis.call(&mut store, -1).expect("bism1"), 1);
+    assert_eq!(fbis.call(&mut store, i64::MIN).expect("bismin"), i64::MIN);
+    assert_eq!(fbis.call(&mut store, i64::MAX).expect("bismax"), 1);
+
+    let fbtm = instance
+        .get_typed_func::<i64, i64>(&store, "btm")
+        .expect("btm");
+    assert_eq!(fbtm.call(&mut store, 0).expect("btm0"), -1);
+    assert_eq!(fbtm.call(&mut store, 1).expect("btm1"), 1);
+    assert_eq!(fbtm.call(&mut store, 12).expect("btm12"), 7);
+    assert_eq!(fbtm.call(&mut store, 8).expect("btm8"), 15);
+    assert_eq!(fbtm.call(&mut store, -1).expect("btmm1"), 1);
+    assert_eq!(fbtm.call(&mut store, i64::MIN).expect("btmmin"), -1);
+    assert_eq!(fbtm.call(&mut store, i64::MAX).expect("btmmax"), 1);
+
+    let fne = instance
+        .get_typed_func::<(i64, i64), i64>(&store, "ne_ok")
+        .expect("ne_ok");
+    assert_eq!(fne.call(&mut store, (12, 8)).expect("ne1"), 1);
+    assert_eq!(fne.call(&mut store, (i64::MIN, i64::MAX)).expect("ne2"), 1);
+    assert!(fne.call(&mut store, (0, 0)).is_err());
+    assert!(fne.call(&mut store, (i64::MIN, i64::MIN)).is_err());
+}

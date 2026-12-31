@@ -3134,6 +3134,13 @@ fn rendered_to_ui_node(
             active_idx,
             action_prefix,
         } => UiNode::tab_strip(key, title, tabs, active_idx, action_prefix),
+        RenderedViewItem::DonutChart { title, slices } => UiNode::donut_chart(key, title, slices),
+        RenderedViewItem::ChipBar {
+            title,
+            chips,
+            active_idx,
+            action_prefix,
+        } => UiNode::chip_bar(key, title, chips, active_idx, action_prefix),
     }
 }
 
